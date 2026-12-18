@@ -42,7 +42,7 @@ optionally share knowledge through Agent Groups.
 - Each repo has its own `.roko/` directory for state, signals, episodes
 - Plan files are read from the repo's own plan directory
 - Executor snapshots are per-repo in `.roko/state/`
-- Signal logs are per-repo in `.roko/engrams.jsonl`
+- Signal logs are per-repo in `.roko/signals.jsonl`
 - Episode logs are per-repo in `.roko/episodes.jsonl`
 
 ### Process Isolation

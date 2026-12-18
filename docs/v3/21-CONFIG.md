@@ -30,9 +30,9 @@
 | Named presets | `crates/roko-core/src/config/presets.rs` | `Preset::Minimal`, `Preset::Balanced`, `Preset::Thorough` |
 | Env registry | `crates/roko-core/src/config/env_registry.rs` | `EnvVarSpec`, sensitivity, stability, deprecation warnings |
 | Legacy compat | `crates/roko-core/src/config/compat.rs` | `from_mori_toml` one-way Mori->Roko conversion |
-| CLI commands | `crates/roko-cli/src/commands/config_cmd.rs` | `init/show/path/edit/set/validate/migrate/doctor/export/env` |
-| CLI presets | `crates/roko-cli/src/commands/config_cmd.rs` | `config preset gates/routing/budget/model` |
-| CLI secrets | `crates/roko-cli/src/commands/config_cmd.rs` | `config set-secret`, `config check-secrets` |
+| CLI commands | `crates/roko-cli/src/commands/config_cmd.rs` (the subcommands and their dispatch), `crates/roko-cli/src/config_cmd/` (one module per config-file subcommand) | `show/path/edit/set/validate/migrate/export/env`; the global-config wizard is `roko setup --global` (`commands/setup.rs`, `config_cmd/wizard.rs`) |
+| CLI presets | `crates/roko-cli/src/commands/config_preset.rs` | `config preset gates/routing/budget/model` |
+| CLI secrets | `crates/roko-cli/src/secrets.rs` | `config secrets set/get/list/rotate/check` (`--project` for `.roko/secrets.toml`) |
 
 ---
 
@@ -319,7 +319,6 @@ Sections are classified as hot-reloadable or restart-required:
 | Section | Hot-reload | Notes |
 |---------|-----------|-------|
 | `[budget]` | Yes | Spending limits, thresholds, degradation mode |
-| `[tools]` | Yes | Tool profile allow/deny lists |
 | `[learning]` | Yes | Learning subsystem toggles |
 | `[gates]` | Yes | Verify thresholds and pipeline settings |
 | `[conductor]` | Yes | Conductor meta-orchestrator settings |
@@ -397,8 +396,10 @@ included in a `Vec<ConfigChange>`.
 
 ### 7.2 Doctor Diagnostics
 
-`roko config doctor` and `roko doctor` surface config health without modifying
-files:
+`roko config validate` is the one config health check (`--quick` leaves out its
+network probe of each provider's base URL; `roko config doctor` and `roko config
+providers validate` are hidden aliases for one release), and `roko doctor` checks
+the whole workspace. Neither modifies files. They surface:
 
 - Schema version currency (is migration needed?)
 - Provider credential availability (are API keys set?)
@@ -407,6 +408,7 @@ files:
 - Section freshness warnings
 - Unknown top-level field detection
 - Provider/model semantic findings (ambiguous slugs, orphaned models)
+- Settings set to a non-default value that `plan run` never reads
 
 Diagnostics use `ConfigDiagnostic { key, message }` and are deduplicated per
 process lifetime to avoid log spam on repeated config loads.
@@ -418,21 +420,34 @@ process lifetime to avoid log spam on repeated config loads.
 ### 8.1 Setting Secrets
 
 ```bash
-roko config set-secret ANTHROPIC_API_KEY sk-ant-...
+roko config secrets set ANTHROPIC_API_KEY          # asks for the key, without echo
+echo "$KEY" | roko config secrets set ANTHROPIC_API_KEY
+roko config secrets set --project webhook.github   # a workspace secret
 ```
 
-Stores the secret in the platform keyring or a protected file. The value is
-never written to `roko.toml`.
+One command keeps both kinds of secret (`crates/roko-cli/src/secrets.rs`). A
+provider key goes to `~/.roko/.env` as `NAME=VALUE` (owner-only), the file
+every roko command loads before it reads any config, then a workspace's
+`.roko/.env`, which overrides it. With `--project`, a `namespace.key` secret
+goes to the workspace's `.roko/secrets.toml` (owner-only), which webhook
+triggers read (`secret = { kind = "store", key = "webhook.github" }`). Neither is ever
+written to `roko.toml`. `get` shows a provider key only by its last four
+characters, `list` shows names only, and `rotate` replaces a value, records it
+in `~/.roko/secrets/audit.jsonl` and asks a running daemon to reload.
+`roko config set-secret NAME VALUE` still runs, as an alias that says so, for
+one release.
 
 ### 8.2 Checking Secrets
 
 ```bash
-roko config check-secrets
+roko config secrets check
 ```
 
-Reports which configured provider API key environment variables are set, unset,
-or invalid -- without printing the actual values. Uses the `Sensitivity::Secret`
-classification from the environment variable registry.
+Reads the `${VAR}` references of the active config file and reports which are
+set and which missing, without printing values; a `GITHUB_TOKEN` or
+`SLACK_BOT_TOKEN` is also checked against its API. It exits non-zero when one
+is missing or refused. `roko config check-secrets` still runs, as an alias,
+for one release.
 
 ### 8.3 File-Based Secrets
 
@@ -519,15 +534,14 @@ emit warnings when read.
 
 | Command | What it does |
 |---------|-------------|
-| `roko config init` | Interactive setup wizard: detect providers, create `roko.toml` |
+| `roko setup --global` | Interactive wizard for the global config (`~/.roko/config.toml`): the agent CLI, token budget and gates; `roko config init` (alias `wizard`) runs it for one release, as a hidden alias that says so |
 | `roko config show` | Print effective config (after all merge layers) |
 | `roko config show --effective` | Print effective config with explicit runtime layers applied |
 | `roko config path` | Print the resolved config file path |
 | `roko config edit [--global\|--project]` | Open config in `$EDITOR` |
 | `roko config set <key> <value> [--global\|--project]` | Set a single config field |
-| `roko config validate` | Validate config: schema, invariants, provider references |
+| `roko config validate [--quick]` | Check the config: syntax, schema, invariants, provider and model references, unset key variables, settings `plan run` ignores, and (without `--quick`) each provider's base URL |
 | `roko config migrate [--dry-run] [--yes]` | Run schema migration chain |
-| `roko config doctor` | Print config health diagnostics |
 | `roko config export [--env <target>]` | Export config as environment variables |
 | `roko config env [list]` | List all recognized environment variables |
 
@@ -542,7 +556,6 @@ emit warnings when read.
 | `roko config providers discover` | Auto-detect available providers and add to config |
 | `roko config providers add <name>` | Add a provider interactively |
 | `roko config providers catalog` | Show the built-in provider catalog |
-| `roko config providers validate` | Validate provider/model configuration |
 | `roko config models list` | List configured models with provider mapping |
 | `roko config models route` | Show current model routing decisions |
 
@@ -551,17 +564,15 @@ emit warnings when read.
 | Command | What it does |
 |---------|-------------|
 | `roko config preset gates\|routing\|budget\|model` | Apply a named preset to a section |
-| `roko config set-secret <name> <value>` | Store a secret in platform keyring |
-| `roko config check-secrets` | Check which secrets are set/unset |
-| `roko config secrets set\|get\|list\|rotate` | Profile-aware secret management |
+| `roko config secrets set\|get\|list\|rotate <NAME>` | Keep a provider key in `~/.roko/.env`; with `--project`, a `namespace.key` secret in `.roko/secrets.toml` |
+| `roko config secrets check` | Check the config's `${VAR}` references are set (and GitHub/Slack tokens accepted) |
 
-### Subscriptions, events, experiments, plugins, MCP
+### Subscriptions, events, plugins, MCP
 
 | Command | What it does |
 |---------|-------------|
 | `roko config subscriptions list\|add\|remove` | Event subscription management |
 | `roko config events` | List configured event sources |
-| `roko config experiments` | Show active model A/B experiments |
 | `roko config plugins list\|install\|remove\|audit\|publish` | Plugin lifecycle management |
 | `roko config mcp list\|test\|add` | MCP server configuration |
 
@@ -613,14 +624,14 @@ functional with just a project name -- or even with no config file at all
 # Verify the effective config
 roko config show
 
-# Validate schema, invariants, and references
+# Validate schema, invariants, references and ignored settings
+# (--quick: offline, no provider probed)
 roko config validate
 
 # Check provider health and credentials
 roko config providers health
 
-# Surface freshness and diagnostic warnings
-roko config doctor
+# Check the whole workspace
 roko doctor
 
 # List recognized environment variables

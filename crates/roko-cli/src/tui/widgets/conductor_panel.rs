@@ -90,23 +90,17 @@ impl Default for ConductorThresholds {
 }
 
 // ---------------------------------------------------------------------------
-// All 12 watcher names (must match conductor.rs default_watchers order)
+// Watcher names (the conductor's default watchers, in its order)
 // ---------------------------------------------------------------------------
 
-/// Canonical watcher names in the order they are registered by the conductor.
+/// The conductor's watcher names, in the order it runs them;
+/// `watcher_names_match_the_conductor` checks them against
+/// `roko_conductor::Conductor`.
 pub const WATCHER_NAMES: &[&str] = &[
     "ghost-turn",
-    "review-loop",
     "iteration-loop",
     "test-failure-budget",
     "compile-fail-repeat",
-    "context-window-pressure",
-    "spec-drift",
-    "cost-overrun",
-    "time-overrun",
-    "stuck-pattern",
-    "worktree-count",
-    "disk-pressure",
 ];
 
 // ---------------------------------------------------------------------------
@@ -738,7 +732,7 @@ mod tests {
             severity: Some("warning".to_string()),
             last_message: Some("3 consecutive ghost turns detected".to_string()),
         };
-        snap.watchers[4] = WatcherStatus {
+        snap.watchers[3] = WatcherStatus {
             name: "compile-fail-repeat".to_string(),
             fired: true,
             severity: Some("critical".to_string()),
@@ -847,7 +841,12 @@ mod tests {
     }
 
     #[test]
-    fn watcher_count_matches_conductor() {
-        assert_eq!(WATCHER_NAMES.len(), 12);
+    fn watcher_names_match_the_conductor() {
+        let conductor = roko_conductor::Conductor::default();
+        assert!(
+            conductor.watcher_names().eq(WATCHER_NAMES.iter().copied()),
+            "{:?}",
+            conductor.watcher_names().collect::<Vec<_>>()
+        );
     }
 }

@@ -26,15 +26,18 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
 - `roko_core::connector::Connect` (`src/connector.rs`) is a second trait named `Connect`: the transport contract for
   external systems, which roko-runtime's `HttpJsonConnector` implements. It does not extend `Cell`.
 - Service contracts (`src/foundation.rs`): `ModelCaller` (roko-agent's `ModelCallService`), `FeedbackSink` and
-  `FeedbackEvent` (roko-cli's `runtime_feedback` sinks), `GateRunner` (roko-gate's `GateService`),
-  `SharedGateEvaluator`, `EventConsumer`, `KnowledgeQuery` (roko-neuro's `KnowledgeStore`) and `AffectPolicy`
-  (roko-daimon's `DaimonPolicy`), with the provider-neutral model request, response and stream types.
+  `FeedbackEvent` (roko-cli's `runtime_feedback` sinks), `SharedGateEvaluator`, `EventConsumer`, `KnowledgeQuery`
+  (roko-neuro's `KnowledgeStore`) and `AffectPolicy` (roko-daimon's `DaimonPolicy`), with the provider-neutral
+  model request, response and stream types.
 - `RokoConfig` (`src/config/schema.rs`): the configuration, one file per section in `src/config/`.
   `load_config_unified` (`src/config/loader.rs`) is the one loader every binary uses, and
   `removed_config_key_reason` says why a key it drops was removed. `src/config/env_registry.rs` is the variable
   registry `roko config env` prints; `src/config/fingerprint.rs` is the secret-redacted hash a run manifest records.
 - `RokoLayout` (`src/layout.rs`): the catalogue of `.roko/` paths, with the layout version and its migrations.
-  roko-fs re-exports it as `roko_fs::layout`.
+  roko-fs re-exports it as `roko_fs::layout`. `path_component` is the one sanitizer of an id used as a file or
+  directory name, and `graph_plan_dir` names a plan's Graph checkpoint for the CLI and serve alike.
+- `libtest` (`src/libtest.rs`): the one reader of `cargo test`'s summaries, counts and failed tests, used below
+  roko-gate (roko-std's `run_tests`, roko-learn, roko-conductor) and re-exported as `roko_gate::tool_output::libtest`.
 - `atomic_write_bytes` (`src/io.rs`): roko's one atomic file replacement, with its wrappers and the JSONL append
   helpers; roko-fs re-exports them as `roko_fs::atomic`. `create_dir_all` (`src/roko_dir.rs`) creates `.roko`
   private and tightens one that others can write.
@@ -43,6 +46,9 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
   marker.
 - `AuditVault` (`src/audit_home.rs`): the audit vault outside every workdir (`$ROKO_AUDIT_HOME`, else
   `~/.roko/audit`).
+- `stats::wilson` (`src/stats.rs`): the Wilson score interval, the one band roko puts around a pass rate (roko-gate's
+  audit estimates, roko-learn's homeostasis and prompt experiments, `roko learn`), and `wilson_95`, the views' 95%
+  band.
 - `DashboardEvent` and `DashboardSnapshot` (`src/dashboard_snapshot.rs`): the events a run publishes and the state
   they fold into, which the run view, the TUI, serve's event stream and the portal read.
 - Shared types: `ProviderKind` and `ModelSpec` (`src/agent.rs`); the tool contract `ToolDef`, `ToolCall`,
@@ -59,7 +65,8 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
 - roko-core depends on no roko crate but roko-primitives. Crates above it re-export its helpers; they never move a
   helper roko-core needs up into their own crate.
 - `DashboardEvent` and `DashboardSnapshot` are a wire contract: the portal types them by hand and folds the events in
-  TypeScript. `tests/portal_wire.rs` keeps the golden files in `apps/portal/src/test/wire/`.
+  TypeScript, to the same SPENT as `DashboardSnapshot::run_spent_usd`. `tests/portal_wire.rs` keeps the golden files
+  in `apps/portal/src/test/wire/`.
 - An old `roko.toml` keeps loading: schema migrations run on the parsed value, and a removed key is dropped with a
   warning.
 - Enums marked `#[non_exhaustive]` can grow without breaking downstream code.
@@ -91,9 +98,13 @@ cargo bench -p roko-core
 ```
 
 - `tests/portal_wire.rs`: scripts one Graph run and compares its events and folded snapshot with the portal's golden
-  files. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the portal's
-  `apps/portal/src/test/wire.test.ts`.
+  files, and scripts a run that stops and resumes, with the hub's SPENT after each of its events, which the portal
+  must read the same. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the
+  portal's `apps/portal/src/test/wire.test.ts`.
 - `tests/config_loader_integration.rs`: discovery, the global merge, environment overrides and validation.
+- `tests/layout_ratchet.rs`: counts the `.roko` paths each crate's production code builds by hand
+  (`.join(".roko")`) and fails when a crate has more than its entry in the table allows. The table is empty: every
+  crate builds its `.roko` paths through `RokoLayout` (find-77b85c).
 - `tests/property_tests.rs`: proptest properties of the kernel types.
 - Unit tests in `src/config/schema.rs` parse example configs from `examples/`; `src/config/fingerprint.rs` checks
   the golden vectors in `src/config/config_fingerprint_golden.json`. The benchmarks are in `benches/`.

@@ -341,7 +341,7 @@ pub fn check_plans(workdir: &Path) -> Vec<DiagnosticFinding> {
 
     if !plans_dir.exists() {
         // Also check .roko/plans/.
-        let dot_plans = workdir.join(".roko").join("plans");
+        let dot_plans = roko_core::layout::RokoLayout::for_project(workdir).plans_dir();
         if dot_plans.is_dir() {
             return vec![DiagnosticFinding {
                 check_id: DiagnosticCheckId::Plans,
@@ -522,7 +522,7 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 /// (a conflict), or names a PID that holds no lock (stale, whether or not a
 /// process has that PID now).
 pub fn check_lock(workdir: &Path) -> Vec<DiagnosticFinding> {
-    let lock_path = workdir.join(".roko").join("runtime").join("roko.lock");
+    let lock_path = roko_core::layout::RokoLayout::for_project(workdir).lock_file();
     if !lock_path.exists() {
         return vec![DiagnosticFinding {
             check_id: DiagnosticCheckId::Lock,
@@ -665,7 +665,9 @@ fn held_exclusively(lock_path: &Path) -> Option<bool> {
 
 /// Check that the `.roko/` workspace layout exists with required subdirectories.
 pub fn check_workspace(workdir: &Path) -> Vec<DiagnosticFinding> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_core::layout::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
 
     if !roko_dir.is_dir() {
         return vec![DiagnosticFinding {
@@ -731,7 +733,7 @@ pub fn check_schema_version(workdir: &Path) -> Vec<DiagnosticFinding> {
     let mut findings = Vec::new();
 
     // Check .roko/VERSION file.
-    let version_path = workdir.join(".roko").join("VERSION");
+    let version_path = roko_core::layout::RokoLayout::for_project(workdir).version_file();
     if version_path.is_file() {
         let version_str = std::fs::read_to_string(&version_path)
             .unwrap_or_default()
@@ -777,7 +779,10 @@ pub fn check_schema_version(workdir: &Path) -> Vec<DiagnosticFinding> {
                 });
             }
         }
-    } else if workdir.join(".roko").is_dir() {
+    } else if roko_core::layout::RokoLayout::for_project(workdir)
+        .root()
+        .is_dir()
+    {
         findings.push(DiagnosticFinding {
             check_id: DiagnosticCheckId::SchemaVersion,
             code: "schema_version_missing".into(),
@@ -867,7 +872,7 @@ pub fn check_providers(workdir: &Path) -> Vec<DiagnosticFinding> {
                 message: "no providers detected -- no API keys set and no CLI tools found".into(),
                 remediation: Some(DiagnosticRemediation {
                     summary: "configure a provider".into(),
-                    command: Some("roko config init".into()),
+                    command: Some("roko setup".into()),
                     mutation_required: true,
                 }),
                 evidence: BTreeMap::new(),
@@ -916,7 +921,7 @@ pub fn check_providers(workdir: &Path) -> Vec<DiagnosticFinding> {
             message: "no providers configured in roko.toml".into(),
             remediation: Some(DiagnosticRemediation {
                 summary: "add a provider".into(),
-                command: Some("roko config init".into()),
+                command: Some("roko setup".into()),
                 mutation_required: true,
             }),
             evidence: BTreeMap::new(),
@@ -1070,9 +1075,8 @@ fn global_config_path() -> Option<std::path::PathBuf> {
         return None;
     }
     Some(
-        std::path::PathBuf::from(home)
-            .join(".roko")
-            .join("config.toml"),
+        roko_core::layout::RokoLayout::for_project(std::path::PathBuf::from(home))
+            .config_toml_path(),
     )
 }
 

@@ -9,8 +9,7 @@ use chrono::Utc;
 
 use crate::admission::evaluate_admission;
 use crate::{
-    Falsifier, KnowledgeEntry, KnowledgeKind, KnowledgeTier, SourceChannel,
-    apply_source_security_labels,
+    Falsifier, KnowledgeEntry, KnowledgeKind, SourceChannel, apply_source_security_labels,
 };
 
 use super::KnowledgeStore;
@@ -107,7 +106,7 @@ impl KnowledgeStore {
         let mut entries = self.read_all()?;
 
         if let Some(index) = find_similar_anti_pattern_index(&entries, &candidate) {
-            reinforce_anti_pattern(&mut entries[index], &candidate);
+            reinforce_anti_pattern(&mut entries[index], &candidate, &self.promotion);
             self.rewrite_all(&entries)?;
             return Ok(());
         }
@@ -362,7 +361,7 @@ impl KnowledgeStore {
         for entry in &mut entries {
             if entry.id == knowledge_id {
                 entry.confidence = (entry.confidence + delta).clamp(0.0, 1.0);
-                Self::maybe_adjust_tier(entry);
+                Self::maybe_adjust_tier(entry, &self.promotion);
                 found = true;
                 break;
             }
@@ -418,7 +417,7 @@ impl KnowledgeStore {
             let delta = if *succeeded { 0.02 } else { -0.05 };
             if let Some(entry) = entries.iter_mut().find(|entry| entry.id == *knowledge_id) {
                 entry.confidence = (entry.confidence + delta).clamp(0.0, 1.0);
-                Self::maybe_adjust_tier(entry);
+                Self::maybe_adjust_tier(entry, &self.promotion);
                 updated_ids.insert(knowledge_id.clone());
             }
         }
@@ -479,10 +478,11 @@ impl KnowledgeStore {
             entry.confidence = (entry.confidence * 0.5).clamp(0.0, 1.0);
             FalsifierOutcome::Discredited
         } else if falsifier.observations >= IMMUNITY_OBSERVATIONS {
+            // Immunity is evidentiary standing, not a confirmation from
+            // another context: it raises confidence, and only PromotionRule
+            // moves the tier (q-2f6253).
             entry.confidence = entry.confidence.max(0.9);
-            if entry.tier.multiplier() < KnowledgeTier::Consolidated.multiplier() {
-                entry.tier = KnowledgeTier::Consolidated;
-            }
+            self.promotion.apply(entry);
             FalsifierOutcome::Immunized
         } else {
             FalsifierOutcome::Survived

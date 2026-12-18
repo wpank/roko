@@ -1,8 +1,8 @@
 //! Background channel draining, once per loop turn. The hub's snapshot and
-//! event subscription carry run state; a filesystem nudge has a standalone
-//! dashboard follow the event log into its hub; execution acks, sys metrics,
-//! git, the agent topology and the agent stream clients are decoration,
-//! never run state (see `tui/mod.rs`).
+//! event subscription carry run state, an agent's output included; a
+//! filesystem nudge has a standalone dashboard follow the event log into its
+//! hub; execution acks, sys metrics, git and the agent topology are
+//! decoration, never run state (see `tui/mod.rs`).
 
 use super::*;
 
@@ -45,8 +45,6 @@ impl App {
         self.drain_state_events();
         self.drain_execution_acks();
         self.drain_agent_topology_fetch();
-        self.sync_agent_stream_clients();
-        self.drain_agent_stream_clients();
 
         // -- sys metrics (merge, don't replace — keep history) --
         if let Some(rx) = &mut self.sys_rx {
@@ -189,28 +187,32 @@ impl App {
     /// Offer a task that `snapshot` shows awaiting approval, one a Graph run
     /// holds for review, as the pending approval named `<plan>/<task>`, and
     /// open the approval prompt when no other prompt is open. The offer, and
-    /// its prompt, go once that task no longer waits. An agent's own approval
-    /// request is never replaced.
+    /// its prompt, go once that task no longer waits. A task this TUI already
+    /// decided is not offered while it waits for the run to take the
+    /// decision.
     pub(super) fn offer_held_task(&mut self, snapshot: &roko_core::DashboardSnapshot) {
         use crate::graph_task_dispatch::AWAITING_APPROVAL_PHASE;
 
-        let mut waiting: Vec<(&str, &str)> = snapshot
+        // A decision is kept only while its task still waits: a task that
+        // waits again later (its next attempt) is offered afresh.
+        let decided = std::mem::take(&mut self.held_tasks);
+        self.held_tasks = snapshot
             .tasks
             .values()
             .filter(|task| task.phase == AWAITING_APPROVAL_PHASE)
-            .map(|task| (task.plan_id.as_str(), task.task_id.as_str()))
+            .map(|task| {
+                let approval_id = format!("{}/{}", task.plan_id, task.task_id);
+                let was_decided = decided.get(&approval_id).copied().unwrap_or(false);
+                (approval_id, was_decided)
+            })
             .collect();
-        waiting.sort_unstable();
         let offered = self
             .tui_state
             .pending_approval
             .as_ref()
-            .filter(|pending| pending.held_task)
-            .and_then(|pending| pending.approval_id.clone());
+            .map(|pending| pending.approval_id.clone());
         if let Some(offered) = offered
-            && !waiting
-                .iter()
-                .any(|(plan_id, task_id)| offered == format!("{plan_id}/{task_id}"))
+            && !self.held_tasks.contains_key(&offered)
         {
             self.tui_state.pending_approval = None;
             if matches!(
@@ -223,7 +225,12 @@ impl App {
         if self.tui_state.pending_approval.is_some() {
             return;
         }
-        let Some((plan_id, task_id)) = waiting.first().copied() else {
+        let Some((plan_id, task_id)) = self
+            .held_tasks
+            .iter()
+            .find(|(_, decided)| !**decided)
+            .and_then(|(approval_id, _)| approval_id.rsplit_once('/'))
+        else {
             return;
         };
         let offer = PendingApproval::for_held_task(plan_id, task_id);
@@ -250,6 +257,19 @@ impl App {
         for ack in ack_rx.drain() {
             use crate::execution_control::{CommandAckStatus, ExecutionCommandKind};
             let pending_kind = self.pending_exec_commands.remove(&ack.command_id);
+            // A decision the run did not take leaves its task to decide again.
+            if let Some(
+                ExecutionCommandKind::Approve { approval_id }
+                | ExecutionCommandKind::RejectApproval { approval_id, .. },
+            ) = &pending_kind
+                && matches!(
+                    ack.status,
+                    CommandAckStatus::Rejected | CommandAckStatus::Failed
+                )
+                && let Some(decided) = self.held_tasks.get_mut(approval_id)
+            {
+                *decided = false;
+            }
             match ack.status {
                 CommandAckStatus::Accepted => {
                     let msg = ack.message.unwrap_or_else(|| "command accepted".into());
@@ -422,13 +442,17 @@ impl App {
         }
     }
 
+    /// Fetch the agent topology, off the UI thread, from the workspace's own
+    /// roko serve: the one its `serve.json` names and whose `/health` answers
+    /// as it, wherever `roko serve --detach` bound it, never another
+    /// project's serve on the default port.
     pub(super) fn request_agent_topology_refresh(&mut self) {
         if self.agent_topology_in_flight {
             return;
         }
 
         let (tx, rx) = std_mpsc::channel();
-        let base_url = self.agent_stream_server_url.clone();
+        let workdir = self.workdir.clone();
         self.agent_topology_rx = Some(rx);
         self.agent_topology_in_flight = true;
         self.tui_state.set_agent_topology_loading();
@@ -436,7 +460,12 @@ impl App {
         match std::thread::Builder::new()
             .name("tui-agent-topology".into())
             .spawn(move || {
-                let result = fetch_agent_topology(&base_url);
+                let result = match crate::serve_lifecycle::running_workspace_serve(&workdir) {
+                    Some(served) => fetch_agent_topology(&served.url),
+                    None => AgentTopologyFetchResult::Error(
+                        "no roko serve runs in this workspace".to_string(),
+                    ),
+                };
                 let _ = tx.send(result);
             }) {
             Ok(_) => {}
@@ -484,84 +513,6 @@ impl App {
     pub(super) fn apply_state_hub_agent_topology(&self, topology: roko_core::AgentTopology) {
         self.state_hub
             .update_snapshot(|snapshot| snapshot.agent_topology = topology);
-    }
-
-    pub(super) fn sync_agent_stream_clients(&mut self) {
-        if !matches!(self.tui_state.active_tab, Tab::Agents) {
-            self.clear_agent_stream_clients();
-            return;
-        }
-
-        let desired_ids = self
-            .tui_state
-            .agents
-            .iter()
-            .map(|agent| agent.id.clone())
-            .collect::<HashSet<_>>();
-
-        let stale_ids = self
-            .agent_stream_clients
-            .keys()
-            .filter(|agent_id| !desired_ids.contains(*agent_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        for agent_id in stale_ids {
-            self.agent_stream_clients.remove(&agent_id);
-            self.tui_state.mark_agent_stream_disconnected(&agent_id);
-        }
-
-        let server_url = self.agent_stream_server_url.clone();
-        let auth_token = self.agent_stream_auth_token.clone();
-        for agent_id in desired_ids {
-            if self.agent_stream_clients.contains_key(&agent_id) {
-                continue;
-            }
-            if let Some(client) =
-                AgentStreamClient::connect(&agent_id, &server_url, auth_token.clone())
-            {
-                self.agent_stream_clients.insert(agent_id, client);
-            }
-        }
-    }
-
-    pub(super) fn clear_agent_stream_clients(&mut self) {
-        if self.agent_stream_clients.is_empty() {
-            return;
-        }
-
-        let active_ids = self
-            .agent_stream_clients
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        self.agent_stream_clients.clear();
-        for agent_id in active_ids {
-            self.tui_state.mark_agent_stream_disconnected(&agent_id);
-        }
-    }
-
-    pub(super) fn drain_agent_stream_clients(&mut self) {
-        let agent_ids = self
-            .agent_stream_clients
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        for agent_id in agent_ids {
-            let Some(client) = self.agent_stream_clients.get_mut(&agent_id) else {
-                continue;
-            };
-
-            loop {
-                match client.try_recv() {
-                    Ok(chunk) => self.tui_state.ingest_stream_chunk(&agent_id, chunk),
-                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                        self.tui_state.mark_agent_stream_disconnected(&agent_id);
-                        break;
-                    }
-                }
-            }
-        }
     }
 
     pub(super) fn merge_process_metrics(&mut self, samples: Vec<ProcessMetricSample>) {

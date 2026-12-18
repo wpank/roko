@@ -150,8 +150,8 @@ Roko's Forensic AI maps directly to specific regulatory requirements:
 | Trading decision reconstruction (MiFID II) | Signal lineage from data to decision |
 | Order audit trail (Rule 17a-4) | Content-addressed provenance chain |
 | Best execution documentation | Router selection logs |
-| Risk management documentation | Adaptive risk verdicts as Signals |
-| Market manipulation detection | Temporal logic monitoring + MEV detection |
+| Risk management documentation | Gate verdicts and the tool audit log |
+| Market manipulation detection | MEV protection (a chain-domain design, see mev-protection.md) |
 
 ### 6.3 HIPAA (Healthcare)
 

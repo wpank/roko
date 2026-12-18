@@ -45,6 +45,55 @@ fn api_err(msg: impl Into<String>) -> GitHubError {
     GitHubError(msg.into())
 }
 
+/// One CI state of a ref from its combined commit status and its check runs
+/// ([`GitHubClient::get_actions_status`]).
+///
+/// `failure` when a status failed or errored, or a check run completed with
+/// any conclusion but `success`, `neutral` or `skipped`; else `pending` while
+/// a status is pending or a check run has not completed, or when the ref has
+/// neither; else `success`.
+#[must_use]
+pub fn fold_ci_state(combined_status: &Value, check_runs: &[Value]) -> &'static str {
+    let has_statuses = combined_status
+        .get("total_count")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count > 0);
+    let status_state = has_statuses
+        .then(|| combined_status.get("state").and_then(Value::as_str))
+        .flatten();
+    let mut failed = matches!(status_state, Some("failure" | "error"));
+    let mut pending = matches!(status_state, Some("pending"));
+    for run in check_runs {
+        if run.get("status").and_then(Value::as_str) != Some("completed") {
+            pending = true;
+            continue;
+        }
+        match run.get("conclusion").and_then(Value::as_str) {
+            Some("success" | "neutral" | "skipped") => {}
+            _ => failed = true,
+        }
+    }
+    if failed {
+        "failure"
+    } else if pending || (!has_statuses && check_runs.is_empty()) {
+        "pending"
+    } else {
+        "success"
+    }
+}
+
+/// An inline comment of a pull request review ([`GitHubClient::review_pr`]):
+/// `body` on line `line` of the file at `path` in the pull request's diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewComment {
+    /// The file's path in the repository.
+    pub path: String,
+    /// The line of the file the comment is on.
+    pub line: u64,
+    /// The comment's text.
+    pub body: String,
+}
+
 // ─── GitHubClient ──────────────────────────────────────────────────────────
 
 /// A blocking GitHub REST API client with built-in rate-limit handling.
@@ -196,7 +245,8 @@ impl GitHubClient {
     }
 
     /// Submit a pull request review.  `event` must be `"APPROVE"`,
-    /// `"REQUEST_CHANGES"`, or `"COMMENT"`.
+    /// `"REQUEST_CHANGES"`, or `"COMMENT"`; `comments` are its inline
+    /// comments, each on a line of a file in the pull request's diff.
     pub fn review_pr(
         &self,
         owner: &str,
@@ -204,12 +254,25 @@ impl GitHubClient {
         number: u64,
         body: &str,
         event: &str,
+        comments: &[ReviewComment],
     ) -> Result<Value> {
         let url = format!(
             "{}/repos/{owner}/{repo}/pulls/{number}/reviews",
             self.api_base
         );
-        let payload = serde_json::json!({ "body": body, "event": event });
+        let mut payload = serde_json::json!({ "body": body, "event": event });
+        if !comments.is_empty() {
+            payload["comments"] = serde_json::json!(
+                comments
+                    .iter()
+                    .map(|comment| serde_json::json!({
+                        "path": comment.path,
+                        "line": comment.line,
+                        "body": comment.body,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
         self.post_json(&url, &payload, "review pull request")
     }
 
@@ -400,13 +463,74 @@ impl GitHubClient {
 
     // ── Actions / CI ──────────────────────────────────────────────────────
 
-    /// Get the combined GitHub Actions / Commit status for a ref.
+    /// A ref's CI state, from both places GitHub keeps it: its check runs
+    /// (the Checks API, where GitHub Actions reports) and its commit
+    /// statuses (the combined status, where other CI reports). A commit whose
+    /// only CI is Actions has no commit status, which the combined status
+    /// alone reports as `pending` whatever its checks did (bug-4076c0).
+    ///
+    /// Returns `{"state", "total_count", "statuses", "check_runs"}`: `state`
+    /// is [`fold_ci_state`] of the two, `statuses` the combined status's,
+    /// and `check_runs` each run's `name`, `status`, `conclusion` and
+    /// `html_url`.
     pub fn get_actions_status(&self, owner: &str, repo: &str, ref_name: &str) -> Result<Value> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/commits/{ref_name}/status",
-            self.api_base
-        );
-        self.get_json(&url, &[], "get actions status")
+        let commit = format!("{}/repos/{owner}/{repo}/commits/{ref_name}", self.api_base);
+        let combined = self.get_json(&format!("{commit}/status"), &[], "get commit status")?;
+        let check_runs = self.list_check_runs(&format!("{commit}/check-runs"))?;
+        let statuses = combined
+            .get("statuses")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+        let status_count = combined
+            .get("total_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Ok(serde_json::json!({
+            "state": fold_ci_state(&combined, &check_runs),
+            "total_count": status_count + check_runs.len() as u64,
+            "statuses": statuses,
+            "check_runs": check_runs
+                .iter()
+                .map(|run| serde_json::json!({
+                    "name": run.get("name"),
+                    "status": run.get("status"),
+                    "conclusion": run.get("conclusion"),
+                    "html_url": run.get("html_url"),
+                }))
+                .collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Every check run at `url` (a commit's `check-runs`), the latest of each
+    /// check, a page of 100 at a time; at most 10 pages.
+    fn list_check_runs(&self, url: &str) -> Result<Vec<Value>> {
+        const PER_PAGE: usize = 100;
+        let mut runs = Vec::new();
+        for page in 1..=10 {
+            let listed = self.get_json(
+                url,
+                &[
+                    ("per_page", PER_PAGE.to_string()),
+                    ("page", page.to_string()),
+                ],
+                "list check runs",
+            )?;
+            let batch = listed
+                .get("check_runs")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let total = listed
+                .get("total_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let last = batch.len() < PER_PAGE;
+            runs.extend(batch);
+            if last || runs.len() as u64 >= total {
+                break;
+            }
+        }
+        Ok(runs)
     }
 
     // ── HTTP helpers ──────────────────────────────────────────────────────
@@ -864,6 +988,91 @@ mod tests {
         })
     }
 
+    /// A stand-in GitHub that answers one request per response, in order,
+    /// and returns each request's line and JSON body (`Null` when it has
+    /// none).
+    fn serve_requests(
+        listener: TcpListener,
+        responses: Vec<serde_json::Value>,
+    ) -> thread::JoinHandle<Vec<(String, serde_json::Value)>> {
+        thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).expect("request line");
+                let mut content_length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).expect("header");
+                    if header.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                std::io::Read::read_exact(&mut reader, &mut body).expect("body");
+                let body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                requests.push((request_line.trim_end().to_string(), body));
+                let response = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .expect("write response");
+            }
+            requests
+        })
+    }
+
+    /// bug-d8c742: a review's inline comments reach GitHub's create-review
+    /// request, each with its path, line and body; a review without any
+    /// sends no `comments`.
+    #[test]
+    fn review_pr_sends_its_inline_comments() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let review = serde_json::json!({"id": 1, "state": "COMMENTED"});
+        let server = serve_requests(listener, vec![review.clone(), review]);
+
+        let client = test_client(addr);
+        let comment = ReviewComment {
+            path: "src/lib.rs".to_string(),
+            line: 12,
+            body: "This can be None.".to_string(),
+        };
+        client
+            .review_pr("octo", "roko", 7, "Two notes.", "COMMENT", &[comment])
+            .expect("review with a comment");
+        client
+            .review_pr("octo", "roko", 7, "Looks good.", "APPROVE", &[])
+            .expect("review without one");
+
+        let requests = server.join().expect("server thread");
+        assert_eq!(
+            requests[0].0,
+            "POST /repos/octo/roko/pulls/7/reviews HTTP/1.1"
+        );
+        assert_eq!(
+            requests[0].1,
+            serde_json::json!({
+                "body": "Two notes.",
+                "event": "COMMENT",
+                "comments": [{"path": "src/lib.rs", "line": 12, "body": "This can be None."}]
+            })
+        );
+        assert_eq!(
+            requests[1].1,
+            serde_json::json!({"body": "Looks good.", "event": "APPROVE"})
+        );
+    }
+
     #[test]
     fn from_env_errors_when_token_empty() {
         // We test the empty-token code path by verifying that from_env() delegates
@@ -1003,43 +1212,92 @@ mod tests {
         server.join().expect("server thread");
     }
 
+    /// bug-4076c0: the two kinds of CI report fold into one state: a
+    /// failure anywhere fails it, anything still running keeps it pending,
+    /// and a ref with no CI at all is pending.
     #[test]
-    fn get_actions_status_calls_commit_status_endpoint() {
+    fn ci_state_folds_check_runs_and_commit_statuses() {
+        let statuses =
+            |state: &str, count: u64| serde_json::json!({"state": state, "total_count": count});
+        let run = |status: &str, conclusion: Option<&str>| serde_json::json!({"name": "ci", "status": status, "conclusion": conclusion});
+        let none = statuses("pending", 0);
+        assert_eq!(fold_ci_state(&none, &[]), "pending");
+        assert_eq!(
+            fold_ci_state(&none, &[run("completed", Some("success"))]),
+            "success"
+        );
+        assert_eq!(
+            fold_ci_state(&none, &[run("completed", Some("failure"))]),
+            "failure"
+        );
+        assert_eq!(
+            fold_ci_state(&none, &[run("completed", Some("timed_out"))]),
+            "failure"
+        );
+        assert_eq!(
+            fold_ci_state(
+                &none,
+                &[run("completed", Some("success")), run("in_progress", None)]
+            ),
+            "pending"
+        );
+        assert_eq!(fold_ci_state(&statuses("success", 2), &[]), "success");
+        assert_eq!(
+            fold_ci_state(
+                &statuses("failure", 1),
+                &[run("completed", Some("success"))]
+            ),
+            "failure"
+        );
+        assert_eq!(
+            fold_ci_state(
+                &statuses("pending", 1),
+                &[run("completed", Some("success"))]
+            ),
+            "pending"
+        );
+    }
+
+    /// bug-4076c0: a commit whose only CI is GitHub Actions has no commit
+    /// status, which the combined status reports as `pending`; its check
+    /// runs, which passed, make it a success.
+    #[test]
+    fn get_actions_status_reads_check_runs_and_commit_statuses() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
-
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).expect("read");
-            assert!(
-                request_line.starts_with("GET /repos/octo/roko/commits/abc123/status HTTP/1.1"),
-                "unexpected: {request_line}"
-            );
-            loop {
-                let mut h = String::new();
-                reader.read_line(&mut h).expect("header");
-                if h.trim_end().is_empty() {
-                    break;
-                }
-            }
-            let resp = serde_json::json!({ "state": "success", "total_count": 3 }).to_string();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                resp.len(),
-                resp
-            )
-            .expect("write");
-        });
+        let server = serve_requests(
+            listener,
+            vec![
+                serde_json::json!({"state": "pending", "total_count": 0, "statuses": []}),
+                serde_json::json!({"total_count": 2, "check_runs": [
+                    {"name": "test", "status": "completed", "conclusion": "success",
+                     "html_url": "https://github.com/octo/roko/runs/1"},
+                    {"name": "docs", "status": "completed", "conclusion": "skipped",
+                     "html_url": "https://github.com/octo/roko/runs/2"}
+                ]}),
+            ],
+        );
 
         let client = test_client(addr);
         let status = client
             .get_actions_status("octo", "roko", "abc123")
             .expect("get_actions_status");
-        assert_eq!(status["state"], "success");
-        server.join().expect("server thread");
+        assert_eq!(status["state"], "success", "{status}");
+        assert_eq!(status["total_count"], 2, "{status}");
+        assert_eq!(status["check_runs"][0]["name"], "test", "{status}");
+
+        let requests = server.join().expect("server thread");
+        assert_eq!(
+            requests[0].0,
+            "GET /repos/octo/roko/commits/abc123/status HTTP/1.1"
+        );
+        assert!(
+            requests[1]
+                .0
+                .starts_with("GET /repos/octo/roko/commits/abc123/check-runs?"),
+            "{}",
+            requests[1].0
+        );
     }
 
     #[test]

@@ -196,7 +196,7 @@ user-facing binaries and key shared libraries:
 | `roko-core` | `roko-core` | Signal + 8 kernel traits, types, config |
 | `roko-std` | `roko-std` | Default trait implementations |
 | `roko-agent` | `roko-agent` | LLM backends, tool dispatch, MCP |
-| `roko-gate` | `roko-gate` | Verification pipeline (19 gates) |
+| `roko-gate` | `roko-gate` | Gates and the verification pipeline |
 | `roko-compose` | `roko-compose` | Prompt assembly, context engineering |
 | `roko-primitives` | `roko-primitives` | HDC vectors, Hamming similarity |
 
@@ -476,6 +476,12 @@ background service that:
 - Maintains state across reboots (launchd restarts it automatically)
 - Accepts commands via a Unix domain socket IPC interface
 - Streams events to connected clients (TUI, web dashboard, CI hooks)
+
+Its HTTP server is roko serve's own, built the way `roko serve` builds it (`serve_runtime::build_server`): it
+advertises itself in `.roko/runtime/serve.json`, so `roko serve status`, `roko plan run` and the Hermes plugin find
+the daemon's serve like any other. On top of it the daemon runs the subscription scheduler, the file watchers and the
+resident dream loop, which `roko serve` alone does not run (gap-4d1bff), and keeps its own record in
+`.roko/daemon.json` for `roko daemon status|stop|logs`.
 
 ### Daemon lifecycle
 
@@ -1025,10 +1031,11 @@ in `fly.toml`, image layers, or logs.
 ### Secret CLI
 
 ```bash
-roko config secrets set anthropic.api_key
-roko config secrets get anthropic.api_key
+roko config secrets set ANTHROPIC_API_KEY        # ~/.roko/.env; asks for the key
+roko config secrets get ANTHROPIC_API_KEY        # set or not, by its last four characters
 roko config secrets list
-roko config secrets rotate anthropic.api_key
+roko config secrets rotate ANTHROPIC_API_KEY
+roko config secrets set --project webhook.github # a workspace secret, .roko/secrets.toml
 ```
 
 ### Safety rules
@@ -1390,7 +1397,7 @@ Isolation without separate code paths per tenant.
 
 ```bash
 cargo build --workspace --release       # All workspace members
-cargo test --workspace                  # 10,300+ tests
+cargo test --workspace
 cargo clippy --workspace --no-deps -- -D warnings
 cargo build -p roko-core --no-default-features  # Minimal build works
 ```

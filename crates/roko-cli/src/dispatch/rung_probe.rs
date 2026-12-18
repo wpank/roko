@@ -434,7 +434,7 @@ pub fn skipped_rungs(
         return Vec::new();
     }
     let probes = RungProbes::load(&RungProbes::path(workdir));
-    let resolver = crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(config));
+    let resolver = crate::dispatch::ProviderDispatchResolver::new(Arc::clone(config));
     let mut skipped = Vec::new();
     for (model, reason) in failed {
         let provider = resolver.resolve(model).provider_id;
@@ -541,7 +541,7 @@ async fn run_probe(agent: &dyn Agent, echo: &EchoTool) -> Result<(), String> {
 /// (bug-35b190).
 fn failure_reason(result: &AgentResult) -> String {
     let text = result.output.body.as_text().unwrap_or_default().trim();
-    let class = crate::dispatch_v2::classify_provider_error(&text.to_ascii_lowercase());
+    let class = crate::dispatch::provider::classify_provider_error(&text.to_ascii_lowercase());
     let said: String = text.chars().take(160).collect();
     if text.is_empty() || class == "empty_response" {
         "empty_response: a blank answer with no tool call".to_string()

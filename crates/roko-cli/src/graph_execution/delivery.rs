@@ -753,9 +753,8 @@ fn tree_names<'a>(dirs: impl Iterator<Item = &'a Path>) -> String {
 /// run in (bug-8cf581).
 #[must_use]
 pub fn regression_checkout_path(workdir: &Path) -> PathBuf {
-    workdir
-        .join(".roko")
-        .join("state")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .state_dir()
         .join("regression-checkout")
 }
 
@@ -767,9 +766,8 @@ pub fn regression_checkout_path(workdir: &Path) -> PathBuf {
 /// person's checkout, their build of a crate would stand in for the merge's.
 #[must_use]
 pub fn regression_target_dir(workdir: &Path) -> PathBuf {
-    workdir
-        .join(".roko")
-        .join("state")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .state_dir()
         .join("regression-target")
 }
 

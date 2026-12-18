@@ -1,4 +1,4 @@
-//! MCP configuration dispatch and auto-discovery helpers.
+//! `roko config mcp`: list, test and add the MCP servers of the workspace's MCP config.
 
 use anyhow::{Context as _, Result, anyhow};
 use clap::Subcommand;
@@ -89,7 +89,7 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
         } => {
             let wd = workdir;
             let path = {
-                let roko_dir = wd.join(".roko");
+                let roko_dir = roko_fs::RokoLayout::for_project(&wd).root().to_path_buf();
                 roko_core::roko_dir::create_dir_all(&roko_dir)
                     .with_context(|| format!("create {}", roko_dir.display()))?;
                 roko_dir.join("mcp.json")
@@ -137,7 +137,7 @@ pub(crate) fn resolve_mcp_config_path(explicit: Option<&Path>, workdir: &Path) -
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
-    let roko_local = workdir.join(".roko").join("mcp.json");
+    let roko_local = roko_fs::RokoLayout::for_project(&workdir).mcp_config_path();
     if roko_local.is_file() {
         return Some(roko_local);
     }
@@ -150,192 +150,4 @@ pub(crate) fn resolve_mcp_config_path(explicit: Option<&Path>, workdir: &Path) -
     roko_agent::mcp::find_mcp_config(workdir)
         .and_then(|r| r.ok())
         .map(|(p, _)| p)
-}
-
-/// Locate a named binary via `$PATH` scan.
-///
-/// Returns the full path to the first matching executable, or `None` if the
-/// binary is not found on the PATH.
-pub(crate) fn find_binary_on_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if let Ok(meta) = std::fs::metadata(&candidate)
-            && meta.is_file()
-        {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if meta.permissions().mode() & 0o111 != 0 {
-                    return Some(candidate);
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-/// Walk ancestor directories looking for `target/{release,debug}/<binary>`.
-///
-/// This covers the common developer workflow where the binary is built locally
-/// but not installed to `$PATH`.
-pub(crate) fn find_binary_in_target_dirs(start: &Path, name: &str) -> Option<PathBuf> {
-    for dir in start.ancestors() {
-        for profile in ["target/release", "target/debug"] {
-            let candidate = dir.join(profile).join(name);
-            if candidate.exists() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-/// Discover the `roko-mcp-github` binary.
-///
-/// Search order:
-/// 1. `$PATH` scan -- covers installed binaries
-/// 2. Ancestor `target/{release,debug}/` -- covers local dev builds
-///
-/// Returns the binary's absolute path as a string, or `None` if not found.
-pub(crate) fn discover_roko_github_binary(workdir: &Path) -> Option<String> {
-    const BINARY: &str = "roko-mcp-github";
-
-    if let Some(path) = find_binary_on_path(BINARY) {
-        tracing::debug!(path = %path.display(), "discovered roko-mcp-github on PATH");
-        return Some(path.to_string_lossy().into_owned());
-    }
-
-    if let Some(path) = find_binary_in_target_dirs(workdir, BINARY) {
-        tracing::debug!(path = %path.display(), "discovered roko-mcp-github in target/");
-        return Some(path.to_string_lossy().into_owned());
-    }
-
-    tracing::debug!("roko-mcp-github not found on PATH or in target/ dirs");
-    None
-}
-
-/// Add a `github` MCP server entry using the given command path.
-///
-/// Internal helper used by both production code and tests.  The caller is
-/// responsible for ensuring `command` points to a valid `roko-mcp-github`
-/// binary.  `GITHUB_TOKEN` is forwarded from the current environment when set.
-pub(crate) fn add_github_mcp_server(config: &mut roko_agent::mcp::McpConfig, command: String) {
-    let mut env = std::collections::HashMap::new();
-    if let Ok(token) = std::env::var("GITHUB_TOKEN")
-        && !token.is_empty()
-    {
-        env.insert("GITHUB_TOKEN".to_string(), token);
-    }
-
-    config.servers.push(roko_agent::mcp::McpServerConfig {
-        name: "github".to_string(),
-        transport: roko_agent::mcp::McpTransportConfig::Stdio,
-        command,
-        args: vec![],
-        env,
-        endpoint: None,
-        auth_token: None,
-        tier: Default::default(),
-    });
-}
-
-/// Augment an [`McpConfig`](roko_agent::mcp::McpConfig) with an auto-discovered
-/// `roko-mcp-github` server entry.
-///
-/// The entry is only added when:
-/// - The binary is discoverable (PATH or target/)
-/// - No server named `"github"` already exists in `config.servers`
-///
-/// The auto-discovered entry includes `GITHUB_TOKEN` from the current
-/// environment when the variable is set.
-pub(crate) fn augment_mcp_config_with_github(
-    config: &mut roko_agent::mcp::McpConfig,
-    workdir: &Path,
-) {
-    // User-configured 'github' server takes precedence -- never override it.
-    if config.servers.iter().any(|s| s.name == "github") {
-        tracing::debug!("user-configured 'github' MCP server present; skipping auto-discovery");
-        return;
-    }
-
-    let Some(command) = discover_roko_github_binary(workdir) else {
-        tracing::debug!("roko-mcp-github not found; skipping auto-discovery");
-        return;
-    };
-
-    add_github_mcp_server(config, command);
-    tracing::info!("auto-discovered roko-mcp-github; added 'github' MCP server entry");
-}
-
-/// Resolve the MCP config path, then auto-augment it with `roko-mcp-github`
-/// when the binary is available and no user-configured `github` server exists.
-///
-/// The augmented config is written to `<roko_dir>/mcp-auto.json`.  When
-/// augmentation adds no new entries the path to the original config is
-/// returned unchanged so callers that already have a fully-configured MCP
-/// file do not pay the extra write cost.
-///
-/// Returns `None` when no MCP config is found **and** `roko-mcp-github` is
-/// not available.
-pub fn resolve_mcp_config_with_autodiscovery(workdir: &Path, roko_dir: &Path) -> Option<PathBuf> {
-    // Load base config (may be None when no file exists yet).
-    let base_path = resolve_mcp_config_path(None, workdir);
-    let mut config: roko_agent::mcp::McpConfig = match &base_path {
-        Some(p) => match roko_agent::mcp::McpConfig::load(p) {
-            Ok(c) => c,
-            Err(err) => {
-                tracing::warn!(
-                    path = %p.display(),
-                    error = %err,
-                    "MCP config load failed; using empty config for github augmentation"
-                );
-                roko_agent::mcp::McpConfig { servers: vec![] }
-            }
-        },
-        None => roko_agent::mcp::McpConfig { servers: vec![] },
-    };
-
-    let servers_before = config.servers.len();
-    augment_mcp_config_with_github(&mut config, workdir);
-
-    // If augmentation added entries, write the merged config to mcp-auto.json.
-    if config.servers.len() > servers_before {
-        let auto_path = roko_dir.join("mcp-auto.json");
-        match serde_json::to_string_pretty(&config) {
-            Ok(json) => match std::fs::write(&auto_path, json) {
-                Ok(()) => {
-                    tracing::debug!(
-                        path = %auto_path.display(),
-                        "wrote augmented MCP config"
-                    );
-                    return Some(auto_path);
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        path = %auto_path.display(),
-                        error = %err,
-                        "failed to write augmented MCP config; falling back to base"
-                    );
-                }
-            },
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    "failed to serialize augmented MCP config; falling back to base"
-                );
-            }
-        }
-    }
-
-    // Return original base path (or None if nothing was found/discovered).
-    if config.servers.is_empty() {
-        None
-    } else {
-        base_path
-    }
 }

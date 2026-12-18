@@ -4,8 +4,7 @@
     "NoNetworkAccess"
   ],
   "governance": [
-    { "MaxToolCallsPerTurn": 4 },
-    { "ForbiddenTools": ["edit_file", "write_file", "multi_edit", "apply_patch", "notebook_edit"] }
+    { "MaxToolCallsPerTurn": 4 }
   ],
   "recovery": [
     { "trigger": "attempted_edit", "action": "Abort" }

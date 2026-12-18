@@ -169,33 +169,17 @@ pub fn null_bounds(
 }
 
 /// The Wilson score interval for a proportion `p` at a possibly fractional
-/// sample size `n`; [0, 1] when `n` is 0. The ends are exactly 0 and 1 at
-/// p = 0 and p = 1, as in the reference.
+/// sample size `n`.
+///
+/// It is [`roko_core::stats::wilson`], [0, 1] when `n` is 0. The ends are
+/// exactly 0 and 1 at p = 0 and p = 1, as in the reference.
 ///
 /// # Errors
 ///
 /// A `p` outside [0, 1].
-#[allow(clippy::float_cmp)] // the reference compares p with 0 and 1 exactly
 pub fn wilson(p: f64, n: f64, z: f64) -> Result<(f64, f64), AuditError> {
     within("p", p, 0.0, 1.0)?;
-    if n <= 0.0 {
-        return Ok((0.0, 1.0));
-    }
-    let z2 = z * z;
-    let denom = 1.0 + z2 / n;
-    let center = (p + z2 / (2.0 * n)) / denom;
-    let half = z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / denom;
-    let low = if p == 0.0 {
-        0.0
-    } else {
-        (center - half).max(0.0)
-    };
-    let high = if p == 1.0 {
-        1.0
-    } else {
-        (center + half).min(1.0)
-    };
-    Ok((low, high))
+    Ok(roko_core::stats::wilson(p, n, z).unwrap_or((0.0, 1.0)))
 }
 
 /// Z_i = ε_floor·S_i·Y_i/π_i for one green unit; `y` may be `None` only

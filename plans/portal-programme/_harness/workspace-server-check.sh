@@ -71,7 +71,7 @@ check "roko plan validate works while the server owns the workspace" \
     run_in_ws "$ROKO_BIN" plan validate plans/live-a
 
 # ── roko plan run becomes a client ─────────────────────────────────────────
-run_in_ws "$ROKO_BIN" plan run plans/live-a --no-tui >"$WS/client.out" 2>&1
+run_in_ws "$ROKO_BIN" plan run plans/live-a >"$WS/client.out" 2>&1
 CLIENT_RC=$?
 check "plan run through the server exits 0" client_run_ok
 check "plan run says it submitted to the server" submitted "$WS/client.out"
@@ -178,7 +178,7 @@ check "the costs route still answers 404 for an unknown plan" [ "$(api GET /api/
 # ── Ctrl-C on a client cancels its server run ──────────────────────────────
 start_capture events-ctrlc.sse
 (cd "$WS" && exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
-    "$ROKO_BIN" plan run slow-plans/live-slow --no-tui) >"$WS/ctrlc.out" 2>&1 &
+    "$ROKO_BIN" plan run slow-plans/live-slow) >"$WS/ctrlc.out" 2>&1 &
 CLIENT_PID=$!
 CLIENT_RC=""
 check "the client's slow agent starts" wait_fake 30

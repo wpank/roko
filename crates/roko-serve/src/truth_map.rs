@@ -158,7 +158,7 @@ pub fn truth_map() -> Vec<EntityOwnership> {
         EntityOwnership {
             kind: EntityKind::PlanExecution,
             source: TruthSource::InMemory,
-            read_path: "AppState::active_plans",
+            read_path: "AppState::runs",
             ws_event: Some("execution"),
             projection: Some("plans"),
         },

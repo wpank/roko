@@ -37,8 +37,8 @@ Tier 9: Apps & Tests
 Tier 8: Chain & Economy
   roko-chain
 
-Tier 7: MCP, Plugin & Gateway
-  roko-mcp-code, roko-mcp-github, roko-mcp-stdio, roko-plugin, roko-gateway
+Tier 7: MCP & Plugin
+  roko-mcp-code, roko-mcp-github, roko-mcp-stdio, roko-plugin
 
 Tier 6: Code Intelligence
   roko-index, roko-lang-rust, roko-lang-typescript, roko-lang-go
@@ -71,8 +71,8 @@ controller. roko-runtime provides the process supervisor, event bus, and cancell
 tokens.
 
 **Tier 3: Agent, Composition & Verification** -- The operational core. LLM dispatch
-(12 backends), prompt assembly (9 layers), gate verification (19 gates in 7 rungs),
-and orchestration monitoring (12 watchers with circuit breaker).
+(12 backends), prompt assembly (9 layers), gate verification (a 7-rung gate ladder),
+and supervision of a Graph run's attempts (the conductor's watchers and circuit breaker).
 
 **Tier 4: Learning & Memory** -- The feedback loop. Episodes, model routing, playbooks,
 experiments (roko-learn). Durable knowledge with tier progression (roko-neuro). Offline
@@ -87,9 +87,8 @@ These contain minimal domain logic -- they are integration points.
 **Tier 6: Code Intelligence** -- Static analysis and language support. Tree-sitter
 parsing for Rust, TypeScript, and Go. Symbol graph, PageRank scoring, HDC fingerprints.
 
-**Tier 7: MCP, Plugin & Gateway** -- Tool ecosystem. MCP servers for code intelligence,
+**Tier 7: MCP & Plugin** -- Tool ecosystem. MCP servers for code intelligence,
 GitHub, Slack, and scripts. Plugin SDK with signed dependency graphs and WASM hooks.
-Nine-stage inference gateway.
 
 **Tier 8: Chain & Economy** -- Local state machines for registry, marketplace, arena,
 and DeFi primitives. Tested but production transport/persistence adapters are Phase 2+.
@@ -154,25 +153,29 @@ roko-agent -> roko-core, roko-fs, roko-graph, roko-std
     safety layer with role-based access, immune boundary. Largest non-CLI crate.
 
 roko-compose -> roko-core, roko-primitives, roko-agent, roko-daimon,
-                roko-dreams, roko-graph, roko-learn, roko-neuro, roko-std
-    9-layer SystemPromptBuilder, 11 role templates (implementer, reviewer,
-    researcher, refactorer, strategist, conductor, integration, scribe, quick,
-    task_impl, common). Enrichment pipeline, context assembly, symbol resolution.
-    Wide fan-out because it injects playbooks (learn), knowledge (neuro),
-    affect guidance (daimon), and dream insights (dreams) into prompts.
+                roko-dreams, roko-learn, roko-neuro
+    9-layer SystemPromptBuilder, the role identities and RoleSystemPromptSpec,
+    budget-fitted prompt composition, context assembly. Wide fan-out because
+    it injects playbooks (learn) and knowledge (neuro) into prompts; agent,
+    daimon and dreams serve the parked cross-cut functors.
 
-roko-gate -> roko-core, roko-agent, roko-std
-    19 gate types in a 7-rung pipeline. Adaptive EMA thresholds. CompileGate,
-    ClippyGate, TestGate, SymbolGate, GeneratedTestGate, PropertyTestGate,
-    IntegrationGate, LlmJudgeGate, DiffGate, FactCheckGate, VerifyChainGate,
-    CodeExecutionGate, ShellGate, BenchmarkRegressionGate, FormatCheckGate,
-    SecurityScanGate, plus gate_pipeline, rung_dispatch, rung_selector.
-    Uses roko-agent for LlmJudgeGate (LLM evaluates code quality).
+roko-gate -> roko-core, roko-agent, roko-learn
+    The gates, a 7-rung ladder, adaptive EMA thresholds, failure analysis and
+    the deep audits. CompileGate, ClippyGate, TestGate, SymbolGate,
+    GeneratedTestGate, PropertyTestGate, IntegrationGate, LlmJudgeGate,
+    DiffGate, FactCheckGate, VerifyChainGate, ShellGate,
+    BenchmarkRegressionGate, plus gate_pipeline, rung_dispatch, rung_selector.
+    A plan task's verify steps run as ShellGates; the ladder serves only the
+    rich topology and audit re-runs. Uses roko-agent for the judges and
+    roko-learn for the self-model's spec records.
 
 roko-conductor -> roko-core, roko-learn
-    12 reactive watchers, circuit breaker, diagnosis engine.
-    Monitors for: stuck agents, budget exhaustion, quality degradation,
-    latency spikes, cost anomalies, and other operational anomalies.
+    Reactive watchers (ghost-turn, iteration-loop, test-failure-budget,
+    compile-fail-repeat), circuit breaker, diagnosis engine. roko-cli
+    evaluates it on each running attempt of a Graph run every 5 s: ghost-turn
+    restarts an attempt whose messages keep coming back empty or repeated,
+    and what the others find in a task's verify runs is published as advice.
+    A plan's budget is held at the dispatch boundary, not by a watcher.
 ```
 
 ### Tier 4: Learning & Memory
@@ -219,21 +222,20 @@ roko-cli -> roko-core, roko-agent, roko-agent-server, roko-acp,
     Depends on 22 workspace crates -- the widest fan-out in the workspace.
 
 roko-serve -> roko-core, roko-agent, roko-agent-server, roko-chain,
-              roko-compose, roko-daimon, roko-dreams, roko-execution,
-              roko-fs, roko-gate, roko-gateway, roko-graph, roko-learn,
-              roko-neuro, roko-plugin, roko-primitives, roko-runtime, roko-std
+              roko-compose, roko-daimon, roko-dreams, roko-fs, roko-gate,
+              roko-learn, roko-mcp-stdio, roko-neuro, roko-plugin,
+              roko-primitives, roko-runtime, roko-std
     HTTP control plane. REST routes (counts in tools/http_route_inventory.snapshot.json) +
     SSE + WebSocket on port 6677. StateHub push-based dashboard. PeriodicObserver
     for telemetry sampling. Relay subscription execution. Arena/meta-agent services.
-    Depends on 18 workspace crates.
+    roko-chain and roko-primitives are optional dependencies.
 
 roko-acp -> roko-core, roko-agent, roko-compose, roko-dreams,
             roko-execution, roko-gate, roko-learn, roko-neuro,
             roko-runtime, roko-serve
     Agent Client Protocol server for editor integration (Cursor, etc.).
-    Mutation consent, budget enforcement, health-aware provider selection,
-    experiment assignment. 180 tests. Depends on roko-serve for shared
-    route infrastructure.
+    Mutation consent, budget enforcement, health-aware provider selection.
+    180 tests. Depends on roko-serve for shared route infrastructure.
 
 roko-agent-server -> roko-core, roko-agent, roko-chain, roko-fs,
                      roko-learn, roko-neuro, agent-relay
@@ -261,7 +263,7 @@ roko-index -> roko-core, roko-primitives, roko-lang-rust,
     Aggregates all three language providers.
 ```
 
-### Tier 7: MCP, Plugin & Gateway
+### Tier 7: MCP & Plugin
 
 ```
 roko-mcp-stdio -> (none)
@@ -279,11 +281,6 @@ roko-mcp-code -> roko-core, roko-index, roko-mcp-stdio
 roko-plugin -> roko-core
     Plugin SDK. Signed dependency graphs, WASM hooks, strict admission,
     kernel confinement, verified registry install/publish.
-
-roko-gateway -> roko-core, roko-agent, roko-graph, roko-learn
-    Nine-stage inference gateway: routing/fallback, exact and semantic
-    caches, tool/output/thinking controls, convergence, cost accounting,
-    key rotation, three-level backpressure, handles, batches, events.
 ```
 
 ### Tier 8: Chain & Economy
@@ -377,7 +374,6 @@ clarity. Read bottom-to-top: foundations at the bottom, user-facing at the top.
 
    roko-chain -> roko-core (standalone)
    roko-plugin -> roko-core (standalone)
-   roko-gateway -> roko-core + roko-agent + roko-graph + roko-learn
 ```
 
 ---
@@ -407,7 +403,7 @@ Level 5 (depends on Levels 1-4):
   roko-gate, roko-learn, roko-mcp-code, agent-relay, mirage-rs
 
 Level 6 (depends on Levels 1-5):
-  roko-neuro, roko-conductor, roko-gateway
+  roko-neuro, roko-conductor
 
 Level 7 (depends on Levels 1-6):
   roko-compose, roko-dreams
@@ -556,7 +552,7 @@ is the impact of changes to key crates:
 | roko-primitives | roko-core + everything above | ~36 crates |
 | roko-core | Everything except roko-primitives and leaf crates | ~35 crates |
 | roko-daimon | roko-learn, roko-compose, roko-serve, roko-cli, etc. | ~8 crates |
-| roko-graph | roko-agent, roko-compose, roko-gateway, roko-execution, interfaces | ~10 crates |
+| roko-graph | roko-agent, roko-compose, roko-execution, interfaces | ~10 crates |
 | roko-gate | roko-runtime, roko-execution, roko-tests, interfaces | ~7 crates |
 | roko-learn | roko-neuro, roko-compose, roko-conductor, roko-runtime, etc. | ~10 crates |
 | roko-agent | roko-gate, roko-learn, roko-compose, roko-dreams, etc. | ~12 crates |

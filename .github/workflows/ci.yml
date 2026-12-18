@@ -30,6 +30,21 @@ jobs:
       # Every test binary runs, so one run shows every failure; the step still
       # fails if any test does (bug-eeadbb).
       - run: cargo test --workspace --no-fail-fast
+      # A test keeps roko's state in a temporary directory of its own. A file
+      # (or an empty directory) in a .roko of the checkout that git does not
+      # track is a test that wrote into its crate's directory, the one cargo
+      # runs it in, or into the checkout's own .roko (bug-5971dc).
+      - name: Tests leave no roko state in the checkout
+        if: ${{ !cancelled() }}
+        run: |
+          left=$(find . \( -path ./target -o -path ./.git \) -prune -o \
+              -path '*/.roko/*' \( -type f -o -type d -empty \) -print \
+            | sed 's|^\./||' | LC_ALL=C sort | LC_ALL=C comm -23 - <(git ls-files | LC_ALL=C sort))
+          if [ -n "$left" ]; then
+            echo "::error::tests left roko state in the checkout (bug-5971dc):"
+            echo "$left"
+            exit 1
+          fi
 
   golden-path:
     name: Golden-path canaries (C1-C8)
@@ -76,6 +91,15 @@ jobs:
       - name: Run the golden-path acceptance test
         timeout-minutes: 10
         run: cargo test -p roko-cli --test golden_path_acceptance
+      # The evidence bundle scripts/run_evidence.py collects from a Graph plan
+      # run validates and holds no model output. The suite runs the roko the
+      # canaries built on the fake agent; nothing else builds or runs it
+      # (bug-cf7c5b).
+      - name: Run the evidence-bundle checks
+        timeout-minutes: 10
+        env:
+          ROKO_BIN: target/debug/roko
+        run: python3 -m unittest scripts/test_run_evidence_graph.py
 
   fmt:
     name: Formatting

@@ -154,13 +154,23 @@ fn matches_any(name: &str, patterns: &[String]) -> bool {
         .any(|pattern| matches_env_pattern(name, pattern.trim()))
 }
 
-/// `_`-separated name segments that mark a variable as a credential.
+/// The words that mark a name as a credential's: roko's one list of them.
+///
+/// An environment variable is a credential when any of its `_`-separated
+/// words is one ([`is_secret_env_name`]): the log scrubber, the env
+/// registry's secret marks and every child-environment policy here go by
+/// that. A config key is one when its last word is ([`is_secret_config_key`]):
+/// the config fingerprint and the config loader (its redaction, its refusal
+/// of a project `roko.toml` that holds a secret, the values it adds to the
+/// secret scrubber) go by that. `AUTHORIZATION` is an HTTP header's name for
+/// its credential.
 const SECRET_SEGMENTS: &[&str] = &[
     "KEY",
     "KEYS",
     "APIKEY",
     "TOKEN",
     "AUTHTOKEN",
+    "AUTHORIZATION",
     "SECRET",
     "SECRETS",
     "PASSWORD",
@@ -176,11 +186,38 @@ const SECRET_SEGMENTS: &[&str] = &[
 /// `ROKO_SECRET_LLM_ANTHROPIC`, `npm_config__authToken`).
 #[must_use]
 pub fn is_secret_env_name(name: &str) -> bool {
-    name.split('_').any(|segment| {
-        SECRET_SEGMENTS
-            .iter()
-            .any(|secret| segment.eq_ignore_ascii_case(secret))
-    })
+    name.split('_').any(is_secret_word)
+}
+
+/// Whether the config key `key` holds a credential.
+///
+/// It does when its last `_`- or `-`-separated word is one of
+/// [`SECRET_SEGMENTS`], in any case (`api_key`, `api_keys`, `auth_token`,
+/// `client_secret`, `password`, `passphrase`, `secrets`, an `X-Api-Key`
+/// header), or when it is a provider's `extra_headers`, whose values carry
+/// bearer tokens. A key written as an environment variable (`GITHUB_TOKEN` or
+/// `ROKO_SECRET_LLM_ANTHROPIC` in an `env` table) is judged as one, by
+/// [`is_secret_env_name`]. A key that only mentions such a word names a
+/// setting: `max_output_tokens`, `role_token_budgets`, and `api_key_env`,
+/// which names the variable that holds a key.
+#[must_use]
+pub fn is_secret_config_key(key: &str) -> bool {
+    if key.eq_ignore_ascii_case("extra_headers") {
+        return true;
+    }
+    let env_shaped = key.bytes().any(|byte| byte.is_ascii_uppercase())
+        && !key.bytes().any(|byte| byte.is_ascii_lowercase());
+    if env_shaped {
+        return is_secret_env_name(key);
+    }
+    key.rsplit(['_', '-']).next().is_some_and(is_secret_word)
+}
+
+/// Whether `word` is one of [`SECRET_SEGMENTS`], in any case.
+fn is_secret_word(word: &str) -> bool {
+    SECRET_SEGMENTS
+        .iter()
+        .any(|secret| word.eq_ignore_ascii_case(secret))
 }
 
 // ---- Gate commands ---------------------------------------------------------
@@ -1302,8 +1339,8 @@ pub const KEY_FILE_NAMES: &[&str] = &[".env", "secrets.toml", "credentials.json"
 pub fn key_file_paths(home: Option<&Path>, workdir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for dir in home.into_iter().chain([workdir]) {
-        let roko = dir.join(".roko");
-        paths.extend(KEY_FILE_NAMES.iter().map(|name| roko.join(name)));
+        let layout = crate::layout::RokoLayout::for_project(dir);
+        paths.extend(KEY_FILE_NAMES.iter().map(|name| layout.root().join(name)));
     }
     paths
 }
@@ -1416,6 +1453,47 @@ mod tests {
             "GOPATH",
         ] {
             assert!(!is_secret_env_name(name), "{name} should not look secret");
+        }
+    }
+
+    /// bug-6fe6ff: a config key holds a secret when its last word says so,
+    /// and a key written as an environment variable is judged as one.
+    #[test]
+    fn config_keys_are_secret_by_their_last_word() {
+        for key in [
+            "api_key",
+            "api_keys",
+            "auth_token",
+            "railway_api_token",
+            "wallet_key",
+            "token",
+            "secret",
+            "secrets",
+            "client_secret",
+            "password",
+            "passphrase",
+            "credentials",
+            "X-Api-Key",
+            "extra_headers",
+            "GITHUB_TOKEN",
+            "ROKO_SECRET_LLM_ANTHROPIC",
+        ] {
+            assert!(is_secret_config_key(key), "{key} should be a secret");
+        }
+        for key in [
+            "max_tokens",
+            "max_output_tokens",
+            "role_token_budgets",
+            "prompt_token_budget",
+            "tokenizer_ratio",
+            "api_key_env",
+            "key_hash",
+            "rate_limit_per_key_per_sec",
+            "host",
+            "RUST_LOG",
+            "X-Title",
+        ] {
+            assert!(!is_secret_config_key(key), "{key} should be a setting");
         }
     }
 

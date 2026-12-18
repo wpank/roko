@@ -52,6 +52,9 @@ pub fn tool_def() -> ToolDef {
 }
 
 /// Handler for `read_file` (§36.14).
+///
+/// Returns the file's text, or the lines that `offset` (0-based) and `limit`
+/// ask for when the call gives either.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Handler;
 
@@ -91,7 +94,7 @@ impl ToolHandler for Handler {
 
         match tokio::fs::read_to_string(&absolute).await {
             Ok(content) => ToolResult::with_artifacts(
-                content,
+                requested_lines(content, &call.arguments),
                 vec![Artifact::new(
                     absolute.display().to_string(),
                     "text/plain",
@@ -104,4 +107,25 @@ impl ToolHandler for Handler {
             ))),
         }
     }
+}
+
+/// The lines of `content` that `offset` (0-based, default 0) and `limit`
+/// (default: the rest) in `args` ask for, joined; all of `content` as it is
+/// when `args` gives neither.
+fn requested_lines(content: String, args: &serde_json::Value) -> String {
+    let number = |key| {
+        args.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+    };
+    let (offset, limit) = (number("offset"), number("limit"));
+    if offset.is_none() && limit.is_none() {
+        return content;
+    }
+    content
+        .lines()
+        .skip(offset.unwrap_or(0))
+        .take(limit.unwrap_or(usize::MAX))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

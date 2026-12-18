@@ -63,10 +63,21 @@ fn error_dispatcher() -> Arc<dyn DispatchLike> {
     })
 }
 
-/// Build a router with all features enabled.
-fn all_features_router(dispatcher: Option<Arc<dyn DispatchLike>>) -> axum::Router {
+/// A temp directory for a sidecar's log, which a message appends to. The
+/// test keeps it while it runs; a sidecar's default log is relative to the
+/// current directory, the crate's own (bug-5971dc).
+fn log_dir() -> tempfile::TempDir {
+    tempfile::tempdir().expect("tempdir")
+}
+
+/// Build a router with all features enabled, and the directory it logs to.
+fn all_features_router(
+    dispatcher: Option<Arc<dyn DispatchLike>>,
+) -> (tempfile::TempDir, axum::Router) {
+    let logs = log_dir();
     let mut builder = AgentServer::builder()
         .agent_id("test-agent")
+        .log_path(logs.path().join("log"))
         .messaging()
         .predictions()
         .research()
@@ -77,29 +88,33 @@ fn all_features_router(dispatcher: Option<Arc<dyn DispatchLike>>) -> axum::Route
     }
 
     let server = builder.build().expect("build server");
-    server.router()
+    (logs, server.router())
 }
 
-/// Build a router with NO features enabled.
-fn no_features_router() -> axum::Router {
+/// Build a router with NO features enabled, and the directory it logs to.
+fn no_features_router() -> (tempfile::TempDir, axum::Router) {
+    let logs = log_dir();
     let server = AgentServer::builder()
         .agent_id("test-agent")
+        .log_path(logs.path().join("log"))
         .build()
         .expect("build server");
-    server.router()
+    (logs, server.router())
 }
 
-/// Build a router with auth enabled.
-fn auth_router(token: &str) -> axum::Router {
+/// Build a router with auth enabled, and the directory it logs to.
+fn auth_router(token: &str) -> (tempfile::TempDir, axum::Router) {
+    let logs = log_dir();
     let server = AgentServer::builder()
         .agent_id("test-agent")
+        .log_path(logs.path().join("log"))
         .messaging()
         .predictions()
         .auth(BearerAuth::new(token))
         .with_message_dispatcher(success_dispatcher("authed"))
         .build()
         .expect("build server");
-    server.router()
+    (logs, server.router())
 }
 
 async fn get_json(router: &axum::Router, uri: &str) -> (StatusCode, Value) {
@@ -192,7 +207,7 @@ fn all_routes() -> Vec<(Method, &'static str, bool)> {
 
 #[tokio::test]
 async fn all_routes_are_registered_with_full_features() {
-    let router = all_features_router(Some(success_dispatcher("ok")));
+    let (_logs, router) = all_features_router(Some(success_dispatcher("ok")));
 
     let mut failures = Vec::new();
     for (method, path, handler_404_expected) in all_routes() {
@@ -225,7 +240,7 @@ async fn all_routes_are_registered_with_full_features() {
 
 #[tokio::test]
 async fn messaging_routes_return_404_when_feature_is_off() {
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
 
     let status = status_for(&router, Method::POST, "/message").await;
     assert_eq!(
@@ -237,7 +252,7 @@ async fn messaging_routes_return_404_when_feature_is_off() {
 
 #[tokio::test]
 async fn predictions_routes_return_404_when_feature_is_off() {
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
 
     let status = status_for(&router, Method::GET, "/predictions").await;
     assert_eq!(
@@ -256,7 +271,7 @@ async fn predictions_routes_return_404_when_feature_is_off() {
 
 #[tokio::test]
 async fn research_route_returns_404_when_feature_is_off() {
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
 
     let status = status_for(&router, Method::POST, "/research").await;
     assert_eq!(
@@ -268,7 +283,7 @@ async fn research_route_returns_404_when_feature_is_off() {
 
 #[tokio::test]
 async fn tasks_routes_return_404_when_feature_is_off() {
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
 
     let status = status_for(&router, Method::GET, "/tasks").await;
     assert_eq!(
@@ -280,7 +295,7 @@ async fn tasks_routes_return_404_when_feature_is_off() {
 
 #[tokio::test]
 async fn public_routes_remain_available_when_features_are_off() {
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
 
     let (status, body) = get_json(&router, "/health").await;
     assert_eq!(status, StatusCode::OK);
@@ -297,7 +312,7 @@ async fn public_routes_remain_available_when_features_are_off() {
 #[tokio::test]
 async fn capabilities_reflect_enabled_features() {
     // All features
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = get_json(&router, "/capabilities").await;
     assert_eq!(status, StatusCode::OK);
     let features = body["features"].as_array().expect("features array");
@@ -311,7 +326,7 @@ async fn capabilities_reflect_enabled_features() {
     }
 
     // No features
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
     let (status, body) = get_json(&router, "/capabilities").await;
     assert_eq!(status, StatusCode::OK);
     let features = body["features"].as_array().expect("features array");
@@ -324,7 +339,7 @@ async fn capabilities_reflect_enabled_features() {
 
 #[tokio::test]
 async fn capabilities_routes_list_matches_available_routes() {
-    let router = no_features_router();
+    let (_logs, router) = no_features_router();
     let (status, body) = get_json(&router, "/capabilities").await;
     assert_eq!(status, StatusCode::OK);
 
@@ -355,7 +370,7 @@ async fn capabilities_routes_list_matches_available_routes() {
 
 #[tokio::test]
 async fn health_is_public_even_with_auth() {
-    let router = auth_router("secret-token");
+    let (_logs, router) = auth_router("secret-token");
     let (status, body) = get_json(&router, "/health").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
@@ -363,7 +378,7 @@ async fn health_is_public_even_with_auth() {
 
 #[tokio::test]
 async fn protected_routes_reject_missing_token() {
-    let router = auth_router("secret-token");
+    let (_logs, router) = auth_router("secret-token");
 
     // POST /message without auth header.
     let (status, _body) = post_json(&router, "/message", json!({"prompt": "test"})).await;
@@ -376,7 +391,7 @@ async fn protected_routes_reject_missing_token() {
 
 #[tokio::test]
 async fn protected_routes_reject_wrong_token() {
-    let router = auth_router("secret-token");
+    let (_logs, router) = auth_router("secret-token");
 
     let req = Request::builder()
         .method("POST")
@@ -391,7 +406,7 @@ async fn protected_routes_reject_wrong_token() {
 
 #[tokio::test]
 async fn protected_routes_accept_correct_token() {
-    let router = auth_router("secret-token");
+    let (_logs, router) = auth_router("secret-token");
 
     let req = Request::builder()
         .method("POST")
@@ -414,7 +429,7 @@ async fn protected_routes_accept_correct_token() {
 
 #[tokio::test]
 async fn message_without_dispatcher_returns_503() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = post_json(&router, "/message", json!({"prompt": "test"})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(
@@ -426,7 +441,7 @@ async fn message_without_dispatcher_returns_503() {
 
 #[tokio::test]
 async fn message_dispatch_error_returns_502() {
-    let router = all_features_router(Some(error_dispatcher()));
+    let (_logs, router) = all_features_router(Some(error_dispatcher()));
     let (status, body) = post_json(&router, "/message", json!({"prompt": "test"})).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(
@@ -438,7 +453,7 @@ async fn message_dispatch_error_returns_502() {
 
 #[tokio::test]
 async fn message_success_returns_response_envelope() {
-    let router = all_features_router(Some(success_dispatcher("Hello, test")));
+    let (_logs, router) = all_features_router(Some(success_dispatcher("Hello, test")));
     let (status, body) = post_json(&router, "/message", json!({"prompt": "ping"})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["response"], "Hello, test");
@@ -456,7 +471,7 @@ async fn message_success_returns_response_envelope() {
 
 #[tokio::test]
 async fn prediction_create_list_get_round_trip() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     // Create a prediction.
     let (status, created) = post_json(
@@ -493,7 +508,7 @@ async fn prediction_create_list_get_round_trip() {
 
 #[tokio::test]
 async fn prediction_not_found_returns_404() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, _body) = get_json(&router, "/predictions/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -504,7 +519,7 @@ async fn prediction_not_found_returns_404() {
 
 #[tokio::test]
 async fn task_list_is_empty_initially() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = get_json(&router, "/tasks").await;
     assert_eq!(status, StatusCode::OK);
     let tasks = body.as_array().expect("tasks array");
@@ -513,14 +528,14 @@ async fn task_list_is_empty_initially() {
 
 #[tokio::test]
 async fn accept_nonexistent_task_returns_404() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, _body) = post_json(&router, "/tasks/999/accept", json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn complete_nonexistent_task_returns_404() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, _body) =
         post_json(&router, "/tasks/999/complete", json!({"result": "done"})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -532,7 +547,7 @@ async fn complete_nonexistent_task_returns_404() {
 
 #[tokio::test]
 async fn research_returns_structured_response() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = post_json(
         &router,
         "/research",
@@ -552,7 +567,7 @@ async fn research_returns_structured_response() {
 #[tokio::test]
 async fn logs_with_missing_file_returns_no_content() {
     // The default state has a log path that does not exist.
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let req = Request::builder()
         .uri("/logs?tail=50")
         .body(Body::empty())
@@ -572,7 +587,7 @@ async fn logs_with_missing_file_returns_no_content() {
 
 #[tokio::test]
 async fn stats_returns_structured_metrics() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = get_json(&router, "/stats").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.is_object(), "stats should return an object");
@@ -588,7 +603,7 @@ async fn stats_returns_structured_metrics() {
 
 #[tokio::test]
 async fn health_includes_agent_id_and_uptime() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = get_json(&router, "/health").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
@@ -602,7 +617,7 @@ async fn health_includes_agent_id_and_uptime() {
 
 #[tokio::test]
 async fn task_create_accept_complete_round_trip() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     // Create a task.
     let (status, created) = post_json(
@@ -650,7 +665,7 @@ async fn task_create_accept_complete_round_trip() {
 
 #[tokio::test]
 async fn task_create_idempotency_returns_same_task() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     let body = json!({
         "client_request_id": "idempotent-key-1",
@@ -670,7 +685,7 @@ async fn task_create_idempotency_returns_same_task() {
 
 #[tokio::test]
 async fn task_create_idempotency_conflict_returns_409() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     // First request with key.
     let (status, _) = post_json(
@@ -704,7 +719,7 @@ async fn task_create_idempotency_conflict_returns_409() {
 
 #[tokio::test]
 async fn message_rejects_empty_prompt() {
-    let router = all_features_router(Some(success_dispatcher("ok")));
+    let (_logs, router) = all_features_router(Some(success_dispatcher("ok")));
     let (status, body) = post_json(&router, "/message", json!({"prompt": ""})).await;
 
     // An empty prompt should either be rejected (4xx) or handled — test the
@@ -723,7 +738,7 @@ async fn message_rejects_empty_prompt() {
 
 #[tokio::test]
 async fn message_rejects_missing_prompt_field() {
-    let router = all_features_router(Some(success_dispatcher("ok")));
+    let (_logs, router) = all_features_router(Some(success_dispatcher("ok")));
     let (status, _body) = post_json(&router, "/message", json!({})).await;
 
     // Missing required field should be rejected.
@@ -739,7 +754,7 @@ async fn message_rejects_missing_prompt_field() {
 
 #[tokio::test]
 async fn research_rejects_missing_topic() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, _body) = post_json(&router, "/research", json!({})).await;
 
     assert!(
@@ -750,7 +765,7 @@ async fn research_rejects_missing_topic() {
 
 #[tokio::test]
 async fn research_with_mode_and_depth() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = post_json(
         &router,
         "/research",
@@ -772,7 +787,7 @@ async fn research_with_mode_and_depth() {
 
 #[tokio::test]
 async fn research_active_mode_returns_501() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = post_json(
         &router,
         "/research",
@@ -798,7 +813,7 @@ async fn research_active_mode_returns_501() {
 
 #[tokio::test]
 async fn task_create_rejects_empty_title() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = post_json(&router, "/tasks", json!({ "title": "" })).await;
 
     assert_eq!(
@@ -811,7 +826,7 @@ async fn task_create_rejects_empty_title() {
 
 #[tokio::test]
 async fn task_create_rejects_excessive_bounty() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, body) = post_json(
         &router,
         "/tasks",
@@ -833,7 +848,7 @@ async fn task_create_rejects_excessive_bounty() {
 
 #[tokio::test]
 async fn prediction_rejects_missing_required_fields() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
     let (status, _body) = post_json(&router, "/predictions", json!({})).await;
 
     // Missing market/direction/confidence should be rejected.
@@ -849,7 +864,7 @@ async fn prediction_rejects_missing_required_fields() {
 
 #[tokio::test]
 async fn multiple_predictions_are_listed_in_order() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     for i in 0..3 {
         let (status, _) = post_json(
@@ -877,7 +892,7 @@ async fn multiple_predictions_are_listed_in_order() {
 
 #[tokio::test]
 async fn auth_accepts_bearer_format() {
-    let router = auth_router("test-bearer");
+    let (_logs, router) = auth_router("test-bearer");
 
     let req = Request::builder()
         .uri("/stats")
@@ -890,7 +905,7 @@ async fn auth_accepts_bearer_format() {
 
 #[tokio::test]
 async fn auth_rejects_non_bearer_scheme() {
-    let router = auth_router("test-bearer");
+    let (_logs, router) = auth_router("test-bearer");
 
     let req = Request::builder()
         .uri("/stats")
@@ -907,7 +922,7 @@ async fn auth_rejects_non_bearer_scheme() {
 
 #[tokio::test]
 async fn delete_on_health_returns_405_or_404() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     let req = Request::builder()
         .method("DELETE")
@@ -925,7 +940,7 @@ async fn delete_on_health_returns_405_or_404() {
 
 #[tokio::test]
 async fn get_on_message_returns_405_or_404() {
-    let router = all_features_router(Some(success_dispatcher("ok")));
+    let (_logs, router) = all_features_router(Some(success_dispatcher("ok")));
 
     let req = Request::builder()
         .uri("/message")
@@ -946,7 +961,7 @@ async fn get_on_message_returns_405_or_404() {
 
 #[tokio::test]
 async fn message_with_invalid_json_returns_client_error() {
-    let router = all_features_router(Some(success_dispatcher("ok")));
+    let (_logs, router) = all_features_router(Some(success_dispatcher("ok")));
 
     let req = Request::builder()
         .method("POST")
@@ -965,7 +980,7 @@ async fn message_with_invalid_json_returns_client_error() {
 
 #[tokio::test]
 async fn task_create_with_invalid_json_returns_client_error() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     let req = Request::builder()
         .method("POST")
@@ -984,7 +999,7 @@ async fn task_create_with_invalid_json_returns_client_error() {
 
 #[tokio::test]
 async fn prediction_create_with_invalid_json_returns_client_error() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     let req = Request::builder()
         .method("POST")
@@ -1057,7 +1072,7 @@ async fn durable_state_persists_tasks_across_server_instances() {
 
 #[tokio::test]
 async fn concurrent_sidecar_reads_all_succeed() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     let endpoints = vec![
         "/health",
@@ -1097,7 +1112,7 @@ async fn concurrent_sidecar_reads_all_succeed() {
 
 #[tokio::test]
 async fn sidecar_success_responses_have_json_content_type() {
-    let router = all_features_router(None);
+    let (_logs, router) = all_features_router(None);
 
     let endpoints = [
         "/health",

@@ -84,19 +84,23 @@ Expensive route groups have additional keyed limits:
 
 | Route Group | Rate | Burst | Limiter |
 |---|---|---|---|
-| Terminal creation | 2/min | 3 | `terminal_create_limiter` |
-| Inference dispatch (`/run`, `/inference`) | 30/min | 10 | `infer_limiter` |
-| Agent registration (`/agents`) | 5/min | 5 | `agent_reg_limiter` |
+| Terminal (`terminal::routes()`: the session routes and `/ws/terminal/{id}`) | 2/min | 3 | `terminal_create_limiter` |
+| One-shot runs (`run::routes()`: `POST /api/run`, `GET /api/run/{id}/status`, `POST /api/run/{id}/cancel`, `POST /api/surface-events`) | 30/min | 10 | `run_limiter` |
+| Agent control (`agents::routes()`: `/api/agents/register`, `/api/agents/create`, and `/api/agents/{id}` with its `profile`, `config`, `start`, `stop`, `restart`, `episodes`, `logs`, `message`, `observation` and `token` routes) | 5/min | 5 | `agent_reg_limiter` |
 
 These are applied via `axum::middleware::from_fn_with_state` on specific
 route merges:
 
 ```rust
 .merge(run::routes().layer(axum::middleware::from_fn_with_state(
-    Arc::clone(&infer_limiter),
+    run_limiter,
     keyed_rate_limit_middleware,
 )))
 ```
+
+The run and agent limiters sit inside the `/api` guards, as layer [10] above. The
+terminal's limiter wraps the terminal router's guards, so it runs before
+authentication.
 
 ### Rate Limit Responses
 
@@ -167,7 +171,7 @@ since the nested `/api` router's middleware sees the path with `/api` stripped).
 |---|---|
 | `read` | Every GET/HEAD/OPTIONS except `GET /ws/terminal/*` |
 | `write` | Most mutation endpoints |
-| `admin` | Keys, tokens, secrets, `/api/config`, `/api/registries`, `/api/safety`, the loop audit's canary and fault routes, minting a share link |
+| `admin` | Keys and tokens (`/api/api-keys`, `/api/agent-tokens`, `/api/relay-tokens`), `/api/config`, `/api/registries`, `/api/safety`, the loop audit's canary and fault routes, the showcase's loop and admin routes, minting a share link |
 | `agent:write` | Agent registration and control, event ingest, the relay |
 | `plan:write` | Plan creation and execution |
 | `terminal:write` | PTY terminal sessions |

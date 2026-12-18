@@ -90,9 +90,6 @@ pub const PUBLIC_ROUTE_GROUPS: [&str; 7] = [
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServeConfig {
-    /// Port override for `roko serve`. Falls back to `server.port` (default 6677).
-    #[serde(default)]
-    pub port: Option<u16>,
     /// Shared transcript retention period in days.
     ///
     /// Newly created shares expire after this many days unless they are
@@ -754,7 +751,6 @@ fn api_key_name(provider: &super::provider::ProviderConfig) -> Option<&str> {
 impl Default for ServeConfig {
     fn default() -> Self {
         Self {
-            port: None,
             share_ttl_days: default_share_ttl_days(),
             terminal_enabled: false,
             terminal_commands: Vec::new(),
@@ -1192,7 +1188,7 @@ expected_issuer = "https://identity.example"
 
     #[test]
     fn serve_config_tracing_absent_uses_defaults() {
-        let toml_text = "port = 8080\n";
+        let toml_text = "share_ttl_days = 7\n";
         let cfg: ServeConfig = toml::from_str(toml_text).expect("parse serve config");
         assert!(cfg.tracing.otlp_endpoint.is_none());
         assert_eq!(cfg.tracing.service_name, "roko-serve");
@@ -1202,8 +1198,6 @@ expected_issuer = "https://identity.example"
     #[test]
     fn serve_config_tracing_parses_full_block() {
         let toml_text = r#"
-port = 6677
-
 [tracing]
 otlp_endpoint = "http://localhost:4317"
 service_name = "roko-serve-dev"
@@ -1292,6 +1286,47 @@ otlp_endpoint = "http://otel:4317"
             LiveAgentOutput::ToolSteps
         );
     }
+
+    /// bug-76085e: `--port`, then `PORT`, then `[server].port`, then 6677,
+    /// whatever the others hold.
+    #[test]
+    fn listen_port_takes_the_flag_then_port_then_the_config() {
+        let default = ServerConfig::default();
+        let configured = ServerConfig {
+            port: 7001,
+            ..ServerConfig::default()
+        };
+        let cases = [
+            (&default, None, None, Ok(6677)),
+            (&configured, None, None, Ok(7001)),
+            (&default, None, Some("8080"), Ok(8080)),
+            (&configured, None, Some("8080"), Ok(8080)),
+            (&default, Some(9000), None, Ok(9000)),
+            (&configured, Some(9000), None, Ok(9000)),
+            (&default, Some(9000), Some("8080"), Ok(9000)),
+            (&configured, Some(9000), Some("8080"), Ok(9000)),
+            (&configured, Some(9000), Some("not-a-port"), Ok(9000)),
+        ];
+        for (server, cli, port_env, expected) in cases {
+            assert_eq!(
+                server.listen_port(cli, port_env),
+                expected,
+                "port {} with --port {cli:?} and PORT {port_env:?}",
+                server.port
+            );
+        }
+        for (server, port_env) in [
+            (&default, "not-a-port"),
+            (&configured, ""),
+            (&default, "70000"),
+        ] {
+            let error = server.listen_port(None, Some(port_env)).unwrap_err();
+            assert!(
+                error.contains("PORT env var must be a valid u16"),
+                "{error}"
+            );
+        }
+    }
 }
 
 // ---- [server] ------------------------------------------------------------
@@ -1303,7 +1338,9 @@ pub struct ServerConfig {
     /// Address to bind to.
     #[serde(default = "default_bind")]
     pub bind: String,
-    /// Port number.
+    /// The port `roko serve` listens on, 6677 by default: the one config key
+    /// for it. `--port` and the `PORT` variable stand in for it
+    /// ([`Self::listen_port`]).
     #[serde(default = "default_port")]
     pub port: u16,
     /// Allowed CORS origins. Empty = local-only.
@@ -1328,7 +1365,30 @@ fn default_bind() -> String {
 }
 
 const fn default_port() -> u16 {
-    6677
+    crate::defaults::DEFAULT_SERVE_PORT
+}
+
+impl ServerConfig {
+    /// The port `roko serve` listens on, by one precedence.
+    ///
+    /// `cli`, the `--port` flag, comes first; then `port_env`, the `PORT`
+    /// variable that cloud platforms set; then [`Self::port`],
+    /// `[server].port` (6677 unless the config sets it). `PORT` chooses the
+    /// port only, never the bind address. `roko serve --detach` gives its
+    /// serve an explicit `--port` and no `PORT`.
+    ///
+    /// # Errors
+    ///
+    /// When `PORT` decides the port and is not a port number.
+    pub fn listen_port(&self, cli: Option<u16>, port_env: Option<&str>) -> Result<u16, String> {
+        match (cli, port_env) {
+            (Some(port), _) => Ok(port),
+            (None, Some(value)) => value
+                .parse()
+                .map_err(|_| format!("PORT env var must be a valid u16 (got {value:?})")),
+            (None, None) => Ok(self.port),
+        }
+    }
 }
 
 const fn default_rate_limit_per_sec() -> u32 {
@@ -1555,7 +1615,9 @@ pub struct GitHubConfig {
     /// Base branch for plan PRs.
     #[serde(default = "default_github_default_branch")]
     pub default_branch: String,
-    /// When true, the runner automatically opens a draft PR when a plan starts.
+    /// When true, a plan run files a GitHub issue for each task it leaves
+    /// failed (`GitHubOps`, the live adapter, needs `owner`, `repo` and
+    /// `GITHUB_TOKEN`). It opens no pull request.
     #[serde(default)]
     pub auto_pr: bool,
     /// Strategy used when auto-merging a plan PR.
@@ -1564,21 +1626,6 @@ pub struct GitHubConfig {
     /// Label prefix applied to roko-managed GitHub labels and issues.
     #[serde(default = "default_github_label_prefix")]
     pub label_prefix: String,
-    /// When true, the runner posts a comment and updates labels on the
-    /// associated PR whenever a gate passes or fails.  Requires `owner`
-    /// and `repo` to be set and `GITHUB_TOKEN` to be available.
-    #[serde(default)]
-    pub auto_update_prs: bool,
-    /// Interval (in hours) between automatic state/progress syncs to GitHub.
-    /// Syncs push the current branch and update the PR description with
-    /// progress. Set to 0 to disable scheduled syncs. Default: 4 hours.
-    #[serde(default = "default_github_sync_interval_hours")]
-    pub sync_interval_hours: u32,
-    /// When true, the runner deletes roko-managed branches (both local and
-    /// remote) after their associated PR has been merged.  Runs as a
-    /// post-plan-completion step.
-    #[serde(default)]
-    pub cleanup_merged_branches: bool,
 }
 
 fn default_github_default_branch() -> String {
@@ -1587,10 +1634,6 @@ fn default_github_default_branch() -> String {
 
 fn default_github_label_prefix() -> String {
     "roko/".to_owned()
-}
-
-const fn default_github_sync_interval_hours() -> u32 {
-    4
 }
 
 impl Default for GitHubConfig {
@@ -1602,9 +1645,6 @@ impl Default for GitHubConfig {
             auto_pr: false,
             merge_method: MergeMethod::default(),
             label_prefix: default_github_label_prefix(),
-            auto_update_prs: false,
-            sync_interval_hours: default_github_sync_interval_hours(),
-            cleanup_merged_branches: false,
         }
     }
 }

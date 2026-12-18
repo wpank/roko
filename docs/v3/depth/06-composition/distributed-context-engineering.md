@@ -31,16 +31,15 @@ context.
 information to inject into the prompt.
 
 **In Roko:**
-- The enrichment pipeline WRITES 13 artifact types (briefs, decompositions,
-  research memos) using the cheapest appropriate model per step
+- The plan generator WRITES the plan (`tasks.toml`, `plan.md`) before any task
+  runs, and `roko research enhance-plan` WRITES research into it
 - The Strategist role WRITES plans and task breakdowns
 - The knowledge store WRITES by distilling episodes into insights and heuristics
 - The SystemPromptBuilder WRITES affect guidance from PAD state
 - The Cartographer (PEEK 10th layer) WRITES structured orientation maps
 
 Write is the most expensive strategy -- it requires an LLM call to generate new
-content. The enrichment pipeline's model selection (Haiku for mechanical tasks,
-Opus for research) is a cost optimization. The general principle: replace every
+content. The general principle: replace every
 LLM call you can with a deterministic operation, and spend your LLM budget on
 work that only language models can do.
 
@@ -68,7 +67,8 @@ semantic content.
 **In Roko:**
 - The ContextAssembler's compress() method COMPRESSES lower-ranked chunks to
   short summaries
-- History compaction COMPRESSES old conversation turns to summaries
+- roko-agent's tool loop COMPRESSES a long conversation by truncating its
+  older tool results (`compact_tool_results`); it writes no summaries
 - The hard_cap mechanism COMPRESSES sections by truncation
 - The PromptBudget system COMPRESSES by allocating smaller budgets to
   lower-priority sections
@@ -159,8 +159,9 @@ This is an isolation strategy with profound implications:
    agent did. If the information is needed, it must be written to disk and
    injected into the prompt.
 
-2. **Enrichment is pre-computation.** The enrichment pipeline creates artifacts
-   BEFORE the agent session starts. The agent reads files, not memories.
+2. **The plan is pre-computation.** The plan generator writes the task's files,
+   verify steps and context BEFORE the agent session starts. The agent reads
+   files, not memories.
 
 3. **Iteration memory is structured.** When a task is retried after gate failure,
    the failure context is explicitly written to disk and injected. The agent
@@ -357,7 +358,7 @@ of social MVT in hunter-gatherers.
 
 | Aspect | Status |
 |--------|--------|
-| Write strategy (enrichment pipeline) | **Implemented** |
+| Write strategy (plan generation, plan research) | **Implemented** |
 | Select strategy (priority dropping, tier budgets, VCG) | **Implemented** |
 | Compress strategy (truncation, summary, TACO-style) | **Partially implemented** |
 | Isolate strategy (session isolation, cache layers, worktrees) | **Implemented** |
@@ -375,7 +376,6 @@ of social MVT in hunter-gatherers.
 
 | File | Relationship |
 |------|-------------|
-| `enrichment-pipeline-13-step.md` | Write strategy implementation |
 | `token-budget-management.md` | Select/Compress strategy, influence values |
 | `lost-in-the-middle-u-shape.md` | Select strategy (placement optimization) |
 | `5-stage-assembly-pipeline.md` | Full pipeline across all strategies |

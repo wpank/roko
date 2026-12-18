@@ -64,7 +64,9 @@ pub struct RunEntry {
     /// JSON).
     #[serde(serialize_with = "serialize_tasks")]
     pub tasks: (usize, usize),
-    /// What it spent.
+    /// What it spent: SPENT by the one rule
+    /// ([`crate::graph_checkpoint::CheckpointInspection::spent_usd`]), so a
+    /// running run reads as `roko plan status` reads it.
     pub spent_usd: f64,
     /// The plan's directory, as a person types it: what `roko run` takes.
     pub dir: String,
@@ -133,12 +135,14 @@ impl<'a, D> StatusReport<'a, D> {
 pub async fn collect(workdir: &Path) -> WorkspaceStatus {
     let plan_dirs = crate::plan::plan_dirs_by_id(workdir);
     let mut runs = Vec::new();
-    let graph = workdir.join(".roko/state/graph");
+    let graph = roko_fs::RokoLayout::for_project(workdir).graph_root();
     let entries = std::fs::read_dir(&graph)
         .map(|entries| entries.flatten().collect::<Vec<_>>())
         .unwrap_or_default();
     for entry in entries {
-        let Ok(bytes) = std::fs::read(entry.path().join("checkpoint.json")) else {
+        let manifest =
+            crate::graph_checkpoint::GraphCheckpointPaths::in_dir(&entry.path()).manifest;
+        let Ok(bytes) = std::fs::read(manifest) else {
             continue;
         };
         let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -155,7 +159,10 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         };
         let run_id = manifest["run_id"].as_str().unwrap_or_default();
         // The plan's tasks: a plan under plans/, or a one-task run's plan.
-        let one_task = workdir.join(".roko/runs").join(run_id).join("tasks.toml");
+        let one_task = roko_fs::RokoLayout::for_project(&workdir)
+            .runs_dir()
+            .join(run_id)
+            .join("tasks.toml");
         let (tasks_path, one_task_run) = match plan_dirs.get(&plan_id) {
             Some(plan_dir) => (plan_dir.dir.join("tasks.toml"), false),
             None if !run_id.is_empty() && one_task.is_file() => (one_task, true),
@@ -166,13 +173,16 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         };
         let total = tasks.tasks.len();
         let state = RunState::from_checkpoint(status);
+        let inspection = crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &plan_id)
+            .ok()
+            .flatten();
         let passed = if state == RunState::Passed {
             total
         } else {
-            crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &plan_id)
-                .ok()
-                .flatten()
-                .map_or(0, |inspection| inspection.passed_tasks())
+            inspection.as_ref().map_or(
+                0,
+                crate::graph_checkpoint::CheckpointInspection::passed_tasks,
+            )
         };
         let name = if one_task_run {
             format!(
@@ -190,22 +200,24 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
                 }
                 None => None,
             };
-        let spent_micro = manifest["committed"]["spent_micro_usd"]
-            .as_u64()
-            .unwrap_or(0);
         runs.push(RunEntry {
             plan_id,
             name,
             state,
             at_ms: manifest["updated_at_ms"].as_i64().unwrap_or(0),
             tasks: (passed.min(total), total),
-            spent_usd: spent_micro as f64 / 1_000_000.0,
+            spent_usd: inspection
+                .as_ref()
+                .and_then(crate::graph_checkpoint::CheckpointInspection::spent_usd)
+                .unwrap_or(0.0),
             dir,
             merge_command,
         });
     }
     runs.sort_by(|left, right| right.at_ms.cmp(&left.at_ms));
-    let costs = roko_learn::costs_log::CostsLog::at(&workdir.join(".roko/learn/costs.jsonl"));
+    let costs = roko_learn::costs_log::CostsLog::at(
+        &roko_fs::RokoLayout::for_project(&workdir).costs_path(),
+    );
     let days = costs.daily_cost(31).await.unwrap_or_default();
     let unpriced_calls = costs.unpriced_calls().await.unwrap_or(0);
     let month = chrono::Utc::now().format("%Y-%m").to_string();

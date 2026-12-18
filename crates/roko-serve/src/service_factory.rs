@@ -1,8 +1,11 @@
 //! The service bundle `roko serve` builds once, at start.
 //!
-//! `state.rs` builds it: the model-call service serve's routes and gateway
-//! call models through, with the cascade router, provider health and feedback
-//! it shares with them.
+//! `state.rs` builds it: the model-call service serve calls models through,
+//! with the cascade router it routes with, provider health and feedback.
+//!
+//! Serve's model calls are captures: no check settles them, so their feedback
+//! records each call and trains no router. Graph runs own the router
+//! (find-e6f156, find-c4e0f8); serve reads the snapshot it loads at start.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,12 +16,11 @@ use async_trait::async_trait;
 use roko_agent::{GatewayEventWriter, InferenceObserver, ModelCallService, ProviderRateLimiter};
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
-use roko_core::foundation::{FeedbackEvent, FeedbackSink, GateRunner};
+use roko_core::foundation::{FeedbackEvent, FeedbackSink};
 use roko_core::{AgentRole, Result, RokoError, RuntimeEvent};
-use roko_gate::gate_service::GateService;
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
-use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
+use roko_learn::model_call_feedback::load_recovered_router;
 use roko_learn::model_router::RoutingContext;
 use roko_learn::provider_health::ProviderHealthRegistry;
 use roko_neuro::knowledge_store::KnowledgeStore;
@@ -172,7 +174,9 @@ impl ServiceConfig {
     pub fn production(workdir: impl Into<PathBuf>, workspace_config: RokoConfig) -> Self {
         let workdir = workdir.into();
         Self {
-            roko_dir: workdir.join(".roko"),
+            roko_dir: roko_fs::RokoLayout::for_project(&workdir)
+                .root()
+                .to_path_buf(),
             workdir,
             workspace_config,
             model_key: None,
@@ -190,24 +194,16 @@ impl ServiceConfig {
 pub struct ServiceBundle {
     /// Resolved default model slug.
     pub model: String,
-    /// Concrete model-call gateway used by HTTP inference and workflow effects.
+    /// The model-call service serve calls models through.
     pub model_call_service: Arc<ModelCallService>,
     /// Canonical persisted circuit-breaker state shared by routing and APIs.
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
     /// Feedback service exposed as the foundation trait.
     pub feedback_sink: Arc<dyn FeedbackSink>,
-    /// Gate execution service exposed as the foundation trait.
-    pub gate_runner: Arc<dyn GateRunner>,
-    /// Cascade router the model-call service routes with, and that its
-    /// feedback observes each call's outcome into; `None` when cascade
-    /// routing is off. Hand it to every other surface that routes or
-    /// observes, so they share one router (bug-012303), and let that feedback
-    /// stay the one observer of a model call (bug-8b0d0a).
+    /// Cascade router the model-call service routes with, loaded once at
+    /// start; `None` when cascade routing is off. Nothing in serve observes
+    /// into it (find-c4e0f8).
     pub cascade_router: Option<Arc<CascadeRouter>>,
-    /// Journal for `.roko/learn/cascade-router.json`. Save `cascade_router`
-    /// through it, so the journal is truncated once the snapshot holds what
-    /// the services journaled (find-0dc1d5).
-    pub cascade_journal: Arc<ModelCallJournal>,
 }
 
 impl ServiceBundle {
@@ -238,17 +234,13 @@ impl ServiceFactory {
             )));
         }
         workspace_config.agent.default_model = model.clone();
-        // Model-call feedback is journaled before it reaches the router, so a
-        // crash before the next save loses none.
-        let cascade_journal = Arc::new(ModelCallJournal::for_learn_dir(
-            &config.roko_dir.join("learn"),
-        ));
         // The router is loaded once the snapshot holds what a crashed writer
         // journaled and never saved (bug-8a78e1).
         let cascade_router = if config.cascade_enabled {
             let cascade_model_slugs = model_slugs_for_config(&workspace_config, &model);
+            let snapshot = config.roko_dir.join("learn").join("cascade-router.json");
             Some(Arc::new(
-                load_recovered_router(cascade_journal.snapshot_path(), cascade_model_slugs)
+                load_recovered_router(&snapshot, cascade_model_slugs)
                     .with_model_tiers(&workspace_config.effective_models()),
             ))
         } else {
@@ -256,17 +248,11 @@ impl ServiceFactory {
         };
         let feedback_sink: Arc<dyn FeedbackSink> = if config.feedback_enabled {
             // Nothing else costs serve's model calls, so their feedback
-            // records each call's cost (bug-c1f6b8).
-            let feedback_service =
-                FeedbackService::from_roko_dir_with_episodes(&config.roko_dir).with_cost_records();
-            match &cascade_router {
-                Some(router) => Arc::new(
-                    feedback_service
-                        .with_cascade_router(Arc::clone(router))
-                        .with_cascade_journal(Arc::clone(&cascade_journal)),
-                ),
-                None => Arc::new(feedback_service),
-            }
+            // records each call's cost (bug-c1f6b8). It observes nothing on
+            // the router: a serve call is a capture (find-c4e0f8).
+            Arc::new(
+                FeedbackService::from_roko_dir_with_episodes(&config.roko_dir).with_cost_records(),
+            )
         } else {
             Arc::new(MemoryFeedbackSink::default())
         };
@@ -290,7 +276,6 @@ impl ServiceFactory {
         );
         let routing_config = workspace_config.clone();
         let routing_health_registry = Arc::clone(&provider_health_registry);
-        let gate_env_passthrough = workspace_config.gates.env_passthrough.clone();
         let mut model_call_service = ModelCallService::new(model.clone())
             .with_config(workspace_config)
             .with_working_dir(&config.workdir)
@@ -303,9 +288,6 @@ impl ServiceFactory {
             .with_provider_outcome_recorder(Arc::clone(&provider_health_registry))
             .with_rate_limiter(rate_limiter)
             .with_run_id(config.run_id.unwrap_or_else(default_run_id));
-        // The feedback sink observes every call's settled outcome on the
-        // router, so no override recorder records the same call again
-        // (bug-8b0d0a).
         if let Some(cascade_router) = &cascade_router {
             let model_router = Some(Arc::clone(cascade_router));
             model_call_service = model_call_service.with_model_router(move |role| {
@@ -328,17 +310,12 @@ impl ServiceFactory {
         }
         let model_call_service = Arc::new(model_call_service);
 
-        let gate_runner: Arc<dyn GateRunner> =
-            Arc::new(GateService::new().with_env_passthrough(gate_env_passthrough));
-
         Ok(ServiceBundle {
             model,
             model_call_service,
             provider_health_registry,
             feedback_sink,
-            gate_runner,
             cascade_router,
-            cascade_journal,
         })
     }
 }
@@ -738,74 +715,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         assert_eq!(fallback_health.total_failures, 0);
         assert!(!snapshot.contains_key("primary_model_v1"));
         assert!(!snapshot.contains_key("fallback_model_v1"));
-    }
-
-    #[tokio::test]
-    async fn a_gateway_call_is_observed_once_on_the_shared_router() {
-        // bug-8b0d0a: serve's gateway calls through the model-call service,
-        // whose feedback observes the call on the shared router. Neither the
-        // gateway nor the forced-backend override records it again.
-        let tmp = TempDir::new().expect("tempdir");
-        let script = write_provider_script(
-            &tmp,
-            "gateway-provider.sh",
-            r#"#!/bin/sh
-set -eu
-cat >/dev/null
-printf '%s\n' '{"type":"content_block_delta","delta":{"text":"gateway-ok"}}'
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0}'
-"#,
-        );
-        let mut workspace_config = RokoConfig::default();
-        workspace_config.providers.clear();
-        workspace_config.models.clear();
-        workspace_config.agent.default_model = "gateway-model".to_string();
-        workspace_config.agent.fallback_model = None;
-        workspace_config.agent.tier_models.clear();
-        add_cli_model(
-            &mut workspace_config,
-            "gateway-provider",
-            "gateway-model",
-            "gateway-model-v1",
-            script,
-        );
-        let deploy_backend = Arc::from(
-            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
-        );
-        let state = crate::state::AppState::new(
-            tmp.path().to_path_buf(),
-            Arc::new(crate::runtime::NoOpRuntime),
-            workspace_config,
-            deploy_backend,
-        )
-        .expect("AppState::new");
-        let router = state
-            .cascade_router
-            .read()
-            .await
-            .clone()
-            .expect("serve's shared cascade router");
-
-        // An explicit model, so the model-call service sees a forced backend.
-        let request = roko_gateway::InferenceRequest {
-            model: "gateway-model-v1".to_string(),
-            messages: vec![ChatMessage {
-                role: MessageRole::User,
-                content: "route this call once".to_string(),
-            }],
-            ..roko_gateway::InferenceRequest::default()
-        };
-        let budget = std::sync::atomic::AtomicU64::new(u64::MAX / 2);
-        let response = state
-            .gateway_http
-            .gateway
-            .process_request(request, "gateway-agent", &budget)
-            .await
-            .expect("the gateway call succeeds");
-        assert_eq!(response.text, "gateway-ok");
-
-        assert_eq!(router.total_observations(), 1);
-        assert_eq!(router.confidence_snapshot()["gateway-model-v1"], (1, 1));
     }
 
     #[test]

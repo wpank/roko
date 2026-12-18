@@ -77,9 +77,10 @@ Cross-cut      --> Daimon.assess()        [injected into ASSESS/ACT]
 ```
 
 Every tick traverses L0 -> L2 -> L1 -> L2 -> L1 -> L3 -> L0 -> L0 -> L3-L4 with
-cross-cut injections. Dependencies flow strictly downward. Cross-cutting concerns
-(Neuro, Daimon, Dreams) are injected via trait objects, never via direct imports
-of higher layers.
+cross-cut injections. No crate depends on a crate of a higher layer (CI's Layer Check,
+`crates/roko-layer-check/`). The cross-cutting crates (roko-neuro, roko-daimon,
+roko-dreams) sit in the same layer as roko-agent and roko-learn, and roko-cli, roko-serve
+and roko-compose import them directly.
 
 ---
 

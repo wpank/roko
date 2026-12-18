@@ -29,12 +29,11 @@
 
 #![cfg(feature = "fault-injection")]
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Utc;
-use roko_cli::dispatch::{DispatchContext, Dispatcher, PromptAssembler, WarmPool};
+use roko_cli::dispatch::{DispatchContext, Dispatcher, ModelRouter, PromptAssembler, WarmPool};
 use roko_cli::graph_task_dispatch::planned_content_decisions;
 use roko_cli::loop_canary::DryCanaryRunner;
 use roko_cli::task_parser::TaskDef;
@@ -138,10 +137,9 @@ fn dispatcher() -> Dispatcher {
     let models = MODELS.iter().map(ToString::to_string).collect();
     let router = CascadeRouter::from_snapshot_json(ROUTER, models).expect("a cascade router");
     Dispatcher::new(
-        Some(Arc::new(router)),
+        ModelRouter::new(Some(Arc::new(router))),
         PromptAssembler::new(),
         WarmPool::new(0),
-        HashSet::new(),
     )
 }
 

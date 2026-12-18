@@ -155,7 +155,7 @@ Initialize a workspace:
 ```bash
 cd /your/project
 roko init
-roko config init              # Interactive setup wizard
+roko setup --global           # Interactive wizard for the global config
 roko doctor                   # Verify everything is wired
 ```
 
@@ -169,22 +169,21 @@ These flags are `global = true`: each is accepted before the subcommand or after
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--config <path>` | path | `./roko.toml` | Override the config file location. |
-| `--role <string>` | string | from config | Set the agent role / persona. |
 | `--model <string>` | string | from config | Force the model for this invocation; bypasses adaptive routing. Aliases: `--force-model`, `--force-backend`. |
 | `--repo <path>` | path | cwd | Set the repository / working directory root. |
 | `--workdir <path>` | path | `--repo`, else cwd | The workspace to work in (the directory with `roko.toml` and `.roko/`), used as given; it wins over `--repo`. No subcommand declares its own. |
-| `--resume <id>` | string | -- | Resume a previous session by ID. |
-| `--effort low\|medium\|high\|max` | enum | from config | Reasoning effort level passed to the agent backend. |
 | `--json` | flag | false | Emit JSON output instead of human-readable text. Being implemented across 15+ commands; see [In-progress changes](#in-progress-changes). |
 | `--log-format text\|json` | enum | `text` | Tracing log format. |
 | `--quiet` | flag | false | Suppress non-essential output. |
 | `-v`, `--verbose` | flag | false | Enable verbose tracing output to stderr. Without this, tracing goes only to `.roko/roko.log`. |
-| `--no-replan` | flag | false | Disable re-planning; gate failures become terminal failures. |
-| `--skip-validate` | flag | false | Skip tasks.toml structure validation (for freshly-generated plans). |
-| `--headless` | flag | false | Run as a headless daemon (background service). |
 | `--color auto\|always\|never` | enum | `auto` | Control ANSI color output, for every command. Respects `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE` and `TERM=dumb`. |
 | `--timing` | flag | false | Print elapsed time after command execution. Also enabled by `ROKO_TIMING=1`. |
 | `--no-serve` | flag | false | Do not start the HTTP control plane in the background. |
+
+`--role <string>` and `--effort low|medium|high|max` are options of the two commands that start their
+own agent calls, `roko run` and `roko research` (which also takes `--resume <session>`); `ROKO_ROLE` and
+`ROKO_EFFORT` stand in for them there. A plan run takes each task's role and effort from the plan and
+`[agent]`. `roko daemon start` runs roko in the background.
 
 **Effort levels:**
 
@@ -229,7 +228,7 @@ roko init [path] [--cloud] [--profile <name>] [--demo]
 
 | Arg/Flag | Default | Description |
 |---|---|---|
-| `path` | cwd | Directory to initialize. |
+| `path` | `--workdir`, else `--repo`, else cwd | Directory to initialize. A path that names another directory than `--workdir` or `--repo` is refused. |
 | `--cloud` | false | Generate cloud-ready defaults for deployment. |
 | `--profile <name>` | -- | Project profile: `rust`, `typescript`, `go`, `python`, `general`. |
 | `--demo` | false | Seed realistic demo data after initialization. |
@@ -244,16 +243,37 @@ roko init --cloud --demo
 
 ### `roko setup`
 
-Interactive setup wizard: detect providers, init workspace, verify.
+roko's one onboarding command. In a workspace it detects the providers, stores a typed API
+key in `~/.roko/.env`, runs `roko init` when there is no `roko.toml`, adds the detected
+providers to it and runs `roko doctor`. With `--global` it writes the user's global config
+(`~/.roko/config.toml`) instead: the agent CLI (picked from the LLM CLIs on `PATH`), the token
+budget and the default gates. `roko config init` (alias `wizard`), the global wizard's old
+spelling, still runs it for one release, as a hidden alias that prints this command.
 
 ```
-roko setup [--workdir <path>] [--yes]
+roko setup [--workdir <path>] [--yes | --quick]
+roko setup --global [--agent <cmd>] [--model <model>] [--budget <n>] [--enable-gates]
+                    [--path <file>] [--non-interactive] [--yes]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--workdir <path>` | cwd | Directory to set up. |
-| `--yes` | false | Non-interactive mode: skip prompts, use first available provider. |
+| `--yes` | false | Non-interactive mode: skip prompts, use first available provider. With `--global`: write without asking to confirm. |
+| `--quick` | false | Detect every available provider, write them all to `roko.toml`, print a summary; no prompts and no doctor. |
+| `--global` | false | Write the global config instead of setting up the workspace. |
+| `--agent <cmd>` | asked | With `--global`: the agent command, which skips the picker. |
+| `--model <model>` | none | With `--global`: the model to write as `agent.default_model` (for `ollama`, the model its args run). |
+| `--budget <n>` | asked | With `--global`: the token budget for prompt composition (8000 with `--non-interactive`). |
+| `--enable-gates` | false | With `--global`: write the default cargo compile and clippy gates. |
+| `--path <file>` | `~/.roko/config.toml` | With `--global`: write this file instead. |
+| `--non-interactive` | false | With `--global`: ask nothing; needs `--agent` and takes the defaults for the rest. |
+
+```bash
+roko setup
+roko setup --global
+roko setup --global --agent claude --non-interactive
+```
 
 ---
 
@@ -274,6 +294,7 @@ The one entry point for work. `roko run` takes a prompt or an existing plan dire
 roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
                               [--complexity trivial|simple|medium|complex]
                               [--context <path>...] [--no-cascade] [--provider <name>]
+                              [--role <role>] [--effort low|medium|high|max]
                               [--workdir <path>] [--max-retries <n>] [--domain <label>]
                               [--serve] [--share] [--fresh] [--resume-plan [<path>]]
                               [--no-holdout] [--no-audit] [--tui]
@@ -289,6 +310,8 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 | `--context <path>` | -- | Extra context for the planner: files, directories or globs (repeatable). |
 | `--no-cascade` | false | Disable cascade routing for this run. |
 | `--provider <name>` | config | Override the provider for this run. |
+| `--role <role>` | `implementer` | One-task runs only: the task's role, one a plan task can take; any other stops the run with the list. `ROKO_ROLE` stands in for it. |
+| `--effort <level>` | config | Reasoning effort (`low`, `medium`, `high`, `max`) of the run's agent calls, over `[agent] default_effort`: the one task's, or, when `roko run` writes a plan, the planner's (default `high`) and the plan's tasks'. A plan directory's tasks take their effort from the plan and `[agent]`. `ROKO_EFFORT` stands in for it. |
 | `--workdir <path>` | cwd | Override the working directory. |
 | `--max-retries <n>` | config | Maximum retry attempts per task. A task that fails its gates is retried with the gate's feedback. |
 | `--domain <label>` | `[project] default_domain` | One-task runs only: the task's work domain (`code`, `research`, `docs`, `chain` or a custom label), which picks its tool policy and its verifier pack (`[gates.packs.<label>]`; a domain other than `code` without a pack gets no workspace rungs). |
@@ -304,7 +327,7 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 first. With a plan directory they apply as on `roko plan run`, which refuses them while a server
 owns the workspace.
 
-The global flags (`--model`, `--role`, `--json`, `--effort`, `--quiet`) apply as usual. For
+The [global flags](#global-flags) (`--model`, `--json`, `--quiet` and the rest) apply as usual. For
 the full set of plan-run options (budgets, worktrees, topology, the dashboard), use
 [`roko plan run`](#roko-plan-run). What a run prints, the live view and its summary, is
 described there under [What a run shows](#what-a-run-shows).
@@ -352,10 +375,14 @@ roko run --dry-run "Refactor the API errors"       # show size, route and gates;
 `roko do`, `roko develop` and `roko prd` were removed; see
 [Removed commands](#removed-commands) for what replaces each.
 
-When invoked with no subcommand and a bare string argument, Roko treats it as `roko run`:
+With no subcommand, a quoted prompt of several words is one chat turn, not a run: Roko sends it to
+the chat agent, prints the reply on stdout and exits, and nothing is planned or checked. Text piped
+on stdin (`echo "…" | roko`) is one chat turn too. A single word is read as a subcommand, so a
+one-word prompt is refused as an unknown command; send it with `roko run <word>`.
 
 ```bash
-roko "Fix the login bug"        # equivalent to: roko run "Fix the login bug"
+roko "Explain how the login flow works"   # one chat turn; prints the reply
+roko run "Fix the login bug"              # a checked run
 ```
 
 When invoked with no arguments and stdin is a TTY, Roko launches the unified chat REPL.
@@ -386,7 +413,7 @@ internals below: signal counts, efficiency events by role, prompt experiments, a
 by model and plan.
 
 ```
-roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
+roko status [--workdir <path>] [--details] [--quick] [--cfactor]
 ```
 
 | Flag | Default | Description |
@@ -395,7 +422,6 @@ roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
 | `--details` | false | Also print roko's internals: signal counts, efficiency events, experiments, gate thresholds, cost by model and plan. |
 | `--quick` | false | Print a compact 3-line health summary (provider, learning state, workspace). |
 | `--cfactor` | false | Compute and persist the latest C-Factor snapshot, and print it with the internals. |
-| `--surfaces` | false | Print the CLI/TUI/backend surface inventory instead of session status. |
 
 ```bash
 roko status
@@ -430,7 +456,7 @@ roko show agents              # Agent status
 roko show knowledge           # Durable knowledge entries
 roko show plans               # Plans in progress
 roko show learning            # Routing, experiments, gates, and C-Factor
-roko show history             # Recent chronological state events
+roko show history             # Recent agent turns, with their model and cost
 roko show my-plan-id          # Detail for a specific work item
 ```
 
@@ -516,19 +542,20 @@ every task as `completed`, `failed`,
 
 ### `roko resume`
 
-Resume a plan execution from its last checkpoint.
+Resume plan runs from their Graph checkpoints in `.roko/state/graph/`.
 
 ```
-roko resume [<run-id>] [--workdir <path>]
+roko resume [<run-id>] [--max-tasks <n>] [--workdir <path>]
 ```
 
 | Arg/Flag | Description |
 |---|---|
-| `<run-id>` | Run or plan ID to resume (defaults to most recent snapshot). |
+| `<run-id>` | A Graph run's id: resume that run's plan from its checkpoint, set aside or not. Without it, every plan with a checkpoint resumes, as `roko plan run plans/ --resume-plan` does. |
+| `--max-tasks <n>` | Tasks run at once per plan (`0` keeps the config's). |
 
 ```bash
-roko resume                   # Resume from default snapshot
-roko resume run_4823          # Resume a specific run
+roko resume                                 # Resume every plan's checkpoint
+roko resume graph-run-20261003T101500       # Resume one run's plan
 ```
 
 ---
@@ -579,8 +606,9 @@ requests are those whose head is a plan branch (`roko/plan/<plan>`) or a run's b
 roko [--json] github status [--workdir <path>]
 ```
 
-The `--json` global flag must precede `github` for structured output. The command exits
-successfully with a local diagnostic when `GITHUB_TOKEN` is missing.
+`--json` is a global flag, so it may come before or after `github status`. The command exits
+successfully with a local diagnostic when `GITHUB_TOKEN` is missing. What the integration does and how to set it
+up: [depth/19-tools/github-integration.md](depth/19-tools/github-integration.md).
 
 ---
 
@@ -710,7 +738,7 @@ It prints:
 - **Next**: `roko run <plan>` for a plan that is ready, or the command that checks it again once it is fixed.
 
 On a terminal, a long message wraps under itself. In a pipe, each problem stays on one line. `plan run` refuses a plan
-with an error the same way, before any agent starts.
+with an error that blocks a run the same way, before any agent starts (see the rules below).
 
 ```text
 ◆ roko  validate draft
@@ -736,6 +764,114 @@ roko plan validate [<dir>] [--strict] [--json] [--dag]
 | `--json` | false | Output machine-readable JSON. |
 | `--dag` | false | Show DAG analysis: plan/task/edge counts, wave breakdown, critical path, dangling references. |
 
+Every problem names its rule. The rules live in one table, `crates/roko-cli/src/plan_rules.rs`, which the lint,
+plan generation, the editor's save and the runner's plan loader all report through.
+
+Every layer that refuses a plan checks it the way `plan validate` does and refuses it on the same findings: an error of
+a rule that blocks a run. That is `roko plan run` before any agent starts, serve's run, the runner's plan loader, and
+the editor's save (`POST /api/plans/{id}/validate`, `PUT /api/plans/{id}/source`, a new plan, `roko plan revise`).
+Every other finding, a warning or an error of a rule that does not block (`PLAN_CONCURRENT_OVERLAP`: such tasks run one
+after the other), is shown and refuses nothing: the save writes the plan and returns it as a warning, and the portal's
+Run button stays on. A read prerequisite that is missing is refused as `PLAN_CONTEXT_MISSING`, which the lint shows as
+its `PLAN_030` or `PLAN_031` warning. `plan validate` itself exits 1 on any error, and with `--strict` on any warning,
+whatever the rule. A test keeps this table equal to the code's:
+
+<!-- plan-rules: generated from crates/roko-cli/src/plan_rules.rs -->
+| Rule | Severity | Blocks a run | Layer | What it finds |
+|---|---|---|---|---|
+| `PLAN_001` | error | yes | lint | tasks.toml is not valid TOML |
+| `PLAN_002` | error | yes | lint | the plan has no [[task]] |
+| `PLAN_003` | error | yes | lint | a task is missing a required field: id, title or role |
+| `PLAN_004` | error | yes | lint | two tasks share an id |
+| `PLAN_005` | error | yes | lint | a task depends on a task the plan does not have |
+| `PLAN_006` | error | yes | lint | tasks depend on each other in a cycle |
+| `PLAN_007` | error | yes | lint | a task's gate_rung is not an integer in 0..=6 |
+| `PLAN_008` | warning | no | lint | a task's role has no prompt template |
+| `PLAN_009` | warning | no | lint | a task names a model roko.toml does not configure |
+| `PLAN_010` | warning | no | lint | a task is reachable from no root task |
+| `PLAN_011` | warning | no | lint | a task sets gate_rung = 0 but has no verify steps |
+| `PLAN_012` | error | yes | lint | a task's acceptance_contract does not parse (an error), or it names a model by an alias (a warning) |
+| `PLAN_020` | error | yes | lint | an architecture queue task declares no depends_on array |
+| `PLAN_021` | error | yes | lint | an architecture queue task declares no context.read_files |
+| `PLAN_022` | error | yes | lint | an architecture queue task declares no files |
+| `PLAN_023` | error | yes | lint | an architecture queue task declares no verify steps |
+| `PLAN_024` | error | yes | lint | an architecture queue task declares no checked acceptance |
+| `PLAN_025` | error | yes | lint | an architecture queue task declares no required parity ledger rows |
+| `PLAN_026` | error | yes | lint | an architecture queue task's deferral metadata is incomplete |
+| `PLAN_030` | warning | no | lint | a task reads a file in a crate or package the workspace does not have |
+| `PLAN_031` | warning | no | lint | a task reads a file that does not exist and that no task it waits for creates |
+| `PLAN_032` | error | yes | lint | a task proposes creating a crate the workspace already has |
+| `PLAN_033` | error | yes | lint | a task claims a greenfield start in a workspace that has crates |
+| `PLAN_034` | error | yes | parser | the plan does not parse as plan run reads it |
+| `PLAN_035` | error | yes | parser | a task fails the task schema (a field its role requires is missing) |
+| `PLAN_036` | error | yes | parser | a task's role cannot write the files it declares |
+| `PLAN_037` | error | yes | lint | a task has no verify steps, so it can only end unverified (a warning under [meta] allow_unverified) |
+| `PLAN_038` | error | yes | lint | a [task.accept] entry is malformed or its test is missing from the plan (an error), or a verify step copies a test out of accept/ by hand (a warning) |
+| `PLAN_039` | warning | no | lint | a task sets hints plan run parses but does not act on |
+| `PLAN_040` | error | yes | lint | a task's rung hint is not a rung of its routing ladder |
+| `PLAN_041` | warning | no | lint | a task on the routing ladder pins a model |
+| `PLAN_042` | warning | no | lint | a verify step passes only while some text is absent (a negated grep) |
+| `PLAN_043` | warning | no | lint | a table sets a key plan run ignores |
+| `PLAN_044` | error | yes | lint | a verify step covers a criterion its task does not define (an error), or a criterion no step covers (a warning) |
+| `PLAN_045` | error | yes | lint | a task has open questions |
+| `PLAN_046` | warning | no | lint | a task's only acceptance is an acceptance_contract, which nothing enforces |
+| `PLAN_047` | warning | no | lint | a task sets speed_priority = "latency", which routes nothing |
+| `PLAN_048` | error | yes | lint | a scratch_dir task names no data in files |
+| `PLAN_049` | error | yes | lint | a scratch_dir task names files git tracks |
+| `PLAN_050` | warning | no | lint | a check hides its test runner's output |
+| `PLAN_051` | warning | no | lint | no verify step has a phase gate learning observes |
+| `PLAN_052` | warning | no | generation | a task creates a file its tools cannot write |
+| `PLAN_053` | warning | no | generation | a task uses a module another task writes without depending on it |
+| `PLAN_054` | error | yes | generation | a check reads only files no task writes, and fails: it can never pass |
+| `PLAN_055` | warning | no | generation | a check reads only files no task writes, and passes: it checks nothing its task does |
+| `PLAN_056` | warning | no | generation | a check reads roko's own state |
+| `PLAN_057` | warning | no | generation | an implementer's checks run code, but its tools leave out a shell |
+| `PLAN_058` | error | yes | generation | a check needs a file a later task writes, so it cannot pass when its task ends (a warning when the writer may run alongside, or the need is guessed) |
+| `PLAN_059` | warning | no | generation | a check cannot pass as written, on any machine |
+| `PLAN_060` | warning | no | generation | a check cannot run on this machine (`plan validate --dynamic`) |
+| `PLAN_061` | warning | no | generation | a task does not read a document its plan is written from |
+| `PLAN_062` | warning | no | generation | a file the plan's sources tell a task to delete or change is in no task's files |
+| `PLAN_063` | warning | no | generation | the plan's sources delete files only in words |
+| `PLAN_064` | warning | no | generation | the plan's sources give a task a tier its stated size is over |
+| `PLAN_TIER_SIZE` | warning | no | policy | a task is over its tier's size limits |
+| `PLAN_CONCURRENT_OVERLAP` | error | no | policy | two tasks that can run at the same time write overlapping files (a run still runs them, one after the other) |
+| `PLAN_BUDGET_TASKS` | error | yes | policy | the plan has more tasks than its lane allows |
+| `PLAN_BUDGET_TOTAL` | error | yes | policy | meta.total is not the plan's task count |
+| `PLAN_BUDGET_PARALLEL` | error | yes | policy | meta.max_parallel is 0, or more than the plan's tasks |
+| `PLAN_BUDGET_FILES` | error | yes | policy | a task declares more files than its lane allows |
+| `PLAN_BUDGET_READ_FILES` | error | yes | policy | a task reads more files than its lane allows |
+| `PLAN_BUDGET_VERIFY` | error | yes | policy | a task has more verify steps than its lane allows |
+| `PLAN_VERIFY_OWNER` | error | yes | policy | a task has fewer verify steps than its lane requires |
+| `PLAN_BUDGET_SYMBOLS` | error | yes | policy | a task declares more context.symbols than its lane allows |
+| `PLAN_BUDGET_ANTI_PATTERNS` | error | yes | policy | a task declares more context.anti_patterns than its lane allows |
+| `PLAN_BUDGET_PRIOR_FAILURES` | error | yes | policy | a task declares more context.prior_failures than its lane allows |
+| `PLAN_BUDGET_CONTEXT` | error | yes | policy | a task's declared context is more bytes than its lane allows |
+| `PLAN_OUTPUT_PATH` | error | yes | policy | a task's files entry is not a safe path in the repository |
+| `PLAN_VERIFY_DUPLICATE` | error | yes | policy | tasks repeat the same verify command (FAST lane) |
+| `PLAN_FRAGMENTED_OWNERSHIP` | error | yes | policy | a file is split across more serial tasks than the lane allows (FAST lane) |
+| `PLAN_CONTEXT_ROOT` | error | yes | policy | the workspace root does not resolve |
+| `PLAN_CONTEXT_PATH` | error | yes | policy | a read_files entry is not a safe path in the repository |
+| `PLAN_CONTEXT_MISSING` | error | yes | policy | a read_files entry does not exist and no dependency creates it (the lint reports it as PLAN_030 or PLAN_031) |
+| `PLAN_CONTEXT_READ` | error | yes | policy | a read_files entry cannot be read as UTF-8 text |
+| `PLAN_CONTEXT_FILE_TYPE` | error | yes | policy | a read_files entry is not a regular file inside the workspace |
+| `PLAN_CONTEXT_RANGE` | error | yes | policy | a read_files line range is malformed or outside its file |
+| `PLAN_CONTEXT_RANGE_BUDGET` | error | yes | policy | a read_files line range spans more lines than the lane allows |
+| `PLAN_CONTEXT_SYMBOL` | error | yes | policy | an explicit symbol anchor is in none of the task's read_files |
+| `PLAN_ARTIFACT_MISSING` | error | yes | policy | the plan directory has no tasks.toml |
+| `ACCEPT_001` | error | yes | contract | an acceptance_contract's version is not 1 |
+| `ACCEPT_002` | error | yes | contract | an acceptance_contract gate is missing its id |
+| `ACCEPT_003` | error | yes | contract | an acceptance_contract gate is missing its command |
+| `ACCEPT_004` | error | yes | contract | an acceptance_contract no-stub requirement names no production path |
+| `ACCEPT_005` | error | yes | contract | an acceptance_contract structured-output requirement has no schema |
+| `ACCEPT_006` | error | yes | contract | an acceptance_contract review requirement has no reviewer_role_id |
+| `ACCEPT_007` | error | yes | contract | an acceptance_contract review min_confidence is outside 0.0..=1.0 |
+| `ACCEPT_008` | error | yes | contract | an acceptance_contract recovery requirement requires no evidence |
+| `ACCEPT_009` | error | yes | contract | an acceptance_contract parity ledger requirement declares no row |
+| `ACCEPT_010` | error | yes | contract | an acceptance_contract parity ledger row has no requirement_id |
+| `ACCEPT_011` | error | yes | contract | an acceptance_contract parity ledger row has no implementation evidence |
+| `ACCEPT_012` | error | yes | contract | an acceptance_contract parity ledger row has no source_ref |
+<!-- /plan-rules -->
+
 #### `roko plan run`
 
 The primary execution command. The Graph engine executes tasks through the complete
@@ -744,7 +880,7 @@ run with the common options; `roko plan run` takes the full set below.
 
 ```
 roko plan run <plans-dir> [--workdir <path>]
-              [--resume-plan [<path>]] [--approval | --tui] [--no-tui]
+              [--resume-plan [<path>]] [--tui]
               [--max-retries <n>] [--max-tasks <n>] [--dry-run]
               [--fresh] [--force-resume] [--force]
               [--budget-override <usd>] [--no-budget] [--frozen-learning]
@@ -759,12 +895,11 @@ roko plan run <plans-dir> [--workdir <path>]
 | `<plans-dir>` | required | Path to the plans directory. |
 | `--workdir <path>` | cwd | Working directory (repo root). |
 | `--resume-plan [<path>]` | -- | Resume from checkpoint. Default resume path: `.roko/state/graph/`. Alias: `--resume-state`. |
-| `--approval` | false | Open the full-screen dashboard (the TUI) on a terminal instead of the live view. A plan with `[meta] approval = "per_task"` opens it by itself, since its approvals are answered there. Alias: `--tui`. |
-| `--no-tui` | false | Show the live view, the default. Kept so scripts that pass it still work. |
+| `--tui` | false | Open the full-screen dashboard (the TUI) on a terminal instead of the live view. A plan with `[meta] approval = "per_task"` opens it by itself, since its approvals are answered there. |
 | `--max-retries <n>` | config | Maximum retry attempts per task. |
 | `--max-tasks <n>` | config | Maximum concurrent tasks per plan; `0` keeps configured behavior. |
 | `--dry-run` | false | Parse and display the plan without executing. |
-| `--fresh` | false | Archive existing state and start from scratch. |
+| `--fresh` | false | Archive the plans' Graph checkpoints and run every task from the start. |
 | `--force-resume` | false | Archive mismatched fingerprint and start a new run. |
 | `--force` | false | Skip disk-space pre-check. |
 | `--budget-override <usd>` | config | Override the per-plan cost ceiling (`[budget] max_plan_usd`) for this run. `0` removes the plan ceiling; the per-task and daily ceilings still apply. |
@@ -812,19 +947,18 @@ roko plan run plans/ --budget-override 50.0     # $50 cost ceiling
 The view writes to stderr and the summary to stdout; `--json` prints only the JSON report on stdout. Colour follows
 `--color` and [its rules](#global-flags).
 
-The Graph engine does not implement `--skip-preflight`, `--screenshots`, `--screenshot-interval`, `--screenshot-dir`,
-`--batch-size`, or the global `--resume <session>` and `--effort`. They still parse, but `plan run` stops with an error
-that names what to use instead (`--resume-plan`, `[agent] default_effort`, `roko screenshot`).
+`plan run` takes only the flags above: each task's role and effort come from the plan and `[agent]`, `roko
+screenshot` captures the dashboard, and a run resumes with `--resume-plan` or `roko resume`.
 
 #### `roko plan generate`
 
-Write a plan from a prompt, a spec file, your notes, or backlog specs. An agent writes
+Write a plan from a prompt, a spec file or your notes. An agent writes
 `plans/<slug>/` (`tasks.toml` and `plan.md`) and nothing runs. Review or edit the plan,
 then run it with `roko run plans/<slug>`.
 
 ```
 roko plan generate [<source...>] [--from-file <path>] [--context <path>...]
-                   [--from-notes] [--tag <tag>] [--from-backlog <ids>]
+                   [--from-notes] [--tag <tag>]
                    [--max-usd <usd>]
 ```
 
@@ -835,13 +969,11 @@ roko plan generate [<source...>] [--from-file <path>] [--context <path>...]
 | `--context <path>` | Additional context files/dirs/globs (repeatable). |
 | `--from-notes` | Read notes from `.roko/notes/` and generate one plan per cluster. |
 | `--tag <tag>` | Filter notes by tag when using `--from-notes`. |
-| `--from-backlog <ids>` | Generate one plan per backlog spec, read from `tmp/backlog/<id>-*.md`. Comma-separated IDs: `--from-backlog 206,120`. |
-| `--max-usd <usd>` | What one plan's planner calls may cost together, in USD. Once they have cost this much, generation makes no further planner call: a retry it needs stops it with an error that names the cap, and an improvement it would ask for is skipped. Default `[authoring] max_generation_usd` (2.0); `0` sets no cap. With `--from-notes` or `--from-backlog`, each plan has its own cap. |
+| `--max-usd <usd>` | What one plan's planner calls may cost together, in USD. Once they have cost this much, generation makes no further planner call: a retry it needs stops it with an error that names the cap, and an improvement it would ask for is skipped. Default `[authoring] max_generation_usd` (2.0); `0` sets no cap. With `--from-notes`, each plan has its own cap. |
 
 ```bash
 roko plan generate "Add OAuth2 login"
 roko plan generate --from-file docs/specs/oauth2.md
-roko plan generate --from-backlog 206
 ```
 
 #### `roko plan regenerate`
@@ -958,9 +1090,7 @@ Raise the budget ceiling of a running plan for the rest of its run. The command 
 refuses an amount that is not above what the plan's checkpoint says it has spent, and the run refuses one that is not
 above the plan's ceiling. The run keeps the new ceiling in the plan's checkpoint, so a resume keeps it; its event
 log (`graph.plan_budget_raised`) and the run's `.roko/runs/<run>/manifest.json` (`budget_raises`) record who raised
-it and to what, and the plan's budget alerts (`[budget] alert_at_percent`) are armed again against it. A plan run
-also takes a raise written to `.roko/state/control.json`:
-`{"command": "raise_budget", "plan_id": "<id>", "budget_usd": <usd>}`.
+it and to what, and the plan's budget alerts (`[budget] alert_at_percent`) are armed again against it.
 
 ```
 roko plan budget raise <plan-id> --to <usd> [--workdir <path>]
@@ -1028,28 +1158,12 @@ roko plan queue init [--output <path>] [--workdir <path>]
 
 ---
 
-### `roko backlog`
+### `roko plan audit`
 
-List backlog specs, reconcile plan status with the Graph runs on record, and record closure
-evidence. To turn a backlog spec into a plan, use `roko plan generate --from-backlog <ids>`.
-
-#### `roko backlog list`
-
-```
-roko backlog list [<path>] [--workdir <path>]
-```
-
-| Flag | Description |
-|---|---|
-| `<path>` | Backlog directory (default `tmp/backlog`). Its `archive/` is listed too. |
-
-Lists each spec with its id and its `**Status**:` line (the one `mark-done` writes).
-
-#### `roko backlog audit`
-
-Reconcile plan TOML status against the Graph runs on record. The audit walks every `tasks.toml` in the plans
-directory, plan sets included, compares it with the plan's checkpoint under `.roko/state/graph/`, and reports each
-mismatch with a stable code. It exits 1 when any finding is an error.
+Reconcile plan TOML status against the Graph runs on record. Graph runs record a task's outcome in its plan's
+checkpoint and leave `tasks.toml` as it was written, so the audit walks every `tasks.toml` in the plans directory,
+plan sets included, compares it with the plan's checkpoint under `.roko/state/graph/`, and reports each mismatch
+with a stable code. It changes no file, and exits 1 when any finding is an error.
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -1061,21 +1175,11 @@ mismatch with a stable code. It exits 1 when any finding is an error.
 | `AUDIT_ORPHAN_CHECKPOINT` | info | A checkpoint whose plan is not in the plans directory. |
 
 ```
-roko backlog audit [--workdir <path>] [--json] [--fix-safe]
+roko plan audit [--workdir <path>] [--json]
 ```
 
-| Flag | Description |
-|---|---|
-| `--json` | Emit machine-readable JSON. |
-| `--fix-safe` | Apply deterministic mechanical repairs (index cleanup, dedup IDs, fix spec counts). Never changes semantic status. |
-
-#### `roko backlog mark-done`
-
-Mark a backlog spec as done with explicit evidence.
-
-```
-roko backlog mark-done <id> <evidence> [--workdir <path>]
-```
+`--json` emits the report as JSON: `plans_on_disk`, `plans_with_graph_runs` and the `findings`, each with its
+`code`, `severity`, `plan_id`, `task_id`, `path`, `run_id` and `evidence`.
 
 ---
 
@@ -1165,16 +1269,19 @@ roko agent serve --agent-id <id> [--bind <addr>] [--relay-url <url>]
 
 ### `roko agent chat`
 
-Interactive chat REPL with an agent.
+Interactive chat REPL with one agent: over HTTP through roko-serve, or in process with `--provider`.
 
 ```
-roko agent chat [--agent <id>] [--serve-url <url>]
+roko agent chat [--agent <id>] [--serve-url <url>] [--provider <name>] [--model <key>] [--text]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
-| `--agent <id>` | `nunchi-intelligence` | Agent ID to chat with. |
+| `--agent <id>` | `[agent] default_agent_id`, else the one registered agent that is running | Agent ID to chat with. When neither gives one (no agent running, or several), the command stops and asks for `--agent`. |
 | `--serve-url <url>` | `http://localhost:6677` | roko-serve base URL. |
+| `--provider <name>` | -- | Chat in process, on a model of this configured provider, instead of through roko-serve. |
+| `--model <key>` | the global `--model`, else config | With `--provider`: the `[models.*]` key to chat with. |
+| `--text` | false | Use the line REPL even on a terminal (the default when stdout is not one). |
 
 ---
 
@@ -1286,7 +1393,7 @@ roko knowledge gc [--workdir <path>] [--threshold <f>] [--dry-run]
 | Flag | Default | Description |
 |---|---|---|
 | `--threshold <f>` | 0.05 | Minimum confidence threshold for GC (0.0-1.0). |
-| `--dry-run` | false | Preview what would be collected without removing. |
+| `--dry-run` | false | Report how many entries a gc at the threshold would remove, and remove none. |
 
 ### `roko knowledge export`
 
@@ -1294,9 +1401,11 @@ Export a canonical, integrity-protected knowledge bundle.
 
 ```
 roko knowledge export <output> [--workdir <path>] [--force]
-                      [--top-n <n>] [--min-confidence <f>]
-                      [--types <types>] [--exclude-tags <tags>]
+                      [--top-n <n>] [--min-confidence <f>] [--types <types>]
 ```
+
+`--top-n`, `--min-confidence` and `--types` (comma-separated kinds, such as `insight,heuristic`) narrow what is
+exported; entries that look like secrets are never exported.
 
 ### `roko knowledge import`
 
@@ -1311,6 +1420,8 @@ roko knowledge import <input> [--workdir <path>] [--decay-factor <f>]
 |---|---|---|
 | `--decay-factor <f>` | 0.8 | Confidence multiplier applied to imported entries. |
 | `--legacy-raw` | false | Migrate a trusted legacy raw/version-1 JSONL backup. |
+| `--types <types>` | all | Import only these kinds (comma-separated). |
+| `--min-confidence <f>` | -- | Import only entries at least this confident in the bundle. |
 
 ### `roko knowledge backup`
 
@@ -1353,7 +1464,7 @@ Dream consolidation -- offline process that reads episode logs, clusters them, a
 patterns into structured knowledge entries and playbooks.
 
 ```
-roko knowledge dream run [--workdir <path>] [--dry-run]
+roko knowledge dream run [--workdir <path>]
 roko knowledge dream report [--workdir <path>]
 roko knowledge dream schedule [--workdir <path>]
 roko knowledge dream journal [--limit <n>] [--workdir <path>]
@@ -1421,7 +1532,7 @@ frame, and so do `roko learn loops`, `roko learn self-model fit` and `roko learn
   Routing      25 observations · static (it moves to confidence at 50 observations and to UCB at 200)
                Graph tasks start on the model ladder's rung; the router's pick is recorded beside it
                32 outcomes: gpt-5.4 10 tries, 9 passed · gpt-5.4-mini 22 tries, 21 passed
-  Experiments  prompt: none · model: none
+  Experiments  none
   Efficiency   220 events, 19 Oct to 28 Oct
                latest: 28 Oct, gpt-5.4 on p5-5-auval-clean task T1, passed, $0.10
   Episodes     131 episodes, 19 Oct to 28 Oct
@@ -1828,14 +1939,9 @@ roko job recover <id> [--workdir <path>]
 
 ### Core config management
 
-#### `roko config init` (alias: `wizard`)
-
-Interactive wizard: detects installed LLM CLIs, writes global config.
-
-```
-roko config init [--yes] [--agent <cmd>] [--model <model>] [--budget <n>]
-                 [--role <role>] [--enable-gates] [--path <path>] [--non-interactive]
-```
+The global-config wizard is `roko setup --global` (see [`roko setup`](#roko-setup)).
+`roko config init` and `roko config wizard`, its old spellings, still run it for one release, as
+hidden aliases that print the new command.
 
 #### `roko config show`
 
@@ -1853,14 +1959,6 @@ Print the resolved global + project + env config paths.
 
 ```
 roko config path [--workdir <path>]
-```
-
-#### `roko config doctor`
-
-Print basic config health without modifying files.
-
-```
-roko config doctor [--workdir <path>]
 ```
 
 #### `roko config edit`
@@ -1888,28 +1986,17 @@ roko config set agent.model claude-opus-4-5 --project
 roko config set serve.auth.api_key <key>   # stored in .roko/.env
 ```
 
-#### `roko config set-secret`
-
-Store a secret in `~/.roko/.env` as `NAME=VALUE`.
-
-```
-roko config set-secret <name> <value>
-```
-
-#### `roko config check-secrets`
-
-Check `${VAR}` references in config and validate that referenced secrets exist.
-
-```
-roko config check-secrets [--workdir <path>]
-```
-
 #### `roko config validate`
 
-Validate `roko.toml` syntax, schema, and semantic references.
+roko's one config health check: `roko.toml`'s syntax, schema and the loader's invariants,
+provider and model references, unset API key variables, the settings `plan run` ignores, and
+whether each provider's base URL answers. `--quick` leaves out that network probe; every other
+check is offline. It exits non-zero on an error. `roko config doctor` (as `--quick`) and
+`roko config providers validate` still run it for one release, as hidden aliases that print
+this command.
 
 ```
-roko config validate [--workdir <path>]
+roko config validate [--quick] [--workdir <path>]
 ```
 
 #### `roko config migrate`
@@ -1951,7 +2038,6 @@ roko config providers available
 roko config providers discover [--workdir <path>]
 roko config providers add <name> [--dry-run] [--workdir <path>]
 roko config providers catalog [--workdir <path>]
-roko config providers validate [--workdir <path>]
 ```
 
 | Subcommand | Description |
@@ -1964,7 +2050,6 @@ roko config providers validate [--workdir <path>]
 | `discover` | Scan environment for API keys and report available providers. |
 | `add <name>` | Interactive provider setup with catalog defaults. |
 | `catalog` | Show all known providers from the built-in catalog with availability status. |
-| `validate` | Validate provider and model config semantics. |
 
 ### Models
 
@@ -1996,14 +2081,6 @@ roko config events [--workdir <path>]
 
 Inspect configured event sources (cron jobs, file watchers).
 
-### Experiments
-
-```
-roko config experiments <subcommand>
-```
-
-Manage model A/B experiments.
-
 ### Plugins
 
 ```
@@ -2025,13 +2102,30 @@ roko config plugins audit [--workdir <path>]
 ### Secrets
 
 ```
-roko config secrets set <name> <value>
-roko config secrets get <name>
-roko config secrets list
-roko config secrets rotate <name>
+roko config secrets set <NAME> [VALUE] [--project]
+roko config secrets get <NAME> [--project]
+roko config secrets list [FILTER] [--project]
+roko config secrets rotate <NAME> [VALUE] [--project]
+roko config secrets check
 ```
 
-Profile-aware secrets management.
+One command for both secret stores (`crates/roko-cli/src/secrets.rs`):
+
+- Without `--project`, `NAME` is a provider key's variable (`ANTHROPIC_API_KEY`,
+  `ROKO__SERVE__AUTH__API_KEY`), kept in `~/.roko/.env`, the file every roko command
+  loads before it reads any config. `get` shows it only by its last four characters.
+- With `--project`, `NAME` is a `namespace.key` (`webhook.github`), kept in the workspace's
+  `.roko/secrets.toml`, which webhook triggers read.
+
+Without `VALUE`, `set` and `rotate` read the value from stdin, or ask for it without echo on
+a terminal, which keeps it out of shell history. `rotate` also records the rotation in
+`~/.roko/secrets/audit.jsonl` and asks a running daemon to reload. `check` reads the active
+config file's `${VAR}` references and reports which are set and which missing (a
+`GITHUB_TOKEN` or `SLACK_BOT_TOKEN` is checked against its API too); it exits non-zero when
+one is missing or refused.
+
+`roko config set-secret <NAME> <VALUE>` and `roko config check-secrets` still run for one
+release, as hidden aliases that print the command replacing them.
 
 ### MCP servers
 
@@ -2074,7 +2168,7 @@ roko serve [--bind <addr>] [--port <port>] [--workdir <path>]
 | Flag | Default | Description |
 |---|---|---|
 | `--bind <addr>` | `127.0.0.1` | Address to bind. |
-| `--port <port>` | `6677` | Port number. |
+| `--port <port>` | `PORT`, else `[server] port` (6677) | Port number. |
 | `--tui` | false | Run the interactive TUI dashboard embedded in the server process. Reads live state from StateHub (zero-copy, no file polling). |
 | `--enable-terminal` | false | Expose the PTY terminal routes. |
 
@@ -2550,7 +2644,7 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 | `NUNCHI_DASHBOARD_URL` | Override the dashboard URL for browser auth (`roko login`). |
 | `PERPLEXITY_API_KEY` | Required for `roko research search` and Perplexity-backed research. |
 | `GEMINI_API_KEY` | Required for Gemini-grounded research. |
-| `PORT` | Override the worker server port (used by `roko worker`). |
+| `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on, over its `--port`. |
 | `GITHUB_TOKEN` | Required for `roko github status` remote sections. |
 | `ROKO_AUDIT_HOME` | Root of the audit vault that runs write and `roko audit` reads (default `~/.roko/audit`; wins over `[audit] home`). |
 | `ROKO_SHOWCASE_PASSPHRASE_HASH` | The showcase passphrase's Argon2id PHC string, which `roko serve` needs in showcase mode; `roko showcase passphrase` makes it. |
@@ -2565,7 +2659,9 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 Roko uses a layered config system. Lower numbers override higher numbers:
 
 1. **CLI flags** -- `--model`, `--role`, `--effort`, etc. (highest priority)
-2. **Environment variables** -- `ROKO_MODEL`, `ROKO_ROLE` (if supported by the config loader)
+2. **Environment variables** -- the config loader's own, such as `ROKO_MODEL` (`[agent] default_model`) and
+   `ROKO_EFFORT` (`[agent] default_effort`), and a key's `ROKO__SECTION__KEY` variable. `ROKO_ROLE` is not one:
+   it stands in only for `--role` on the commands that take it
 3. **Project config** -- `./roko.toml` (or path from `--config`)
 4. **Global config** -- `~/.roko/config.toml`
 5. **Built-in defaults** (lowest priority)
@@ -2594,17 +2690,15 @@ All runtime data lives under `.roko/` in the workspace root.
 +-- config.toml             # Optional project-level config override
 +-- roko.log                # Tracing log
 +-- episodes.jsonl          # Agent turn recording (EpisodeLogger)
-+-- engrams.jsonl           # Signal log (FileSubstrate hot store)
++-- signals.jsonl           # Signal log (FileSubstrate; roko serve writes it, plan runs do not)
 +-- notes/                  # Quick notes (roko note)
 +-- state/
 |   +-- graph/              # Graph engine checkpoints (resume state)
-|   +-- control.json        # Pause/cancel/retry control signals
 |   +-- status.json         # Lightweight runner status (<500 bytes)
 +-- research/               # Research artifacts (.md files)
 +-- learn/
 |   +-- cascade-router.json # CascadeRouter persistence
 |   +-- experiments.json    # Prompt experiment store
-|   +-- model-experiments.json
 |   +-- efficiency.jsonl    # Per-turn efficiency events
 |   +-- gate-thresholds.json # Adaptive gate thresholds (EMA per rung)
 +-- neuro/
@@ -2622,8 +2716,10 @@ All runtime data lives under `.roko/` in the workspace root.
 |   +-- affect.json         # Daimon affect state
 +-- acp.log                 # ACP server log
 +-- serve-tui.log           # TUI mode tracing log
++-- logs/
+|   +-- tui.log             # The dashboard's own log (roko dashboard, plan run --tui)
 +-- queue.toml              # Queue manifest (roko plan queue)
-+-- screenshots/            # Event-driven screenshots (roko plan run --screenshots)
++-- screenshots/            # TUI tab captures (roko screenshot)
 ```
 
 Plans live outside `.roko/`, in `plans/<slug>/` at the workspace root. A workspace used with
@@ -2638,7 +2734,7 @@ These items are actively being worked on and may change behavior in the next rel
 
 | Item | Status | Notes |
 |---|---|---|
-| **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `backlog audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
+| **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `plan audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
 | **`roko inject`** | Being wired | Signal injection CLI is defined but end-to-end delivery to running sessions is being wired for full reliability. Use the TUI `i` keybinding for interactive injection in the meantime. |
 | **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, and `domain` types work; others may need manual adjustment. |
 | **Chain-related commands** | Deprecated | Chain tools and chain config commands are deprecated. The `roko-chain` crate's local state machines remain for testing, but production transport, persistence, authorization, indexing, and execution adapters are Phase 2+ work in the separate `daeji` repository. |
@@ -2649,8 +2745,8 @@ These items are actively being worked on and may change behavior in the next rel
 
 The PRD pipeline was removed: plans are the only unit of work, and `roko run` is the one
 entry point. `roko do`, `roko prd ...` and `roko develop` are unknown commands, as are the
-deprecated aliases that outlived their release (the last rows). Use this table to migrate scripts
-and older docs:
+deprecated aliases that outlived their release (the rows from `roko tune` to `roko replay --as-of`).
+Use this table to migrate scripts and older docs:
 
 | Removed | Replacement |
 |---|---|
@@ -2658,9 +2754,10 @@ and older docs:
 | `roko do "<prompt>"` (alias `d`) | `roko run "<prompt>"` (same sizing); `roko do --plan` becomes `roko run --plan` |
 | `roko develop "<prompt>"` (an error since 2026-09-04; now an unknown command) | `roko run --plan "<prompt>"` |
 | `roko research enhance-prd <slug>` | `roko research enhance-plan <slug>` |
-| `roko backlog import` (imported `tmp/backlog` specs as PRD ideas) | `roko plan generate --from-backlog <ids>` |
+| `roko backlog list` / `mark-done` / `import` and `roko plan generate --from-backlog` (`tmp/backlog`, frozen since `work/items/` replaced it) | `python3 tools/work.py` (`list`, `close`); a plan from a spec with `roko plan generate --from-file <spec>` |
+| `roko backlog audit [--fix-safe]` | `roko plan audit`, which changes no file. `--fix-safe` repaired only the frozen `tmp/backlog` index and has no replacement |
 | HTTP `/api/prds`, `/api/prds/ideas`, `/api/prds/status`, `/api/prds/{slug}`, `/api/prds/{slug}/draft`, `/api/prds/{slug}/promote`, `/api/prds/{slug}/plan`, `/api/prd/consolidate`, `/api/prds/consolidate` | `POST /api/plans/generate {"prompt": "..."}` (takes `prompt` only; `slug` is rejected with 422) |
-| `POST /api/research/enhance-prd/{slug}` | `POST /api/research/enhance-plan/{plan}` |
+| `POST /api/research/enhance-prd/{slug}` | `roko research enhance-plan <slug>` (roko-serve has no research route) |
 | Auto-plan on PRD publish (`[prd] auto_plan`) | None: plans come straight from a prompt |
 | `[prd]` section of `roko.toml` | Dropped with a warning when an old `roko.toml` still has it |
 | TUI F9 Atelier tab (PRD workshop) | F2 Plans. The tabs after it move up: F9 Learning, F10 Providers |
@@ -2674,6 +2771,15 @@ and older docs:
 | `roko plan run --engine legacy\|runner-v2\|graph` | `roko plan run` (the Graph engine is the only one) |
 | `roko show --live` | `roko show --dashboard` |
 | `roko replay --as-of <step>` | `roko replay --from-event <step>` |
+| `roko config experiments model create` / `show` / `list` (model A/B experiments, which no dispatch path consulted, so an experiment never changed which model ran; find-2b05a1) | None. Prompt experiments (`roko learn experiments`) run on Graph tasks; `.roko/learn/model-experiments.json` is no longer read |
+| `roko chat` | `roko` with no subcommand, on a terminal; `roko agent chat` to chat with one agent |
+| `roko status --surfaces` | None: `roko --help` lists the commands, by group |
+| `--role`, `--effort` and `--resume <session>` as global flags, on every command | `--role` and `--effort` on `roko run` and `roko research`, `--resume` on `roko research`; a plan run takes each task's role and effort from the plan and `[agent]` |
+| `roko --headless` | `roko daemon start` |
+| `roko plan run --approval` | `roko plan run --tui`. A plan with `[meta] approval = "per_task"` holds each verified task until it is approved or rejected in the dashboard, with `roko plan review`, or in the portal |
+| `roko plan run --no-tui` | `roko plan run` (the live view is the default) |
+| `roko plan run --screenshots` / `--screenshot-interval` / `--screenshot-dir` | `roko screenshot`, which captures the dashboard's tabs |
+| `roko plan run --skip-preflight` / `--batch-size` | None |
 
 ---
 

@@ -547,10 +547,7 @@ impl ContextAssembler {
             return;
         };
 
-        let path = workdir
-            .join(".roko")
-            .join("learn")
-            .join("context-tuning.jsonl");
+        let path = roko_core::layout::RokoLayout::for_project(workdir).context_tuning_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }

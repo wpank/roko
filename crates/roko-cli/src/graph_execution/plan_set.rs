@@ -1200,7 +1200,7 @@ mod tests {
             plan_dir.join("tasks.toml"),
             format!(
                 "[meta]\nplan = \"{id}\"\n\n[[task]]\nid = \"T1\"\ntitle = \"Task\"\n\
-                 status = \"{task_status}\"\nfiles = [\"{id}.txt\"]\n\
+                 role = \"implementer\"\nstatus = \"{task_status}\"\nfiles = [\"{id}.txt\"]\n\
                  depends_on_plan = [{depends_on_plan}]\n\n\
                  [[task.verify]]\nphase = \"structural\"\ncommand = \"true\"\n"
             ),

@@ -7,8 +7,7 @@
 > pre/post-dispatch checks, and truthful capability advertisement.
 
 > **Implementation status (2026-09):** E17 8/8 WIRED. Fail-closed mutation
-> consent, scoped prompt/model experiments, Anthropic session-MCP parity,
-> consent-derived tool ceilings, model-aware image advertisement/enforcement,
+> consent, Anthropic session-MCP parity, consent-derived tool ceilings, model-aware image advertisement/enforcement,
 > audio rejection, persisted/enforced USD budgets, shared health/rate-aware
 > provider selection, configured sandboxing, opaque-phase worktree inspection,
 > and a conformance capstone are live. 215 ACP tests pass (180 inline + 35
@@ -26,10 +25,10 @@
 | Session management | `crates/roko-acp/src/session.rs` | `SessionManager`, `AcpSession`, GC, persistence, budget tracking |
 | Transport layer | `crates/roko-acp/src/transport.rs` | `StdioTransport<R, W>`, request/response correlation, pending request registry |
 | Protocol types | `crates/roko-acp/src/types.rs` | JSON-RPC messages, ACP spec v0.12.2 types, error codes, capabilities |
-| Bridge events | `crates/roko-acp/src/bridge_events/` | Cognitive event streaming, dispatch, cost, experiments, permissions, provenance, slash commands |
+| Bridge events | `crates/roko-acp/src/bridge_events/` | Cognitive event streaming, dispatch, cost, model routing, permissions, provenance, slash commands |
 | Pipeline runner | `crates/roko-acp/src/runner.rs` | Workflow state machine execution, safety-layer-per-dispatch, worktree change detection |
 | Pipeline state machine | `crates/roko-acp/src/pipeline.rs` | Pure `PipelinePhase`/`PipelineEvent`/`PipelineAction` state machine (side-effect-free) |
-| Builtin tools | `crates/roko-acp/src/builtin_tools.rs` | 8 tools, fail-closed permission derivation, session capability ceiling |
+| Builtin tools | `crates/roko-acp/src/builtin_tools.rs`, `src/bridge_events/tools.rs` | roko-std's eight file, search, shell and fetch tools, run by roko-std's handlers, and ACP's `retrieve`; editor approval and tool-call notifications |
 | Workflow run state | `crates/roko-acp/src/workflow.rs` | `WorkflowRun` with cost, tokens, timing, template |
 | Server config | `crates/roko-acp/src/config.rs` | `AcpConfig`, config source prefixes, multi-layer config loading |
 | Config watcher | `crates/roko-acp/src/config_watch.rs` | `ConfigWatcher`, hot-reload on roko.toml changes |
@@ -161,7 +160,7 @@ The `SessionConfigState` maps directly to the editor's dropdown controls:
 // crates/roko-acp/src/session.rs
 
 pub struct SessionConfigState {
-    pub agent_mode: String,        // "code"
+    pub agent_mode: AcpMode,       // code, plan or research
     pub provider: String,          // maps to [providers.*] in roko.toml
     pub model: String,             // maps to [models.*] in roko.toml
     pub model_selection_explicit: bool, // true if user picked it
@@ -177,6 +176,13 @@ pub struct SessionConfigState {
 Config updates flow through `session/config/update` (or the alias
 `session/set_config_option`) and trigger a `config_option_update` notification
 back to the editor so dropdowns reflect the new state.
+
+The mode is `AcpMode` (`crates/roko-acp/src/mode.rs`), read once from the id the
+editor sends: `session/set_mode` takes the ids `session/new` lists (`code`,
+`plan`, `research`) and refuses any other with `INVALID_PARAMS`, leaving the mode
+as it was. Everything a mode decides follows from its role (`AcpMode::role`):
+the system prompt's identity, and the `AgentContract` that gates the session's
+tools and its pre- and post-dispatch checks (`AcpMode::contract_role`).
 
 ### 2.4 Garbage Collection
 
@@ -233,22 +239,15 @@ sequenceDiagram
 
 ### 3.2 Permission Actions
 
-```rust
-// Derived in crates/roko-acp/src/builtin_tools.rs
-
-pub fn derive_tool_permissions(tool_name: &str) -> ToolPermission {
-    match tool_name {
-        "read_file" | "glob" | "grep" | "ls" => ToolPermission::read_only(),
-        "write_file" | "edit_file"            => ToolPermission::writes(),
-        "bash"                                => ToolPermission::executes(),
-        "web_fetch" | "web_search"            => ToolPermission::networked(),
-        _                                     => ToolPermission::deny_all(), // fail closed
-    }
-}
-```
-
-Unknown tools are denied everything. The session capability ceiling is computed
-as the union of all registered tool permissions -- nothing more.
+An ACP session's built-in tools are roko-std's `read_file`, `write_file`,
+`edit_file`, `glob`, `grep`, `bash`, `ls` and `web_fetch`, run by roko-std's own
+handlers, and ACP's `retrieve` (`crates/roko-acp/src/builtin_tools.rs`). Each
+declares the permission it needs in its definition. The tool loop's dispatcher
+holds every call to the session role's contract, the call's tool lists and the
+session's capabilities (`EffectiveToolPolicy`) before a handler runs; a tool
+nothing grants is denied. Of the built-in tools, three ask the editor first
+(`tool_permission_request`): `write_file` (`file_create`), `edit_file`
+(`file_edit`) and `bash` (`terminal_command`).
 
 ### 3.3 Decision Outcomes
 
@@ -281,55 +280,12 @@ if matches!(decision, PermissionDecision::AlwaysAllow) {
 
 ## 4. Prompt Experiments (A/B Testing)
 
-ACP supports scoped prompt experiments: controlled A/B tests that replace specific
-sections of the system prompt with variant content and optionally override the
-dispatch model.
-
-### 4.1 How Experiments Work
-
-1. **Assignment**: Before each non-slash-command prompt, `assign_acp_experiment`
-   reads the persisted experiment store (`.roko/learn/experiments.json`), filters
-   for `Running` experiments matching the current ACP mode/role, and deterministically
-   selects a variant.
-
-2. **Section replacement**: The experiment's content replaces the corresponding
-   canonical section in the system prompt via `replace_section_in_prompt()` -- not
-   append. This ensures the experiment controls exactly the content it claims to.
-
-3. **Model override**: If the experiment specifies a `model_slug`, the dispatch
-   model changes for that turn. The cascade router is bypassed for experiment
-   dispatches.
-
-4. **Dispatch marking**: After the final prompt is assembled, the experiment is
-   marked dispatched with the prompt's content hash, completing the
-   Prepared -> Dispatched lifecycle transition.
-
-5. **Outcome recording**: After dispatch completes (success or failure),
-   `record_acp_experiment_outcome` persists the result for later analysis.
-
-**Source:** `crates/roko-acp/src/bridge_events/experiments.rs`
-
-### 4.2 Three-Phase Assignment Lifecycle
-
-```
-prepare_attempt_assignments -> mark_attempt_dispatched -> record_outcome
-```
-
-Each experiment assignment carries:
-- `experiment_id` and `variant_id` for the selected variant
-- `section_name` and `content` for prompt injection
-- `attempt_key` (durable receipt key: session_id / "acp" / mode / attempt 1)
-- `prepared_assignment_ids` for the dispatched subset
-
-The experiment store uses a `std::sync::Mutex` (via `EXPERIMENT_STORE_IO_LOCK`)
-for disk access. Since this blocks, assignment runs on a `spawn_blocking` thread
-to avoid stalling the tokio runtime.
-
-### 4.3 Interaction with Cascade Routing
-
-Experiment model overrides take priority over cascade selection. When an experiment
-specifies a model, the cascade router is not consulted. When no experiment is active
-and the user has not explicitly selected a model, cascade routing proceeds normally.
+An ACP prompt draws no prompt-experiment arm and neither reads nor writes
+`.roko/learn/experiments.json`. A prompt is a capture: no check settles it, so its
+outcome is no trial of an arm (find-e6f156, find-c4e0f8). Prompt experiments run on
+Graph tasks, which draw an arm per attempt and settle its trial from the attempt's
+verdict (`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`; managed with
+`roko learn experiments`).
 
 ---
 
@@ -458,14 +414,13 @@ fn build_provider_rate_limiter(
 
 ### 7.3 Cascade Router Integration
 
-When the user has not explicitly selected a model and no experiment overrides the
-choice, `cascade_select_model` consults the cascade router with the current health
-and rate state. The router considers prompt complexity, effort level, provider
-availability, and historical performance to choose the optimal model.
+When the user has not explicitly selected a model, `cascade_select_model` consults
+the cascade router with the current health and rate state. The router considers
+prompt complexity, effort level, provider availability, and historical performance
+to choose the optimal model.
 
-Cascade observations are recorded after each direct prompt (not after workflow
-dispatches, which own their own feedback) so the router learns from ACP usage
-patterns.
+A prompt reads the router and trains none: a prompt is a capture, and Graph runs own
+the router (find-e6f156).
 
 ---
 
@@ -498,7 +453,7 @@ fn safety_layer_for_pipeline_role_with_sandbox(
     role: &str,
     sandbox_level: RunnerSandboxLevel,
 ) -> SafetyLayer {
-    safety_layer_for_mode(role).with_sandbox_level(sandbox_level.into())
+    safety_layer_for_pipeline_role(role).with_sandbox_level(sandbox_level.into())
 }
 ```
 
@@ -554,33 +509,44 @@ a "Safety check blocked this action" message.
 
 ---
 
-## 10. MCP Parity
+## 10. MCP Servers
 
-ACP achieves Anthropic MCP parity by supporting the same MCP server configuration
-patterns used by Cursor and the Claude CLI.
+An editor session runs the stdio MCP servers its editor attaches and skips the
+HTTP ones.
 
 ### 10.1 Session MCP Servers
 
-Editors pass MCP server configurations at session creation via the `mcp_servers`
-field. The ACP server:
+Editors pass MCP server configurations at session creation, in the `mcpServers`
+field of `session/new` (`SessionNewParams::mcp_servers`). The ACP server:
 
-1. Discovers `.mcp.json` in the workspace root (auto-discovery)
-2. Writes a merged session MCP config to `.roko/session-mcp.json`
-3. Passes the resolved config path to provider dispatch
-4. Supports both `stdio` and `http` transports (stdio for Claude CLI passthrough,
-   HTTP for direct MCP clients)
+1. Runs each stdio server in the session's own tool loops (section 10.2), and
+   reports each HTTP server as `TransportUnsupported` without starting it
+2. For its Claude CLI dispatches, writes the stdio servers to
+   `.roko/session-mcp.json` in Claude Code's `mcpServers` shape
+   (`write_session_mcp_config`), leaving out the HTTP ones, and passes that file
+   with `--mcp-config`
+3. For a Claude CLI dispatch without a stdio server from the editor, passes the
+   workspace's MCP config instead: a single-agent dispatch the one resolved when
+   the session is created, `[agent] mcp_config`, else the workdir's own
+   `.mcp.json`, never a file above it or in `$HOME` (`resolve_mcp_config_path`
+   in `crates/roko-acp/src/session.rs`), and a workflow pipeline's phases the
+   workdir's own `.mcp.json`. The Claude CLI gets a config in roko's `servers`
+   shape rewritten in its own ([05-AGENT section 7](05-AGENT.md))
 
 **Source:** `crates/roko-acp/src/bridge_events/tools.rs`
 
 ### 10.2 Tool Resolution
 
-MCP tools are resolved at dispatch time using `setup_session_mcp_tools`, which
-launches stdio MCP servers, runs `tools/list`, and merges the results with the
-8 builtin ACP tools. The combined tool set is registered with the `ToolDispatcher`
-for the provider's tool loop.
+MCP tools are resolved at dispatch time by `setup_session_mcp_tools`, which
+launches each stdio server, runs `initialize` and `tools/list`, and names each
+tool `<server>_<tool>`. The Anthropic API tool loop registers them with the
+`ToolDispatcher` beside the built-in tools the session allows (section 3.2); the
+OpenAI-compatible MCP tool loop registers them alone.
 
-Each MCP tool goes through the same permission derivation as builtin tools. Unknown
-tool names from MCP servers are denied all permissions (fail-closed).
+Each MCP tool goes through the dispatcher's tool policy, as the builtin tools do,
+and the `sandboxed` plugin tier, which every editor-attached server is held to; a
+server's tool whose own name the session role's contract forbids is refused as
+well. A tool that nothing grants is denied (fail-closed).
 
 ---
 
@@ -613,12 +579,16 @@ pub enum PipelinePhase {
 | `auto` | Auto-selected based on prompt analysis | IDE dropdown option |
 | `none` | Single-agent direct dispatch | Chat mode |
 
-### 11.3 Workflow Engine Path
+### 11.3 Pipeline Path
 
-When a pipeline template is selected, ACP dispatches through the workflow engine
-(`run_with_workflow_engine`) rather than single-agent dispatch. The engine manages
-the full state machine, spawns agents for each phase, runs gates, and produces a
-`WorkflowRunReport` with actual cost data.
+When a pipeline template is selected, ACP runs the prompt through
+`run_workflow_pipeline` (`crates/roko-acp/src/runner.rs`) rather than a single
+agent dispatch. It drives the state machine, spawns an agent for each phase,
+and runs the check phase: the workspace's required `[[gates.rungs]]`, the checks
+`roko run` makes its task's verify steps, each run as a plan's verify step runs.
+The session's `clippy` and `tests` options leave out the rungs that lint or
+test. A Cargo workspace that declares no rungs gets roko-gate's compile, test
+and clippy gates; any other workspace gets no check.
 
 The shared `WorkflowRun` handle is accessible to slash commands (e.g., `/workflow status`)
 via the session's `shared_run: SharedWorkflowRun` field, which is an
@@ -705,7 +675,7 @@ This is implemented via `tokio::select!` with biased cancellation priority.
 
 ACP sessions support slash commands (prefixed with `/`) that bypass model dispatch
 and execute local operations. Slash commands are not counted against the session
-budget and do not generate experiment assignments.
+budget.
 
 Available commands are sent to the editor via `available_commands_update` after
 session creation and resume, adapting to bare mode configuration.
@@ -735,7 +705,6 @@ ACP stability was identified as a P0 issue and partially addressed:
 | ACP spec upgrade v0.12 -> v0.13 + bridge_events refactor | 18 | XL |
 | ACP tool permission gate (plugin tier + command ceiling) | 45 | M |
 | ACP single-agent chat tools require client capability declaration | 56 | M |
-| ACP learning-pipeline parity (experiment receipts) | 39 | M |
 | ACP test coverage (MCP crash + tool matrix) | 46 | S |
 
 ---
@@ -763,7 +732,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 ### 16.3 Run Tests
 
 ```bash
-cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
+cargo test -p roko-acp
 ```
 
 ### 16.4 Integration Tests
@@ -795,8 +764,8 @@ cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
 | Agent dispatch and provider kinds | [05-AGENT](05-AGENT.md) | ACP dispatches through the same provider factory |
 | Safety layer and tool policy | [12-SAFETY](12-SAFETY.md) | ACP pre/post-dispatch checks use SafetyLayer |
 | Cascade routing and model selection | [08-LEARNING](08-LEARNING.md) | ACP cascade selection uses the shared CascadeRouter |
-| Prompt experiments | [08-LEARNING](08-LEARNING.md) | ACP experiment assignment uses the shared ExperimentStore |
-| Gate pipeline | [07-GATES](07-GATES.md) | ACP workflow pipelines run compile/test/clippy gates |
+| Prompt experiments | [08-LEARNING](08-LEARNING.md) | Graph tasks run them; an ACP prompt draws no arm (§4) |
+| Gate pipeline | [07-GATES](07-GATES.md) | ACP's workflow check phase runs the workspace's required `[[gates.rungs]]`, and roko-gate's compile, test and clippy gates only in a Cargo workspace that declares none (section 11.3) |
 | System prompt builder | [06-COMPOSITION](06-COMPOSITION.md) | ACP sessions build system prompts via SystemPromptBuilder |
 | Graph engine | [03-GRAPH](03-GRAPH.md) | ACP workflow engine path uses the Graph engine |
 | Execution | [04-EXECUTION](04-EXECUTION.md) | ACP assembles its services in `crates/roko-acp/src/session.rs` (section 2 there) |

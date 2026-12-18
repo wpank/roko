@@ -10,11 +10,11 @@ use std::path::{Component, Path};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use roko_core::child_env;
 use roko_core::tool::{
     ToolCall, ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolError, ToolHandler,
     ToolPermission, ToolResult, ToolSchema,
 };
+use roko_core::{TestCount, child_env, libtest};
 use serde_json::{Map, Value};
 
 use super::child_group;
@@ -897,58 +897,25 @@ fn outcome(build: &str, filter: Option<&str>, failure: Option<Option<i32>>, outp
     Value::Object(payload)
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Counts {
-    passed: u32,
-    failed: u32,
-    ignored: u32,
-}
-
-/// The counts in a run's summary lines, in cargo's, Node's, forge's,
+/// The counts in a run's summary lines, in cargo's, forge's, Node's,
 /// pytest's, go's or `unittest`'s words, whichever runner printed them
-/// (`make test` may run any of them).
-fn read_counts(output: &str) -> Option<Counts> {
-    cargo_counts(output)
+/// (`make test` may run any of them). Cargo's `test result: ok. 5 passed; 2
+/// failed; 1 ignored` lines and forge's per-suite `Suite result: ok. 1
+/// passed; 1 failed; 0 skipped` ones are read by roko's one libtest reader
+/// ([`libtest::counts`]), which the gate that judges the work reads them
+/// with too.
+fn read_counts(output: &str) -> Option<TestCount> {
+    libtest::counts(output)
         .or_else(|| node_counts(output))
-        .or_else(|| forge_counts(output))
         .or_else(|| pytest_counts(output))
         .or_else(|| go_counts(output))
         .or_else(|| unittest_counts(output))
 }
 
-/// Cargo's `test result: ok. 5 passed; 2 failed; 1 ignored` lines, summed.
-fn cargo_counts(output: &str) -> Option<Counts> {
-    let mut counts = Counts::default();
-    let mut found = false;
-    for line in output.lines() {
-        let line = line.trim();
-        if line.starts_with("test result:") {
-            found = true;
-            counts.passed += extract(line, "passed");
-            counts.failed += extract(line, "failed");
-            counts.ignored += extract(line, "ignored");
-        }
-    }
-    found.then_some(counts)
-}
-
-fn extract(line: &str, label: &str) -> u32 {
-    for part in line.split(';') {
-        let p = part.trim();
-        if let Some(rest) = p.strip_suffix(label).map(str::trim_end)
-            && let Some(num) = rest.split_whitespace().last()
-            && let Ok(n) = num.parse::<u32>()
-        {
-            return n;
-        }
-    }
-    0
-}
-
 /// `node --test`'s summary: `# pass 7`, `# fail 1`, … as TAP prints them, or
 /// `ℹ pass 7` as its spec reporter does.
-fn node_counts(output: &str) -> Option<Counts> {
-    let mut counts = Counts::default();
+fn node_counts(output: &str) -> Option<TestCount> {
+    let mut counts = TestCount::default();
     let mut found = false;
     for line in output.lines() {
         let line = line.trim();
@@ -972,34 +939,16 @@ fn node_counts(output: &str) -> Option<Counts> {
     found.then_some(counts)
 }
 
-/// forge's `Suite result: ok. 1 passed; 1 failed; 0 skipped; finished in …`
-/// lines, summed across its suites; its `Ran N tests for …` and `Ran N test
-/// suites in …` lines are not `unittest`'s (bug-f831b3).
-fn forge_counts(output: &str) -> Option<Counts> {
-    let mut counts = Counts::default();
-    let mut found = false;
-    for line in output.lines() {
-        let Some(rest) = line.trim().strip_prefix("Suite result:") else {
-            continue;
-        };
-        found = true;
-        counts.passed += extract(rest, "passed");
-        counts.failed += extract(rest, "failed");
-        counts.ignored += extract(rest, "skipped");
-    }
-    found.then_some(counts)
-}
-
 /// pytest's final `N passed, N failed, N skipped, N error(s) in …s` line
 /// (`=== … ===` around it, or none under `-q`); only the last such line
 /// counts, as pytest prints one summary for the whole run.
-fn pytest_counts(output: &str) -> Option<Counts> {
-    let mut counts = Counts::default();
+fn pytest_counts(output: &str) -> Option<TestCount> {
+    let mut counts = TestCount::default();
     let mut found = false;
     for line in output.lines() {
         let line = line.trim().trim_matches('=').trim();
         let summary = line.split(" in ").next().unwrap_or(line);
-        let mut this_line = Counts::default();
+        let mut this_line = TestCount::default();
         let mut matched = false;
         for part in summary.split(',') {
             let Some((number, label)) = part.trim().split_once(' ') else {
@@ -1029,8 +978,8 @@ fn pytest_counts(output: &str) -> Option<Counts> {
 /// top-level test: an indented one is a subtest's and is not counted again.
 /// `go test` without `-v` prints no `--- PASS:` lines, so a passing,
 /// non-verbose run reads no counts at all.
-fn go_counts(output: &str) -> Option<Counts> {
-    let mut counts = Counts::default();
+fn go_counts(output: &str) -> Option<TestCount> {
+    let mut counts = TestCount::default();
     let mut found = false;
     for line in output.lines() {
         if line.starts_with("--- PASS: ") {
@@ -1050,8 +999,8 @@ fn go_counts(output: &str) -> Option<Counts> {
 /// `unittest`'s `Ran 8 tests in 0.001s` and `FAILED (failures=1, errors=1,
 /// skipped=2)` or `OK (skipped=2)`: what ran less what failed or was skipped
 /// passed.
-fn unittest_counts(output: &str) -> Option<Counts> {
-    let mut counts = Counts::default();
+fn unittest_counts(output: &str) -> Option<TestCount> {
+    let mut counts = TestCount::default();
     let mut found = false;
     for line in output.lines() {
         let line = line.trim();
@@ -1233,26 +1182,25 @@ fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// find-d0ac78: the tool reads cargo's summaries as the gate does, through
+    /// roko-core's one libtest reader, every summary line added up.
     #[test]
-    fn cargo_counts_read_the_summary_line() {
-        let out = "test result: ok. 5 passed; 2 failed; 1 ignored; 0 measured";
+    fn run_tests_reads_summaries_with_the_shared_reader() {
+        let one = "test result: ok. 5 passed; 2 failed; 1 ignored; 0 measured";
         assert_eq!(
-            cargo_counts(out),
-            Some(Counts {
+            read_counts(one),
+            Some(TestCount {
                 passed: 5,
                 failed: 2,
                 ignored: 1
             })
         );
-    }
-
-    #[test]
-    fn cargo_counts_add_up_every_summary_line() {
-        let out = "test result: ok. 3 passed; 0 failed; 0 ignored\n\
+        let two = "test result: ok. 3 passed; 0 failed; 0 ignored\n\
                    test result: FAILED. 2 passed; 1 failed; 0 ignored";
-        let counts = cargo_counts(out).expect("counts");
-        assert_eq!(counts.passed, 5);
-        assert_eq!(counts.failed, 1);
+        assert_eq!(read_counts(two), Some(TestCount::new(5, 1, 0)));
+        for output in [one, two] {
+            assert_eq!(read_counts(output), libtest::counts(output));
+        }
     }
 
     #[test]
@@ -1269,7 +1217,7 @@ mod tests {
                    # fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 159.8";
         assert_eq!(
             read_counts(tap),
-            Some(Counts {
+            Some(TestCount {
                 passed: 1,
                 failed: 1,
                 ignored: 0
@@ -1279,7 +1227,7 @@ mod tests {
                         skipped=1)";
         assert_eq!(
             read_counts(unittest),
-            Some(Counts {
+            Some(TestCount {
                 passed: 7,
                 failed: 1,
                 ignored: 1
@@ -1287,7 +1235,7 @@ mod tests {
         );
         assert_eq!(
             read_counts("Ran 1 test in 0.000s\n\nOK"),
-            Some(Counts {
+            Some(TestCount {
                 passed: 1,
                 failed: 0,
                 ignored: 0
@@ -1299,8 +1247,9 @@ mod tests {
     /// in …` lines are not `unittest`'s, so they are not counted as passed
     /// tests, and its own `Suite result: … passed; … failed; … skipped`
     /// lines are, summed across suites; a failure is counted, not dropped.
-    /// pytest's and go's summaries, which carried no counts at all, are read
-    /// too.
+    /// They are read by the shared libtest reader, as the gate reads them
+    /// (bug-b4eef4). pytest's and go's summaries, which carried no counts at
+    /// all, are read too.
     #[test]
     fn forge_pytest_and_go_summaries_are_read() {
         let one_suite = "Ran 2 tests for test/Counter.t.sol:CounterTest\n\
@@ -1312,7 +1261,7 @@ mod tests {
                           failed, 0 skipped (2 total tests)";
         assert_eq!(
             read_counts(one_suite),
-            Some(Counts {
+            Some(TestCount {
                 passed: 1,
                 failed: 1,
                 ignored: 0
@@ -1330,20 +1279,23 @@ mod tests {
                              total tests)";
         assert_eq!(
             read_counts(three_suites),
-            Some(Counts {
+            Some(TestCount {
                 passed: 6,
                 failed: 0,
                 ignored: 0
             }),
             "three suites of two must sum to 6, not 9"
         );
+        for output in [one_suite, three_suites] {
+            assert_eq!(read_counts(output), libtest::counts(output), "{output}");
+        }
 
         let pytest = "=========================== FAILURES ============================\n\
                       ___________________________ test_two ____________________________\n\
                       ===== 3 passed, 1 failed in 0.12s =====";
         assert_eq!(
             read_counts(pytest),
-            Some(Counts {
+            Some(TestCount {
                 passed: 3,
                 failed: 1,
                 ignored: 0
@@ -1354,7 +1306,7 @@ mod tests {
                            exit status 1\nFAIL\texample.com/m\t0.002s";
         assert_eq!(
             read_counts(go_default),
-            Some(Counts {
+            Some(TestCount {
                 passed: 0,
                 failed: 1,
                 ignored: 0
@@ -1366,7 +1318,7 @@ mod tests {
                            --- SKIP: TestB (0.00s)\nPASS\nok  \texample.com/m\t0.002s";
         assert_eq!(
             read_counts(go_verbose),
-            Some(Counts {
+            Some(TestCount {
                 passed: 1,
                 failed: 0,
                 ignored: 1

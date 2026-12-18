@@ -29,6 +29,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use roko_core::dashboard_snapshot::{DiagnosisSeverity, DiagnosisSummary};
+use roko_core::error::HarnessStop;
 use roko_core::task::TaskTier;
 use roko_learn::routing_log::RoutingDecisionLog;
 use roko_learn::self_model::cascade::StepAction;
@@ -45,13 +46,21 @@ use crate::dispatch::{RoutingLadder, RunnerDispatchPlan};
 use crate::runtime_feedback::homeostasis::HarnessDecision;
 
 /// What the refusal of a task the ladder routes says when every rung failed
-/// its probe ([`GraphTaskDispatcher::unroutable`]), by which its try settles
-/// as `all_rungs_skipped` (gap-b856d3).
+/// its probe ([`GraphTaskDispatcher::unroutable`]).
 pub(super) const NO_RUNG_CAN_RUN: &str = "no rung of the routing ladder can run";
 
-/// Whether `error` is [`GraphTaskDispatcher::unroutable`]'s refusal.
-pub(super) fn refused_for_no_rung(error: &RokoError) -> bool {
-    matches!(error, RokoError::Rejected(message) if message.contains(NO_RUNG_CAN_RUN))
+/// The message of [`GraphTaskDispatcher::unroutable`]'s refusal, when
+/// `error` is that refusal: the harness's typed [`HarnessStop::NoRung`]
+/// stop (gap-4f5adb), by which its try settles as `all_rungs_skipped`
+/// (gap-b856d3).
+pub(super) fn refused_for_no_rung(error: &RokoError) -> Option<&str> {
+    match error {
+        RokoError::Harness {
+            stop: HarnessStop::NoRung,
+            message,
+        } => Some(message),
+        _ => None,
+    }
 }
 
 /// Agent-blamed failures on one rung before the task climbs to the next.
@@ -203,17 +212,20 @@ impl GraphTaskDispatcher {
             .iter()
             .map(SkippedRung::named)
             .collect();
-        Some(RokoError::Rejected(format!(
-            "task `{}` was not run: {NO_RUNG_CAN_RUN}, as every rung's model failed its tool-use \
-             probe at plan start: {}. roko does not send a task the ladder routes to a model \
-             outside it: fix those providers, or pin a model (`--model`, or the task's \
-             `model_hint`), then resume the plan. A rung refused on its provider's billing is \
-             probed again when the next run starts, so recharge and resume; any other probe \
-             verdict stands for a day, and `roko learn probes clear <model>` (or `--all`) has \
-             the next run probe it again",
-            task.id,
-            rungs.join("; ")
-        )))
+        Some(RokoError::harness(
+            HarnessStop::NoRung,
+            format!(
+                "task `{}` was not run: {NO_RUNG_CAN_RUN}, as every rung's model failed its \
+                 tool-use probe at plan start: {}. roko does not send a task the ladder routes \
+                 to a model outside it: fix those providers, or pin a model (`--model`, or the \
+                 task's `model_hint`), then resume the plan. A rung refused on its provider's \
+                 billing is probed again when the next run starts, so recharge and resume; any \
+                 other probe verdict stands for a day, and `roko learn probes clear <model>` (or \
+                 `--all`) has the next run probe it again",
+                task.id,
+                rungs.join("; ")
+            ),
+        ))
     }
 
     /// The bounds M1's `decision` puts on `task`'s rungs: the rungs its θ
@@ -813,7 +825,8 @@ impl GraphTaskDispatcher {
     /// says the rung's model cannot run the task here, and the task climbs,
     /// as two failed checks climb it. A failure of another class, a failure
     /// of the provider account, which failover and the circuit breaker
-    /// answer, or a failover substitute's try breaks the run.
+    /// answer, the harness's own failure, which says nothing of the model,
+    /// or a failover substitute's try breaks the run.
     fn note_infra_failure(
         &self,
         spec: &TaskExecutionSpec,
@@ -963,20 +976,21 @@ const ACCOUNT_FAILURES: [&str; 2] = ["rate_limit", "auth_failure"];
 /// (`denied:provider_stream_limit_exceeded`), any other failure by its
 /// outcome and its kind (`provider_error:timeout` for a stream that stalled,
 /// `provider_error:server_error` for one that broke, `timeout:timeout` for an
-/// attempt that ran out of time or that the stall watchdog cancelled). A try
-/// that no provider call failed (the harness's own failure) counts by its
-/// outcome alone. `None` for a failover substitute's try, for a failure of
-/// the provider account ([`ACCOUNT_FAILURES`], a spent usage window, a
+/// attempt that ran out of time or that the stall watchdog cancelled).
+/// `None`, which ends the run, for a try no provider call failed: the
+/// harness's own failure (a prompt that would not assemble, a spend the cost
+/// ledger could not record, the plan's spent budget, a cancellation) says
+/// nothing of the rung's model, whose next rung would fail the same way
+/// (find-b1c7a7). `None` too for a failover substitute's try, for a failure
+/// of the provider account ([`ACCOUNT_FAILURES`], a spent usage window, a
 /// refused bill), and for a denial no retry can change, which ends the task.
 fn infra_failure_class(settled: &SettledAttempt) -> Option<String> {
     let verdict = &settled.verdict;
     if !verdict.executed.failover_chain.is_empty() {
         return None;
     }
+    let failure = settled.call_failure.as_ref()?;
     let outcome = wire_word(&verdict.outcome);
-    let Some(failure) = &settled.call_failure else {
-        return Some(outcome);
-    };
     let kind = match failure {
         CallFailure::ImmuneDenied { code } => return Some(format!("denied:{code}")),
         CallFailure::ProviderExhausted | CallFailure::Billing | CallFailure::PermanentDenial(_) => {
@@ -1355,7 +1369,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
             .dispatch(&make_spec(&task), Vec::new(), &ctx)
             .await
             .expect_err("no rung can run the task");
-        assert!(matches!(error, RokoError::Rejected(_)), "{error}");
+        assert!(refused_for_no_rung(&error).is_some(), "{error}");
         let message = error.to_string();
         for named in [
             "no rung of the routing ladder can run".to_string(),
@@ -1377,7 +1391,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
             .dispatch(&make_spec(&pinned), Vec::new(), &ctx)
             .await
             .expect_err("its verify step fails");
-        assert!(!matches!(error, RokoError::Rejected(_)), "{error}");
+        assert!(refused_for_no_rung(&error).is_none(), "{error}");
         assert_eq!(called_models(&temp), [TOP], "the pinned model ran it");
 
         dispatcher.close_run_attempts(RUN);
@@ -2892,6 +2906,83 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
                 "{failure}"
             );
         }
+    }
+
+    /// find-b1c7a7: a try the harness failed (a prompt that would not
+    /// assemble, a spend the cost ledger could not record, the plan's spent
+    /// budget, a cancellation) says nothing of its rung's model, so two of
+    /// one kind in a row on a rung leave the task where it is, and one
+    /// between two infra failures of one class breaks their run.
+    #[tokio::test]
+    async fn harness_failures_never_climb_the_ladder() {
+        const STALL: &str = "provider: timeout: stream stalled: no data within 120000ms";
+
+        let temp = tempdir().expect("tempdir");
+        let (dispatcher, task) = ladder_fixture(&temp).await;
+        let spec = make_spec(&task);
+        let ctx = CellContext::new().with_run_id(RUN.to_string());
+        let settle_on_cheap_rung = |task: &TaskDef, settlement: Settlement| {
+            let mut attempt = dispatcher.open_attempt(&spec, task, &ctx);
+            attempt.record_ladder(
+                AttemptLadder {
+                    rung: Some("cheap".to_string()),
+                    index: Some(0),
+                    step: 0,
+                    reason: LadderReason::Start,
+                    exhausted: false,
+                    router_pick: None,
+                },
+                false,
+            );
+            let settled = attempt.settle(settlement, CHEAP, None);
+            assert_eq!(
+                settled.verdict.blame,
+                Blame::Harness,
+                "{:?}",
+                settled.verdict.outcome
+            );
+            dispatcher.note_ladder_outcome(&spec, task, &settled);
+        };
+        let harness_failures: [(&str, fn() -> Settlement); 3] = [
+            ("T-HARNESS", || {
+                Settlement::harness_failure(&RokoError::Planning(
+                    "prompt assembly failed".to_string(),
+                ))
+            }),
+            ("T-BUDGET", || {
+                Settlement::budget_exhausted("the plan's budget is spent")
+            }),
+            ("T-CANCEL", || {
+                Settlement::provider_call_error(&RokoError::Cancelled(
+                    "the plan run stopped".to_string(),
+                ))
+            }),
+        ];
+        for (id, failure) in harness_failures {
+            let mut other = task.clone();
+            other.id = id.to_string();
+            for _ in 0..INFRA_FAILURES_PER_RUNG {
+                settle_on_cheap_rung(&other, failure());
+            }
+            assert_eq!(dispatcher.ladder_step(&spec, &other), 0, "{id}");
+        }
+
+        dispatcher.note_ladder_outcome(
+            &spec,
+            &task,
+            &infra_failure_on_cheap_rung(&spec, &task, 1, STALL, None, false),
+        );
+        settle_on_cheap_rung(&task, (harness_failures[0].1)());
+        dispatcher.note_ladder_outcome(
+            &spec,
+            &task,
+            &infra_failure_on_cheap_rung(&spec, &task, 3, STALL, None, false),
+        );
+        assert_eq!(
+            dispatcher.ladder_step(&spec, &task),
+            0,
+            "a harness failure breaks a run of stalls"
+        );
     }
 
     /// bug-f6b99f: a try whose reply ran past its model's output limit

@@ -112,11 +112,17 @@ pub trait InterventionPolicy: Send + Sync {
 }
 
 /// Default escalation policy: worst severity wins.
+///
+/// Among outputs of equal severity the last one wins. The conductor lists its
+/// watchers general first, so a specific watcher's reason
+/// (`compile-fail-repeat`'s error) wins a tie with a general one's
+/// (`iteration-loop`'s count).
 #[derive(Debug, Clone, Default)]
 pub struct WorstSeverityPolicy;
 
 impl InterventionPolicy for WorstSeverityPolicy {
     fn evaluate(&self, outputs: &[WatcherOutput], _ctx: &Context) -> ConductorDecision {
+        // `max_by_key` returns the last of several equal maxima.
         let worst = outputs.iter().max_by_key(|o| o.severity);
         worst.map_or_else(ConductorDecision::cont, WatcherOutput::to_decision)
     }
@@ -208,10 +214,7 @@ impl BanditPolicy {
             .find_map(|o| match o.watcher.as_str() {
                 "compile-fail-repeat" => Some(ErrorPattern::Compile),
                 "test-failure-budget" => Some(ErrorPattern::Test),
-                "iteration-loop" | "stuck-pattern" => Some(ErrorPattern::LoopDetected),
-                "context-window-pressure" => Some(ErrorPattern::ContextOverflow),
-                "time-overrun" => Some(ErrorPattern::Timeout),
-                "cost-overrun" => Some(ErrorPattern::RateLimit),
+                "iteration-loop" => Some(ErrorPattern::LoopDetected),
                 _ => None,
             })
             .unwrap_or(ErrorPattern::Unknown);
@@ -429,7 +432,7 @@ mod tests {
     fn bandit_policy_state_from_outputs_maps_watchers() {
         let outputs = vec![
             WatcherOutput::new("compile-fail-repeat", Severity::Warning, "3 fails"),
-            WatcherOutput::new("cost-overrun", Severity::Info, "fine"),
+            WatcherOutput::new("ghost-turn", Severity::Info, "fine"),
         ];
         let state = BanditPolicy::state_from_outputs(&outputs);
         assert_eq!(state.error_pattern, ErrorPattern::Compile);
@@ -440,7 +443,7 @@ mod tests {
     #[test]
     fn bandit_policy_state_critical_maps_architectural() {
         let outputs = vec![WatcherOutput::new(
-            "stuck-pattern",
+            "iteration-loop",
             Severity::Critical,
             "stuck",
         )];

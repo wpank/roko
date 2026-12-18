@@ -26,7 +26,6 @@ pub mod cold_substrate;
 /// Cross-platform disk space checker and runtime monitor.
 pub mod disk;
 pub mod file_substrate;
-pub mod gc;
 /// The `.roko/` layout catalog, which lives in roko-core.
 pub use roko_core::layout;
 pub mod log_rotation;
@@ -52,7 +51,6 @@ pub use disk::{
     available_disk_mb, get_disk_usage,
 };
 pub use file_substrate::FileSubstrate;
-pub use gc::{FsRetentionPolicy, GcCandidate, GcEngine, GcReport};
 pub use layout::{LayoutVersion, RokoLayout};
 pub use metrics::MetricsLog;
 pub use observability::{
@@ -63,8 +61,7 @@ pub use observability::{
 pub use pointer::PointerStore;
 pub use target_cleanup::{
     CacheCandidateKind, CacheCleanupCandidate, CacheCleanupPolicy, CacheCleanupReport,
-    CleanupReport, ColdBuildRisk, ProtectedCachePath, TargetDir, cargo_clean, clean_stale_targets,
-    cleanup_workspace_caches, scan_target_dirs,
+    ColdBuildRisk, ProtectedCachePath, TargetDir, cleanup_workspace_caches, scan_target_dirs,
 };
 pub use tool_audit::{AuditLine, ScrubAuditAdapter, ToolAuditLog};
 pub use trace_sink::{JsonlTraceSink, TraceSinkHealth, default_trace_sink};

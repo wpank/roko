@@ -21,10 +21,6 @@ use serde::{Deserialize, Serialize};
 /// Paths for all persistent state files.
 #[derive(Debug, Clone)]
 pub struct PersistPaths {
-    /// `.roko/state/orchestrator.json` — aggregate orchestrator snapshot.
-    pub orchestrator_json: PathBuf,
-    /// `.roko/state/run-state.json` — runner-owned cost/token/completed-task snapshot.
-    pub run_state_json: PathBuf,
     /// `.roko/episodes.jsonl` — episode log.
     pub episodes_jsonl: PathBuf,
     /// `.roko/learn/efficiency.jsonl` — efficiency events.
@@ -33,8 +29,6 @@ pub struct PersistPaths {
     pub cascade_router_json: PathBuf,
     /// `.roko/runtime/agent-pids.json` — live agent PIDs.
     pub agent_pids_json: PathBuf,
-    /// `.roko/state/events.json` — event log for replay.
-    pub events_json: PathBuf,
     /// `.roko/events.jsonl` — append-only runner event log consumed by TUI/server.
     pub events_jsonl: PathBuf,
     /// `.roko/state/status.json` — lightweight runner status for fast polling.
@@ -57,13 +51,10 @@ impl PersistPaths {
         }
 
         Ok(Self {
-            orchestrator_json: layout.orchestrator_snapshot(),
-            run_state_json: layout.run_state_path(),
             episodes_jsonl: layout.root_episodes_path(),
             efficiency_jsonl: layout.efficiency_path(),
             cascade_router_json: layout.cascade_router_path(),
             agent_pids_json: layout.agent_pids_path(),
-            events_json: layout.event_log_snapshot(),
             events_jsonl: layout.events_jsonl_path(),
             status_json: state.join("status.json"),
         })

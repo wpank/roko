@@ -129,12 +129,12 @@ shown as `[SET]` or `[UNSET]`), stability, and description.
 ### Check secrets
 
 ```bash
-roko config check-secrets
+roko config secrets check
 ```
 
-Reports which configured provider API key variables are set, unset, or
-invalid. Uses the `Sensitivity::Secret` classification -- actual values
-are never printed.
+Reports which of the `${VAR}` references in the active config file are set
+and which are missing (a `GITHUB_TOKEN` or `SLACK_BOT_TOKEN` is also checked
+against its API); values are never printed.
 
 ---
 

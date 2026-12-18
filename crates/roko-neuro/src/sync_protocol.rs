@@ -238,7 +238,7 @@ impl MeshLayout {
     /// Create a mesh layout rooted at `workdir/.roko/mesh`.
     pub fn new(workdir: &Path) -> Self {
         Self {
-            root: workdir.join(".roko").join("mesh"),
+            root: roko_core::layout::RokoLayout::for_project(workdir).mesh_dir(),
         }
     }
 
@@ -333,10 +333,7 @@ fn save_peer_cursor(path: &Path, cursor: &PeerCursorV1) -> Result<()> {
 
 /// Path to the legacy version-vectors file.
 fn legacy_vv_path(workdir: &Path) -> PathBuf {
-    workdir
-        .join(".roko")
-        .join("neuro")
-        .join("version-vectors.json")
+    roko_core::layout::RokoLayout::for_project(workdir).legacy_version_vectors_path()
 }
 
 /// Check whether a legacy version-vectors.json exists for this peer.

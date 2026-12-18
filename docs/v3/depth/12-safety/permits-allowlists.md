@@ -18,9 +18,16 @@ The Roko tool permission system operates at three levels that compose conjunctiv
 A tool call succeeds only if the role grants the required permissions AND the tool is
 not on the task's deny list AND (if an allow list exists) the tool is on the allow list.
 
+One type puts the three together for each call: `EffectiveToolPolicy`
+(`crates/roko-agent/src/safety/tool_policy.rs`), which the dispatcher asks once, before
+any hook or handler. A tool that is not one of roko-std's sixteen (an MCP server's, a
+plugin's) needs what the role's own profile grants as well as what the tool loop grants,
+unless an allow list names it: a role grants a capability when it may run every roko-std
+tool that needs it.
+
 ---
 
-## 2. ToolPermissionPolicy
+## 2. ToolPermission
 
 The `ToolPermission` struct declares what a tool requires:
 
@@ -106,36 +113,42 @@ Use cases:
 
 ### Evaluation order
 
-The deny list is evaluated before the allow list:
+`ToolDispatcher::dispatch` (`crates/roko-agent/src/dispatcher/mod.rs`) decides whether a
+role may run a tool before any hook or handler:
 
 1. **Schema validation** -- check arguments against JSON schema.
-2. **Tool existence** -- verify the tool exists in the registry.
-3. **Deny list** -- if in `denied_tools`, reject.
-4. **Allow list** -- if `allowed_tools` is non-empty and tool not in it, reject.
-5. **Permission check** -- verify `satisfied_by()`.
-6. **Safety layer** -- run `SafetyLayer::check_pre_execution()`.
+2. **Tool existence** -- an unregistered name is an unknown tool and is refused.
+3. **The tool policy** -- `EffectiveToolPolicy` puts the deny lists, the allow lists and
+   the capability check together and refuses the call when any of them does. A denial
+   always wins.
+
+The hooks, the `SafetyLayer` (`check_pre_execution_with_def`: sandbox level, corrigibility,
+the contract's taint ceiling, rate limits, the shell policy, network, path, and the
+contract's invariants and governance), the immune controls and the outbound-effect policy
+follow.
 
 ---
 
 ## 5. AgentContract Tool Policy
 
-Beyond role and task filters, `AgentContract` provides a fourth policy layer:
+The role's contract is one of the sources the tool policy reads:
 
 ```rust
 pub struct AgentContract {
-    pub role: AgentRole,
+    pub role: String,
+    pub invariants: Vec<Invariant>,
+    pub governance: Vec<GovernanceRule>,
+    pub recovery: Vec<RecoveryAction>,
     pub allowed_tools: Option<Vec<String>>,
-    pub denied_tools: Option<Vec<String>>,
-    pub governance_rules: Vec<GovernanceRule>,
+    pub max_taint_level: CamelTaintLevel,
 }
 ```
 
-The contract intersects with role and task filters:
-
-- Role allowlists intersect with contract allowlists.
-- Denials from any source win.
-- Unknown roles deny all.
-- Unsupported policy-bearing dispatches are rejected.
+- The tools the role may never run are a `GovernanceRule::ForbiddenTools` rule, which the
+  contract takes from roko-std's role profile when it loads; the bundled YAML names no tools.
+- `allowed_tools`, when set, is a list the tool must be on.
+- A role with no bundled contract gets `AgentContract::restricted`, whose empty
+  `allowed_tools` refuses every tool.
 
 ---
 
@@ -184,19 +197,18 @@ run via `join_all`, `Serial` tools run sequentially.
 
 ## 7. Configuration
 
-Tool permissions and filters are configurable in `roko.toml`:
+An operator narrows a role's tools in `roko.toml`, with globs (`*` matches any run of
+characters):
 
 ```toml
-[agent]
-default_role = "Implementer"
-mcp_config = ".roko/mcp-config.json"
-
-[safety]
-bash_deny_patterns = ["npm run deploy", "cargo publish"]
-network_allow_hosts = [".github.com", ".crates.io"]
-rate_limit_calls = 120
-rate_limit_window_secs = 60
+[agent.roles.reviewer]
+tools = ["read_file", "grep", "glob", "git_*"]
 ```
+
+The list binds on top of the contract and the task: a tool must be on it as well. The
+sandbox level is `[runner] sandbox_level` (`restrict` by default). roko has no `[safety]`
+section: the shell policy has no switches, and the network and rate-limit policies take
+their defaults.
 
 ---
 
@@ -217,9 +229,12 @@ The permission system fails closed at every decision point:
 
 - Unknown tool names: denied.
 - Missing permission flags: the unflagged capability is treated as denied.
-- Empty allow list with non-empty deny list: deny list applies, all others allowed.
-- Both lists empty: all tools available within role permissions.
+- No allow list, with a deny list: the deny list applies, and the other tools need the
+  capabilities the role grants.
+- Neither list: every tool the role's capabilities cover.
 - Role not recognized: all tools denied.
+- A tool outside roko-std's own (an MCP server's, a plugin's) that no allow list names: it
+  needs what the role's own profile grants.
 
 ---
 
@@ -237,8 +252,10 @@ The permission system fails closed at every decision point:
 
 | Component | Location |
 |---|---|
-| ToolPermission | `crates/roko-core/src/tool.rs` |
-| ToolDef | `crates/roko-core/src/tool.rs` |
+| ToolPermission | `crates/roko-core/src/tool/def.rs` |
+| ToolDef | `crates/roko-core/src/tool/def.rs` |
+| EffectiveToolPolicy | `crates/roko-agent/src/safety/tool_policy.rs` |
 | ToolDispatcher | `crates/roko-agent/src/dispatcher/mod.rs` |
 | SafetyLayer | `crates/roko-agent/src/safety/mod.rs` |
-| AgentContract | `crates/roko-core/src/agent_contract.rs` |
+| AgentContract | `crates/roko-agent/src/safety/contract.rs` |
+| Role tool profiles | `crates/roko-std/src/roles.rs` |

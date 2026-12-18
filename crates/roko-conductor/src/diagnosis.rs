@@ -372,12 +372,23 @@ fn built_in_patterns() -> Vec<ErrorPattern> {
             case_insensitive: false,
         },
         // ---- Test failures ----
+        // libtest's failed summary, matched as `roko_core::libtest::failed`
+        // reads it: in any case, so Forge's `Test result: FAILED` counts too.
         ErrorPattern {
             name: "rust-test-failure",
-            needle: "test result: FAILED",
+            needle: roko_core::libtest::FAILED_SUMMARY,
             category: ErrorCategory::TestFailure,
             suggested_action: SuggestedIntervention::RetryWithContext,
-            case_insensitive: false,
+            case_insensitive: true,
+        },
+        // Forge 1.x's failed suite, `Suite result: FAILED`, the other line
+        // `roko_core::libtest::failed` reads as a failed run.
+        ErrorPattern {
+            name: "forge-suite-failure",
+            needle: roko_core::libtest::FAILED_SUITE_SUMMARY,
+            category: ErrorCategory::TestFailure,
+            suggested_action: SuggestedIntervention::RetryWithContext,
+            case_insensitive: true,
         },
         ErrorPattern {
             name: "assertion-failed",
@@ -649,6 +660,28 @@ mod tests {
             .iter()
             .any(|r| r.category == ErrorCategory::TestFailure);
         assert!(has_test);
+    }
+
+    /// The test-failure patterns match what the shared libtest reader reads
+    /// as a failed run, Forge's capitalised summaries included (forge 1.x's
+    /// `Suite result:`, bug-b4eef4), and not a passing one.
+    #[test]
+    fn test_failure_pattern_follows_the_shared_libtest_reader() {
+        for output in [
+            "test result: FAILED. 2 passed; 1 failed; 0 ignored",
+            "Test result: FAILED. 0 passed; 1 failed; 0 skipped",
+            "Suite result: FAILED. 2 passed; 1 failed; 0 skipped; finished in 3.65ms",
+            "test result: ok. 3 passed; 0 failed; 0 ignored",
+            "Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 1ms",
+        ] {
+            let matched = engine().diagnose(output).iter().any(|r| {
+                matches!(
+                    r.pattern_name.as_str(),
+                    "rust-test-failure" | "forge-suite-failure"
+                )
+            });
+            assert_eq!(matched, roko_core::libtest::failed(output), "{output}");
+        }
     }
 
     #[test]

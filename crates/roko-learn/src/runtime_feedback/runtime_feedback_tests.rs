@@ -161,6 +161,23 @@ fn rows(path: &Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// bug-d5cddf: a recorder opened on a directory of its own keeps its affect
+/// state inside it, where a project's recorder keeps it in `.roko/daimon`.
+#[tokio::test]
+async fn a_recorder_keeps_its_affect_state_inside_its_root() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("learning");
+    let _runtime = LearningRuntime::open_under(&root).await.unwrap();
+    assert!(root.join("daimon").is_dir());
+    assert!(
+        !tmp.path().join("daimon").exists(),
+        "nothing lands beside the root"
+    );
+
+    let _project = LearningRuntime::open_for_project(tmp.path()).await.unwrap();
+    assert!(tmp.path().join(".roko/daimon").is_dir());
+}
+
 #[tokio::test]
 async fn completed_run_with_unmeasured_cost_writes_no_cost_record() {
     let tmp = TempDir::new().unwrap();

@@ -510,7 +510,6 @@ const fn json_kind(v: &serde_json::Value) -> &'static str {
 mod tests {
     use super::super::builtin::{BUILTIN_TOOL_NAMES, TOOL_COUNT};
     use super::*;
-    use roko_core::AgentRole;
     use std::collections::HashSet;
 
     #[test]
@@ -552,6 +551,19 @@ mod tests {
             let def = reg.get(name).expect("name must be present");
             assert_eq!(def.name, *name, "index {i}");
         }
+    }
+
+    /// `STD_TOOL_NAMES` are exactly the tools roko-std defines as its own
+    /// (`ToolSource::Builtin`), the GitHub catalog's MCP tools apart.
+    #[test]
+    fn std_tool_names_are_the_tools_roko_std_runs_itself() {
+        let own: Vec<&str> = super::super::builtin::ROKO_BUILTIN_TOOLS
+            .iter()
+            .filter(|def| matches!(def.source, roko_core::tool::ToolSource::Builtin))
+            .filter(|def| !def.name.starts_with("chain."))
+            .map(|def| def.name.as_str())
+            .collect();
+        assert_eq!(own, super::super::builtin::STD_TOOL_NAMES);
     }
 
     #[test]
@@ -601,49 +613,6 @@ mod tests {
         let err = result.expect_err("validation should fail");
         let msg = format!("{err}");
         assert!(msg.contains("schema validation failed"));
-    }
-
-    #[test]
-    fn for_role_implementer_is_nonempty() {
-        let reg = StaticToolRegistry::new();
-        let tools = reg.for_role(AgentRole::Implementer);
-        assert!(
-            !tools.is_empty(),
-            "Implementer should see at least one tool"
-        );
-        // Implementer has read + write + exec → should see write_file and bash.
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(names.contains(&"read_file"));
-        assert!(names.contains(&"write_file"));
-        assert!(names.contains(&"bash"));
-    }
-
-    #[test]
-    fn for_role_auditor_is_read_only_subset() {
-        let reg = StaticToolRegistry::new();
-        let tools = reg.for_role(AgentRole::Auditor);
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        // Auditor is read-only → read_file/grep/glob/ls visible; write_file/bash not.
-        assert!(names.contains(&"read_file"));
-        assert!(names.contains(&"grep"));
-        assert!(names.contains(&"glob"));
-        assert!(names.contains(&"ls"));
-        assert!(!names.contains(&"write_file"));
-        assert!(!names.contains(&"bash"));
-        assert!(!names.contains(&"web_fetch"));
-    }
-
-    #[test]
-    fn for_role_preserves_allowlist_invariants() {
-        let reg = StaticToolRegistry::new();
-        // Every role enumerates without panic and returns a subset of all().
-        let all_roles: Vec<AgentRole> = std::iter::once(AgentRole::Conductor)
-            .chain(AgentRole::ALL_AGENTS.iter().copied())
-            .collect();
-        for role in all_roles {
-            let tools = reg.for_role(role);
-            assert!(tools.len() <= TOOL_COUNT);
-        }
     }
 
     /// Verify that all 19 GitHub MCP tools appear in the catalog with correct

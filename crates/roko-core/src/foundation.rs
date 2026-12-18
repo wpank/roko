@@ -3,7 +3,6 @@
 //! These define the contracts between the engine and its services:
 //! - `ModelCaller` - call LLMs (implemented by roko-agent)
 //! - `FeedbackSink` - record feedback (implemented by roko-learn)
-//! - `GateRunner` - run verification gates (implemented by roko-gate)
 //! - `EventConsumer` - observe runtime events (implemented by adapters)
 //! - `EffectExecutor` - execute side-effects (implemented by roko-runtime)
 
@@ -643,7 +642,7 @@ pub trait FeedbackSink: Send + Sync {
     async fn flush(&self) -> Result<()>;
 }
 
-// -- GateRunner --
+// -- Gate run types --
 
 /// Configuration for a gate run.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -735,19 +734,12 @@ impl GateReport {
     }
 }
 
-/// Run a set of verification gates against a working directory.
-#[async_trait]
-pub trait GateRunner: Send + Sync {
-    /// Execute gates per the config, returning a report.
-    async fn run_gates(&self, config: GateConfig) -> Result<GateReport>;
-}
-
 // -- Shared gate evaluation contract (#250) --
 
 /// Request for a single gate rung evaluation, shared between Runner-v2 and Graph.
 ///
-/// This is the executor-neutral contract consumed by `GatePipelineCell` via
-/// `CellContext.resources.gates`. It carries only the data needed to evaluate
+/// This is the executor-neutral contract roko-graph's `PlanGateCell` consumes
+/// via `CellContext.resources.gates`. It carries only the data needed to evaluate
 /// one rung — the caller is responsible for orchestrating multi-rung pipelines.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SharedGateRequest {
@@ -864,7 +856,7 @@ pub enum SharedGateError {
     Internal { reason: String },
 }
 
-/// Shared gate evaluator trait consumed by `GatePipelineCell` via
+/// Shared gate evaluator trait that roko-graph's `PlanGateCell` consumes via
 /// `CellContext.resources.gates`.
 ///
 /// This is the executor-neutral contract that both Runner-v2 and Graph can use.

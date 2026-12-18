@@ -157,4 +157,3 @@ heavily monitored resources and exploit informational advantages.
 |---|---|
 | Chain primitives | `crates/roko-chain/` |
 | Gate pipeline | `crates/roko-gate/` |
-| Adaptive risk Layer 5 | `crates/roko-agent/src/safety/risk.rs` |

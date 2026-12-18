@@ -50,6 +50,7 @@ use crate::process::ResourceLimits;
 use crate::rate_limit::ProviderRateLimiter;
 use crate::safety::DataLlmBoundary;
 use crate::safety::contract::AgentContract;
+use crate::safety::tool_policy::tool_loop_grant;
 use crate::{Agent, ExecAgent};
 use indexmap::IndexMap;
 use roko_core::agent::{ProviderKind, resolve_model};
@@ -64,7 +65,6 @@ use roko_core::tool::{
     CorrelationEnvelope, MetricsSink, ToolDef, ToolFormat, ToolPermission, ToolRegistry, TraceSink,
 };
 use roko_core::{ModelInputMessage, Temperament};
-use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
@@ -630,39 +630,14 @@ pub fn build_provider_tool_dispatcher(
 /// The [`roko_core::AgentRole`] a contract binds, or `None` for a role roko
 /// does not know.
 fn contract_role(contract: &AgentContract) -> Option<roko_core::AgentRole> {
-    serde_json::from_value(Value::String(contract.role.clone())).ok()
+    serde_json::from_value(serde_json::Value::String(contract.role.clone())).ok()
 }
 
-/// The capabilities a tool loop built from `options` grants its tool calls:
-/// the dispatcher refuses a tool whose required permission they do not cover
-/// (`ToolPermission::satisfied_by`). Reading, writing, running commands and
-/// git are granted to every role, whose contract and tool profile allow or
-/// forbid those tools by name. The network is granted per role
-/// ([`role_reaches_network`]), so `web_fetch`, `web_search` and the MCP tools
-/// that reach the open world run only for a role whose work needs them
-/// (gap-da31f2).
+/// The capabilities a tool loop built from `options` grants its tool calls
+/// ([`tool_loop_grant`]: the network to the researcher alone, gap-da31f2).
 #[must_use]
 pub(crate) fn tool_loop_capabilities(options: &AgentOptions) -> ToolPermission {
-    ToolPermission {
-        read: true,
-        write: true,
-        exec: true,
-        git: true,
-        network: role_reaches_network(options.agent_contract.as_ref()),
-    }
-}
-
-/// Whether the role `contract` binds may reach the network from roko's own
-/// tool loop: its default permissions grant it (`AgentRole::tool_permissions`,
-/// which grants it to the researcher alone) and its contract does not keep it
-/// off (`AgentContract::permits_network`, the rule the Codex CLI's sandbox
-/// follows too). No contract, or a role roko does not know, keeps the network
-/// off.
-fn role_reaches_network(contract: Option<&AgentContract>) -> bool {
-    contract.is_some_and(|contract| {
-        contract_role(contract).is_some_and(|role| role.tool_permissions().network)
-            && contract.permits_network()
-    })
+    tool_loop_grant(options.agent_contract.as_ref())
 }
 
 /// Apply `options`' settings for a tool-loop agent's tool calls: their
@@ -1116,39 +1091,9 @@ pub struct AgentOptions {
     /// to the profile.
     pub thinking: Option<roko_core::foundation::ThinkingConfig>,
     pub bare_mode: bool,
-    /// Whether to skip Claude's permission system for this agent.
-    ///
-    /// Security audit inventory (PE_01):
-    /// - NEEDS FIX (hardcoded `true`):
-    ///   - crates/roko-agent/src/claude_cli_agent.rs:128
-    ///   - crates/roko-cli/src/runner/types.rs:1337
-    ///   - crates/roko-cli/src/runner/types.rs:1382
-    ///   - crates/roko-cli/src/agent_exec.rs:145
-    ///   - crates/roko-cli/src/serve_runtime.rs:547
-    ///   - crates/roko-cli/src/commands/plan.rs:394
-    ///   - crates/roko-serve/src/dispatch.rs:1824
-    ///   - crates/roko-acp/src/runner.rs:1763
-    /// - OK (hardcoded `false` / test-only):
-    ///   - crates/roko-agent/src/provider/claude_cli.rs:241
-    ///   - crates/roko-agent/src/claude_cli_agent.rs:1109
-    ///   - crates/roko-cli/src/agent_serve.rs:429
-    ///   - crates/roko-cli/src/commands/research.rs:66,264,377
-    ///   - crates/roko-cli/src/dispatch_v2.rs:1037
-    ///   - crates/roko-cli/src/run.rs:2054,2096
-    ///   - crates/roko-cli/tests/smoke.rs:260
-    ///   - crates/roko-dreams/src/runner.rs:169
-    /// - DIVERGENCE:
-    ///   - crates/roko-cli/src/run.rs:2784 (unknown roles default `true`; includes `network`)
-    /// - PROPAGATION:
-    ///   - crates/roko-agent/src/provider/claude_cli.rs:54
-    ///   - crates/roko-agent/src/claude_cli_agent.rs:328
-    ///   - crates/roko-cli/src/runner/agent_stream.rs:66,138
-    ///   - crates/roko-cli/src/agent_spawn.rs:59
-    ///   - crates/roko-cli/src/dispatch_v2.rs:320
-    ///   - crates/roko-cli/src/dispatch_v2.rs:357
-    ///   - crates/roko-cli/src/dispatch_v2.rs:728
-    ///   - crates/roko-cli/src/run.rs:1923,2003
-    /// Default MUST be `false`. PE_02 will flip all NEEDS FIX sites.
+    /// Whether to skip Claude's permission system for this agent: `false`
+    /// unless the workspace opts in (`runner.dangerously_skip_permissions`)
+    /// or a plan run asks for it (`--dangerously-skip-permissions`).
     pub dangerously_skip_permissions: bool,
     pub name: String,
     /// Pre-supplied tool definitions that do not require a dynamic execution
@@ -1549,6 +1494,22 @@ pub enum AgentCreationError {
         "Provider {0:?} cannot enforce a tool allowlist: its built-in tools have no binding allowlist"
     )]
     ToolAllowlistUnsupported(ProviderKind),
+    #[error(
+        "Provider {provider:?} cannot take the argument {argument:?} under a contract that \
+         restricts its tools: it would widen what the agent may call"
+    )]
+    ConflictingArgument {
+        provider: ProviderKind,
+        argument: String,
+    },
+    #[error(
+        "Provider {provider:?} could not write the settings that hold it to its contract's \
+         tools: {reason}"
+    )]
+    ContractSettingsUnwritable {
+        provider: ProviderKind,
+        reason: String,
+    },
 }
 
 #[cfg(test)]
@@ -2661,6 +2622,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_agent_for_model_returns_configured_agent() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-test",
             "choices": [{
@@ -2680,6 +2642,7 @@ mod tests {
         let options = AgentOptions {
             timeout_ms: Some(2_500),
             name: "factory-agent".to_string(),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 
@@ -2719,6 +2682,7 @@ mod tests {
     /// prompt without them.
     #[tokio::test]
     async fn cache_markers_are_stripped_for_non_anthropic_providers() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-test",
             "choices": [{
@@ -2741,6 +2705,7 @@ mod tests {
             timeout_ms: Some(2_500),
             name: "factory-agent".to_string(),
             system_prompt: Some(system_prompt.to_string()),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 
@@ -2776,6 +2741,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_agent_for_model_routes_perplexity_search_grounded_chat() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-pplx",
             "choices": [{
@@ -2795,6 +2761,7 @@ mod tests {
         let options = AgentOptions {
             timeout_ms: Some(45_000),
             name: "research-agent".to_string(),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         }
         .with_perplexity_search_options(SearchOptions {
@@ -2836,6 +2803,7 @@ mod tests {
     /// request's first message, as the tool-calling one does.
     #[tokio::test]
     async fn a_perplexity_model_without_tools_sends_the_system_prompt() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-pplx",
             "choices": [{
@@ -2851,6 +2819,7 @@ mod tests {
         let options = AgentOptions {
             timeout_ms: Some(45_000),
             system_prompt: Some("Cite every source you use.".to_string()),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 
@@ -2892,6 +2861,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_agent_fallback_for_unknown_model_key() {
+        let workspace = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.command = Some("cat".to_string());
 
@@ -2901,6 +2871,7 @@ mod tests {
             AgentOptions {
                 timeout_ms: Some(250),
                 name: "fallback-agent".to_string(),
+                immune_root: Some(workspace.path().to_path_buf()),
                 ..Default::default()
             },
         )
@@ -2933,6 +2904,7 @@ mod tests {
 
     #[test]
     fn exec_agent_fallback_defaults_safety_layer_when_unscoped() {
+        let workspace = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.command = Some("sh".to_string());
 
@@ -2943,6 +2915,7 @@ mod tests {
                 timeout_ms: Some(250),
                 name: "fallback-agent".to_string(),
                 extra_args: vec!["-c".to_string(), "rm -rf /".to_string()],
+                immune_root: Some(workspace.path().to_path_buf()),
                 ..Default::default()
             },
         )
@@ -2964,6 +2937,7 @@ mod tests {
 
     #[test]
     fn exec_agent_fallback_uses_scoped_safety_layer_when_active() {
+        let workspace = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.command = Some("sh".to_string());
 
@@ -2975,6 +2949,7 @@ mod tests {
                     timeout_ms: Some(250),
                     name: "fallback-agent".to_string(),
                     extra_args: vec!["-c".to_string(), "rm -rf /".to_string()],
+                    immune_root: Some(workspace.path().to_path_buf()),
                     ..Default::default()
                 },
             )
@@ -3060,6 +3035,7 @@ mod tests {
             AgentOptions {
                 timeout_ms: Some(5_000),
                 name: "factory-claude".to_string(),
+                immune_root: Some(tmp.path().to_path_buf()),
                 ..Default::default()
             },
         )

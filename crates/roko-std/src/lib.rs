@@ -22,6 +22,7 @@ pub use noop::{NoOpComposer, NoOpGate, NoOpPolicy, NoOpScorer};
 pub use roles::{
     IMPLEMENTER_TOOL_PROFILE, RESEARCHER_TOOL_PROFILE, REVIEWER_TOOL_PROFILE, RoleToolProfile,
     RoleToolProfileKind, SCRIBE_TOOL_PROFILE, STRATEGIST_TOOL_PROFILE, denied_tools_for_role,
+    role_reads_the_web, role_tool_profile,
 };
 pub use scorer::{ConstScorer, MulScorer, SumScorer};
 pub use tool::{

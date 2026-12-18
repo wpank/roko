@@ -556,11 +556,11 @@ fn phase_pipeline_marks_failed_gate_from_task_data() {
     assert_eq!(pipeline[4].pct, 0.0);
 }
 
-/// A state built from disk takes a plan's tasks from its `tasks.toml` and its
-/// task tracker. An executor snapshot an older roko left adds nothing: run
-/// state reaches the TUI from the hub.
+/// A state built from disk takes a plan's tasks from its `tasks.toml`. An
+/// executor snapshot an older roko left adds nothing: run state reaches the
+/// TUI from the hub.
 #[test]
-fn from_dashboard_data_populates_plan_tasks_from_tracker_and_tasks_toml() {
+fn from_dashboard_data_populates_plan_tasks_from_tasks_toml() {
     let tmpdir = tempdir().expect("tempdir");
     let root = tmpdir.path();
     let state_dir = root.join(".roko/state");
@@ -585,20 +585,6 @@ fn from_dashboard_data_populates_plan_tasks_from_tracker_and_tasks_toml() {
         serde_json::to_vec(&executor_state).expect("executor json"),
     )
     .expect("write executor state");
-
-    let tracker_state = serde_json::json!([
-        {
-            "plan_id": "plan-a",
-            "completed": ["task-1"],
-            "failed": ["task-3"],
-            "current_group_index": 1
-        }
-    ]);
-    fs::write(
-        state_dir.join("task-trackers.json"),
-        serde_json::to_vec(&tracker_state).expect("tracker json"),
-    )
-    .expect("write tracker state");
 
     fs::write(
         plan_dir.join("tasks.toml"),
@@ -2758,31 +2744,22 @@ fn live_and_replayed_tool_streams_are_identical() {
     );
 }
 
-/// gap-aabeff: a tool call from an agent's sidecar stream becomes a typed
-/// record and a Live Stream line naming the call, as a StateHub tool start
-/// does; the call's JSON, arguments included, never reaches the pane.
+/// gap-aabeff: a tool start published through the StateHub becomes a typed
+/// record and a Live Stream line naming the call; the call's JSON, arguments
+/// included, never reaches the pane.
 #[test]
-fn sidecar_tool_call_line_names_the_call_without_its_json() {
-    use crate::tui::ws_client::StreamChunk;
-    use serde_json::json;
-
+fn hub_tool_start_line_names_the_call_without_its_json() {
     let mut state = TuiState::default();
-    let call = json!({ "id": "c1", "name": "Bash", "arguments": { "command": "ls" } });
-    state.ingest_stream_chunk("a", StreamChunk::ToolCall(call));
-    let sidecar_line = state.agent_streams["a"].chunks.back().cloned();
-    assert_eq!(sidecar_line.as_deref(), Some("[tool ⏵ Bash c1]"));
+    let line = "\x1eroko.stream.v1 {\"kind\":\"tool_start\",\"payload\":\
+                {\"tool_id\":\"c1\",\"tool\":\"Bash\",\"args\":\"{\\\"command\\\":\\\"ls\\\"}\"}}";
+    state.ingest_agent_output("a", line);
+    assert_eq!(
+        state.agent_streams["a"].chunks.back().map(String::as_str),
+        Some("[tool ⏵ Bash c1]")
+    );
     let record = &state.agent_output_history.records_for("a")[0];
     assert_eq!(record.kind, OutputRecordKind::ToolCall);
     assert_eq!(record.tool_id.as_deref(), Some("c1"));
-    assert_eq!(record.tool_name.as_deref(), Some("Bash"));
-
-    // A tool start published through the StateHub reads the same.
-    let line = "\x1eroko.stream.v1 {\"kind\":\"tool_start\",\"payload\":{\"tool_id\":\"c1\",\"tool\":\"Bash\"}}";
-    state.ingest_agent_output("b", line);
-    assert_eq!(
-        state.agent_streams["b"].chunks.back().cloned(),
-        sidecar_line
-    );
 }
 
 /// gap-f59fe9: a task blocked by a failed one, which never started, is
@@ -2893,13 +2870,7 @@ fn agent_output_history_takes_later_ring_lines() {
     assert_eq!(texts(&state), lines(0..5));
 
     // Once AgentOutput events feed the agent, rings only repeat them.
-    state.push_agent_output_record(
-        "agent-1",
-        OutputRecordKind::Text,
-        "from an event".into(),
-        None,
-        None,
-    );
+    state.ingest_agent_output("agent-1", "from an event");
     append(&mut snap, 5..6);
     state.update_from_dashboard_snapshot(&snap);
     let after = texts(&state);

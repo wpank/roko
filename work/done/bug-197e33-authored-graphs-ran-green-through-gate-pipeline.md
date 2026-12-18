@@ -9,7 +9,7 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-graph/cells"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-15
 last_verified = 2026-12-10
 last_verified_rev = "9acf31a2c"
 source = "audit engine ENG-02 (refactor round 2026-12-09)"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn passthrough_verify_and_persist_cells_are_refused_by_production_starts' crates/roko-graph/src/engine.rs && cargo test -p roko-graph --lib engine::tests::graph_validation::passthrough_verify_and_persist_cells_are_refused_by_production_starts"
+superseded = "2026-12-15: e731ebc5f moved the Graph engine's tests from roko-graph/src/engine.rs to src/engine/tests.rs (find-9abfa0); the test is unchanged there"
+superseded_by = "e731ebc5f"
+
+[[verify]]
+command = "grep -qw 'fn passthrough_verify_and_persist_cells_are_refused_by_production_starts' crates/roko-graph/src/engine/tests.rs && cargo test -p roko-graph --lib engine::tests::graph_validation::passthrough_verify_and_persist_cells_are_refused_by_production_starts"
 
 [closed]
 at = 2026-12-10

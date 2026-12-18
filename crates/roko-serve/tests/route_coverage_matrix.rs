@@ -169,11 +169,6 @@ fn matrix() -> Vec<MatrixRow> {
             method: Method::GET,
             path: "/api/plans",
         },
-        // -- Research --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/research",
-        },
         // -- Jobs --
         MatrixRow {
             method: Method::GET,
@@ -205,20 +200,10 @@ fn matrix() -> Vec<MatrixRow> {
             method: Method::POST,
             path: "/api/heartbeats",
         },
-        // -- Templates --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/templates",
-        },
         // -- Config --
         MatrixRow {
             method: Method::GET,
             path: "/api/config",
-        },
-        // -- Subscriptions --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/subscriptions",
         },
         // -- Learning --
         MatrixRow {
@@ -261,13 +246,13 @@ fn matrix() -> Vec<MatrixRow> {
         },
         // -- Neuro --
         MatrixRow {
-            method: Method::GET,
-            path: "/api/neuro/stats",
+            method: Method::POST,
+            path: "/api/neuro/query",
         },
         // -- Diagnosis --
         MatrixRow {
             method: Method::GET,
-            path: "/api/diagnosis",
+            path: "/api/diagnosis/recent",
         },
         // -- Gates --
         MatrixRow {
@@ -288,11 +273,6 @@ fn matrix() -> Vec<MatrixRow> {
         MatrixRow {
             method: Method::GET,
             path: "/api/feeds",
-        },
-        // -- Recipes --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/recipes",
         },
         // -- Groups --
         MatrixRow {
@@ -319,30 +299,10 @@ fn matrix() -> Vec<MatrixRow> {
             method: Method::GET,
             path: "/api/deployments",
         },
-        // -- Integrations --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/integrations",
-        },
-        // -- Secrets --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/secrets",
-        },
-        // -- Triggers --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/triggers",
-        },
         // -- Meta --
         MatrixRow {
             method: Method::GET,
             path: "/api/meta/health",
-        },
-        // -- Connectors --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/connectors",
         },
         // -- Arenas --
         MatrixRow {
@@ -362,23 +322,6 @@ fn matrix() -> Vec<MatrixRow> {
             method: Method::GET,
             path: "/api/registries/events",
         },
-        // -- Gateway --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/gateway/stats",
-        },
-        MatrixRow {
-            method: Method::POST,
-            path: "/api/gateway/inference",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/gateway/models",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/rate-limits",
-        },
         // -- Team --
         MatrixRow {
             method: Method::GET,
@@ -387,11 +330,6 @@ fn matrix() -> Vec<MatrixRow> {
         MatrixRow {
             method: Method::GET,
             path: "/api/team/members",
-        },
-        // -- Vision loop --
-        MatrixRow {
-            method: Method::POST,
-            path: "/api/vision-loop",
         },
         // -- Auth / API keys --
         MatrixRow {

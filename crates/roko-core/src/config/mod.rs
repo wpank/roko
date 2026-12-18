@@ -44,7 +44,6 @@ pub mod showcase;
 pub mod spec_quality;
 pub mod subscriptions;
 pub mod timeouts;
-pub mod tools;
 pub mod tui_cfg;
 pub mod validation;
 
@@ -88,9 +87,9 @@ pub use schema::{
     SchedulerConfig, SchedulerCronConfig, ServeAuthConfig, ServeConfig, ServeDeployConfig,
     ServeDeployWebhookConfig, ServerConfig, SpecDriftConfig, StateHubConfig, StrategySpaceConfig,
     StuckPatternConfig, SubscriptionConfig, SubscriptionFilterConfig, SubscriptionTrigger,
-    TestFailureBudgetConfig, TimeOverrunConfig, ToolProfileConfig, ToolsConfig, TracingConfig,
-    TuiConfig, ValidationConfig, WatcherConfig, WatcherPathConfig, WatcherThresholds,
-    WebhooksConfig, WorktreeCountConfig, builtin_profiles, resolve_profile,
+    TestFailureBudgetConfig, TimeOverrunConfig, TracingConfig, TuiConfig, ValidationConfig,
+    WatcherConfig, WatcherPathConfig, WatcherThresholds, WebhooksConfig, WorktreeCountConfig,
+    builtin_profiles, env_flag, parse_bool_env, resolve_profile,
 };
 pub use serve::GitHubConfig;
 pub use spec_quality::{SpecQualityConfig, SpecQualityMode};

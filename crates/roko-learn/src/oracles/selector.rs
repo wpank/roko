@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use rand::Rng;
 use roko_core::OracleDomain;
 
+use crate::sampling::sample_beta;
+
 /// Identifier for a registered oracle.
 pub type OracleId = String;
 
@@ -239,41 +241,6 @@ impl OracleSelector {
         }
 
         batch
-    }
-}
-
-/// Sample from Beta(alpha, beta) using Gamma variates.
-fn sample_beta<R: Rng + ?Sized>(alpha: f64, beta: f64, rng: &mut R) -> f64 {
-    let x = sample_gamma(alpha.max(f64::MIN_POSITIVE), rng);
-    let y = sample_gamma(beta.max(f64::MIN_POSITIVE), rng);
-    let total = x + y;
-    if total < f64::EPSILON { 0.5 } else { x / total }
-}
-
-/// Sample from Gamma(shape, 1) using Marsaglia-Tsang method.
-fn sample_gamma<R: Rng + ?Sized>(shape: f64, rng: &mut R) -> f64 {
-    if shape < 1.0 {
-        // Boost: Gamma(a) = Gamma(a+1) * U^(1/a)
-        let u: f64 = rng.gen_range(f64::MIN_POSITIVE..1.0);
-        return sample_gamma(shape + 1.0, rng) * u.powf(1.0 / shape);
-    }
-    let d = shape - 1.0 / 3.0;
-    let c = 1.0 / (9.0 * d).sqrt();
-    loop {
-        let x: f64 = {
-            // Standard normal via Box-Muller.
-            let u1: f64 = rng.gen_range(f64::MIN_POSITIVE..1.0);
-            let u2: f64 = rng.gen_range(0.0_f64..1.0);
-            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
-        };
-        let v = (1.0 + c * x).powi(3);
-        if v <= 0.0 {
-            continue;
-        }
-        let u: f64 = rng.gen_range(f64::MIN_POSITIVE..1.0);
-        if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() {
-            return d * v;
-        }
     }
 }
 

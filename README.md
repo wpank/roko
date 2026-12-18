@@ -193,7 +193,7 @@ costs are only an example):
 
 Roko ran most of the build of its own web portal: 16 plans and 173 tasks.
 
-36 workspace members · ~1.2M lines of Rust · 11,000+ tests · MIT OR Apache-2.0
+Agents from any vendor · a check on every task · a measured false-pass rate · Rust, MIT OR Apache-2.0
 
 The design is described in the whitepaper, [Roko: A Cybernetic Harness for Multi-Agent Orchestration](https://github.com/wpank/roko/releases/tag/whitepaper-v1) (PDF; source in [docs/whitepaper](docs/whitepaper/)).
 
@@ -225,8 +225,8 @@ without it, force one rebuild with `touch crates/roko-serve/build.rs`.
 
 ### 2. Set up a workspace
 
-Put your API keys in `~/.roko/.env` first (`roko setup` creates the file), then run `roko init`
-at the root of your project:
+Put your API keys in `~/.roko/.env` first (`roko config secrets set ANTHROPIC_API_KEY` asks for
+one and keeps it there), then run `roko init` at the root of your project:
 
 ```bash
 cd path/to/your-project
@@ -513,7 +513,6 @@ unknown safety contracts fail closed, so an unsupported tool use is denied.
 | `roko-serve` | HTTP control plane: REST, SSE and WebSocket on port 6677 |
 | `roko-agent-server` | Per-agent HTTP sidecar |
 | `roko-acp` | Agent Client Protocol server for editors |
-| `roko-gateway` | Inference gateway: provider routing and fallback, caching, cost accounting |
 | `roko-fs` | Append-only JSONL substrate, garbage collection, `.roko/` layout |
 | `roko-std` | Standard tool definitions and MCP resolvers |
 | `roko-plugin` | Plugin manifests, declarative tools, capability policy, dependency resolution |
@@ -686,7 +685,7 @@ max_turn_usd = 0.5
 ### Config management
 
 ```bash
-roko config init                            # interactive wizard for the global config
+roko setup --global                         # interactive wizard for the global config
 roko config show                            # effective merged config
 roko config validate                        # check keys, providers and models
 roko config migrate                         # upgrade a legacy config
@@ -702,9 +701,10 @@ roko github status
 roko --json github status
 ```
 
-Inbound webhooks use a separate `GITHUB_WEBHOOK_SECRET`. The
-[GitHub integration guide](docs/v2/GITHUB-INTEGRATION.md) covers what the integration automates,
-least-privilege setup, MCP configuration, branch naming, CI validation, and troubleshooting.
+Inbound webhooks are verified with `[webhooks.github] secret`, given as a `${VAR}` reference such as
+`${GITHUB_WEBHOOK_SECRET}`. The
+[GitHub integration guide](docs/v3/depth/19-tools/github-integration.md) covers what the integration does and
+what it does not, credentials, MCP configuration, branch naming, webhooks, CI validation, and troubleshooting.
 
 ### Fast self-development lane (opt-in)
 
@@ -718,21 +718,21 @@ debug binary instead of `cargo run`:
 Every FAST task must author exactly one `verify` command. The patching agent is told not to build
 or test, and each attempt is capped at 6 turns and 90 s; the runner owns that one check, builds it
 in the `dev-fast` profile, never runs `cargo fix`, and writes a private evidence bundle under
-`.roko/runs/`.
+`.roko/evidence/`.
 
 ```bash
 ./dev.sh feedback --run-id <run-id>             # deterministic factual debrief
-./dev.sh evidence-validate .roko/runs/<run-id>  # strict terminal/JSONL/secret/size checks
-./dev.sh score --bundle-root .roko/runs         # p50/p95 across captured runs
+./dev.sh evidence-validate .roko/evidence/<run-id>  # strict terminal/JSONL/secret/size checks
+./dev.sh score --bundle-root .roko/evidence         # p50/p95 across captured runs
 ./dev.sh cache status                           # inspect caches without mutation
 python3 scripts/dev_benchmark.py list           # inspect fixed-SHA benchmark lanes
 ```
 
 FAST is an interactive feedback lane, not release proof. Do not use it for migrations, auth,
 safety, persistence, payment, or other high-risk changes, and still run the contribution checks
-below before merging. See [Fast development](docs/v2/29-FAST-DEVELOPMENT.md) for the contract and
-security boundaries, and [run evidence bundles](docs/v2/30-EVIDENCE-BUNDLES.md) for optional proof
-collection.
+below before merging. See [FAST development](docs/v3/depth/31-self-hosting/07-fast-development.md) for the
+contract and its boundaries, and [run evidence bundles](docs/v3/depth/31-self-hosting/08-evidence-bundles.md)
+for what a run's bundle holds and how it is checked.
 
 ## CLI quick reference
 

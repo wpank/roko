@@ -26,10 +26,3 @@ scrape_configs:
       - targets: ["roko:9092"]
         labels:
           service: "roko-cli"
-
-  - job_name: "gateway"
-    metrics_path: /metrics
-    static_configs:
-      - targets: ["gateway:8080"]
-        labels:
-          service: "roko-gateway"

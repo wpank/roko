@@ -36,7 +36,7 @@ prompts read (section 2). No loop has a measured effect on outcomes yet.
 | Prompt experiments | `crates/roko-learn/src/prompt_experiment.rs` |
 | Efficiency events | `crates/roko-learn/src/efficiency.rs` |
 | Runtime feedback | `crates/roko-learn/src/runtime_feedback.rs` |
-| Runner experiment lifecycle | `crates/roko-cli/src/runner/prompt_experiments.rs` |
+| Experiment lifecycle on Graph runs | `crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs` |
 
 ---
 
@@ -468,10 +468,11 @@ the orchestrator retries with the fallback without re-querying the router.
 > **Crate:** `roko-learn` -- **Module:** `bandits.rs`, `model_router.rs`
 > **Academic basis:** Auer, Cesa-Bianchi & Fischer 2002 (UCB1); Li et al. 2010 (LinUCB); Thompson 1933; Garivier & Kaufmann 2016 (Track-and-Stop)
 
-Roko provides three bandit implementations for repeated decisions in the
-system: model routing, prompt variant selection and backend preference. A
-fourth, Track-and-Stop for tool-format selection, was removed unwired (see
-4.4).
+Roko's bandits include the cascade router's LinUCB over models
+(`model_router.rs`) and `SectionBandit` (`section_effect.rs`), which decides
+which droppable sections a prompt leaves out. Prompt experiments use no bandit:
+each attempt draws its variant uniformly at random (section 8). Track-and-Stop
+for tool-format selection has no implementation (see 4.4).
 
 ### 4.1 UCB1: Upper Confidence Bound (Auer et al. 2002)
 
@@ -805,39 +806,62 @@ Minority Report React Cells) remain target design.
 > **Crate:** `roko-learn` -- **Module:** `prompt_experiment.rs`
 > **Cross-references:** [depth/08-learning/experiments-ab.md](depth/08-learning/experiments-ab.md)
 
-Prompt experiments implement DSPy-style (Khattab et al. 2024) prompt
-optimization: define a section, generate variants, assign variants using
-bandit selection, and evaluate against gate pass rate.
+Prompt experiments are online prompt optimization in the spirit of DSPy
+(Khattab et al. 2024): register variants of a prompt section
+(`roko learn experiments create`), let each attempt of a Graph run draw one
+variant uniformly at random, and judge each variant by the verdicts of the
+attempts that drew it.
 
 ### 8.1 Experiment Lifecycle
 
-Runner prompt treatments are durable effects, not best-effort annotations.
-For each `run_id/plan_id/task_id/attempt`, the ExperimentStore transaction
-chooses a scoped variant and snapshots its content. The prompt assembler
-replaces the exact canonical section before scoring, placement, and budget
-selection.
+Prompt treatments on Graph runs are durable effects, not best-effort
+annotations. For each attempt (run, plan, task and attempt number), the
+ExperimentStore transaction draws a running experiment's variant, uniformly
+over its k active variants with propensity 1/k, or takes a concluded
+experiment's winner, which counts no trial, and snapshots its content. The
+prompt builder replaces the canonical section's content with it and leaves the
+section's id, priority, cache layer, placement and cap as the role builder set
+them.
 
-After dispatch, a typed durable terminal event settles the assignment exactly
-once. Excluded treatments, assembly failures, and confirmed pre-provider
-failures do not count as trials.
+Immediately before the provider launch, the treatments that survived
+composition are marked dispatched, bound to the hash of the final prompt. The
+attempt's feedback settles them exactly once, from its learning label: a pass,
+or a failure of the agent's work, counts one trial for each dispatched
+treatment of a running experiment. Treatments the prompt left out, failed
+prompt assemblies, and attempts without a label (unverified, a provider or
+harness failure) count no trial. A frozen run (`[learning] frozen`) takes no
+treatment.
 
 ### 8.2 Conclusion Criteria
 
-Experiments conclude via chi-square test or Wilson score interval:
+An experiment concludes when confidence sequences on the differences between
+its variants put one variant above every other (`ConclusionRule`, over
+roko-learn's `DifferenceCs`). A confidence sequence stays valid however often
+it is read, so the store reads the rule after every recorded outcome without
+manufacturing a winner:
 
-- **Minimum samples:** 50 per variant
-- **Significance threshold:** p < 0.05
-- **Effect size threshold:** delta > 5%
-- **Early stopping:** Variance Inequality check terminates experiments where
-  no variant can statistically surpass the leader
+- **Minimum trials:** every active variant has `min_trials_per_variant` (10 by
+  default) before the rule is read
+- **Effect size:** the winner's estimated lead over each other variant is at
+  least `min_effect_size` (0.1 by default)
+- **Error level:** `EXPERIMENT_ALPHA` (0.05), split over the experiments
+  running at once and, within one, over its pairs of variants
+- **No futility stop:** an experiment whose variants perform alike runs until
+  the rule declares a winner or `roko learn experiments conclude <name>` ends it
+
+Wilson score intervals (`roko_core::stats::wilson_95`) report each variant's
+pass rate, and the archive keeps a chi-square p-value between the two leading
+variants; neither decides the conclusion.
 
 ### 8.3 Persistence
 
 All production ExperimentStore writers use a stable sibling advisory lock
 across strict read, scoped mutation, and atomic publication. Malformed or
-oversized state is preserved rather than silently replaced. ACP and serve
-use their own context-injection shapes; canonical-section receipt parity
-across those runtimes remains follow-up work.
+oversized state is preserved rather than silently replaced. Only Graph runs
+draw and settle arms: an ACP prompt draws none and leaves the store as it
+found it, and serve's template dispatch reads a template's experiment (a
+concluded experiment's winner, else its first active variant) and settles
+nothing.
 
 ---
 
@@ -1021,7 +1045,7 @@ flowchart TD
 |  5. Skills -> Prompts     Skill library -> prompt injection           |
 |  6. Cost -> Routing       Budget pressure -> model selection          |
 |  7. Latency -> Reward     Response latency -> bandit reward signal    |
-|  8. Experiments -> Static Experiment winners -> static routing table  |
+|  8. Experiments -> Static Concluded winner -> every later prompt      |
 |                                                                       |
 +---------------------------------------------------------------------+
 ```
@@ -1148,17 +1172,20 @@ failure updates only the model's success-rate statistics.
 
 ```
 +-----------------------+     +-------------------------+     +------------------+
-|  ExperimentStore      |---->|  Significance Tester     |---->|  Static Config   |
-|  (concluded expts     |     |  (chi-squared or         |     |  (roko.toml      |
-|   with variant data)  |     |   z-test for winner)     |     |   updates)       |
+|  ExperimentStore      |---->|  ConclusionRule          |---->|  Later prompts   |
+|  (observations and    |     |  (confidence seqs on     |     |  (winner fills   |
+|   their propensities) |     |   variant differences)   |     |   its section)   |
 +-----------------------+     +-------------------------+     +------------------+
 ```
 
 **Status:** Partial. Graph runs assign and settle prompt experiments per attempt
-(`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`). Model experiments
-never run on plans: `CascadeRouter::route_with_experiments` has no production
-caller, so no plan-run outcome can conclude one and update the router's static
-table.
+(`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`); they are the only
+experiments roko runs. A concluded experiment's winner fills its section in every
+later prompt of a Graph run, and reaches no static table: `ExperimentStore`'s
+`apply_winners` and `promote_all_to_config`, and `CascadeRouter`'s
+`load_static_overrides` and `set_static_role_model`, have no production caller.
+Model experiments, which no dispatch path consulted, were deleted with
+`roko config experiments` (find-2b05a1).
 
 ### Cross-Loop Interaction Matrix
 
@@ -1215,7 +1242,7 @@ concrete Roko subsystem:
 | Reflexion | Shinn et al. 2023 | Playbook rules (persistent cross-task reflections) |
 | ExpeL | Zhao et al. 2024 | Skill library + playbook rules (positive + negative experiences) |
 | Voyager | Wang et al. 2023 | Skill library (accumulating reusable capabilities) |
-| DSPy | Khattab et al. 2024 | Prompt experiments (online bandit-driven optimization) |
+| DSPy | Khattab et al. 2024 | Prompt experiments (online randomized A/B tests of prompt sections) |
 | GRASP | arXiv:2605.29668 | Target: regression-gated playbook admission (section 2.5) |
 | SiriuS | arXiv:2502.04780 | Hindsight adjustments (failed-episode augmentation) |
 | SkillZip | arXiv:2608.11079 | Target: MDL compression for playbook store (section 2.5) |
@@ -1226,7 +1253,7 @@ concrete Roko subsystem:
 The self-improvement literature consistently requires an external verifier
 (Huang et al. ICLR 2024, Song et al. ICLR 2025). Roko's gates provide
 deterministic external verification (on plan runs, each task's authored `verify`
-commands; the 19-gate pipeline runs only in tests) -- stronger than the weak
+commands; the 7-rung gate ladder runs only under `--rich-topology` and audit re-runs) -- stronger than the weak
 verifiers (LLM-as-judge) used in most research, because gate outcomes are
 not subject to model bias or hallucination.
 
@@ -1367,7 +1394,7 @@ registration) that require human approval. Gated by C-Factor and the
 | HDC Clustering | In-memory + episode fingerprints | Per-episode | Wired |
 | Hindsight Adjustments | Append-only adjustment records | Per-session | Partial: written on plan runs, read by nothing |
 | C-Factor | `.roko/learn/cfactor.json` | Per-cohort | Wired |
-| Prompt Experiments | `.roko/learn/experiments/` | Per-attempt | Wired |
+| Prompt Experiments | `.roko/learn/experiments.json` | Per-attempt | Wired |
 | Efficiency Events | `.roko/learn/efficiency.jsonl` | Per-turn | Wired |
 | Gate Thresholds | `.roko/learn/gate-thresholds.json` | Per-rung EMA | Wired |
 | Autocatalytic Metrics | Computed from feedback graph | Per-session | Built, no production caller |
@@ -1450,7 +1477,7 @@ cargo test -p roko-learn
 | [depth/08-learning/hindsight-adjustments.md](depth/08-learning/hindsight-adjustments.md) | Sub-goal extraction, relabeling protocol, append-only guarantee, SiriuS connection |
 | [depth/08-learning/c-factor-governance.md](depth/08-learning/c-factor-governance.md) | Five process variables, learned weights, Goodhart defense, WisdomGate, anti-groupthink |
 | [depth/08-learning/collective-calibration.md](depth/08-learning/collective-calibration.md) | The 31.6x heuristic, the C-Factor composite metric, leave-one-out contributions |
-| [depth/08-learning/experiments-ab.md](depth/08-learning/experiments-ab.md) | Experiment lifecycle, durable assignments, conclusion criteria, Variance Inequality |
+| [depth/08-learning/experiments-ab.md](depth/08-learning/experiments-ab.md) | Uniform draws and durable assignments, confidence-sequence conclusion, Wilson intervals, experiment lifecycle, where experiments run |
 | [depth/08-learning/task-metrics-and-baselines.md](depth/08-learning/task-metrics-and-baselines.md) | Per-gate metrics, per-slice baselines, efficiency events with prompt-level attribution (PromptSectionMeta), A-D grading |
 | [depth/08-learning/regression-detection.md](depth/08-learning/regression-detection.md) | Baseline-relative comparison, per-slice analysis, thresholds, alert severity, corrective feedback to routing |
 | [depth/08-learning/autocatalytic-compounding.md](depth/08-learning/autocatalytic-compounding.md) | Seven compounding loops, Kauffman condition, feedback graph, KPI panel |

@@ -44,7 +44,7 @@ struct ArenaMutation<T> {
 
 impl ArenaRuntime {
     pub(crate) fn open(workdir: &FsPath) -> Self {
-        let state_path = workdir.join(".roko").join("chain").join("arena-state.json");
+        let state_path = roko_fs::RokoLayout::for_project(workdir).chain_arena_state_path();
         let (registry, startup_error) = match ArenaRegistry::open(&state_path) {
             Ok(registry) => (registry, None),
             Err(error) => (ArenaRegistry::new(), Some(error.to_string())),

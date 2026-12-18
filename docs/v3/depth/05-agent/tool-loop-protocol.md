@@ -277,22 +277,15 @@ every tool call:
 
 ## 10. SafetyLayer Integration
 
-The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` composes six
-policy families, applied at step 3 of the dispatcher:
+The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` is applied at
+step 3 of the dispatcher (SAFETY), as `check_pre_execution_with_def`: the
+tool's declared permissions against the sandbox level, corrigibility and the
+taint ceiling, then the role's tool list and permission list, rate limits, the
+shell-command policy for a shell tool's `command`, the network policy for a
+`url` argument, the path policy for a file argument, and the role's contract.
+The shell-command policy is roko-std's `check_shell_command`, the one policy
+every agent path applies ([12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)).
 
-```rust
-pub struct SafetyLayer {
-    pub bash_policy: BashPolicy,       // Command allowlist/denylist
-    pub git_policy: GitPolicy,         // Branch protection
-    pub network_policy: NetworkPolicy, // Outbound destination allowlist
-    pub path_policy: PathPolicy,       // Worktree escape prevention
-    pub scrub_policy: ScrubPolicy,     // Secret scrubbing from outputs
-    pub rate_limiter: Option<Arc<RateLimiter>>,
-    pub role: String,
-}
-```
-
-Pre-execution: `check_pre_execution` applies policies based on tool name.
 Post-execution: `scrub_output` removes API keys, tokens, and secrets from
 tool output before it enters conversation history.
 
@@ -311,9 +304,9 @@ of reasoning patterns, each building on the previous:
 | **Tree-of-Thought** | Higher | K x N | Plan generation, exploration | Yao et al., 2023, NeurIPS |
 | **MCTS/LATS** | Highest | K^2 x N | Hard debugging, architecture | Zhou et al., 2024, ICML |
 
-Roko's gate failure replan (`build_gate_failure_plan_revision` in the runner)
-implements a form of Reflexion: gate results are converted to verbal feedback
-and injected into the next agent dispatch.
+Roko's retry feedback (`graph_task_dispatch/verification.rs`) implements a
+form of Reflexion: a failed check's output is converted to verbal feedback and
+injected into the next try's prompt.
 
 ---
 

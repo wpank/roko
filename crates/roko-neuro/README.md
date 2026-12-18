@@ -52,7 +52,9 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
   the retirement ledger. Retrieval skips retired entries, and other runs' uncommitted ones.
 - Only an episode that passed a gate is distilled, unless `[learning] distill_ungated`; a frozen workspace distils none.
 - An entry enters the store at the tier it arrives with, from any source (a run-time lesson enters Transient); only
-  `PromotionRule` moves it up. Its kind sets its half-life (`KnowledgeKind::default_half_life_days`), not its tier.
+  `PromotionRule` moves it up, whatever raised its confidence (a confirmation, usage, a falsifier's immunity). Low
+  confidence demotes it to Transient. Its kind sets its half-life (`KnowledgeKind::default_half_life_days`), not
+  its tier.
 
 Files:
 
@@ -103,5 +105,8 @@ knowledge sits among the other learning sinks.
 - Ingest keeps an entry's arriving tier, whatever its kind: the memory spec starts knowledge Transient, and a tier
   inferred from the kind made every run-time lesson Working on its own pass, with five times the half-life the spec
   gives it (find-d03fcd, Will's decision of 2026-12-11).
+- A confidence rise promotes only through `PromotionRule`: a burst of usage, or a falsifier surviving its checks,
+  is no confirmation from another context, and made a lesson Consolidated at confidence 0.9 (q-2f6253, Will's
+  decision of 2026-12-15). The demotion on low confidence stays, beside decay, which Will holds.
 - serve's periodic demurrage is parked behind roko-serve's `knowledge-decay` feature: it lowered every entry's
   confidence and balance whether or not the entry was used (gap-8752ce; the held bugs bug-dd5dca and bug-429315).

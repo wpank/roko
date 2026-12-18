@@ -1,6 +1,6 @@
 {
-  "total_registrations": 403,
-  "canonical_registrations": 352,
+  "total_registrations": 345,
+  "canonical_registrations": 294,
   "alias_count": 51,
   "conflict_count": 0,
   "unparsed_count": 0,
@@ -454,22 +454,6 @@
       "handler": "create_session"
     },
     {
-      "source_file": "crates/roko-serve/src/routes/cache.rs",
-      "line": 51,
-      "router_fn": "routes",
-      "path": "/cache/status",
-      "method": "GET",
-      "handler": "cache_status"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/cache.rs",
-      "line": 52,
-      "router_fn": "routes",
-      "path": "/cache/prune",
-      "method": "POST",
-      "handler": "cache_prune"
-    },
-    {
       "source_file": "crates/roko-serve/src/routes/chain.rs",
       "line": 38,
       "router_fn": "routes",
@@ -716,62 +700,6 @@
       "path": "/config/preset",
       "method": "POST",
       "handler": "apply_preset"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/connectors",
-      "method": "GET",
-      "handler": "list_connectors"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/connectors",
-      "method": "POST",
-      "handler": "create_connector"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 38,
-      "router_fn": "routes",
-      "path": "/connectors/{name}",
-      "method": "DELETE",
-      "handler": "delete_connector"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 42,
-      "router_fn": "routes",
-      "path": "/connectors/{name}/health",
-      "method": "GET",
-      "handler": "connector_health"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 43,
-      "router_fn": "routes",
-      "path": "/connectors/{name}/restart",
-      "method": "POST",
-      "handler": "restart_connector"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 44,
-      "router_fn": "routes",
-      "path": "/connectors/{name}/query",
-      "method": "POST",
-      "handler": "query_connector"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/connectors.rs",
-      "line": 45,
-      "router_fn": "routes",
-      "path": "/connectors/{name}/execute",
-      "method": "POST",
-      "handler": "execute_connector"
     },
     {
       "source_file": "crates/roko-serve/src/routes/defi.rs",
@@ -1046,86 +974,6 @@
       "handler": "get_feed"
     },
     {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 42,
-      "router_fn": "routes",
-      "path": "/inference/complete",
-      "method": "POST",
-      "handler": "inference_complete"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 43,
-      "router_fn": "routes",
-      "path": "/gateway/stats",
-      "method": "GET",
-      "handler": "gateway_stats"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 44,
-      "router_fn": "routes",
-      "path": "/gateway/inference",
-      "method": "POST",
-      "handler": "pipeline_inference"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 45,
-      "router_fn": "routes",
-      "path": "/gateway/batch/submit",
-      "method": "POST",
-      "handler": "pipeline_batch_submit"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 46,
-      "router_fn": "routes",
-      "path": "/gateway/batch/flush",
-      "method": "POST",
-      "handler": "pipeline_batch_flush"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 47,
-      "router_fn": "routes",
-      "path": "/gateway/batch/result/{id}",
-      "method": "GET",
-      "handler": "pipeline_batch_result"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 48,
-      "router_fn": "routes",
-      "path": "/gateway/models",
-      "method": "GET",
-      "handler": "gateway_models"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 49,
-      "router_fn": "routes",
-      "path": "/rate-limits",
-      "method": "GET",
-      "handler": "rate_limits"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 50,
-      "router_fn": "routes",
-      "path": "/inference/batch/submit",
-      "method": "POST",
-      "handler": "batch_submit"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/gateway.rs",
-      "line": 51,
-      "router_fn": "routes",
-      "path": "/inference/batch/{id}",
-      "method": "GET",
-      "handler": "batch_status"
-    },
-    {
       "source_file": "crates/roko-serve/src/routes/groups.rs",
       "line": 29,
       "router_fn": "routes",
@@ -1308,22 +1156,6 @@
       "path": "/history/{id}",
       "method": "GET",
       "handler": "get_history_session"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/integrations.rs",
-      "line": 20,
-      "router_fn": "routes",
-      "path": "/integrations",
-      "method": "GET",
-      "handler": "list_integrations"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/integrations.rs",
-      "line": 21,
-      "router_fn": "routes",
-      "path": "/integrations/{name}",
-      "method": "GET",
-      "handler": "get_integration"
     },
     {
       "source_file": "crates/roko-serve/src/routes/jobs.rs",
@@ -1831,7 +1663,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 465,
+      "line": 442,
       "router_fn": "build_router",
       "path": "/health",
       "method": "GET",
@@ -1839,7 +1671,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 469,
+      "line": 446,
       "router_fn": "build_router",
       "path": "/ready",
       "method": "GET",
@@ -1847,7 +1679,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 473,
+      "line": 450,
       "router_fn": "build_router",
       "path": "/metrics",
       "method": "GET",
@@ -2062,22 +1894,6 @@
       "handler": "execute_plans"
     },
     {
-      "source_file": "crates/roko-serve/src/routes/platforms.rs",
-      "line": 20,
-      "router_fn": "routes",
-      "path": "/platforms",
-      "method": "GET",
-      "handler": "list_platforms"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/platforms.rs",
-      "line": 21,
-      "router_fn": "routes",
-      "path": "/platforms/{id}",
-      "method": "GET",
-      "handler": "get_platform"
-    },
-    {
       "source_file": "crates/roko-serve/src/routes/providers.rs",
       "line": 34,
       "router_fn": "router",
@@ -2116,46 +1932,6 @@
       "path": "/explain",
       "method": "GET",
       "handler": "explain_routing"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/recipes.rs",
-      "line": 19,
-      "router_fn": "routes",
-      "path": "/recipes",
-      "method": "GET",
-      "handler": "list_recipes"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/recipes.rs",
-      "line": 19,
-      "router_fn": "routes",
-      "path": "/recipes",
-      "method": "POST",
-      "handler": "save_recipe"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/recipes.rs",
-      "line": 20,
-      "router_fn": "routes",
-      "path": "/recipes/{id}",
-      "method": "DELETE",
-      "handler": "delete_recipe"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/recipes.rs",
-      "line": 20,
-      "router_fn": "routes",
-      "path": "/recipes/{id}",
-      "method": "GET",
-      "handler": "get_recipe"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/recipes.rs",
-      "line": 21,
-      "router_fn": "routes",
-      "path": "/recipes/{id}/evaluate",
-      "method": "POST",
-      "handler": "evaluate_recipe"
     },
     {
       "source_file": "crates/roko-serve/src/routes/registries.rs",
@@ -2332,46 +2108,6 @@
       "path": "/relay",
       "method": "ANY",
       "handler": "relay_root_proxy"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/research.rs",
-      "line": 23,
-      "router_fn": "routes",
-      "path": "/research",
-      "method": "GET",
-      "handler": "list_research"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/research.rs",
-      "line": 24,
-      "router_fn": "routes",
-      "path": "/research/topic",
-      "method": "POST",
-      "handler": "research_topic"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/research.rs",
-      "line": 25,
-      "router_fn": "routes",
-      "path": "/research/enhance-plan/{plan}",
-      "method": "POST",
-      "handler": "enhance_plan"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/research.rs",
-      "line": 26,
-      "router_fn": "routes",
-      "path": "/research/enhance-tasks/{plan}",
-      "method": "POST",
-      "handler": "enhance_tasks"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/research.rs",
-      "line": 27,
-      "router_fn": "routes",
-      "path": "/research/analyze",
-      "method": "POST",
-      "handler": "analyze"
     },
     {
       "source_file": "crates/roko-serve/src/routes/rpc_proxy.rs",
@@ -2590,40 +2326,8 @@
       "handler": "release_control_handler"
     },
     {
-      "source_file": "crates/roko-serve/src/routes/secrets.rs",
-      "line": 24,
-      "router_fn": "routes",
-      "path": "/secrets",
-      "method": "GET",
-      "handler": "list_secrets"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/secrets.rs",
-      "line": 25,
-      "router_fn": "routes",
-      "path": "/secrets/{namespace}/{key}",
-      "method": "POST",
-      "handler": "set_secret"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/secrets.rs",
-      "line": 26,
-      "router_fn": "routes",
-      "path": "/secrets/{namespace}/{key}",
-      "method": "DELETE",
-      "handler": "delete_secret"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/secrets.rs",
-      "line": 27,
-      "router_fn": "routes",
-      "path": "/secrets/{namespace}/{key}/test",
-      "method": "POST",
-      "handler": "test_secret"
-    },
-    {
       "source_file": "crates/roko-serve/src/routes/shared_runs.rs",
-      "line": 921,
+      "line": 896,
       "router_fn": "auth_routes",
       "path": "/runs/{id}/share",
       "method": "POST",
@@ -2631,7 +2335,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/shared_runs.rs",
-      "line": 931,
+      "line": 906,
       "router_fn": "public_routes",
       "path": "/api/shared/{token}",
       "method": "GET",
@@ -2639,7 +2343,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/shared_runs.rs",
-      "line": 932,
+      "line": 907,
       "router_fn": "public_routes",
       "path": "/runs/{id}",
       "method": "GET",
@@ -2871,67 +2575,11 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 21,
-      "router_fn": "routes",
-      "path": "/subscriptions/catalog",
-      "method": "GET",
-      "handler": "subscriptions_catalog"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 22,
+      "line": 16,
       "router_fn": "routes",
       "path": "/subscriptions/relay/status",
       "method": "GET",
       "handler": "relay_subscription_status"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 26,
-      "router_fn": "routes",
-      "path": "/subscriptions",
-      "method": "GET",
-      "handler": "list_subscriptions"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 26,
-      "router_fn": "routes",
-      "path": "/subscriptions",
-      "method": "POST",
-      "handler": "create_subscription"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 30,
-      "router_fn": "routes",
-      "path": "/subscriptions/{id}",
-      "method": "DELETE",
-      "handler": "delete_subscription"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 30,
-      "router_fn": "routes",
-      "path": "/subscriptions/{id}",
-      "method": "PUT",
-      "handler": "update_subscription"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 34,
-      "router_fn": "routes",
-      "path": "/subscriptions/{id}/enable",
-      "method": "POST",
-      "handler": "enable_subscription"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/subscriptions.rs",
-      "line": 35,
-      "router_fn": "routes",
-      "path": "/subscriptions/{id}/disable",
-      "method": "POST",
-      "handler": "disable_subscription"
     },
     {
       "source_file": "crates/roko-serve/src/routes/team.rs",
@@ -2990,124 +2638,12 @@
       "handler": "accept_invitation"
     },
     {
-      "source_file": "crates/roko-serve/src/routes/templates.rs",
-      "line": 24,
-      "router_fn": "routes",
-      "path": "/templates",
-      "method": "GET",
-      "handler": "list_templates"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/templates.rs",
-      "line": 24,
-      "router_fn": "routes",
-      "path": "/templates",
-      "method": "POST",
-      "handler": "create_template"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/templates.rs",
-      "line": 25,
-      "router_fn": "routes",
-      "path": "/templates/{name}",
-      "method": "DELETE",
-      "handler": "delete_template"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/templates.rs",
-      "line": 25,
-      "router_fn": "routes",
-      "path": "/templates/{name}",
-      "method": "GET",
-      "handler": "get_template"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/templates.rs",
+      "source_file": "crates/roko-serve/src/routes/triggers.rs",
       "line": 29,
-      "router_fn": "routes",
-      "path": "/templates/{name}/deploy",
-      "method": "POST",
-      "handler": "deploy_template"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 31,
-      "router_fn": "routes",
-      "path": "/triggers",
-      "method": "GET",
-      "handler": "list_triggers"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 31,
-      "router_fn": "routes",
-      "path": "/triggers",
-      "method": "POST",
-      "handler": "create_trigger"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 32,
-      "router_fn": "routes",
-      "path": "/triggers/{name}",
-      "method": "DELETE",
-      "handler": "delete_trigger"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 32,
-      "router_fn": "routes",
-      "path": "/triggers/{name}",
-      "method": "GET",
-      "handler": "get_trigger"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 33,
-      "router_fn": "routes",
-      "path": "/triggers/{name}/history",
-      "method": "GET",
-      "handler": "trigger_history"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 34,
-      "router_fn": "routes",
-      "path": "/triggers/{name}/fire",
-      "method": "POST",
-      "handler": "fire_trigger"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/triggers.rs",
-      "line": 40,
       "router_fn": "public_routes",
       "path": "/{*path}",
       "method": "ANY",
       "handler": "webhook_or_spa"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/vision_loop.rs",
-      "line": 48,
-      "router_fn": "routes",
-      "path": "/vision-loop",
-      "method": "POST",
-      "handler": "start_vision_loop"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/vision_loop.rs",
-      "line": 49,
-      "router_fn": "routes",
-      "path": "/vision-loop/{run_id}/status",
-      "method": "GET",
-      "handler": "vision_loop_status"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/vision_loop.rs",
-      "line": 50,
-      "router_fn": "routes",
-      "path": "/vision-loop/{run_id}/cancel",
-      "method": "POST",
-      "handler": "cancel_vision_loop"
     },
     {
       "source_file": "crates/roko-serve/src/routes/webhooks.rs",
@@ -3159,7 +2695,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1389,
+      "line": 1384,
       "router_fn": "routes",
       "path": "/api/terminal/sessions/{id}/input",
       "method": "POST",
@@ -3167,7 +2703,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1396,
+      "line": 1391,
       "router_fn": "routes",
       "path": "/api/terminal/sessions",
       "method": "POST",
@@ -3175,7 +2711,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1400,
+      "line": 1395,
       "router_fn": "routes",
       "path": "/api/terminal/sessions",
       "method": "GET",
@@ -3183,7 +2719,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1401,
+      "line": 1396,
       "router_fn": "routes",
       "path": "/api/terminal/sessions/{id}",
       "method": "DELETE",
@@ -3191,7 +2727,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1405,
+      "line": 1400,
       "router_fn": "routes",
       "path": "/ws/terminal/{id}",
       "method": "GET",
@@ -3199,7 +2735,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1412,
+      "line": 1407,
       "router_fn": "disabled_routes",
       "path": "/api/terminal/sessions",
       "method": "ANY",
@@ -3207,7 +2743,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1416,
+      "line": 1411,
       "router_fn": "disabled_routes",
       "path": "/api/terminal/sessions/{id}",
       "method": "ANY",
@@ -3215,7 +2751,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1420,
+      "line": 1415,
       "router_fn": "disabled_routes",
       "path": "/api/terminal/sessions/{id}/input",
       "method": "ANY",
@@ -3223,7 +2759,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1424,
+      "line": 1419,
       "router_fn": "disabled_routes",
       "path": "/ws/terminal/{id}",
       "method": "ANY",
@@ -3562,28 +3098,28 @@
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1396,
+      "line": 1391,
       "path": "/api/terminal/sessions",
       "method": "POST",
       "handler": "create_session"
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1416,
+      "line": 1411,
       "path": "/api/terminal/sessions/{id}",
       "method": "ANY",
       "handler": "terminal_disabled"
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1420,
+      "line": 1415,
       "path": "/api/terminal/sessions/{id}/input",
       "method": "ANY",
       "handler": "terminal_disabled"
     },
     {
       "source_file": "crates/roko-serve/src/terminal.rs",
-      "line": 1424,
+      "line": 1419,
       "path": "/ws/terminal/{id}",
       "method": "ANY",
       "handler": "terminal_disabled"

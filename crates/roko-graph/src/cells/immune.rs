@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn default_registry_hosts_all_five_immune_cells() {
-        let registry = crate::engine::default_registry();
+        let registry = crate::builtin_cells::default_registry();
         for cell_type in [
             IMMUNE_PERCEPTION_CELL_TYPE,
             IMMUNE_ASSESSMENT_CELL_TYPE,

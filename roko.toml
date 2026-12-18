@@ -497,9 +497,6 @@ default_branch = "main"
 auto_pr = false
 merge_method = "squash"
 label_prefix = "roko/"
-auto_update_prs = false
-sync_interval_hours = 4
-cleanup_merged_branches = false
 
 [server]
 bind = "127.0.0.1"
@@ -525,12 +522,6 @@ use_free_tier = false
 thinking_level = "medium"
 enable_context_caching = false
 safety_settings = []
-
-[tools]
-allow = []
-deny = []
-
-[tools.profiles]
 
 [chain]
 enabled = false

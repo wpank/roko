@@ -50,7 +50,6 @@ pub struct RokoConfig {
     pub deploy: DeployConfig,             // Cloud deployment
     pub perplexity: PerplexityConfig,     // Perplexity-specific
     pub gemini: GeminiConfig,             // Gemini-specific
-    pub tools: ToolsConfig,              // Tool configuration
     pub chain: ChainConfig,              // [DEPRECATED] Chain settings
     pub relay: RelayConfig,              // Relay connectivity
     pub feed_agents: FeedAgentsConfig,    // Feed agent configuration
@@ -227,7 +226,7 @@ E42 guarantees seven structural invariants:
 3. **Migration chain**: Schema version changes have sequential migration functions
 4. **Transactional reload**: Config reloads are atomic; partial loads are rejected
 5. **Profile merge**: Named profiles overlay the base config with clear precedence
-6. **Freshness tracking**: `roko config doctor` detects stale configs
+6. **Freshness tracking**: `roko config validate` detects stale configs
 7. **Secret isolation**: Secrets are stored separately, never in plain TOML
 
 ### 3.3 Profiles (`[profiles.<name>]`)
@@ -414,23 +413,20 @@ enabled = true
 
 | Command | What it does |
 |---|---|
-| `roko config init` | Create default roko.toml |
+| `roko setup --global` | Write the global config (`~/.roko/config.toml`): agent CLI, token budget, gates (`roko config init` is its hidden alias for one release) |
 | `roko config show` | Print resolved config |
 | `roko config path` | Print config file path |
 | `roko config edit` | Open config in $EDITOR |
 | `roko config set <key> <value>` | Set a config value |
-| `roko config validate` | Validate without modifying |
+| `roko config validate [--quick]` | The one config health check, without modifying (`--quick`: offline) |
 | `roko config migrate` | Run migration chain |
-| `roko config doctor` | Print config health (freshness, missing secrets) |
-| `roko config set-secret` | Store a secret separately |
-| `roko config check-secrets` | Verify secret availability |
 | `roko config export` | Export as env vars for deployment |
 | `roko config env` | List all recognized env vars |
 | `roko config providers list/health/test` | Provider inspection |
 | `roko config models list/route` | Model inspection and routing |
 | `roko config preset gates/routing/budget/model` | Apply validated presets (--dry-run, --yes) |
 | `roko config profiles list/add/remove` | Profile management |
-| `roko config secrets set/get/list/rotate` | Profile-aware secrets |
+| `roko config secrets set/get/list/rotate/check` | Provider keys in `~/.roko/.env`; `--project`: `.roko/secrets.toml` |
 | `roko config mcp list/test/add` | MCP server configuration |
 
 ---

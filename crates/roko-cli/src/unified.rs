@@ -17,7 +17,6 @@ use crate::auth_detect::{AuthMethod, detect_auth_from_config, print_setup_instru
 use crate::bootstrap::{BootOpts, RokoBootstrap};
 use crate::chat_inline;
 use crate::chat_session::ChatAgentSession;
-use crate::config::RepoRegistry;
 use crate::model_selection::resolve_effective_model;
 use crate::serve_runtime::RokoCliRuntime;
 use roko_core::config::schema::RokoConfig;
@@ -103,7 +102,7 @@ pub async fn cmd_unified_chat(
     }
 
     // 7. Launch inline chat with direct dispatch
-    let result = chat_inline::run_unified_inline(&auth).await;
+    let result = chat_inline::run_unified_inline().await;
 
     // 8. Graceful shutdown of background serve
     if let Some((state, handle)) = serve_state {
@@ -212,7 +211,7 @@ async fn spawn_background_serve(
     let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
     let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
         config.clone(),
-        RepoRegistry::default(),
+        crate::serve_runtime::load_repo_registry(config, workdir),
         state_hub.clone(),
         Some(std::sync::Arc::clone(&metrics)),
     );
@@ -250,7 +249,9 @@ async fn spawn_background_serve(
 
 /// Create `.roko/` directory if it doesn't exist.
 fn ensure_workspace(workdir: &std::path::Path) -> Result<()> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     if !roko_dir.exists() {
         roko_core::roko_dir::create_dir_all(&roko_dir)
             .with_context(|| format!("create {}", roko_dir.display()))?;
@@ -287,7 +288,7 @@ fn build_oneshot_session(
 ) -> Result<ChatAgentSession> {
     if matches!(auth, AuthMethod::NeedsSetup) {
         return Err(anyhow::anyhow!(
-            "no authentication configured — run `roko config init` or set a provider API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)"
+            "no authentication configured — run `roko setup` or set a provider API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)"
         ));
     }
 
@@ -304,7 +305,7 @@ fn build_oneshot_session(
         model_config.agent.default_model = model;
     }
 
-    let selection = resolve_effective_model(None, None, None, None, &model_config, None)
+    let selection = resolve_effective_model(None, None, None, &model_config, None)
         .context("resolve oneshot model selection")?;
     ChatAgentSession::new(config, workdir, selection)
 }

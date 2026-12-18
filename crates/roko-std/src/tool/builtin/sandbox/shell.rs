@@ -2441,7 +2441,9 @@ fn sensitive_files(top: &Path, cwd: &Path, call_dir: &Path) -> Vec<PathBuf> {
         let roko = if directory.file_name().is_some_and(|name| name == ".roko") {
             directory
         } else {
-            directory.join(".roko")
+            roko_core::layout::RokoLayout::for_project(&directory)
+                .root()
+                .to_path_buf()
         };
         if roko.starts_with(top) && roko.is_dir() {
             found.extend(

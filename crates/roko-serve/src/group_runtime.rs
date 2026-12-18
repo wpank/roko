@@ -171,7 +171,7 @@ impl GroupRuntime {
         workdir: &Path,
         definitions: &[GroupDefinition],
     ) -> Result<Self, GroupRuntimeError> {
-        let path = workdir.join(".roko").join("groups").join("state.json");
+        let path = roko_fs::RokoLayout::for_project(workdir).group_state_path();
         let mut state = load_state(&path)?;
         let changed = reconcile_definitions(&mut state, definitions)?;
         if changed {

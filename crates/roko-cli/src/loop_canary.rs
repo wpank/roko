@@ -27,7 +27,6 @@
 //!   pass on a copy of the router, so P7 can credit the loop without moving
 //!   its learned state (bug-9d23ed).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,15 +35,15 @@ use roko_learn::cascade_router::{CascadeRouter, canary_scope};
 use roko_learn::loop_audit::canary::{CanaryTarget, CanaryTask, CanaryWriter, run_canary};
 use roko_learn::loop_audit::faults;
 use roko_learn::loop_audit::ledger::{CanaryRow, Ledger};
-use roko_learn::model_call_feedback::observe_model_call_on_router;
+use roko_learn::model_router::RoutingContext;
 use roko_learn::playbook::{Playbook, PlaybookStore};
 use roko_neuro::{KnowledgeEntry, KnowledgeKind, KnowledgeStore, ReinforcementSignal};
 
-use crate::dispatch::Dispatcher;
 use crate::dispatch::dry_run_planner::DispatchPlanner;
 use crate::dispatch::prompt_builder::{PromptAssembler, cached_reader_ids, loaded_knowledge};
 use crate::dispatch::prompt_cache::PromptCache;
 use crate::dispatch::warm_pool::WarmPool;
+use crate::dispatch::{Dispatcher, ModelRouter};
 use crate::task_parser::TaskDef;
 
 /// The knowledge canary entry's `source`.
@@ -56,10 +55,6 @@ const CANARY_CONFIDENCE: f64 = 0.9;
 /// The novelty of the gated reinforcement `credit` settles: the knowledge
 /// lifecycle's default.
 const CREDIT_NOVELTY: f64 = 0.5;
-
-/// The role of the canary task, whose synthetic model call L-route's
-/// `credit` settles.
-const CANARY_ROLE: &str = "implementer";
 
 /// The id of `nonce`'s canary artifact: `CANARY-<nonce>`.
 #[must_use]
@@ -383,10 +378,9 @@ impl DryCanaryRunner {
             target,
         };
         let dispatcher = Dispatcher::new(
-            router,
+            ModelRouter::new(router),
             PromptAssembler::new(),
             WarmPool::new(0),
-            HashSet::new(),
         );
         let mut planner = DispatchPlanner::new(&dispatcher, &self.workdir);
         let layout = RokoLayout::for_project(&self.workdir);
@@ -457,11 +451,12 @@ impl CanaryWriter for RouteCanary {
         pick.is_some_and(|pick| pick.primary.slug == self.canary_model())
     }
 
-    /// Settle a synthetic pass on the canary model as a model call settles
-    /// into the router, on a copy of the router the canary routed with, so no
-    /// learned state moves; whether the copy's trial count for the model
-    /// moved. The preference has no counter of its own: the router's
-    /// per-model counters are what its outcomes move (bug-9d23ed).
+    /// Settle a synthetic pass on the canary model as a Graph run's settled
+    /// task outcome moves the router (the update `ModelCallJournal` applies
+    /// once it has journaled it), on a copy of the router the canary routed
+    /// with, so no learned state moves; whether the copy's trial count for
+    /// the model moved. The preference has no counter of its own: the
+    /// router's per-model counters are what its outcomes move (bug-9d23ed).
     fn credit(&mut self, _nonce: &str) -> bool {
         let model = self.canary_model();
         let snapshot = self.router.snapshot_json();
@@ -474,7 +469,7 @@ impl CanaryWriter for RouteCanary {
             stats.get(&model).map_or(0, |&(trials, _)| trials)
         };
         let before = trials(&copy);
-        observe_model_call_on_router(&copy, &model, CANARY_ROLE, true, 0);
+        copy.record_weighted_outcome(&model, &RoutingContext::default(), true, 0.0, 0, 1.0);
         trials(&copy) > before
     }
 
@@ -636,10 +631,9 @@ mod tests {
         let mut writer = RouteCanary::new(Arc::clone(&router));
         let model = writer.canary_model();
         let dispatcher = Dispatcher::new(
-            Some(Arc::clone(&router)),
+            ModelRouter::new(Some(Arc::clone(&router))),
             PromptAssembler::new(),
             WarmPool::new(0),
-            HashSet::new(),
         );
         let mut planner = DispatchPlanner::new(&dispatcher, dir.path());
         let category = canary_category(NONCE);

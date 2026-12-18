@@ -191,7 +191,9 @@ pub fn sign_in_link(workdir: &Path) -> ServeLink {
 /// Whether `pid` is alive and holds `workdir`'s workspace lock, which a serve
 /// takes before anything else and keeps for its whole life.
 fn holds_workspace(workdir: &Path, pid: u32) -> bool {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     process_is_alive(pid)
         && crate::workspace_lock::workspace_lock_is_held(&roko_dir)
         && crate::workspace_lock::workspace_lock_owner_pid(&roko_dir) == Some(pid)
@@ -212,7 +214,9 @@ fn answers_as(served: &ServeEndpoint, health: &Value) -> bool {
 /// workspace lock to do so, so a serve starting now keeps its own files;
 /// `false` when another process holds the workspace and nothing was removed.
 pub fn clean_stale_serve(workdir: &Path, pid: u32) -> bool {
-    let Ok(_lock) = crate::workspace_lock::acquire_workspace_lock(&workdir.join(".roko")) else {
+    let Ok(_lock) = crate::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    ) else {
         return false;
     };
     endpoint::remove_advertisement_if_owned(workdir, endpoint::registry_dir().as_deref(), pid);
@@ -471,7 +475,7 @@ impl Detached {
 /// Where a detached serve writes its output: `<workdir>/.roko/logs/serve.log`.
 #[must_use]
 pub fn serve_log_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("logs").join("serve.log")
+    roko_fs::RokoLayout::for_project(workdir).serve_log_path()
 }
 
 /// `roko serve --detach`: make sure `options.workdir`'s serve runs, starting
@@ -613,7 +617,9 @@ fn free_workspace(
     workdir: &Path,
     deadline: Instant,
 ) -> Result<Option<ServeEndpoint>, LifecycleError> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     if !crate::workspace_lock::workspace_lock_is_held(&roko_dir) {
         return Ok(None);
     }
@@ -710,7 +716,9 @@ fn early_exit(
         )
         .with_log(log));
     }
-    if crate::workspace_lock::workspace_lock_is_held(&workdir.join(".roko")) {
+    if crate::workspace_lock::workspace_lock_is_held(
+        roko_fs::RokoLayout::for_project(workdir).root(),
+    ) {
         return match free_workspace(workdir, deadline) {
             Ok(Some(running)) => Ok(running),
             Ok(None) => Err(start_failed(workdir, log, status)),
@@ -755,16 +763,13 @@ fn choose_port(workdir: &Path, options: &DetachOptions) -> u16 {
     }
 }
 
-/// Where `workdir`'s serve listens without flags: its `[server] bind`, and its
-/// `[server] port` (or `[serve] port` while that is the default).
+/// Where `workdir`'s serve listens without flags: its `[server] bind` and
+/// `[server] port`. The detached serve gets its port as `--port` and does not
+/// inherit `PORT` ([`detached_env_removals`]), so only the config's port
+/// counts here ([`roko_core::config::ServerConfig::listen_port`]).
 fn configured_listener(workdir: &Path) -> (String, u16) {
     let config = roko_core::config::loader::load_config_unified(workdir).unwrap_or_default();
-    let port = if config.server.port == crate::DEFAULT_SERVE_PORT {
-        config.serve.port.unwrap_or(config.server.port)
-    } else {
-        config.server.port
-    };
-    (config.server.bind, port)
+    (config.server.bind, config.server.port)
 }
 
 /// Whether `port` can be bound on `bind` within `within`, looking every

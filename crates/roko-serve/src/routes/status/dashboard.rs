@@ -159,14 +159,14 @@ pub async fn operation_status(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     use crate::operations::{finished_operation, latest_progress, status_json};
-    use crate::state::OperationStatus;
 
-    let held = state.operations.read().await.get(&id).map(|handle| {
-        let elapsed_secs = matches!(handle.status, OperationStatus::Running)
-            .then(|| handle.started.elapsed().as_secs());
+    let held = state.runs.read().await.operation(&id).map(|handle| {
+        let run_state = handle.state();
+        let elapsed_secs = (!run_state.is_terminal()).then(|| handle.started.elapsed().as_secs());
         status_json(
             &id,
             &handle.kind,
+            run_state,
             &handle.status,
             elapsed_secs,
             latest_progress(handle),
@@ -181,6 +181,7 @@ pub async fn operation_status(
                 status_json(
                     &id,
                     &finished.kind,
+                    finished.status.state,
                     &finished.status,
                     None,
                     finished.progress,

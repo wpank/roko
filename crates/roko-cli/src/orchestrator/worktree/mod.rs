@@ -805,18 +805,6 @@ impl WorktreeManager {
         Ok(())
     }
 
-    /// Convenience: create a worktree using the canonical branch naming
-    /// convention (`roko/plan/<plan_id>`). §15.3
-    ///
-    /// # Errors
-    ///
-    /// Returns the same [`WorktreeError`] variants as
-    /// [`WorktreeManager::create`].
-    pub async fn create_for_plan(&self, plan_id: &str) -> Result<WorktreeHandle, WorktreeError> {
-        let branch = format_branch_name(plan_id);
-        self.create(plan_id, &branch).await
-    }
-
     /// Create an attempt checkout from its plan's last accepted immutable tip.
     ///
     /// A checkout of the attempt that an earlier process of the plan's run
@@ -961,11 +949,6 @@ impl WorktreeManager {
         .await
     }
 
-    /// Last accepted attempt for a plan, used by plan verification and merge.
-    pub fn accepted_for_plan(&self, plan_id: &str) -> Option<AcceptedWorktree> {
-        self.accepted.lock().get(plan_id).cloned()
-    }
-
     /// Remove the checkouts of the attempts this process accepted onto plan
     /// `plan_id`'s branch, once the plan is delivered (gap-415c54). Their
     /// commits are on the plan branch, so nothing is lost. A checkout that
@@ -1032,117 +1015,6 @@ impl WorktreeManager {
     #[must_use]
     pub fn get(&self, id: &str) -> Option<WorktreeHandle> {
         self.active.lock().get(id).cloned()
-    }
-
-    /// Ensure a plan worktree exists and return its handle.
-    ///
-    /// If the worktree is already tracked, this touches and returns it.
-    /// If it exists on disk but isn't tracked (e.g. after resume), it is
-    /// re-registered. Otherwise a new canonical plan worktree is created.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WorktreeError::ReattachRejected`] when the canonical path
-    /// exists but cannot be proved to be the exact same-repository plan
-    /// worktree, or any [`WorktreeError`] that can be produced by
-    /// [`WorktreeManager::create_for_plan`]. Existing unsafe paths are never
-    /// replaced or removed.
-    pub async fn ensure_for_plan(&self, plan_id: &str) -> Result<WorktreeHandle, WorktreeError> {
-        validate_id(plan_id)?;
-        self.reject_legacy_creation_marker(plan_id)?;
-        let operation = Arc::clone(&self.operations).lock_owned().await;
-        let manager = self.clone();
-        let plan_id = plan_id.to_string();
-        await_owned_operation(operation, move |lifecycle| async move {
-            let repository_lock = manager.acquire_repository_mutation_lock()?;
-            let result = manager.ensure_for_plan_locked(&plan_id, &lifecycle).await;
-            retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
-            result
-        })
-        .await
-    }
-
-    async fn ensure_for_plan_locked(
-        &self,
-        plan_id: &str,
-        lifecycle: &OperationLifecycle,
-    ) -> Result<WorktreeHandle, WorktreeError> {
-        let already_tracked = self.active.lock().contains_key(plan_id);
-        if already_tracked {
-            if self.try_reattach_locked(plan_id).await?.is_none() {
-                return Err(reattach_rejected(
-                    plan_id,
-                    "tracked worktree path is missing",
-                ));
-            }
-            let mut guard = self.active.lock();
-            if let Some(handle) = guard.get_mut(plan_id) {
-                handle.last_active_ms = chrono::Utc::now().timestamp_millis();
-                return Ok(handle.clone());
-            }
-            return Err(WorktreeError::NotFound(plan_id.to_string()));
-        }
-
-        // Safety net: if the worktree exists on disk but wasn't tracked
-        // (e.g. resume without discover_existing), re-register it instead
-        // of trying `git worktree add` which would fail.
-        if let Some(handle) = self.try_reattach_locked(plan_id).await? {
-            return Ok(handle);
-        }
-
-        let branch = format_branch_name(plan_id);
-        let base = self.config.base_branch.clone();
-        self.create_locked(plan_id, &branch, &base, lifecycle).await
-    }
-
-    /// Scan the worktrees root for directories matching `plan_ids` that
-    /// exist on disk but are not yet tracked. Valid worktrees are
-    /// re-registered in the in-memory map. Invalid identifiers and existing
-    /// candidates that fail identity validation are skipped without mutation.
-    ///
-    /// Returns the list of plan IDs that were successfully re-discovered.
-    pub async fn discover_existing(&self, plan_ids: &[&str]) -> Vec<String> {
-        if !plan_ids.iter().any(|plan_id| validate_id(plan_id).is_ok()) {
-            return Vec::new();
-        }
-        let operation = Arc::clone(&self.operations).lock_owned().await;
-        let manager = self.clone();
-        let plan_ids = plan_ids
-            .iter()
-            .map(|plan_id| (*plan_id).to_string())
-            .collect::<Vec<_>>();
-        match await_owned_operation(operation, move |lifecycle| async move {
-            let repository_lock = manager.acquire_repository_mutation_lock()?;
-            let result = Ok(manager.discover_existing_locked(&plan_ids).await);
-            retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
-            result
-        })
-        .await
-        {
-            Ok(discovered) => discovered,
-            Err(error) => {
-                tracing::debug!(%error, "owned worktree discovery task failed");
-                Vec::new()
-            }
-        }
-    }
-
-    async fn discover_existing_locked(&self, plan_ids: &[String]) -> Vec<String> {
-        let mut discovered = Vec::new();
-        for plan_id in plan_ids {
-            // Already tracked — nothing to do.
-            if self.get(plan_id).is_some() {
-                continue;
-            }
-            match self.try_reattach_locked(plan_id).await {
-                Ok(Some(_handle)) => discovered.push(plan_id.clone()),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::debug!(plan_id, error = %error, "skipping unsafe worktree reattachment");
-                }
-            }
-        }
-        discovered
     }
 
     /// Return the active worktree path for `plan_id` if tracked.
@@ -1261,19 +1133,12 @@ impl WorktreeManager {
         }
     }
 
-    /// Try to re-register a worktree that exists on disk but is not
-    /// tracked. Returns `Some(handle)` only when the candidate belongs to
-    /// this manager's repository and has the exact canonical plan branch at
-    /// its current tip. Mismatched or detached worktrees fail closed.
-    pub(super) async fn try_reattach_locked(
-        &self,
-        plan_id: &str,
-    ) -> Result<Option<WorktreeHandle>, WorktreeError> {
-        let expected_branch = format_branch_name(plan_id);
-        self.try_reattach_locked_with_branch(plan_id, &expected_branch)
-            .await
-    }
-
+    /// Try to re-register checkout `plan_id`, which exists on disk but is not
+    /// tracked: an attempt checkout an earlier process of the run kept
+    /// (bug-056b40). Returns `Some(handle)` only when the candidate belongs
+    /// to this manager's repository and has exactly `expected_branch` at its
+    /// current tip; `None` when nothing is there. Mismatched, foreign or
+    /// detached worktrees fail closed ([`WorktreeError::ReattachRejected`]).
     pub(super) async fn try_reattach_locked_with_branch(
         &self,
         plan_id: &str,

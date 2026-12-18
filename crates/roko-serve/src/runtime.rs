@@ -533,6 +533,38 @@ impl CliRuntime for NoOpRuntime {
     }
 }
 
+/// A control command serve sends a running plan run
+/// ([`CliRuntime::send_run_control`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunControl {
+    /// Hold the run: no new plan, task or retry starts until resume, and
+    /// nothing running is cancelled (decision 1206).
+    Pause,
+    /// Let a held run go on.
+    Resume,
+}
+
+impl RunControl {
+    /// The command as the run's control socket names it, and as the person
+    /// reads it: `pause` or `resume`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+/// How a plan run answered a [`RunControl`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunControlReply {
+    /// Whether the run took the command.
+    pub accepted: bool,
+    /// What the run said: what it did, or why it refused.
+    pub message: String,
+}
+
 /// Trait that roko-serve calls for operations that live in roko-cli.
 ///
 /// The HTTP server holds an `Arc<dyn CliRuntime>` and delegates to it
@@ -540,6 +572,17 @@ impl CliRuntime for NoOpRuntime {
 /// session status, or render the dashboard scaffold.
 #[async_trait]
 pub trait CliRuntime: Send + Sync + 'static {
+    /// Send `command` to the plan run in `workdir` through the run's control
+    /// socket, as `roko plan pause` and `roko plan resume` do, and return the
+    /// run's answer (find-9e63e0). `None` when no run in `workdir` listens.
+    async fn send_run_control(
+        &self,
+        _workdir: &std::path::Path,
+        _command: RunControl,
+    ) -> anyhow::Result<Option<RunControlReply>> {
+        Ok(None)
+    }
+
     /// Run a single prompt through the universal loop.
     async fn run_once(&self, workdir: &std::path::Path, prompt: &str) -> anyhow::Result<RunResult>;
 

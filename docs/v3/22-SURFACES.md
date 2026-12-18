@@ -35,11 +35,10 @@
 | SurfaceEvent commands | `crates/roko-core/src/runtime_event.rs` | 7 variants: `TaskAssign`, `SlotFill`, `MacroAdjust`, `FlowCancel`, `FlowPause`, `FlowResume`, `HumanRespond` |
 | Autonomy model | `crates/roko-core/src/agent.rs` | `AutonomyLevel` (5 levels, 0-4), `AutonomyConfig` (per-capability `HashMap`) |
 | TUI tab/surface mapping | `crates/roko-cli/src/tui/tabs.rs` | `V2Surface` enum (7 identities), `Tab::v2_surfaces()` compatibility mapping |
-| Surface inventory | `crates/roko-cli/src/surface_inventory.rs` | `SurfaceEntry`, `SurfaceStatus`, `SurfaceKind`, `full_inventory()` |
 | Projection catalog + policies | `crates/roko-serve/src/projection_contract.rs` | `projection_policies()` returns 30 `ProjectionCatalogEntry` items with invalidation triggers |
 | SSE stream plumbing | `crates/roko-serve/src/routes/projections.rs` | `stream_projection()`, `stream_telemetry()` with cursor-based replay and lag recovery |
 | SurfaceEvent HTTP ingress | `crates/roko-serve/src/routes/run.rs` | `POST /api/surface-events` accepting `SurfaceEvent` JSON |
-| TUI SurfaceEvent emission | `crates/roko-cli/src/tui/app/mod.rs` | `emit_surface_event()`, `subscribe_surface_events()` broadcast channel |
+| TUI approvals | `crates/roko-cli/src/tui/app/actions/approval.rs` | A held task's decision recorded in the review log (`graph_task_dispatch::record_review`), through the run's Approve/Reject command when one is attached |
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal/Pulse, Bus),
 [02-CELL](02-CELL.md) (Cell protocol), [03-GRAPH](03-GRAPH.md) (Graph composition),
@@ -507,10 +506,14 @@ handler in `crates/roko-serve/src/routes/run.rs` pattern-matches the event kind 
 the appropriate effect. `FlowCancel` and `FlowPause` resolve by `run_id`; `HumanRespond`
 resolves by `run_id` and `cell_id`.
 
-**TUI emission**: The ratatui application broadcasts `SurfaceEvent` values through a
-`tokio::sync::broadcast` channel (`crates/roko-cli/src/tui/app/mod.rs`). TUI actions
-(approve, reject, pause, cancel) call `emit_surface_event()`, and any runner or subscriber
-can receive them via `subscribe_surface_events()`.
+**TUI decisions**: the ratatui application emits no `SurfaceEvent`. Its approve and reject
+keys decide a task a Graph run holds for review the way every surface does: by a decision
+in the review log that the held attempt polls (`graph_task_dispatch::record_review`), which
+`roko plan review`, serve's review route and the MCP `confirm_answer` tool write too. A
+TUI attached to the run sends it an Approve or Reject command, which records the decision
+and acknowledges it; one with no run attached records it itself. `A` approves every held
+task the run shows waiting. Pause, cancel and the other run controls go to the run as
+execution commands (`crates/roko-cli/src/tui/app/actions/`).
 
 ---
 
@@ -701,14 +704,13 @@ Graph (DAG), Timeline (Gantt). Design lineage: Ableton Live, Bitwig Grid, n8n.
 | V5 | UrgencyLevel has 3 variants (Notify, Question, Review) | `UrgencyLevel` enum in `crates/roko-core/src/dashboard_snapshot.rs` |
 | V6 | SurfaceEvent has 7 variants | `SurfaceEvent` enum in `crates/roko-core/src/runtime_event.rs` |
 | V7 | SurfaceEvent HTTP ingress exists | `POST /api/surface-events` in `crates/roko-serve/src/routes/run.rs` |
-| V8 | TUI broadcasts SurfaceEvent values | `emit_surface_event()` + `subscribe_surface_events()` in `crates/roko-cli/src/tui/app/mod.rs` |
+| V8 | TUI approvals use the review log | `dispatch_approval` in `crates/roko-cli/src/tui/app/actions/approval.rs`; `approve_all_decides_every_held_task` |
 | V9 | Legacy tab mapping implemented | `V2Surface` enum + `Tab::v2_surfaces()` in `crates/roko-cli/src/tui/tabs.rs` |
 | V10 | AutonomyLevel has 5 levels (0-4), Level 5 not representable | `AutonomyLevel` enum with `#[repr(u8)]` in `crates/roko-core/src/agent.rs` |
 | V11 | AutonomyConfig supports per-capability granularity | `per_capability: HashMap<String, AutonomyLevel>` field |
 | V12 | Projection catalog with invalidation policies | `projection_policies()` returns 30 entries in `crates/roko-serve/src/projection_contract.rs` |
 | V13 | SSE streaming with cursor replay and lag recovery | `stream_projection()` in `crates/roko-serve/src/routes/projections.rs` |
 | V14 | StateHub history with time/version/resolution queries | `GET /api/statehub/{projection_id}/history` with RFC 3339 range, resolution coalescing |
-| V15 | Surface inventory documents wiring status | `full_inventory()` in `crates/roko-cli/src/surface_inventory.rs` |
 
 ### Product residuals
 
@@ -735,7 +737,6 @@ Graph (DAG), Timeline (Gantt). Design lineage: Ableton Live, Bitwig Grid, n8n.
 | SurfaceEvent enum | `crates/roko-core/src/runtime_event.rs` |
 | Autonomy model | `crates/roko-core/src/agent.rs` |
 | TUI tab/surface mapping | `crates/roko-cli/src/tui/tabs.rs` |
-| Surface inventory | `crates/roko-cli/src/surface_inventory.rs` |
 | TUI SurfaceEvent broadcast | `crates/roko-cli/src/tui/app/mod.rs` |
 | SurfaceEvent HTTP handler | `crates/roko-serve/src/routes/run.rs` |
 | v2 spec (predecessor) | `docs/v2/20-SURFACES.md` |

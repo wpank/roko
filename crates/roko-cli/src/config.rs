@@ -251,6 +251,39 @@ pub struct ExecAgentConfig {
 /// Backward-compatibility alias. Prefer `ExecAgentConfig`.
 pub type AgentConfig = ExecAgentConfig;
 
+/// The agent a dream cycle reviews its batch with: `[agent]`'s command,
+/// args, model, mode, effort, fallback, timeout and env.
+impl From<&ExecAgentConfig> for roko_dreams::DreamAgentConfig {
+    fn from(agent: &ExecAgentConfig) -> Self {
+        Self {
+            command: agent.command.clone(),
+            args: agent.args.clone(),
+            model: agent.model.clone(),
+            bare_mode: agent.bare_mode,
+            effort: agent.effort.clone(),
+            fallback_model: agent.fallback_model.clone(),
+            timeout_ms: agent.timeout_ms,
+            env: agent.env.clone(),
+        }
+    }
+}
+
+impl Config {
+    /// The dream cycle's settings, `[dreams]` with `[agent]` as its review
+    /// agent: what `roko daemon`'s resident dream loop and `roko knowledge
+    /// dream` run with.
+    #[must_use]
+    pub fn dream_loop_config(&self) -> roko_dreams::DreamLoopConfig {
+        roko_dreams::DreamLoopConfig {
+            auto_dream: self.dreams.auto_dream,
+            idle_threshold_mins: self.dreams.idle_threshold_mins,
+            min_episodes_for_dream: self.dreams.min_episodes_for_dream,
+            schedule: self.dreams.schedule_policy(),
+            agent: (&self.agent).into(),
+        }
+    }
+}
+
 /// Automatic dream-cycle settings for daemon mode.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DreamsConfig {
@@ -893,7 +926,7 @@ impl RepoRegistry {
         root: &Path,
         repo_name: &str,
     ) -> Result<(Option<RokoConfig>, Option<PathBuf>)> {
-        let path = root.join(".roko").join("roko.toml");
+        let path = roko_fs::RokoLayout::for_project(&root).roko_toml_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
@@ -1021,7 +1054,7 @@ impl Source {
 
 // NOTE: The legacy `ConfigLayer` struct has been eliminated. Config loading
 // goes through `load_resolved_config()` which delegates to the core
-// `roko_core::config::loader`. Config writing (`config set`, `config init`)
+// `roko_core::config::loader`. Config writing (`config set`, `setup --global`)
 // operates directly on raw `toml::Value` trees via `set_toml_dotted_key()`.
 
 /// Partial overrides for `[learning]`.
@@ -2323,7 +2356,7 @@ pub fn load_resolved_config(workdir: &Path) -> Result<ResolvedConfig> {
 }
 
 // -----------------------------------------------------------------------
-// LLM CLI detection (for the `roko config init` wizard)
+// LLM CLI detection (for the `roko setup --global` wizard)
 // -----------------------------------------------------------------------
 
 /// A locally-installed LLM CLI that the wizard can offer as an agent backend.
@@ -2930,14 +2963,16 @@ contxt_window = 8192
         assert_eq!(dreams.max_concurrent, 2);
     }
 
-    /// bug-d5051e: `config set` refuses a v1 key the schema dropped, says why,
-    /// and writes nothing; the keys that replaced two of them are settable.
+    /// bug-d5051e, gap-0ea248: `config set` refuses a key the schema dropped
+    /// (`[tools]` went whole), says why, and writes nothing; the key that
+    /// replaced `prompt.token_budget` is settable.
     #[test]
     fn config_set_rejects_v1_keys() {
         for key in [
             "tools.prefer_mcp",
             "tools.global_denied",
             "tools.mcp_timeout_secs",
+            "tools.deny",
             "prompt.token_budget",
             "prompt.role",
             "prompt.files",
@@ -2950,9 +2985,7 @@ contxt_window = 8192
         }
 
         let mut doc = toml::Value::Table(toml::map::Map::new());
-        set_toml_dotted_key(&mut doc, "tools.deny", "bash").unwrap();
         set_toml_dotted_key(&mut doc, "budget.prompt_token_budget", "4000").unwrap();
-        assert_eq!(doc["tools"]["deny"].as_array().map(Vec::len), Some(1));
         let budget = doc["budget"]["prompt_token_budget"].as_integer();
         assert_eq!(budget, Some(4000));
     }

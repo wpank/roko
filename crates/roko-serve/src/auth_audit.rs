@@ -387,7 +387,7 @@ impl AuthAuditLog {
 /// Returns `std::io::Error` if the file or its parent directory cannot be
 /// created.
 pub fn open_audit_log(workdir: &Path) -> std::io::Result<AuthAuditLog> {
-    let path = workdir.join(".roko").join("auth-audit.jsonl");
+    let path = roko_fs::RokoLayout::for_project(workdir).auth_audit_path();
     AuthAuditLog::open(path)
 }
 
@@ -396,7 +396,7 @@ pub fn open_audit_log_with_retention(
     workdir: &Path,
     retention_days: u64,
 ) -> std::io::Result<AuthAuditLog> {
-    let path = workdir.join(".roko").join("auth-audit.jsonl");
+    let path = roko_fs::RokoLayout::for_project(workdir).auth_audit_path();
     AuthAuditLog::open_with_retention(path, retention_days)
 }
 

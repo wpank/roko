@@ -113,7 +113,9 @@ fn research_output_path(workdir: &Path, topic: &str, suffix: &str) -> PathBuf {
     } else {
         format!("{slug}-{suffix}.md")
     };
-    workdir.join(".roko/research").join(filename)
+    roko_fs::RokoLayout::for_project(&workdir)
+        .research_dir()
+        .join(filename)
 }
 
 /// Save Perplexity research output with full citation metadata.
@@ -165,488 +167,85 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
     Ok((kept, total, max_lines))
 }
 
-#[allow(clippy::too_many_lines)]
-pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
-    use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
-    use roko_cli::plan_authoring::AuthoringSpend;
-    use roko_cli::research::{ResearchMode, build_research_prompt};
+/// What every `roko research` subcommand runs with: the workspace, its config
+/// and the research agent's settings. The flags win over the config: the
+/// global `--model`, and research's `--resume`, `--role` (a research agent is
+/// a researcher unless it says otherwise) and `--effort`. Without `--model`,
+/// an agent runs on its role's `[agent.roles.<role>] model`, else `[agent]
+/// default_model`: the precedence every command outside a plan run shares,
+/// which the agent call applies (`agent_exec::exec_model`).
+struct ResearchContext<'a> {
+    workdir: PathBuf,
+    config: RokoConfig,
+    /// The global `--model`.
+    model: Option<&'a str>,
+    /// `--resume`: the agent session to resume.
+    resume_session: Option<&'a str>,
+    /// `[agent] command`, `claude` by default: what research episodes name.
+    agent_command: String,
+    /// `[agent] env`, passed to the agent.
+    agent_env: Vec<(String, String)>,
+    /// `--role`, `researcher` by default.
+    role: &'a str,
+    /// `--effort`, else the role's effort (#181).
+    effort: String,
+}
 
+pub(crate) async fn cmd_research(
+    cli: &Cli,
+    agent: &AgentArgs,
+    resume: Option<&str>,
+    cmd: ResearchCmd,
+) -> Result<i32> {
     let workdir = resolve_workdir(cli);
 
     // Research subcommands that write artifacts need an exclusive lock;
     // List and Search are read-only and take a shared lock.
     let _lock = match &cmd {
         ResearchCmd::List { .. } | ResearchCmd::Search { .. } => {
-            roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?
+            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(&workdir).root(),
+            )?
         }
-        _ => roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?,
+        _ => roko_cli::workspace_lock::acquire_workspace_lock(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?,
     };
 
     roko_cli::research::ensure_dirs(&workdir)?;
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
-    // The global flags win over the config: --model (else `[agent]
-    // default_model`), --resume, --role (a research agent is a researcher
-    // unless it says otherwise), --effort.
-    let model = roko_cli::agent_exec::exec_model(cli.model.as_deref(), &config);
-    let model_ref = Some(model.as_str());
-    let resume_session = cli.resume.as_deref();
-    let agent_command = config
-        .agent
-        .command
-        .clone()
-        .unwrap_or_else(|| "claude".to_string());
-    let agent_env = config.agent.env.clone().unwrap_or_default();
-    let resolved_role = cli.role.as_deref().unwrap_or("researcher");
-    // #181: the role's effort, unless --effort says otherwise.
-    let cli_effort = cli.effort.map(|effort| effort.to_string());
-    let researcher_effort = cli_effort
-        .as_deref()
-        .unwrap_or_else(|| config.agent.effort_for_role(resolved_role));
+    let role = agent.role.as_deref().unwrap_or("researcher");
+    let effort = agent.effort.map_or_else(
+        || config.agent.effort_for_role(role).to_string(),
+        |effort| effort.to_string(),
+    );
+    let ctx = ResearchContext {
+        agent_command: config
+            .agent
+            .command
+            .clone()
+            .unwrap_or_else(|| "claude".to_string()),
+        agent_env: config.agent.env.clone().unwrap_or_default(),
+        workdir,
+        config,
+        model: cli.model.as_deref(),
+        resume_session: resume,
+        role,
+        effort,
+    };
 
     match cmd {
         ResearchCmd::Topic {
             topic,
             deep,
             backend,
-        } => {
-            let topic = topic.join(" ");
-
-            // Validate: --deep conflicts with --backend gemini|agent
-            if deep && matches!(backend, ResearchBackend::Gemini | ResearchBackend::Agent) {
-                anyhow::bail!(
-                    "--deep requires Perplexity; it conflicts with --backend {}",
-                    backend
-                );
-            }
-
-            println!("🔬 Researching: {topic}");
-
-            // Resolve the backend to use. The auto order is:
-            //   1. If deep requested (--deep or config auto_deep) -> Perplexity deep
-            //   2. Configured Perplexity deep (auto_deep) -> Perplexity deep
-            //   3. Configured Gemini grounding -> Gemini
-            //   4. Configured Perplexity standard search -> Perplexity standard
-            //   5. Agent (Claude CLI) fallback
-            let effective_deep =
-                deep || (backend == ResearchBackend::Auto && config.perplexity.auto_deep);
-
-            match backend {
-                ResearchBackend::Auto => {
-                    if effective_deep {
-                        if config.perplexity.default_research_model.is_some() {
-                            let reason = if deep {
-                                "--deep flag"
-                            } else {
-                                "auto_deep config"
-                            };
-                            println!("  Backend: perplexity-deep ({reason})");
-                            return run_perplexity_deep(
-                                &workdir,
-                                &config,
-                                &topic,
-                                resume_session,
-                                resolved_role,
-                            )
-                            .await;
-                        }
-                        // deep requested but no Perplexity research model configured
-                        if deep {
-                            anyhow::bail!(
-                                "--deep requires [perplexity].default_research_model to be configured"
-                            );
-                        }
-                        // auto_deep but no model: fall through to next auto branch
-                    }
-                    if let Some(ref _model) = config.gemini.grounding_model {
-                        println!("  Backend: gemini (auto: grounding model configured)");
-                        return run_gemini_grounded(
-                            &workdir,
-                            &config,
-                            &topic,
-                            resume_session,
-                            resolved_role,
-                        )
-                        .await;
-                    }
-                    if config.perplexity.default_search_model.is_some() {
-                        println!("  Backend: perplexity (auto: search model configured)");
-                        return run_perplexity_standard(
-                            &workdir,
-                            &config,
-                            &topic,
-                            resume_session,
-                            resolved_role,
-                        )
-                        .await;
-                    }
-                    println!("  Backend: agent (auto: fallback)");
-                    run_agent_fallback(
-                        &workdir,
-                        &topic,
-                        model_ref,
-                        researcher_effort,
-                        resume_session,
-                        &agent_env,
-                        &agent_command,
-                        resolved_role,
-                    )
-                    .await
-                }
-                ResearchBackend::Perplexity => {
-                    if effective_deep || deep {
-                        if config.perplexity.default_research_model.is_none() {
-                            anyhow::bail!(
-                                "--backend perplexity with --deep requires [perplexity].default_research_model"
-                            );
-                        }
-                        println!("  Backend: perplexity-deep (explicit)");
-                        return run_perplexity_deep(
-                            &workdir,
-                            &config,
-                            &topic,
-                            resume_session,
-                            resolved_role,
-                        )
-                        .await;
-                    }
-                    if config.perplexity.default_search_model.is_none() {
-                        anyhow::bail!(
-                            "--backend perplexity requires [perplexity].default_search_model to be configured"
-                        );
-                    }
-                    println!("  Backend: perplexity (explicit)");
-                    run_perplexity_standard(
-                        &workdir,
-                        &config,
-                        &topic,
-                        resume_session,
-                        resolved_role,
-                    )
-                    .await
-                }
-                ResearchBackend::Gemini => {
-                    if config.gemini.grounding_model.is_none() {
-                        anyhow::bail!(
-                            "--backend gemini requires [gemini].grounding_model to be configured"
-                        );
-                    }
-                    println!("  Backend: gemini (explicit)");
-                    run_gemini_grounded(&workdir, &config, &topic, resume_session, resolved_role)
-                        .await
-                }
-                ResearchBackend::Agent => {
-                    println!("  Backend: agent (explicit)");
-                    run_agent_fallback(
-                        &workdir,
-                        &topic,
-                        model_ref,
-                        researcher_effort,
-                        resume_session,
-                        &agent_env,
-                        &agent_command,
-                        resolved_role,
-                    )
-                    .await
-                }
-            }
-        }
-        ResearchCmd::EnhancePlan { plan } => {
-            let plan_dir = roko_cli::plan::plans_dir(&workdir).join(&plan);
-            if !plan_dir.is_dir() {
-                anyhow::bail!(
-                    "Plan directory not found: {}\n  -> Run `roko plan list` to see available plans.",
-                    plan_dir.display()
-                );
-            }
-            println!("🔬 Enhancing plan: {plan}");
-            // Use the resolved plan directory path, not hardcoded .roko/plans/
-            let task_prompt = format!(
-                "Read the plan at {plan_dir}/plan.md and {plan_dir}/tasks.toml. \
-                 Optimize them using research-backed techniques: \
-                 (1) Better task decomposition (cite SWE-bench, Agentless). \
-                 (2) More precise context injection per task (exact file:line ranges). \
-                 (3) Stronger verification (executable commands, not descriptions). \
-                 (4) Cost optimization (assign cheapest model per task tier). \
-                 Update the files in place.",
-                plan_dir = plan_dir.display()
-            );
-            let mut context = String::new();
-            for name in ["plan.md", "tasks.toml"] {
-                let p = plan_dir.join(name);
-                if p.exists() {
-                    let raw = std::fs::read_to_string(&p).unwrap_or_default();
-                    let (c, truncated, total) = bounded_context(&raw, CONTEXT_MAX_BYTES / 2);
-                    if truncated {
-                        println!(
-                            "  Note: {name} truncated to {}KB of {}KB",
-                            CONTEXT_MAX_BYTES / 2 / 1024,
-                            total / 1024,
-                        );
-                    }
-                    let _ = write!(context, "### {name}\n```\n{c}\n```\n\n");
-                }
-            }
-            let system =
-                build_research_prompt(&workdir, &plan, &context, ResearchMode::EnhancePlan);
-            let started_at = chrono::Utc::now();
-            let started = Instant::now();
-            let task_id = format!("research:enhance-plan:{plan}");
-            let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
-                AgentExecOpts {
-                    prompt: &task_prompt,
-                    workdir: &workdir,
-                    model: model_ref,
-                    effort: Some(researcher_effort),
-                    system_prompt: Some(&system),
-                    resume_session,
-                    env_vars: &agent_env,
-                    role: Some(resolved_role),
-                    allowed_tools: Some("Read,Write,Edit"),
-                    max_turns: None,
-                    spend_limit: None,
-                },
-                &spend,
-            )
-            .await?;
-            if !output.is_empty() {
-                print!("{output}");
-            }
-            record_research_episode(
-                &workdir,
-                &agent_command,
-                model_ref,
-                "research-enhance-plan",
-                &task_id,
-                &task_prompt,
-                &output,
-                exit_code == 0,
-                started_at,
-                started,
-                resume_session,
-            )
-            .await;
-            Ok(exit_code)
-        }
-        ResearchCmd::EnhanceTasks { plan } => {
-            let plan_dir = roko_cli::plan::plans_dir(&workdir);
-            let tasks_path = plan_dir.join(&plan).join("tasks.toml");
-            if !tasks_path.exists() {
-                anyhow::bail!("tasks.toml not found: {}", tasks_path.display());
-            }
-            println!("🔬 Optimizing tasks: {plan}");
-            let raw_content = std::fs::read_to_string(&tasks_path)?;
-            let (content, truncated, total_bytes) =
-                bounded_context(&raw_content, CONTEXT_MAX_BYTES);
-            if truncated {
-                println!(
-                    "  Note: tasks.toml truncated to {}KB of {}KB for context",
-                    CONTEXT_MAX_BYTES / 1024,
-                    total_bytes / 1024,
-                );
-            }
-            // Use the resolved tasks path, not hardcoded .roko/plans/
-            let task_prompt = format!(
-                "Read {tasks_path} and optimize every task: \
-                 (1) Split any task >50 LOC into smaller subtasks. \
-                 (2) Add context.read_files with exact line ranges for each task. \
-                 (3) Ensure every acceptance criterion is a runnable shell command. \
-                 (4) Remove unnecessary dependency edges to increase parallelism. \
-                 (5) Assign tier (mechanical/focused/integrative/architectural) and model_hint. \
-                 Search the codebase to verify file paths exist. Update tasks.toml in place.",
-                tasks_path = tasks_path.display()
-            );
-            let system =
-                build_research_prompt(&workdir, &plan, &content, ResearchMode::EnhanceTasks);
-            let started_at = chrono::Utc::now();
-            let started = Instant::now();
-            let task_id = format!("research:enhance-tasks:{plan}");
-            let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
-                AgentExecOpts {
-                    prompt: &task_prompt,
-                    workdir: &workdir,
-                    model: model_ref,
-                    effort: Some(researcher_effort),
-                    system_prompt: Some(&system),
-                    resume_session,
-                    env_vars: &agent_env,
-                    role: Some(resolved_role),
-                    allowed_tools: Some("Read,Write,Edit"),
-                    max_turns: None,
-                    spend_limit: None,
-                },
-                &spend,
-            )
-            .await?;
-            if !output.is_empty() {
-                print!("{output}");
-            }
-            record_research_episode(
-                &workdir,
-                &agent_command,
-                model_ref,
-                "research-enhance-tasks",
-                &task_id,
-                &task_prompt,
-                &output,
-                exit_code == 0,
-                started_at,
-                started,
-                resume_session,
-            )
-            .await;
-            Ok(exit_code)
-        }
-        ResearchCmd::Analyze => {
-            let episodes_path = workdir.join(".roko/episodes.jsonl");
-            if !episodes_path.exists() {
-                println!("No episodes found. Run some tasks first:");
-                println!("  roko plan run plans/<plan-dir>");
-                println!("  roko run \"<prompt>\"");
-                return Ok(1);
-            }
-
-            let (context, total_lines, included_lines) =
-                tail_lines_bounded(&episodes_path, ANALYZE_MAX_LINES)?;
-            if total_lines == 0 {
-                println!("Episodes file is empty. Run some tasks first:");
-                println!("  roko plan run plans/<plan-dir>");
-                return Ok(1);
-            }
-
-            println!("🔬 Analyzing execution data ({included_lines}/{total_lines} episodes)");
-            if included_lines < total_lines {
-                println!(
-                    "  Note: analyzing most recent {included_lines} of {total_lines} episodes"
-                );
-            }
-
-            let date_suffix = chrono::Local::now().format("%Y%m%d").to_string();
-            let out_path = research_output_path(&workdir, "execution-analysis", &date_suffix);
-            let task_prompt = format!(
-                "Read .roko/episodes.jsonl and analyze: \
-                 (1) First-attempt pass rate by task tier and model. \
-                 (2) Cost per task — are expensive models used for easy tasks? \
-                 (3) Retry patterns — what kinds of tasks fail most? \
-                 (4) Recommendations: which bandit weights to adjust. \
-                 Save analysis to {}",
-                out_path.display()
-            );
-            let system = build_research_prompt(
-                &workdir,
-                "execution-analysis",
-                &context,
-                ResearchMode::AnalyzeExecution,
-            );
-            let started_at = chrono::Utc::now();
-            let started = Instant::now();
-            let spend =
-                AuthoringSpend::operation(&workdir, "research:analyze:execution", resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
-                AgentExecOpts {
-                    prompt: &task_prompt,
-                    workdir: &workdir,
-                    model: model_ref,
-                    effort: Some(researcher_effort),
-                    system_prompt: Some(&system),
-                    resume_session,
-                    env_vars: &agent_env,
-                    role: Some(resolved_role),
-                    allowed_tools: Some("Read,Write,Edit"),
-                    max_turns: None,
-                    spend_limit: None,
-                },
-                &spend,
-            )
-            .await?;
-            if !output.is_empty() {
-                print!("{output}");
-            }
-            record_research_episode(
-                &workdir,
-                &agent_command,
-                model_ref,
-                "research-analyze",
-                "research:analyze:execution",
-                &task_prompt,
-                &output,
-                exit_code == 0,
-                started_at,
-                started,
-                resume_session,
-            )
-            .await;
-            Ok(exit_code)
-        }
+        } => research_topic(&ctx, &topic.join(" "), deep, backend).await,
+        ResearchCmd::EnhancePlan { plan } => research_enhance_plan(&ctx, &plan).await,
+        ResearchCmd::EnhanceTasks { plan } => research_enhance_tasks(&ctx, &plan).await,
+        ResearchCmd::Analyze => research_analyze(&ctx).await,
         ResearchCmd::List { include_generated } => {
-            let json = cli.json;
-            let files = roko_cli::research::list_research(&workdir)?;
-            let files: Vec<_> = if include_generated {
-                files
-            } else {
-                files
-                    .into_iter()
-                    .filter(|f| {
-                        f.file_stem()
-                            .map(|s| s.to_string_lossy().to_uppercase() != "INDEX")
-                            .unwrap_or(true)
-                    })
-                    .collect()
-            };
-
-            if json {
-                #[derive(serde::Serialize)]
-                struct Entry {
-                    name: String,
-                    path: String,
-                    size: u64,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    modified: Option<String>,
-                }
-                let entries: Vec<Entry> = files
-                    .iter()
-                    .map(|f| {
-                        let meta = std::fs::metadata(f).ok();
-                        Entry {
-                            name: f
-                                .file_stem()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string(),
-                            path: f.display().to_string(),
-                            size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                            modified: meta.and_then(|m| m.modified().ok()).map(|t| {
-                                let dt: chrono::DateTime<chrono::Local> = t.into();
-                                dt.format("%Y-%m-%dT%H:%M:%S").to_string()
-                            }),
-                        }
-                    })
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string())
-                );
-            } else if files.is_empty() {
-                println!("No research artifacts. Run: roko research topic \"your topic\"");
-            } else {
-                println!("═══ Research Artifacts ═══");
-                for f in &files {
-                    let name = f.file_stem().unwrap_or_default().to_string_lossy();
-                    let meta = std::fs::metadata(f).ok();
-                    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                    let mtime = meta
-                        .and_then(|m| m.modified().ok())
-                        .map(|t| {
-                            let dt: chrono::DateTime<chrono::Local> = t.into();
-                            dt.format("%Y-%m-%d %H:%M").to_string()
-                        })
-                        .unwrap_or_default();
-                    println!("  {name:<40} {size:>6} bytes  {mtime}");
-                }
-            }
-            Ok(0)
+            research_list(&ctx.workdir, cli.json, include_generated)
         }
         ResearchCmd::Search {
             query,
@@ -654,121 +253,517 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             recency,
             output,
             no_save,
-        } => {
-            use roko_agent::perplexity::search::{PerplexitySearchClient, SearchQuery};
+        } => research_search(&ctx, &query.join(" "), domains, recency, output, no_save).await,
+    }
+}
 
-            let query_str = query.join(" ");
-            if query_str.trim().is_empty() {
-                anyhow::bail!("provide a search query");
-            }
+/// `roko research topic`: research `topic` on the backend `--backend` names,
+/// or, with `auto`, the best one configured: Perplexity deep research when
+/// `--deep` or `[perplexity] auto_deep` asks for it and a research model is
+/// configured, then Gemini grounding, then Perplexity search, then the agent
+/// (Claude CLI). `--deep` needs Perplexity.
+async fn research_topic(
+    ctx: &ResearchContext<'_>,
+    topic: &str,
+    deep: bool,
+    backend: ResearchBackend,
+) -> Result<i32> {
+    let (workdir, config) = (&ctx.workdir, &ctx.config);
+    if deep && matches!(backend, ResearchBackend::Gemini | ResearchBackend::Agent) {
+        anyhow::bail!(
+            "--deep requires Perplexity; it conflicts with --backend {}",
+            backend
+        );
+    }
 
-            let api_key =
-                std::env::var("PERPLEXITY_API_KEY").context("PERPLEXITY_API_KEY not set")?;
+    println!("🔬 Researching: {topic}");
 
-            let recency_filter = recency.map(|r| r.as_api_str().to_string());
+    let effective_deep = deep || (backend == ResearchBackend::Auto && config.perplexity.auto_deep);
+    let agent_fallback = || {
+        run_agent_fallback(
+            workdir,
+            topic,
+            ctx.model,
+            &ctx.effort,
+            ctx.resume_session,
+            &ctx.agent_env,
+            &ctx.agent_command,
+            ctx.role,
+        )
+    };
 
-            let search_query = SearchQuery {
-                query: query_str.clone(),
-                domain_filter: if domains.is_empty() {
-                    None
-                } else {
-                    Some(domains)
-                },
-                date_range: None,
-                recency_filter,
-                ..Default::default()
-            };
-
-            println!("🔍 Searching: {query_str}");
-
-            let started_at = chrono::Utc::now();
-            let started = Instant::now();
-            let client = PerplexitySearchClient::new(api_key);
-            let responses = client
-                .search_batch(&[search_query])
-                .await
-                .map_err(|e| anyhow::anyhow!("search error: {e}"))?;
-            // Each query is one billed Search API request (bug-2dfd23).
-            roko_cli::research::record_search_spend(
-                &workdir,
-                &query_str,
-                resolved_role,
-                responses.len(),
-                started.elapsed().as_millis() as u64,
-            )
-            .await;
-
-            let results: Vec<_> = responses.into_iter().flat_map(|r| r.results).collect();
-
-            if results.is_empty() {
-                println!("No results found.");
-            } else {
-                println!("\n═══ Results ═══\n");
-                for (i, r) in results.iter().enumerate() {
-                    println!("{}. {}", i + 1, r.title);
-                    println!("   {}", r.url);
-                    if let Some(date) = &r.date {
-                        println!("   Published: {date}");
-                    }
-                    let snippet = if r.content.len() > 300 {
-                        format!("{}...", &r.content[..300])
+    match backend {
+        ResearchBackend::Auto => {
+            if effective_deep {
+                if config.perplexity.default_research_model.is_some() {
+                    let reason = if deep {
+                        "--deep flag"
                     } else {
-                        r.content.clone()
+                        "auto_deep config"
                     };
-                    println!("   {snippet}");
-                    println!();
+                    println!("  Backend: perplexity-deep ({reason})");
+                    return run_perplexity_deep(
+                        workdir,
+                        config,
+                        topic,
+                        ctx.resume_session,
+                        ctx.role,
+                    )
+                    .await;
                 }
+                // Deep requested, but no Perplexity research model.
+                if deep {
+                    anyhow::bail!(
+                        "--deep requires [perplexity].default_research_model to be configured"
+                    );
+                }
+                // auto_deep with no research model falls through to the next backend.
             }
-
-            // Persist search results unless --no-save
-            if !no_save && !results.is_empty() {
-                let out_path =
-                    output.unwrap_or_else(|| research_output_path(&workdir, &query_str, "search"));
-                let mut doc = String::new();
-                let _ = writeln!(doc, "# Search: {query_str}\n");
-                let _ = writeln!(
-                    doc,
-                    "> Perplexity search — {}\n",
-                    chrono::Local::now().format("%Y-%m-%d %H:%M")
+            if config.gemini.grounding_model.is_some() {
+                println!("  Backend: gemini (auto: grounding model configured)");
+                return run_gemini_grounded(workdir, config, topic, ctx.resume_session, ctx.role)
+                    .await;
+            }
+            if config.perplexity.default_search_model.is_some() {
+                println!("  Backend: perplexity (auto: search model configured)");
+                return run_perplexity_standard(
+                    workdir,
+                    config,
+                    topic,
+                    ctx.resume_session,
+                    ctx.role,
+                )
+                .await;
+            }
+            println!("  Backend: agent (auto: fallback)");
+            agent_fallback().await
+        }
+        ResearchBackend::Perplexity => {
+            if effective_deep {
+                if config.perplexity.default_research_model.is_none() {
+                    anyhow::bail!(
+                        "--backend perplexity with --deep requires [perplexity].default_research_model"
+                    );
+                }
+                println!("  Backend: perplexity-deep (explicit)");
+                return run_perplexity_deep(workdir, config, topic, ctx.resume_session, ctx.role)
+                    .await;
+            }
+            if config.perplexity.default_search_model.is_none() {
+                anyhow::bail!(
+                    "--backend perplexity requires [perplexity].default_search_model to be configured"
                 );
-                for (i, r) in results.iter().enumerate() {
-                    let _ = writeln!(doc, "## {}. {}\n", i + 1, r.title);
-                    let _ = writeln!(doc, "**URL**: {}", r.url);
-                    if let Some(date) = &r.date {
-                        let _ = writeln!(doc, "**Published**: {date}");
-                    }
-                    let _ = writeln!(doc, "\n{}\n", r.content);
-                }
-                if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&out_path, &doc)
-                    .with_context(|| format!("write {}", out_path.display()))?;
-                println!("📄 Saved: {}", out_path.display());
             }
-
-            // Record a typed operation episode for the search
-            record_research_episode(
-                &workdir,
-                "perplexity",
-                None,
-                "research-search",
-                &format!(
-                    "research:search:{}",
-                    query_str.to_lowercase().replace(' ', "-")
-                ),
-                &query_str,
-                &format!("{} results", results.len()),
-                !results.is_empty(),
-                started_at,
-                started,
-                resume_session,
-            )
-            .await;
-
-            Ok(0)
+            println!("  Backend: perplexity (explicit)");
+            run_perplexity_standard(workdir, config, topic, ctx.resume_session, ctx.role).await
+        }
+        ResearchBackend::Gemini => {
+            if config.gemini.grounding_model.is_none() {
+                anyhow::bail!(
+                    "--backend gemini requires [gemini].grounding_model to be configured"
+                );
+            }
+            println!("  Backend: gemini (explicit)");
+            run_gemini_grounded(workdir, config, topic, ctx.resume_session, ctx.role).await
+        }
+        ResearchBackend::Agent => {
+            println!("  Backend: agent (explicit)");
+            agent_fallback().await
         }
     }
+}
+
+/// `roko research enhance-plan`: the research agent rewrites
+/// `plans/<plan>/plan.md` and `tasks.toml` in place with research-backed
+/// decomposition, context, verification and cost choices.
+async fn research_enhance_plan(ctx: &ResearchContext<'_>, plan: &str) -> Result<i32> {
+    use roko_cli::research::{ResearchMode, build_research_prompt};
+
+    let plan_dir = roko_cli::plan::plans_dir(&ctx.workdir).join(plan);
+    if !plan_dir.is_dir() {
+        anyhow::bail!(
+            "Plan directory not found: {}\n  -> Run `roko plan list` to see available plans.",
+            plan_dir.display()
+        );
+    }
+    println!("🔬 Enhancing plan: {plan}");
+    let task_prompt = format!(
+        "Read the plan at {plan_dir}/plan.md and {plan_dir}/tasks.toml. \
+         Optimize them using research-backed techniques: \
+         (1) Better task decomposition (cite SWE-bench, Agentless). \
+         (2) More precise context injection per task (exact file:line ranges). \
+         (3) Stronger verification (executable commands, not descriptions). \
+         (4) Cost optimization (assign cheapest model per task tier). \
+         Update the files in place.",
+        plan_dir = plan_dir.display()
+    );
+    let mut context = String::new();
+    for name in ["plan.md", "tasks.toml"] {
+        let path = plan_dir.join(name);
+        if path.exists() {
+            let raw = std::fs::read_to_string(&path).unwrap_or_default();
+            let (content, truncated, total) = bounded_context(&raw, CONTEXT_MAX_BYTES / 2);
+            if truncated {
+                println!(
+                    "  Note: {name} truncated to {}KB of {}KB",
+                    CONTEXT_MAX_BYTES / 2 / 1024,
+                    total / 1024,
+                );
+            }
+            let _ = write!(context, "### {name}\n```\n{content}\n```\n\n");
+        }
+    }
+    let system = build_research_prompt(&ctx.workdir, plan, &context, ResearchMode::EnhancePlan);
+    run_research_agent(
+        ctx,
+        &task_prompt,
+        &system,
+        "research-enhance-plan",
+        &format!("research:enhance-plan:{plan}"),
+    )
+    .await
+}
+
+/// `roko research enhance-tasks`: the research agent rewrites
+/// `plans/<plan>/tasks.toml` in place: smaller tasks, exact read ranges,
+/// runnable acceptance checks, fewer dependency edges and a tier per task.
+async fn research_enhance_tasks(ctx: &ResearchContext<'_>, plan: &str) -> Result<i32> {
+    use roko_cli::research::{ResearchMode, build_research_prompt};
+
+    let tasks_path = roko_cli::plan::plans_dir(&ctx.workdir)
+        .join(plan)
+        .join("tasks.toml");
+    if !tasks_path.exists() {
+        anyhow::bail!("tasks.toml not found: {}", tasks_path.display());
+    }
+    println!("🔬 Optimizing tasks: {plan}");
+    let raw_content = std::fs::read_to_string(&tasks_path)?;
+    let (content, truncated, total_bytes) = bounded_context(&raw_content, CONTEXT_MAX_BYTES);
+    if truncated {
+        println!(
+            "  Note: tasks.toml truncated to {}KB of {}KB for context",
+            CONTEXT_MAX_BYTES / 1024,
+            total_bytes / 1024,
+        );
+    }
+    let task_prompt = format!(
+        "Read {tasks_path} and optimize every task: \
+         (1) Split any task >50 LOC into smaller subtasks. \
+         (2) Add context.read_files with exact line ranges for each task. \
+         (3) Ensure every acceptance criterion is a runnable shell command. \
+         (4) Remove unnecessary dependency edges to increase parallelism. \
+         (5) Assign tier (mechanical/focused/integrative/architectural) and model_hint. \
+         Search the codebase to verify file paths exist. Update tasks.toml in place.",
+        tasks_path = tasks_path.display()
+    );
+    let system = build_research_prompt(&ctx.workdir, plan, content, ResearchMode::EnhanceTasks);
+    run_research_agent(
+        ctx,
+        &task_prompt,
+        &system,
+        "research-enhance-tasks",
+        &format!("research:enhance-tasks:{plan}"),
+    )
+    .await
+}
+
+/// `roko research analyze`: the research agent reads the latest episodes
+/// (at most [`ANALYZE_MAX_LINES`]) and writes an analysis of pass rates,
+/// cost, retries and bandit weights to `.roko/research/`. Exits 1 when there
+/// are no episodes yet.
+async fn research_analyze(ctx: &ResearchContext<'_>) -> Result<i32> {
+    use roko_cli::research::{ResearchMode, build_research_prompt};
+
+    let episodes_path = roko_fs::RokoLayout::for_project(&ctx.workdir).episodes_path();
+    if !episodes_path.exists() {
+        println!("No episodes found. Run some tasks first:");
+        println!("  roko plan run plans/<plan-dir>");
+        println!("  roko run \"<prompt>\"");
+        return Ok(1);
+    }
+
+    let (context, total_lines, included_lines) =
+        tail_lines_bounded(&episodes_path, ANALYZE_MAX_LINES)?;
+    if total_lines == 0 {
+        println!("Episodes file is empty. Run some tasks first:");
+        println!("  roko plan run plans/<plan-dir>");
+        return Ok(1);
+    }
+
+    println!("🔬 Analyzing execution data ({included_lines}/{total_lines} episodes)");
+    if included_lines < total_lines {
+        println!("  Note: analyzing most recent {included_lines} of {total_lines} episodes");
+    }
+
+    let date_suffix = chrono::Local::now().format("%Y%m%d").to_string();
+    let out_path = research_output_path(&ctx.workdir, "execution-analysis", &date_suffix);
+    let task_prompt = format!(
+        "Read .roko/episodes.jsonl and analyze: \
+         (1) First-attempt pass rate by task tier and model. \
+         (2) Cost per task — are expensive models used for easy tasks? \
+         (3) Retry patterns — what kinds of tasks fail most? \
+         (4) Recommendations: which bandit weights to adjust. \
+         Save analysis to {}",
+        out_path.display()
+    );
+    let system = build_research_prompt(
+        &ctx.workdir,
+        "execution-analysis",
+        &context,
+        ResearchMode::AnalyzeExecution,
+    );
+    run_research_agent(
+        ctx,
+        &task_prompt,
+        &system,
+        "research-analyze",
+        "research:analyze:execution",
+    )
+    .await
+}
+
+/// Run the research agent on `task_prompt` with the `system` prompt (it may
+/// read, write and edit files), print what it said, record the call as a
+/// `task_kind` episode under `task_id`, and return its exit code.
+async fn run_research_agent(
+    ctx: &ResearchContext<'_>,
+    task_prompt: &str,
+    system: &str,
+    task_kind: &str,
+    task_id: &str,
+) -> Result<i32> {
+    use roko_cli::agent_exec::{AgentExecOpts, run_agent};
+    use roko_cli::plan_authoring::AuthoringSpend;
+
+    let started_at = chrono::Utc::now();
+    let started = Instant::now();
+    let spend = AuthoringSpend::operation(&ctx.workdir, task_id, ctx.role);
+    let call = run_agent(
+        AgentExecOpts {
+            prompt: task_prompt,
+            workdir: &ctx.workdir,
+            model: ctx.model,
+            effort: Some(&ctx.effort),
+            system_prompt: Some(system),
+            resume_session: ctx.resume_session,
+            env_vars: &ctx.agent_env,
+            role: Some(ctx.role),
+            allowed_tools: Some("Read,Write,Edit"),
+            max_turns: None,
+            spend_limit: None,
+        },
+        Some(&spend),
+    )
+    .await?;
+    let (exit_code, output) = (call.exit_code, call.output);
+    if !output.is_empty() {
+        print!("{output}");
+    }
+    record_research_episode(
+        &ctx.workdir,
+        &ctx.agent_command,
+        Some(call.model.as_str()),
+        task_kind,
+        task_id,
+        task_prompt,
+        &output,
+        exit_code == 0,
+        started_at,
+        started,
+        ctx.resume_session,
+    )
+    .await;
+    Ok(exit_code)
+}
+
+/// `roko research list`: the research artifacts under `.roko/research/`,
+/// with their size and time (as JSON with `--json`); the generated
+/// `INDEX.md` only with `--include-generated`.
+fn research_list(workdir: &Path, json: bool, include_generated: bool) -> Result<i32> {
+    let files = roko_cli::research::list_research(workdir)?;
+    let files: Vec<_> = if include_generated {
+        files
+    } else {
+        files
+            .into_iter()
+            .filter(|f| {
+                f.file_stem()
+                    .map(|s| s.to_string_lossy().to_uppercase() != "INDEX")
+                    .unwrap_or(true)
+            })
+            .collect()
+    };
+
+    if json {
+        #[derive(serde::Serialize)]
+        struct Entry {
+            name: String,
+            path: String,
+            size: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            modified: Option<String>,
+        }
+        let entries: Vec<Entry> = files
+            .iter()
+            .map(|f| {
+                let meta = std::fs::metadata(f).ok();
+                Entry {
+                    name: f
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                    path: f.display().to_string(),
+                    size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    modified: meta.and_then(|m| m.modified().ok()).map(|t| {
+                        let dt: chrono::DateTime<chrono::Local> = t.into();
+                        dt.format("%Y-%m-%dT%H:%M:%S").to_string()
+                    }),
+                }
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string())
+        );
+    } else if files.is_empty() {
+        println!("No research artifacts. Run: roko research topic \"your topic\"");
+    } else {
+        println!("═══ Research Artifacts ═══");
+        for f in &files {
+            let name = f.file_stem().unwrap_or_default().to_string_lossy();
+            let meta = std::fs::metadata(f).ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime = meta
+                .and_then(|m| m.modified().ok())
+                .map(|t| {
+                    let dt: chrono::DateTime<chrono::Local> = t.into();
+                    dt.format("%Y-%m-%d %H:%M").to_string()
+                })
+                .unwrap_or_default();
+            println!("  {name:<40} {size:>6} bytes  {mtime}");
+        }
+    }
+    Ok(0)
+}
+
+/// `roko research search`: one Perplexity Search API request for
+/// `query_str`, its results printed, saved to `--output` (or
+/// `.roko/research/`) unless `--no-save`, its spend and a research episode
+/// recorded. Needs `PERPLEXITY_API_KEY`.
+async fn research_search(
+    ctx: &ResearchContext<'_>,
+    query_str: &str,
+    domains: Vec<String>,
+    recency: Option<SearchRecency>,
+    output: Option<PathBuf>,
+    no_save: bool,
+) -> Result<i32> {
+    use roko_agent::perplexity::search::{PerplexitySearchClient, SearchQuery};
+
+    if query_str.trim().is_empty() {
+        anyhow::bail!("provide a search query");
+    }
+
+    let api_key = std::env::var("PERPLEXITY_API_KEY").context("PERPLEXITY_API_KEY not set")?;
+
+    let search_query = SearchQuery {
+        query: query_str.to_string(),
+        domain_filter: if domains.is_empty() {
+            None
+        } else {
+            Some(domains)
+        },
+        date_range: None,
+        recency_filter: recency.map(|r| r.as_api_str().to_string()),
+        ..Default::default()
+    };
+
+    println!("🔍 Searching: {query_str}");
+
+    let started_at = chrono::Utc::now();
+    let started = Instant::now();
+    let client = PerplexitySearchClient::new(api_key);
+    let responses = client
+        .search_batch(&[search_query])
+        .await
+        .map_err(|e| anyhow::anyhow!("search error: {e}"))?;
+    // Each query is one billed Search API request (bug-2dfd23).
+    roko_cli::research::record_search_spend(
+        &ctx.workdir,
+        query_str,
+        ctx.role,
+        responses.len(),
+        started.elapsed().as_millis() as u64,
+    )
+    .await;
+
+    let results: Vec<_> = responses.into_iter().flat_map(|r| r.results).collect();
+
+    if results.is_empty() {
+        println!("No results found.");
+    } else {
+        println!("\n═══ Results ═══\n");
+        for (i, r) in results.iter().enumerate() {
+            println!("{}. {}", i + 1, r.title);
+            println!("   {}", r.url);
+            if let Some(date) = &r.date {
+                println!("   Published: {date}");
+            }
+            let snippet = if r.content.len() > 300 {
+                format!("{}...", &r.content[..300])
+            } else {
+                r.content.clone()
+            };
+            println!("   {snippet}");
+            println!();
+        }
+    }
+
+    if !no_save && !results.is_empty() {
+        let out_path =
+            output.unwrap_or_else(|| research_output_path(&ctx.workdir, query_str, "search"));
+        let mut doc = String::new();
+        let _ = writeln!(doc, "# Search: {query_str}\n");
+        let _ = writeln!(
+            doc,
+            "> Perplexity search — {}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M")
+        );
+        for (i, r) in results.iter().enumerate() {
+            let _ = writeln!(doc, "## {}. {}\n", i + 1, r.title);
+            let _ = writeln!(doc, "**URL**: {}", r.url);
+            if let Some(date) = &r.date {
+                let _ = writeln!(doc, "**Published**: {date}");
+            }
+            let _ = writeln!(doc, "\n{}\n", r.content);
+        }
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&out_path, &doc).with_context(|| format!("write {}", out_path.display()))?;
+        println!("📄 Saved: {}", out_path.display());
+    }
+
+    record_research_episode(
+        &ctx.workdir,
+        "perplexity",
+        None,
+        "research-search",
+        &format!(
+            "research:search:{}",
+            query_str.to_lowercase().replace(' ', "-")
+        ),
+        query_str,
+        &format!("{} results", results.len()),
+        !results.is_empty(),
+        started_at,
+        started,
+        ctx.resume_session,
+    )
+    .await;
+
+    Ok(0)
 }
 
 // ── Backend dispatch helpers ──────────────────────────────────────────
@@ -956,8 +951,9 @@ async fn run_perplexity_deep(
     Ok(0)
 }
 
-/// Run Gemini grounding-backed research.
-#[allow(clippy::too_many_lines)]
+/// Run Gemini grounding-backed research: one grounded call on `[gemini]
+/// grounding_model`, its spend recorded, the answer saved with its citations,
+/// and a research episode recorded whether it worked or not.
 async fn run_gemini_grounded(
     workdir: &Path,
     config: &RokoConfig,
@@ -983,110 +979,7 @@ async fn run_gemini_grounded(
         anyhow::bail!("Gemini grounding not enabled for model {model_slug}");
     }
 
-    let configured_profile = config.models.get(&model_slug).cloned();
-    let provider_key = configured_profile
-        .as_ref()
-        .map(|profile| profile.provider.clone())
-        .unwrap_or_else(|| "gemini".to_string());
-    let configured_provider = config
-        .providers
-        .get(&provider_key)
-        .cloned()
-        .or_else(|| config.providers.get("gemini").cloned());
-    let base_url = configured_provider
-        .as_ref()
-        .and_then(|provider| provider.base_url.clone())
-        .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
-    let timeout_ms = configured_provider
-        .as_ref()
-        .and_then(|provider| provider.timeout_ms)
-        .unwrap_or(300_000);
-
-    let mut model_profile = configured_profile.unwrap_or_else(|| ModelProfile {
-        provider: provider_key.clone(),
-        slug: model_slug.clone(),
-        context_window: 1_048_576,
-        max_output: Some(65_536),
-        supports_tools: true,
-        supports_thinking: true,
-        supports_vision: false,
-        supports_web_search: false,
-        supports_mcp_tools: false,
-        supports_partial: false,
-        supports_grounding: true,
-        supports_code_execution: false,
-        supports_caching: false,
-        provider_routing: None,
-        tool_format: "gemini_native".to_string(),
-        cost_input_per_m: None,
-        cost_output_per_m: None,
-        cost_input_per_m_high: None,
-        cost_output_per_m_high: None,
-        cost_cache_read_per_m: None,
-        cost_cache_write_per_m: None,
-        thinking_level: Some(config.gemini.thinking_level.clone()),
-        max_tools: None,
-        tokenizer_ratio: None,
-        supports_search: false,
-        supports_citations: false,
-        supports_async: false,
-        is_embedding_model: false,
-        search_context_size: None,
-        cost_per_request: None,
-        ..Default::default()
-    });
-    model_profile.supports_grounding = true;
-    model_profile.tool_format = "gemini_native".to_string();
-    if model_profile.thinking_level.is_none() {
-        model_profile.thinking_level = Some(config.gemini.thinking_level.clone());
-    }
-
-    let routing_config = with_research_provider_model(
-        config,
-        &provider_key,
-        configured_provider.unwrap_or(ProviderConfig {
-            kind: ProviderKind::GeminiApi,
-            base_url: Some(base_url),
-            api_key_env: Some("GEMINI_API_KEY".to_string()),
-            command: None,
-            args: None,
-            timeout_ms: Some(timeout_ms),
-            ttft_timeout_ms: Some(DEFAULT_TTFT_TIMEOUT_MS),
-            connect_timeout_ms: Some(5_000),
-            extra_headers: None,
-            max_concurrent: None,
-            limits: None,
-            require_confirmation: false,
-            stream_usage: None,
-            billing: None,
-        }),
-        model_profile,
-    );
-    let agent = spawn_agent_scoped(
-        &routing_config,
-        SpawnAgentSpec {
-            model: model_slug.clone(),
-            command: None,
-            timeout_ms: Some(timeout_ms),
-            max_turns: None,
-            system_prompt: None,
-            cached_content: None,
-            tools: None,
-            mcp_config: None,
-            effort: Some(config.gemini.thinking_level.clone()),
-            name: format!("gemini:{model_slug}"),
-            working_dir: Some(workdir.to_path_buf()),
-            env: Vec::new(),
-            extra_args: Vec::new(),
-            bare_mode: false,
-            dangerously_skip_permissions: false,
-            role: Some(role.to_string()),
-            turn_budget: None,
-            max_budget_usd: None,
-        },
-        format!("create Gemini research agent for model {model_slug}"),
-    )?;
-
+    let (routing_config, agent) = gemini_research_agent(workdir, config, &model_slug, role)?;
     let input = roko_core::Signal::builder(Kind::Prompt)
         .body(Body::text(&combined_prompt))
         .build();
@@ -1104,6 +997,7 @@ async fn run_gemini_grounded(
         started,
     )
     .await;
+    let task_id = format!("research:topic:{}", topic.to_lowercase().replace(' ', "-"));
 
     if !result.success {
         let err_text = result.output.body.as_text().unwrap_or("unknown error");
@@ -1113,7 +1007,7 @@ async fn run_gemini_grounded(
             "gemini",
             Some(&model_slug),
             "research-topic-gemini",
-            &format!("research:topic:{}", topic.to_lowercase().replace(' ', "-")),
+            &task_id,
             &combined_prompt,
             &output,
             false,
@@ -1160,7 +1054,7 @@ async fn run_gemini_grounded(
         "gemini",
         Some(&model_slug),
         "research-topic-gemini",
-        &format!("research:topic:{}", topic.to_lowercase().replace(' ', "-")),
+        &task_id,
         &combined_prompt,
         &content,
         true,
@@ -1170,6 +1064,102 @@ async fn run_gemini_grounded(
     )
     .await;
     Ok(0)
+}
+
+/// The agent Gemini grounded research runs on `model_slug`, and the config it
+/// is routed and priced by: the model's `[models.*]` entry (else a Gemini
+/// profile with a 1M-token window) with grounding and Gemini's own tool format
+/// on, at `[gemini] thinking_level`, through its provider (else `[providers.
+/// gemini]`, else Gemini's API with `GEMINI_API_KEY`).
+fn gemini_research_agent(
+    workdir: &Path,
+    config: &RokoConfig,
+    model_slug: &str,
+    role: &str,
+) -> Result<(RokoConfig, Box<dyn roko_agent::Agent>)> {
+    let configured_profile = config.models.get(model_slug).cloned();
+    let provider_key = configured_profile
+        .as_ref()
+        .map(|profile| profile.provider.clone())
+        .unwrap_or_else(|| "gemini".to_string());
+    let configured_provider = config
+        .providers
+        .get(&provider_key)
+        .cloned()
+        .or_else(|| config.providers.get("gemini").cloned());
+    let base_url = configured_provider
+        .as_ref()
+        .and_then(|provider| provider.base_url.clone())
+        .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
+    let timeout_ms = configured_provider
+        .as_ref()
+        .and_then(|provider| provider.timeout_ms)
+        .unwrap_or(300_000);
+
+    let mut model_profile = configured_profile.unwrap_or_else(|| ModelProfile {
+        provider: provider_key.clone(),
+        slug: model_slug.to_string(),
+        context_window: 1_048_576,
+        max_output: Some(65_536),
+        supports_tools: true,
+        supports_thinking: true,
+        supports_grounding: true,
+        tool_format: "gemini_native".to_string(),
+        thinking_level: Some(config.gemini.thinking_level.clone()),
+        ..Default::default()
+    });
+    model_profile.supports_grounding = true;
+    model_profile.tool_format = "gemini_native".to_string();
+    if model_profile.thinking_level.is_none() {
+        model_profile.thinking_level = Some(config.gemini.thinking_level.clone());
+    }
+
+    let routing_config = with_research_provider_model(
+        config,
+        &provider_key,
+        configured_provider.unwrap_or(ProviderConfig {
+            kind: ProviderKind::GeminiApi,
+            base_url: Some(base_url),
+            api_key_env: Some("GEMINI_API_KEY".to_string()),
+            command: None,
+            args: None,
+            timeout_ms: Some(timeout_ms),
+            ttft_timeout_ms: Some(DEFAULT_TTFT_TIMEOUT_MS),
+            connect_timeout_ms: Some(5_000),
+            extra_headers: None,
+            max_concurrent: None,
+            limits: None,
+            require_confirmation: false,
+            stream_usage: None,
+            billing: None,
+        }),
+        model_profile,
+    );
+    let agent = spawn_agent_scoped(
+        &routing_config,
+        SpawnAgentSpec {
+            model: model_slug.to_string(),
+            command: None,
+            timeout_ms: Some(timeout_ms),
+            max_turns: None,
+            system_prompt: None,
+            cached_content: None,
+            tools: None,
+            mcp_config: None,
+            effort: Some(config.gemini.thinking_level.clone()),
+            name: format!("gemini:{model_slug}"),
+            working_dir: Some(workdir.to_path_buf()),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            bare_mode: false,
+            dangerously_skip_permissions: false,
+            role: Some(role.to_string()),
+            turn_budget: None,
+            max_budget_usd: None,
+        },
+        format!("create Gemini research agent for model {model_slug}"),
+    )?;
+    Ok((routing_config, agent))
 }
 
 /// Run Perplexity standard (non-deep) search-grounded research.
@@ -1317,7 +1307,7 @@ async fn run_agent_fallback(
     agent_command: &str,
     role: &str,
 ) -> Result<i32> {
-    use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
+    use roko_cli::agent_exec::{AgentExecOpts, run_agent};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
 
@@ -1332,7 +1322,7 @@ async fn run_agent_fallback(
     let started = Instant::now();
     let task_id = format!("research:topic:{slug}");
     let spend = AuthoringSpend::operation(workdir, &task_id, role);
-    let (exit_code, output) = run_agent_capture_silent_recorded(
+    let call = run_agent(
         AgentExecOpts {
             prompt: &task_prompt,
             workdir,
@@ -1346,16 +1336,17 @@ async fn run_agent_fallback(
             max_turns: None,
             spend_limit: None,
         },
-        &spend,
+        Some(&spend),
     )
     .await?;
+    let (exit_code, output) = (call.exit_code, call.output);
     if !output.is_empty() {
         print!("{output}");
     }
     record_research_episode(
         workdir,
         agent_command,
-        model_ref,
+        Some(call.model.as_str()),
         "research-topic-claude",
         &task_id,
         &task_prompt,

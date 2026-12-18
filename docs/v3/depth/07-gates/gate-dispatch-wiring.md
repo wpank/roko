@@ -4,20 +4,23 @@
 > Source: `crates/roko-cli/src/runner/gate_dispatch.rs` and sub-modules
 >
 > **Status (2026-09-29, at `7c556bc0a`):** the plan execution event loop this module
-> served was Runner-v2's, deleted on 2026-09-06 (`6b5da8616`). Graph runs use two of its
-> helpers (`attempt_auto_fix`, `acquire_compile_ownership`); only tests reach `spawn_gate`
-> and `run_gate_once`. Graph plan tasks run their authored `verify` commands through
+> served was Runner-v2's, deleted on 2026-09-06 (`6b5da8616`). Graph runs use its
+> `attempt_auto_fix`; the compile lock (`acquire_compile_ownership`, below) moved to
+> `crates/roko-gate/src/compile_lock.rs`, which ACP's check phase uses too (gap-4eece8);
+> only tests reach `spawn_gate` and `run_gate_once`. Graph plan tasks run their authored `verify` commands through
 > `ShellGate` instead (see [07-GATES.md](../../07-GATES.md)).
 
 ---
 
 ## 1. Overview
 
-The `gate_dispatch.rs` module (3,393 lines) in `crates/roko-cli/src/runner/`
-is the bridge between the plan execution event loop and the gate
-infrastructure in `roko-gate`. It constructs gate payloads, manages compile
-coordination, dispatches gate runs as background Tokio tasks, and routes
-verdicts back to the runner.
+The `gate_dispatch.rs` module in `crates/roko-cli/src/runner/` holds
+`run_gate_once`, the inline gate rung executor, which no production path calls
+(its doc comment says what its tests still pin), and the helpers Graph dispatch
+takes from it, `attempt_auto_fix` among them. It constructs gate payloads and
+the advanced rungs' inputs; the compile lock that its cargo steps, and a Graph
+task's cargo verify steps, take lives in `roko-gate`
+(`crates/roko-gate/src/compile_lock.rs`, section 6).
 
 Four sub-modules are extracted for clarity:
 
@@ -177,7 +180,11 @@ parallel.
 
 The `compile_coordinator()` function resolves the common directory via
 `git rev-parse --git-common-dir` with a 2-second timeout. If git is
-unavailable, it falls back to using the working directory as the key.
+unavailable, it falls back to using the working directory as the key. The
+coordinator, the cross-process build slots behind it and
+`acquire_compile_ownership` are in `crates/roko-gate/src/compile_lock.rs`, so
+an editor session's check phase (`roko-acp`) takes the same lock as a plan's
+cargo verify steps.
 
 ### CPU Limiting
 
@@ -223,18 +230,16 @@ The `GateMode` enum (from `roko-core` config) controls which gates run:
 | `Focused` | Run only authored verify steps from the task definition |
 | `Skip` | Skip gates entirely (development only) |
 
-FAST mode (`ROKO_FAST_MODE=1`) combined with `ROKO_TASK_VERIFY_ONLY=1`
-forces `Focused` mode, which runs exactly one authored `verify` command. The
-`fast_task_verify_contract_error()` function enforces that FAST tasks define
-exactly one verify step:
+FAST mode (`ROKO_FAST_MODE=1`) forces `Focused` mode, which runs exactly one
+authored `verify` command. The `fast_task_verify_contract_error()` function
+enforces that FAST tasks define exactly one verify step:
 
 ```rust
 fn fast_task_verify_contract_error(
     fast_mode: bool,
-    task_verify_only: bool,
     authored_verify_count: usize,
 ) -> Option<String> {
-    (fast_mode && task_verify_only && authored_verify_count != 1).then(|| {
+    (fast_mode && authored_verify_count != 1).then(|| {
         format!(
             "FAST task-owned verification requires exactly one authored \
              verify step; found {authored_verify_count}"
@@ -325,8 +330,8 @@ pub struct RunnerProductionGateAdapter {
 }
 ```
 
-The adapter implements the trait interface expected by both the Runner-v2
-event loop and the Graph engine's `GatePipelineCell`. It holds:
+The adapter implements `SharedGateEvaluator`, which the Graph engine's
+`PlanGateCell` (the rich topology's `plan.gate`) calls. It holds:
 
 - A `ProductionGateService` that constructs and runs gate pipelines
 - An `FsGeneratedArtifactStore` for persisting generated test artifacts to

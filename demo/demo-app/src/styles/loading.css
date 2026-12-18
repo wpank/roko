@@ -55,13 +55,6 @@
   flex-shrink: 0;
 }
 
-/* ── Chart placeholder skeleton (use with .skeleton) ── */
-.skeleton-chart {
-  height: 200px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-soft);
-}
-
 /* ── Progressive reveal (stagger children) ── */
 .progressive-reveal > * {
   opacity: 0;
@@ -83,35 +76,6 @@
     opacity: 1;
     transform: translateY(0);
   }
-}
-
-/* ── Shimmer overlay (for data refresh indication) ── */
-.shimmer-overlay {
-  position: relative;
-  overflow: hidden;
-}
-
-.shimmer-overlay::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--rose) 6%, transparent) 40%,
-    color-mix(in srgb, var(--rose) 10%, transparent) 50%,
-    color-mix(in srgb, var(--rose) 6%, transparent) 60%,
-    transparent 100%
-  );
-  background-size: 200% 100%;
-  animation: shimmerOverlayMove 1.8s ease-in-out infinite;
-  pointer-events: none;
-  border-radius: inherit;
-}
-
-@keyframes shimmerOverlayMove {
-  0%   { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
 }
 
 /* ── Route loading skeleton layout ── */
@@ -180,8 +144,7 @@
 
 /* ── Reduced motion ── */
 @media (prefers-reduced-motion: reduce) {
-  .skeleton,
-  .shimmer-overlay::after {
+  .skeleton {
     animation: none;
   }
 

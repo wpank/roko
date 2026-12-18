@@ -19,12 +19,12 @@
 > (payload match, debounce, rate-limit), four concurrency policies
 > (Queue/Skip/CancelRunning/Parallel), Space partition/visibility/capability
 > enforcement, shared Pulse delivery with graduation policy, durable
-> CLI/API history with correlated lifecycle evidence, IANA/DST cron
+> CLI history with correlated lifecycle evidence, IANA/DST cron
 > scheduling via `chrono-tz`, and bundled watcher-to-raw-EVM ABI decoding
 > with automatic finality promotion, canonical-hash checks, bounded reorg
-> replay, invalidation, and idempotency are implemented. 58 trigger-related
-> tests pass across the protocol, runtime, TLS, CLI, route, and plugin
-> modules.
+> replay, invalidation, and idempotency are implemented. Tests cover the
+> protocol, runtime, TLS, CLI and webhook-ingress modules. Bindings are
+> managed from the CLI; serve's one trigger route is the webhook ingress.
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal/Pulse duality, Bus), [02-CELL](02-CELL.md) (Trigger protocol), [03-GRAPH](03-GRAPH.md) (Graph/Flow, graph execution), [12-SAFETY](12-SAFETY.md) (capability enforcement, Space scoping)
 
@@ -35,9 +35,9 @@
 | Protocol types (7 sources, binding, handle, event, filter, auth, history) | `crates/roko-core/src/trigger.rs` |
 | Coordinator actor (arm/disarm, filter/concurrency, source lifecycle, chain handling) | `crates/roko-serve/src/trigger_runtime.rs` |
 | CA-verified mTLS transport | `crates/roko-serve/src/trigger_tls.rs` |
-| HTTP routes (CRUD, fire, history, dynamic webhooks) | `crates/roko-serve/src/routes/triggers.rs` |
+| Webhook ingress route (`ANY /{*path}`) | `crates/roko-serve/src/routes/triggers.rs` |
 | CLI commands (list, show, create, fire, history) | `crates/roko-cli/src/commands/trigger.rs` |
-| Plugin trigger registry | `crates/roko-plugin/src/trigger_protocol.rs` |
+| Plugin manifest triggers (`TriggerDef`: parsed; serve registers webhook scopes only) | `crates/roko-plugin/src/manifest.rs` |
 | Space/capability execution scope | `crates/roko-serve/src/runtime.rs` (`TriggerExecutionScope`) |
 
 ---
@@ -179,7 +179,6 @@ mindmap
     Explicit
       Manual
         CLI fire
-        API fire
 ```
 
 Each source implements push-based event detection. The coordinator arms and
@@ -194,7 +193,7 @@ command channel.
 | 3 | **FileWatch** | Sets up `notify::RecommendedWatcher` | OS filesystem event callback |
 | 4 | **Bus** | Subscribes to Bus topic via PulseObserver | Wildcard topic matching on each Pulse |
 | 5 | **ChainEvent** | Subscribes to chain indexer events | Raw log observation with ABI decode |
-| 6 | **Manual** | No-op (awaits explicit CLI/API call) | API/CLI handler fires on request |
+| 6 | **Manual** | No-op (awaits `roko trigger fire`) | `roko trigger fire` writes the event to `.roko/triggers/inbox/`, which the disk reloader claims |
 | 7 | **SignalPattern** | Subscribes to Signal graduation events | Evaluates pattern on each new Signal |
 
 ### 3.1 Cron
@@ -407,8 +406,8 @@ finality = "quasi_finalized"
 
 ### 3.6 Manual
 
-Triggers that fire only when explicitly invoked via CLI (`roko trigger fire`)
-or HTTP API (`POST /api/triggers/{name}/fire`). Used for on-demand operations,
+Triggers that fire only when explicitly invoked via the CLI (`roko trigger fire`).
+Used for on-demand operations,
 deployment triggers, and testing.
 
 The `Manual` variant carries no configuration -- it is the simplest trigger
@@ -699,7 +698,7 @@ lifecycle event is emitted and the counter resets.
 
 ### 8.4 Durable history
 
-`TriggerHistory` provides CLI and API access to the durable evidence:
+`TriggerHistory` gives the CLI (`roko trigger history`) the durable evidence:
 
 ```rust
 pub struct TriggerHistory {
@@ -864,22 +863,23 @@ roko trigger history nightly-consolidation --limit 10
 
 ## 13. HTTP API
 
+Bindings are managed with `roko trigger` (section 12); serve has no route that lists, creates, edits, fires or
+reads the history of a binding. Its one trigger route is the webhook ingress:
+
 | Method | Path | What |
 |---|---|---|
-| `GET` | `/api/triggers` | List all trigger bindings (returns `TriggerListResponse`) |
-| `GET` | `/api/triggers/{name}` | Get a specific trigger binding |
-| `POST` | `/api/triggers` | Create a new trigger binding |
-| `DELETE` | `/api/triggers/{name}` | Delete a trigger binding |
-| `POST` | `/api/triggers/{name}/fire` | Manually fire a trigger (accepts `FireTriggerRequest`) |
-| `GET` | `/api/triggers/{name}/history` | Firing history with lifecycle (accepts `?limit=N`) |
-| `ANY` | `/{*path}` | Dynamic webhook ingress (matches armed webhook bindings) |
+| `ANY` | `/{*path}` | Dynamic webhook ingress (matches webhook bindings) |
 
-The dynamic webhook route (`public_routes`) is a catch-all that:
+The dynamic webhook route (`triggers::public_routes`) is mounted at the server root, without API authentication,
+when `serve.public_routes` lists `triggers` (the default). Routes registered at fixed paths take precedence over
+it. It is a catch-all that:
 
-1. Matches the request path against armed webhook bindings.
+1. Matches the request's path and method against the loaded webhook bindings: a path that matches with another
+   method gets 405, and a disabled binding 404.
 2. Verifies authentication (HMAC-SHA256, bearer token, or mTLS identity).
-3. Submits the event to the coordinator.
-4. Falls through to the embedded SPA for unmatched GET requests.
+3. Submits the event to the coordinator and answers 202 with the trigger's name, the submission's status and the
+   event.
+4. Falls through to the embedded web UI for an unmatched GET or HEAD; any other unmatched request gets 404.
 
 ---
 
@@ -913,9 +913,9 @@ checks each variant in order. The `Store` variant uses the workspace's
 | Crate | Responsibility |
 |---|---|
 | `roko-core` | `TriggerProtocol` trait, `TriggerBinding`, `TriggerEvent`, `TriggerSource` (7 variants), `TriggerKind`, `TriggerState`, `TriggerHandle`, `TriggerFilter`, `TriggerAuth`, `SecretRef`, `ConcurrencyPolicy`, `TriggerHistory`, lifecycle event types, TOML persistence, validation |
-| `roko-serve` | `TriggerCoordinator` actor, `TriggerRuntimeHandle`, source lifecycle management, filter/concurrency admission, Space/capability resolution, raw chain log processing, durable lifecycle evidence, mTLS transport, HTTP routes, dynamic webhook ingress |
+| `roko-serve` | `TriggerCoordinator` actor, `TriggerRuntimeHandle`, source lifecycle management, filter/concurrency admission, Space/capability resolution, raw chain log processing, durable lifecycle evidence, mTLS transport, dynamic webhook ingress |
 | `roko-cli` | `roko trigger` subcommands (list, show, create, fire, history) |
-| `roko-plugin` | `TriggerRegistry` for plugin-defined triggers, `TriggerEntry`, `TriggerEvaluation` |
+| `roko-plugin` | `TriggerDef`, a plugin manifest's `[[triggers]]` entry; nothing arms one, and `roko serve` reads only a webhook trigger's path and scope ([19-TOOLS-PLUGINS section 5.1](19-TOOLS-PLUGINS.md#51-manifest-format)) |
 | `roko-chain` | `ChainEventTrigger` configuration (deprecated; behind `chain` feature flag) |
 
 ---
@@ -933,7 +933,7 @@ checks each variant in order. The `Store` variant uses the workspace's
 | TR-7 | FileWatch fires on file modification | PASS |
 | TR-8 | Bus trigger fires on matching Pulse with wildcard topics | PASS |
 | TR-9 | ChainEvent fires with ABI decode, finality promotion, reorg invalidation | PASS |
-| TR-10 | Manual trigger fires via CLI and API | PASS |
+| TR-10 | Manual trigger fires via the CLI (`roko trigger fire`, claimed from the inbox) | PASS |
 | TR-11 | SignalPattern fires when all required kinds appear within window | PASS |
 | TR-12 | ConcurrencyPolicy Queue buffers behind running Flow | PASS |
 | TR-13 | ConcurrencyPolicy Skip drops during running Flow | PASS |

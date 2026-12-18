@@ -5,15 +5,15 @@ client, and supervision of agent processes.
 
 ## What it is
 
-roko's model calls go through this crate: plan tasks, `roko chat`, editor sessions, serve's dispatch, plan
-generation, dreams and knowledge distillation. A caller hands `create_agent_for_model` a `RokoConfig` and a model
+roko's model calls go through this crate: plan tasks, roko's chat (plain `roko`), editor sessions, serve's
+dispatch, plan generation, dreams and knowledge distillation. A caller hands `create_agent_for_model` a `RokoConfig` and a model
 key and gets back a `Box<dyn Agent>` that is configured, scoped to a role's safety policy and screened at its output.
 
 It sits in layer 2 (`[package.metadata.roko] layer = 2`) and depends on roko-core, roko-fs, roko-graph (the immune
 screens run as a roko-graph pipeline) and roko-std (the built-in tool handlers). Its dependents are roko-cli,
-roko-serve, roko-acp, roko-agent-server, roko-gateway, roko-gate, roko-learn, roko-neuro, roko-dreams and
-roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `AgentDispatcherV2`
-(`crates/roko-cli/src/dispatch_v2.rs`) builds each try's agent here.
+roko-serve, roko-acp, roko-agent-server, roko-gate, roko-learn, roko-neuro, roko-dreams and
+roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `ProviderDispatcher`
+(`crates/roko-cli/src/dispatch/provider.rs`) builds each try's agent here.
 
 ## Main types and functions
 
@@ -40,16 +40,19 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Ag
 - `ToolLoopAgent` and `ToolLoop` (`src/tool_loop/`): the multi-turn loop of prompt, model, tool calls and results
   for the HTTP backends. The translators in `src/translate/` turn canonical tool specs and calls into each wire
   format and back.
-- `ToolDispatcher` (`src/dispatcher/mod.rs`): runs one tool call through argument and registry checks, the task's
-  and role's tool filters, the role's `SafetyLayer`, the durable immune controls and the outbound-effect policy, then
-  the handler under its timeout, and bounds and scrubs the result. Handlers come from a `HandlerResolver`; roko's
-  built-in tools resolve through `roko_std::tool::handler_for`.
+- `ToolDispatcher` (`src/dispatcher/mod.rs`): runs one tool call through argument and registry checks, the role's
+  tool policy, the role's `SafetyLayer`, the durable immune controls and the outbound-effect policy, then the handler
+  under its timeout, and bounds and scrubs the result. Handlers come from a `HandlerResolver`; roko's built-in tools
+  resolve through `roko_std::tool::handler_for`.
 - `SafetyLayer` and the role contracts (`src/safety/`, bundled contracts in `src/safety/contracts/`): the policy the
-  dispatcher enforces for each role.
+  dispatcher enforces for each role. `EffectiveToolPolicy` (`src/safety/tool_policy.rs`) is the one answer to whether
+  a role may run a tool: the names its contract (from roko-std's role profile) and its task deny or allow, and the
+  capabilities the tool needs; a tool outside roko-std's own, such as an MCP server's, needs what the role's profile
+  grants.
 - MCP client (`src/mcp/`): `McpClient` over stdio, `McpRuntime`, and `workspace_mcp_config`, which reads only the
   workspace's own `.mcp.json`. MCP tools are named `<server>.<tool>` (`MCP_TOOL_SEPARATOR`).
 - `ModelCallService` (`src/model_call_service.rs`): roko-core's `ModelCaller` for single model calls, with cost
-  tracking and runtime events. roko-serve, roko-acp, `roko chat` and the learning helpers call models through it.
+  tracking and runtime events. roko-serve, roko-acp, roko's chat and the learning helpers call models through it.
 - Process supervision (`src/process/`): a process group per agent, kill escalation from closing stdin to SIGTERM to
   SIGKILL, resource limits, the provider-credential scrub, and a PID registry that finds orphans after a crash.
 - Immune screening: `ImmuneScreenedAgent` (`src/immune_boundary.rs`) screens a provider's final output, and
@@ -64,7 +67,11 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Ag
   `SafetyLayer::with_defaults` denies every tool, and a role without a bundled contract gets none unless `roko.toml`
   lists its tools.
 - Only the in-process tool loops send tool calls through `ToolDispatcher`. A harness runs its own tools; for the
-  Claude CLI, roko installs a PreToolUse guard (`src/claude_cli_guard.py`).
+  Claude CLI, roko's `--settings` install PreToolUse hooks that run `roko hook pre-tool-use`
+  (`src/claude_cli_agent/hook.rs`), which applies the same shell policy (`check_shell_command`) and key-file rules,
+  and, under a contract, holds each MCP tool call to it with the dispatcher's `EffectiveToolPolicy`. A Gemini CLI run
+  under a contract that restricts its tools gets them as the CLI's own `tools.core` allowlist, with MCP servers shut
+  out, in a system settings file of its own (`src/provider/gemini_cli.rs`).
 - Every agent process carries `ROKO_AGENT_ID` and runs in its own process group. `roko safety release` refuses to run
   under that variable.
 - Files, all under the workspace root the caller passes:
@@ -76,7 +83,7 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Ag
   - `.roko/runtime/agent-pids/<owner_pid>-<owner_start>.json`: one PID record file per roko process
     (`src/process/registry.rs`). roko-cli keys the registry to the workspace and cleans up orphans at startup.
   - `.roko/state/tool-loop-<task>.json` in the agent's worktree: the tool loop's resumable checkpoint.
-  - `.roko/learn/gateway.jsonl`: gateway events, written through `GatewayEventWriter` by roko-gateway and roko-serve.
+  - `.roko/learn/gateway.jsonl`: gateway events, written through `GatewayEventWriter` by roko-serve.
 
 ## Cargo features
 

@@ -43,32 +43,6 @@ const MAX_FILES: usize = 50;
 /// The largest run manifest or plan checkpoint read for a run's base.
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 
-/// `.roko/state/graph/<plan>/`, where a Graph run keeps plan `plan_id`'s
-/// checkpoint and activity log, named as roko-cli's `graph_checkpoint` names
-/// it: characters outside `[A-Za-z0-9._-]` become `_`, and an empty, `.` or
-/// `..` id becomes `plan`.
-pub(super) fn graph_plan_state_dir(workdir: &Path, plan_id: &str) -> PathBuf {
-    let safe: String = plan_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let component = if safe.is_empty() || safe == "." || safe == ".." {
-        "plan".to_string()
-    } else {
-        safe
-    };
-    RokoLayout::for_project(workdir)
-        .state_dir()
-        .join("graph")
-        .join(component)
-}
-
 /// Where a run's batch stands in the repository: its branch, the branch's tip
 /// and, when it can be told, the commit the batch started from. The summary's
 /// `result` and the run's diff both read it, so they agree (gap-0d6d21).
@@ -267,7 +241,7 @@ fn batch_records(workdir: &Path, run_id: &str, plan_ids: &[String]) -> Vec<(Stri
         .into_iter()
         .filter_map(|plan_id| {
             let checkpoint =
-                read_record(&graph_plan_state_dir(workdir, &plan_id).join("checkpoint.json"))?;
+                read_record(&RokoLayout::for_project(workdir).graph_checkpoint_path(&plan_id))?;
             let record = checkpoint["extensions"][BATCH_EXTENSION]["value"].clone();
             (record["run_id"].as_str() == Some(run_id)).then_some((plan_id, record))
         })

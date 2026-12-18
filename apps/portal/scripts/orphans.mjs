@@ -3,8 +3,8 @@
  * orphans.mjs — find unreachable source files in apps/portal/src/
  *
  * Starts from every file under src/app/, follows all imports
- * (static, side-effect, dynamic, CSS @import), and reports every
- * .ts, .tsx, .css file under src/ that is not reached.
+ * (static, side-effect, dynamic, re-exports, CSS @import), and reports
+ * every .ts, .tsx, .css file under src/ that is not reached.
  *
  * Test files (*.test.ts, *.test.tsx) and test-support files under
  * src/test/ are excluded from the orphan check — and they do NOT
@@ -30,7 +30,10 @@ function isTestSupport(filePath) {
 
 // ── specifier resolution ────────────────────────────────────────────────────
 
-/** Try each candidate extension/index variant and return the first that exists. */
+/**
+ * Try each candidate extension/index variant and return the first that is a file. A directory never matches
+ * itself: `@/lib/runState` names the directory, and it resolves to the directory's index.ts.
+ */
 function tryResolve(base) {
   const candidates = [
     base,
@@ -41,7 +44,7 @@ function tryResolve(base) {
     join(base, 'index.tsx'),
   ];
   for (const c of candidates) {
-    if (existsSync(c)) return c;
+    if (existsSync(c) && statSync(c).isFile()) return c;
   }
   return null;
 }
@@ -81,6 +84,13 @@ function extractTsImports(content) {
   // Dynamic: import('...')
   const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
   while ((m = dynamicRe.exec(content)) !== null) {
+    specifiers.push(m[1]);
+  }
+
+  // Re-exports: export { a } from '...', export type { A } from '...', export * (as ns) from '...'
+  const reexportRe =
+    /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/g;
+  while ((m = reexportRe.exec(content)) !== null) {
     specifiers.push(m[1]);
   }
 

@@ -9,8 +9,8 @@
 > parts of the design are not on this path. Plans get no worktree of their own: since
 > 2026-10-01 (gap-4ec59f) each task attempt runs in its own worktree by default, and
 > finished plans are delivered into the run's batch branch, never the operator's checkout
-> (section 10). The merge queue has no production caller (section 11). The 19-gate
-> rung pipeline runs only in tests ([07-GATES](07-GATES.md)).
+> (section 10). The merge queue has no production caller (section 11). The 7-rung
+> gate ladder runs only under `--rich-topology` and audit re-runs ([07-GATES](07-GATES.md)).
 
 > The plan-execute-verify-persist pipeline. A plan directory becomes a Graph of
 > Cells, the Graph engine runs each task as soon as its dependencies finish, each
@@ -59,7 +59,7 @@ says where each surface assembles the services it runs with.
 | `roko-graph` | `crates/roko-graph/` | Graph engine, topology, convert, cells, snapshot, replay |
 | `roko-execution` | `crates/roko-execution/` | Diagnostic service (`roko doctor`, preflight), authored graph controller |
 | `roko-cli` | `crates/roko-cli/` | Plan discovery, plan loader, CLI commands, TUI |
-| `roko-gate` | `crates/roko-gate/` | 19 gates and a 7-rung pipeline (plan runs use only `ShellGate`, for verify commands), adaptive thresholds |
+| `roko-gate` | `crates/roko-gate/` | Gates and a 7-rung pipeline (plan runs use `ShellGate`, for verify commands and `[[gates.rungs]]`), adaptive thresholds |
 | `roko-runtime` | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation |
 
 ---
@@ -509,9 +509,9 @@ closed.
 > of a git checkout with a commit runs its tasks in the shared working tree.
 > With worktrees, plans also run side by side (`max_parallel_plans` above 1, backlog 3104):
 > each plan's attempts start from its own branch, and finished plans are delivered into the
-> batch branch one at a time, each merged into the tip the last one left. The per-plan path
-> (`ensure_for_plan`, `create_for_plan`) and `reclaim_idle` have no production caller, and
-> `max_live` is unset.
+> batch branch one at a time, each merged into the tip the last one left. Only the worktree
+> manager's own tests make a plan-level checkout (`ensure_for_plan` and `create_for_plan` are
+> their helpers), nothing reclaims idle checkouts, and `max_live` is unset.
 > Updated 2026-10-16 (gap-2da1ff): a new worktree holds only tracked files, so it also gets
 > a copy-on-write clone of each `node_modules` the checkout has and git ignores, nested ones
 > too, so the project's checks find their dependencies there. The clone is made with
@@ -774,10 +774,11 @@ V1 snapshots deserialize into V2 via serde defaults (no migration code).
 
 | What | Path |
 |---|---|
-| Graph checkpoints | `.roko/state/graph/` |
-| Activity recordings | `.roko/state/graph/<run-id>/activities/*.jsonl` |
+| Graph checkpoints | `.roko/state/graph/<plan>/checkpoint.json` |
+| Activity recordings | `.roko/state/graph/<plan>/activities.jsonl` |
+| Attempt verdicts and run manifest | `.roko/runs/<run>/attempts.jsonl`, `manifest.json` |
 | Episode log | `.roko/episodes.jsonl` |
-| Signal log | `.roko/engrams.jsonl` |
+| Signal log (`roko serve` writes it; plan runs do not) | `.roko/signals.jsonl` |
 
 ### Atomic writes
 

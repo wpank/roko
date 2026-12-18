@@ -10,6 +10,12 @@
 //!
 //! The [`TemplateRegistry`] scans the directory on startup and supports
 //! CRUD operations plus simple `{{key}}` interpolation.
+//!
+//! A template's system prompt is served as written: a template runs no
+//! prompt experiment, as nothing would settle its trials (an external reaction
+//! to a template's action is no settled verdict; find-c4e0f8, find-12cf1f). A
+//! file that still has the `[experiment]` table loads without it, with a
+//! warning in the load report.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -74,30 +80,19 @@ pub struct AgentTemplate {
     /// Tool denylist glob patterns.
     #[serde(default)]
     pub denied_tools: Vec<String>,
-    /// Optional prompt experiment hook for variant selection.
-    #[serde(default)]
-    pub experiment: Option<TemplateExperiment>,
     /// LLM provider backend for this template (e.g. "claude", "openai", "ollama").
     /// If `None`, the worker falls back to the global agent.command config.
     #[serde(default)]
     pub provider: Option<String>,
 }
 
-/// Optional prompt experiment attached to a template.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TemplateExperiment {
-    /// Experiment name used to resolve a variant from the experiment store.
-    pub name: String,
-    /// Prompt variants assigned by the experiment store.
-    #[serde(default)]
-    pub variants: Vec<String>,
-    /// Metric key recorded for the experiment.
-    #[serde(default)]
-    pub metric: String,
-    /// Human-readable description of how the metric is measured.
-    #[serde(default)]
-    pub measured_by: String,
-}
+/// Keys a template file may still set that templates no longer read: each
+/// with why, for the load report's warning.
+const REMOVED_TEMPLATE_KEYS: [(&str, &str); 1] = [(
+    "experiment",
+    "a template runs no prompt experiment, as nothing would settle its trials \
+     (find-12cf1f); the template serves its own system prompt",
+)];
 
 impl AgentTemplate {
     /// Validate the template for common startup-time issues.
@@ -106,8 +101,7 @@ impl AgentTemplate {
     ///
     /// Returns a list of validation errors when required fields are blank,
     /// names do not match the source filename, model or role values are
-    /// invalid, experiment configuration is incomplete, or required MCP
-    /// servers are not configured.
+    /// invalid, or required MCP servers are not configured.
     pub fn validate(
         &self,
         source_name: Option<&str>,
@@ -149,49 +143,20 @@ impl AgentTemplate {
                 self.name
             ));
         }
+        for name in secret_env_placeholders(&self.system_prompt) {
+            errors.push(format!(
+                "template '{}' names the secret environment variable {name} in its system_prompt \
+                 ({{{{env.{name}}}}}): a template never puts a credential into a prompt, which goes \
+                 to the model provider; an agent that needs one gets it through its MCP server's \
+                 env",
+                self.name
+            ));
+        }
         if self.max_turns == 0 {
             errors.push(format!(
                 "template '{}' must allow at least one turn",
                 self.name
             ));
-        }
-        if let Some(experiment) = &self.experiment
-            && experiment.name.trim().is_empty()
-        {
-            errors.push(format!(
-                "template '{}' has an experiment section with an empty name",
-                self.name
-            ));
-        }
-        if let Some(experiment) = &self.experiment {
-            if experiment.variants.len() < 2 {
-                errors.push(format!(
-                    "template '{}' experiment '{}' must define at least two variants",
-                    self.name, experiment.name
-                ));
-            }
-            if experiment
-                .variants
-                .iter()
-                .any(|variant| variant.trim().is_empty())
-            {
-                errors.push(format!(
-                    "template '{}' experiment '{}' has an empty variant name",
-                    self.name, experiment.name
-                ));
-            }
-            if experiment.metric.trim().is_empty() {
-                errors.push(format!(
-                    "template '{}' experiment '{}' must define a metric",
-                    self.name, experiment.name
-                ));
-            }
-            if experiment.measured_by.trim().is_empty() {
-                errors.push(format!(
-                    "template '{}' experiment '{}' must define how the metric is measured",
-                    self.name, experiment.name
-                ));
-            }
         }
 
         if !self.mcp_servers.is_empty() {
@@ -237,6 +202,9 @@ pub struct TemplateLoadReport {
     pub loaded: usize,
     /// Validation and parse errors encountered while loading.
     pub validation_errors: Vec<String>,
+    /// Keys a loaded template sets that templates no longer read
+    /// ([`REMOVED_TEMPLATE_KEYS`]); the template loaded without them.
+    pub warnings: Vec<String>,
 }
 
 /// In-memory registry of agent templates backed by workspace template dirs.
@@ -257,7 +225,7 @@ impl TemplateRegistry {
     fn template_dirs(&self) -> [PathBuf; 2] {
         [
             self.workdir.join("templates"),
-            self.workdir.join(".roko").join("templates"),
+            roko_fs::RokoLayout::for_project(&self.workdir).templates_dir(),
         ]
     }
 
@@ -311,6 +279,16 @@ impl TemplateRegistry {
                 }
             };
 
+            if let Ok(table) = toml::from_str::<toml::Table>(&text) {
+                for (key, why) in REMOVED_TEMPLATE_KEYS {
+                    if table.contains_key(key) {
+                        report
+                            .warnings
+                            .push(format!("{}: `{key}` is ignored: {why}", path.display()));
+                    }
+                }
+            }
+
             let stem = path.file_stem().and_then(|stem| stem.to_str());
             if let Err(errors) = template.validate(stem, configured_mcp_servers) {
                 for error in errors {
@@ -350,6 +328,9 @@ impl TemplateRegistry {
         for error in &report.validation_errors {
             warn!("{error}");
         }
+        for warning in &report.warnings {
+            warn!("{warning}");
+        }
 
         report
     }
@@ -372,7 +353,7 @@ impl TemplateRegistry {
     /// the template cannot be serialized to TOML, or the rendered TOML cannot
     /// be written to disk.
     pub fn insert(&mut self, template: AgentTemplate) -> Result<()> {
-        let dir = self.workdir.join(".roko").join("templates");
+        let dir = roko_fs::RokoLayout::for_project(&self.workdir).templates_dir();
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let path = dir.join(format!("{}.toml", template.name));
         let text = toml::to_string_pretty(&template).context("serialize template")?;
@@ -389,10 +370,8 @@ impl TemplateRegistry {
     /// could not be removed.
     pub fn remove(&mut self, name: &str) -> Result<bool> {
         if self.templates.remove(name).is_some() {
-            let path = self
-                .workdir
-                .join(".roko")
-                .join("templates")
+            let path = roko_fs::RokoLayout::for_project(&self.workdir)
+                .templates_dir()
                 .join(format!("{name}.toml"));
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
@@ -409,6 +388,12 @@ impl TemplateRegistry {
 
     /// Render a template's system prompt by interpolating `{{key}}` markers
     /// with the supplied parameter values and built-in context values.
+    ///
+    /// No value comes from the process environment: a `{{env.NAME}}` marker
+    /// stays as written, and [`AgentTemplate::validate`] refuses a template
+    /// that names a credential's variable (bug-4ec84f), since the prompt goes
+    /// to the model provider. An agent that needs a credential gets it through
+    /// its MCP server's `env`.
     pub fn render_prompt(template: &AgentTemplate, params: &HashMap<String, String>) -> String {
         Self::render_prompt_with_signal(template, params, None)
     }
@@ -425,10 +410,6 @@ impl TemplateRegistry {
         let mut values = params.clone();
         let variant = values.remove("variant").unwrap_or_default();
         values.insert("timestamp".to_string(), Utc::now().to_rfc3339());
-        values.insert(
-            "env.GITHUB_TOKEN".to_string(),
-            std::env::var("GITHUB_TOKEN").unwrap_or_default(),
-        );
 
         if let Some(signal) = signal {
             values.insert(
@@ -458,6 +439,28 @@ impl TemplateRegistry {
         }
         out
     }
+}
+
+/// The variables `prompt` names in `{{env.NAME}}` markers that hold a credential by roko's one
+/// secret-name rule ([`roko_core::child_env::is_secret_env_name`], which the env registry's
+/// secret marks and the log scrubber follow), each once, in order (bug-4ec84f).
+fn secret_env_placeholders(prompt: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = prompt;
+    while let Some(open) = rest.find("{{") {
+        let marker = &rest[open + 2..];
+        let Some(close) = marker.find("}}") else {
+            break;
+        };
+        if let Some(name) = marker[..close].trim().strip_prefix("env.").map(str::trim)
+            && roko_core::child_env::is_secret_env_name(name)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+        rest = &marker[close + 2..];
+    }
+    names
 }
 
 fn signal_json_string(signal: &Signal, path: &[&str]) -> Option<String> {
@@ -554,7 +557,6 @@ pub fn pr_review_template() -> AgentTemplate {
         mcp_servers: vec!["github".into()],
         allowed_tools: vec![],
         denied_tools: vec!["write_file".into(), "edit_file".into(), "bash".into()],
-        experiment: None,
         provider: None,
     }
 }
@@ -578,7 +580,6 @@ pub fn code_implementer_template() -> AgentTemplate {
         mcp_servers: vec![],
         allowed_tools: vec![],
         denied_tools: vec![],
-        experiment: None,
         provider: None,
     }
 }
@@ -601,7 +602,6 @@ pub fn gate_fixer_template() -> AgentTemplate {
         mcp_servers: vec![],
         allowed_tools: vec![],
         denied_tools: vec![],
-        experiment: None,
         provider: None,
     }
 }
@@ -626,7 +626,6 @@ pub fn doc_lifecycle_template() -> AgentTemplate {
         mcp_servers: vec![],
         allowed_tools: vec![],
         denied_tools: vec!["bash".into(), "run_tests".into()],
-        experiment: None,
         provider: None,
     }
 }
@@ -655,7 +654,6 @@ pub fn slack_notify_template() -> AgentTemplate {
             "bash".into(),
             "run_tests".into(),
         ],
-        experiment: None,
         provider: None,
     }
 }
@@ -815,7 +813,16 @@ mcp_servers = ["github", "missing-server"]
         );
         assert!(registry.get("planner").is_some());
         assert!(registry.get("reviewer").is_some());
+        // find-12cf1f: a file with the removed `[experiment]` table loads
+        // without it, and the report says it was ignored.
         assert!(registry.get("reviewer-exp").is_some());
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(
+            report.warnings[0].contains("reviewer-exp.toml")
+                && report.warnings[0].contains("`experiment` is ignored"),
+            "{:?}",
+            report.warnings
+        );
         assert!(registry.get("broken").is_none());
     }
 
@@ -829,7 +836,6 @@ mcp_servers = ["github", "missing-server"]
             system_prompt: [
                 "PR: {{signal.payload.pull_request.number}}",
                 "Repo: {{signal.payload.repository.full_name}}",
-                "Token: {{env.GITHUB_TOKEN}}",
                 "Time: {{timestamp}}",
             ]
             .join("\n"),
@@ -838,7 +844,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
@@ -859,8 +864,66 @@ mcp_servers = ["github", "missing-server"]
         assert!(rendered.contains("Repo: roko/example"));
         assert!(!rendered.contains("{{signal.payload.pull_request.number}}"));
         assert!(!rendered.contains("{{signal.payload.repository.full_name}}"));
-        assert!(!rendered.contains("{{env.GITHUB_TOKEN}}"));
         assert!(!rendered.contains("{{timestamp}}"));
+    }
+
+    fn template_with_prompt(system_prompt: &str) -> AgentTemplate {
+        AgentTemplate {
+            name: "demo".into(),
+            description: "Demo".into(),
+            model: "sonnet".into(),
+            role: "reviewer".into(),
+            system_prompt: system_prompt.into(),
+            max_turns: 1,
+            output_format: TemplateOutputFormat::Markdown,
+            mcp_servers: Vec::new(),
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
+            provider: None,
+        }
+    }
+
+    /// bug-4ec84f: rendering reads no environment variable, so a template
+    /// that names `{{env.GITHUB_TOKEN}}` sends the model no token.
+    #[test]
+    fn render_prompt_puts_no_environment_value_into_the_prompt() {
+        let template = template_with_prompt("Token: {{env.GITHUB_TOKEN}}");
+
+        let rendered = TemplateRegistry::render_prompt(&template, &HashMap::new());
+
+        assert_eq!(rendered, "Token: {{env.GITHUB_TOKEN}}");
+        if let Ok(token) = std::env::var("GITHUB_TOKEN")
+            && !token.is_empty()
+        {
+            assert!(!rendered.contains(&token), "the token reached the prompt");
+        }
+    }
+
+    /// bug-4ec84f: a template whose prompt names a credential's variable
+    /// (roko's one secret-name rule, `child_env::is_secret_env_name`) is
+    /// refused when it loads or is created; other `{{env.*}}` names pass.
+    #[test]
+    fn validate_refuses_a_prompt_that_names_a_secret_variable() {
+        for prompt in [
+            "Token: {{env.GITHUB_TOKEN}}",
+            "Key: {{ env.OPENAI_API_KEY }}",
+            "{{env.ROKO_SECRET_LLM_ANTHROPIC}} and {{env.HOME}}",
+        ] {
+            let errors = template_with_prompt(prompt)
+                .validate(None, None)
+                .expect_err(prompt);
+            assert_eq!(errors.len(), 1, "{prompt}: {errors:?}");
+            assert!(
+                errors[0].contains("secret environment variable"),
+                "{errors:?}"
+            );
+            assert!(errors[0].contains("{{env."), "{errors:?}");
+        }
+        assert!(
+            template_with_prompt("Home: {{env.HOME}}, at {{timestamp}}")
+                .validate(None, None)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -876,7 +939,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
@@ -957,7 +1019,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: vec![],
             allowed_tools: vec![],
             denied_tools: vec![],
-            experiment: None,
             provider: None,
         };
         registry.templates.insert("pr-review".into(), user_template);

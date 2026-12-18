@@ -83,12 +83,11 @@ feature.
 **Embedded web UIs.** `roko serve` embeds two web UIs: the portal export (`apps/portal/out`, served at `/`) and
 the demo app (`demo/demo-app/dist`, served at `/demo`). `crates/roko-serve/build.rs` decides what goes in:
 
-- A debug build or `cargo check` never runs npm. It embeds the portal export if one exists, and a placeholder
-  page if not. To embed the portal, export it first (`npm ci && npm run build:export` in `apps/portal`). If
-  roko-serve was already built without the export, run `touch crates/roko-serve/build.rs` once so it rebuilds.
-- A release build (`cargo install` included) also runs `npm install` and `npm run build` in `demo/demo-app`. It
-  skips this step when `SKIP_FRONTEND_BUILD` is set; CI's `cargo check` steps set it. If Node is missing, the
-  build embeds a placeholder and prints a warning. `ROKO_BUILD_FRONTEND=1` makes a debug build run npm too.
+- No Cargo build runs npm. Build each UI first: `npm ci && npm run build:export` in `apps/portal`, and
+  `npm ci && npm run build` in `demo/demo-app`; release automation builds both before `cargo build`. A UI that
+  was not built is replaced by the placeholder page in `crates/roko-serve/assets/frontend-fallback/` (a release
+  build warns that it did so). If roko-serve was already built without a UI, run
+  `touch crates/roko-serve/build.rs` once so it rebuilds.
 - With `ROKO_REQUIRE_EMBEDDED_UI=1`, a build that would embed a placeholder fails instead. The release workflow
   and the Dockerfiles set it.
 
@@ -130,6 +129,21 @@ checks in one go. It uses `cargo-nextest` when that is installed, and nextest sk
 
 If you change a tool in `tools/`, run its tests. `python3 -m unittest discover -s tools -p 'test_*.py'` runs every
 suite, as CI's Repository checks job does, and `python3 tools/test_work.py` runs one.
+
+**Fuzz targets.** `fuzz/` holds cargo-fuzz targets that feed arbitrary bytes to roko's parsers (signal and
+episode JSONL, `roko.toml`, gate requests, test and verify-chain output) and fail on a panic. The crate is a
+workspace of its own, so no `--workspace` command and no CI job builds it. Running the targets needs nightly and
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (`cargo install cargo-fuzz`). From the repository root:
+
+```bash
+cargo +nightly fuzz list     # the targets
+cargo +nightly fuzz build    # build them all
+cargo +nightly fuzz run fuzz_config_toml_parse "$(mktemp -d)" fuzz/corpus/fuzz_config_toml_parse -- -max_total_time=60
+```
+
+The first directory after the target collects the inputs the run finds, which keeps them out of the seeds in
+`fuzz/corpus/`. A crashing input is saved under `fuzz/artifacts/<target>/`, and
+`cargo +nightly fuzz run <target> <that file>` runs it again.
 
 ### Run the suite the way CI does
 
@@ -179,7 +193,7 @@ Each part has a reason:
 | `config/` | The model price snapshot (`config/prices/`) |
 | `docker/`, `deploy/`, `Dockerfile`, `fly.toml`, `railway.toml` | Container and deployment configuration |
 | `contracts/` | Solidity contracts for the parked chain features |
-| `fuzz/` | cargo-fuzz targets, which CI doesn't build |
+| `fuzz/` | cargo-fuzz targets for roko's parsers, a workspace of their own that CI doesn't build (see [Checks](#checks)) |
 | `dev.sh` | The developer toolkit: `./dev.sh check`, `./dev.sh fast plans/<dir>` (see CLAUDE.md, "Opt-in FAST self-development") and `./dev.sh help` for the rest |
 
 ### Crate layers
@@ -197,7 +211,7 @@ A crate may depend only on crates in its own layer or a lower one:
 - layer 1: the kernel, `roko-core` and `roko-runtime`
 - layer 2: most library crates (agents, prompt composition, the Graph engine, learning, knowledge, the file
   substrate)
-- layer 3: the services built on those (`roko-gate`, `roko-execution`, `roko-conductor`, `roko-gateway`)
+- layer 3: the services built on those (`roko-gate`, `roko-execution`, `roko-conductor`)
 - layer 4: the surfaces (`roko-cli`, `roko-serve`, `roko-acp`, `roko-agent-server`)
 
 `rg -n -A1 '^\[package.metadata.roko\]' crates/*/Cargo.toml apps/*/Cargo.toml` lists every crate's layer. If a
@@ -212,7 +226,7 @@ also fails on a few code patterns:
 - spawning a model CLI directly (`Command::new("claude")` or `Command::new("codex")`, version probes aside)
   instead of going through `ModelCallService`
 - redefining one of roko-core's foundation traits in another crate
-- a gate in `crates/roko-gate/src/gate_service.rs` that returns `passed: true` next to stub or no-op wording
+- a gate in `crates/roko-gate/src/` that returns `passed: true` next to stub or no-op wording
 - debug formatting in the runtime event log
 - empty placeholder fields in roko-runtime's events
 
@@ -298,9 +312,13 @@ these stand-ins:
   workspace. A `/tmp/.roko` is found by every temporary workspace below it, and it broke unrelated tests
   (bug-234204). The immune store refuses the temp directory as a workspace root.
 - Keep the `TempDir` value alive until the code under test has finished writing. Work that roko runs in the
-  background, such as learning writes, can recreate a deleted directory and leave it behind (bug-0e081d).
+  background, such as learning writes, can recreate a deleted directory and leave it behind (bug-0e081d,
+  bug-6f70e8).
 - Don't write into the crate directory or anywhere else in the repository. A test runs in its crate's directory,
-  and a `.roko` left there is state the next run inherits (bug-5971dc, still open).
+  and a `.roko` left there is state the next run inherits. Code that falls back to the current directory when it
+  is given no workspace, such as an agent's immune root, a tool loop's worktree or the sidecar's log, gets a temp
+  directory from the test. CI's Test job fails when the suite leaves anything in a `.roko` of the checkout that
+  git does not track (bug-5971dc).
 
 ### Running a plan with no API key
 
@@ -392,7 +410,7 @@ Most checks need no code. A check for every task is a `[[gates.rungs]]` entry in
 `command`, `timeout_secs`, `required`). A check for one task is a `[[task.verify]]` step in its plan. A Graph
 run checks each try with the task's verify steps first and then the workspace's rungs
 (`crates/roko-cli/src/graph_task_dispatch/verification.rs`). The rungs `roko init` writes for each kind of
-project are in `crates/roko-cli/src/commands/init.rs`.
+project are in `crates/roko-cli/src/init.rs`.
 
 A new kind of gate is Rust code in `crates/roko-gate/src/`:
 
@@ -401,28 +419,40 @@ A new kind of gate is Rust code in `crates/roko-gate/src/`:
 2. To put it on a rung of the seven-rung pipeline, which `roko plan run --rich-topology` runs, map it in
    `crates/roko-gate/src/rung_dispatch.rs`.
 3. A gate runs a real check or returns an explicit error. It never reports a pass it didn't earn; the layer
-   check rejects `passed: true` next to stub wording in `gate_service.rs`.
+   check rejects `passed: true` next to stub wording in roko-gate's sources.
 4. Test it with unit tests in the gate's module, and in `crates/roko-gate/tests/` (`rungs.rs` and
    `gate_truth.rs` show the shape).
 
 ### A CLI command
 
 1. Add a variant to `enum Command` in `crates/roko-cli/src/main.rs`. Its doc comment becomes the help text, and
-   an `after_help` block gives examples. Subcommands of an existing command go in that command's enum, for
-   example `PlanCmd` in `crates/roko-cli/src/commands/plan.rs`.
-2. Add the arm to the `match` in `main.rs` that calls your handler, and put the handler in
-   `crates/roko-cli/src/commands/<name>.rs`, declared in `commands/mod.rs`.
+   an `after_help` block gives examples. A command with options carries them in a `#[derive(clap::Args)]` struct
+   in its module (`Status(commands::status::StatusArgs)`, `Run(RunArgs)`); a command with subcommands names
+   their enum (`Plan { cmd: PlanCmd }`, in `crates/roko-cli/src/commands/plan.rs`). A new top-level command also
+   goes in one group of `COMMAND_GROUPS` in `main.rs`, which `roko --help` lists;
+   `command_groups_cover_the_visible_commands` fails for a visible command that is in no group.
+2. Add the arm to `dispatch_subcommand` in `main.rs`, one line that hands the arguments to your handler, and put
+   the handler in `crates/roko-cli/src/commands/<name>.rs`, declared in `commands/mod.rs`.
 3. Test the logic with unit tests in the module. Test the command itself with an integration test in
    `crates/roko-cli/tests/` that starts the binary through `Isolated` (see
    [Writing tests](#writing-tests)).
 4. Document it in CLAUDE.md's CLI tables, `docs/v3/28-CLI.md` and `crates/roko-cli/README.md`.
 
+### A file under `.roko/`
+
+Build its path with an accessor of `RokoLayout` (`crates/roko-core/src/layout.rs`), roko's one catalog of
+workspace paths; for a new file, add an accessor named for it, with a doc line saying who writes it and who reads
+it. `crates/roko-core/tests/layout_ratchet.rs` counts the `.roko` paths each crate builds by hand and fails when a
+crate has more than its entry allows. A file another binary reads is an external contract (see below).
+
 ### A serve route
 
 1. Write the handler in a module under `crates/roko-serve/src/routes/` that exports
    `pub fn routes() -> Router<Arc<AppState>>`, and merge it in `build_router` (`routes/mod.rs`).
-2. A route that changes state or exposes something sensitive needs a row in `ROUTE_PERMISSION_MANIFEST`
-   (`routes/route_permissions.rs`).
+2. Give it a row in `ROUTE_GUARDS` (`routes/route_guard.rs`): the scope and RBAC permission a request needs. Every
+   route needs one, since an unlisted route falls to `UNCLASSIFIED` and its tests fail on that. Refresh the route
+   inventory (`python3 tools/http_route_inventory.py --refresh`) and `routes/route_guard.snapshot` (the test
+   `route_guard_snapshot_lists_every_route` writes the new one to a temporary directory) and review both diffs.
 3. Document it in `crates/roko-serve/src/openapi.rs`. The test `openapi_documents_every_registered_route` fails
    for a route that isn't documented; `openapi_undocumented.txt` is the exception list.
 4. Add a row to `matrix()` in `crates/roko-serve/tests/route_coverage_matrix.rs`. That test checks that every
@@ -481,7 +511,7 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | Workflow | Job | Runs on | Time limit | What it proves |
 |---|---|---|---|---|
 | CI (`ci.yml`) | Test + Clippy | every pull request, every push to `main` | 120 min | `cargo clippy --workspace --no-deps -- -D warnings`, then `cargo test --workspace --no-fail-fast`, so one run shows every failing test binary (bug-eeadbb). The limit is large because a cancelled job saves no cache, which would leave every later run cold (bug-623001). |
-| | Golden-path canaries (C1-C8) | same | 45 min | The canary test targets in `crates/roko-cli/tests/` (C3 and C4 share one), then `golden_path_acceptance`: a whole plan on the scripted provider. `golden_path_suite.rs` keeps this job's list in step with the canaries. |
+| | Golden-path canaries (C1-C8) | same | 45 min | The canary test targets in `crates/roko-cli/tests/` (C3 and C4 share one), then `golden_path_acceptance`: a whole plan on the scripted provider. `golden_path_suite.rs` keeps this job's list in step with the canaries. Last, `scripts/test_run_evidence_graph.py` runs the `roko` they built on the fake agent: the evidence bundles `scripts/run_evidence.py` collects from plan runs validate and hold no model output. |
 | | Formatting | same | 10 min | `cargo +nightly fmt --all --check`, for the default workspace and with `--manifest-path chain/Cargo.toml` for the chain workspace |
 | | Layer Check | same | 10 min | The crate layers and code patterns in [Crate layers](#crate-layers), with `cargo run -p roko-layer-check`, which builds only the checker |
 | | Lean CLI + Alloy opt-in | same | 45 min | The default `roko-cli` pulls in no alloy provider crates and no roko-chain; `--features alloy-backend,acp` builds; roko-serve builds without chain; every parked feature still compiles; the chain workspace (`chain/Cargo.toml`) builds with all features on and its tests pass. |

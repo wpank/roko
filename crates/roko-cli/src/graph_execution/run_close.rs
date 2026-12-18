@@ -1,13 +1,12 @@
 //! The close of a plan run: what [`super::plan_runner`] does once the
-//! plan-set driver has settled every plan, apart from its order.
+//! plan-set driver has settled every plan ([`close_run`]).
 //!
-//! The run body calls these in a fixed order, which matters: the batch is
-//! discarded or promoted before the summary names where the work went;
-//! learning is saved and the run's metrics row appended before the TUI is
-//! stopped, so a host still sees the run's last events; the TUI restores the
-//! terminal before anything is printed. Each step takes what it reads as
-//! arguments, so it can be read, and changed, without the 1,000 lines of set
-//! up before it.
+//! [`close_run`] calls the steps below in a fixed order, which matters: the
+//! batch is discarded or promoted before the summary names where the work
+//! went; learning is saved and the run's metrics row appended before the TUI
+//! is stopped, so a host still sees the run's last events; the TUI restores
+//! the terminal before anything is printed. Each step takes what it reads as
+//! arguments, so it can be read, and changed, without the run's set-up.
 //!
 //! - [`close_batch`]: the run's batch branch, removed when the run left no
 //!   work (bug-58329f), promoted with `--promote` (spec-f830c4), and the
@@ -18,6 +17,11 @@
 //!   and the cost trend a host shows (gap-de0e96).
 //! - [`rung_report`]: how each rung of the ladder did (gap-3217a0).
 //! - [`RunReport`]: the run's `--json` document or its summary (gap-2c87f0).
+//!
+//! What the run spent is [`run_spent_usd`] wherever the close reports it (the
+//! summary, `--json` and the run-metrics row), as for `roko run`'s report:
+//! SPENT by the one rule of design system §4.8, the figure the TUI, the
+//! portal and serve's run summary read off the same hub (find-43f45b).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -33,7 +37,9 @@ use super::plan_runner::{
     PlanRunInterrupt, RUN_COST_TREND_RUNS, TaskVerdictCounts, UnverifiedWork,
     checkout_written_note, plan_metrics, run_cost_trend, shown_path,
 };
+use super::plan_runner::{PlanSetRun, RunExit, RunServices, RunSetup, outcome_tally};
 use super::plan_set::{PlanOutcome, PlanSetScheduler};
+use crate::exit_codes::{EXIT_FAILURE, EXIT_SUCCESS};
 use crate::graph_task_dispatch::{GraphTaskDispatcher, SectionOutcomes};
 use crate::runner::graph_tui_bridge::GraphTuiBridge;
 use crate::runner::plan_loader::Plan;
@@ -404,6 +410,30 @@ pub(super) fn rung_report(
     )
 }
 
+/// SPENT (design system §4.8) of the run of `plan_ids`, as `snapshot`, the
+/// run's hub, counts it: each plan's [`PlanDisplayState::spent_usd`] (its
+/// settled tries and side calls, a refused call or a helper's included, each
+/// running try's calls so far, and on a resume what earlier processes of the
+/// run spent), summed. It is [`DashboardSnapshot::run_spent_usd`] for the
+/// run's own plans, so a hub that serve shares with other runs counts this
+/// one alone. The sum is rounded to the micro-dollar, the unit the run's
+/// budget and checkpoint keep money in: a call's cost reaches the hub through
+/// an `f32`, and $0.001 must not read as $0.0010000000474974513.
+///
+/// [`PlanDisplayState::spent_usd`]: roko_core::dashboard_snapshot::PlanDisplayState::spent_usd
+/// [`DashboardSnapshot::run_spent_usd`]: roko_core::dashboard_snapshot::DashboardSnapshot::run_spent_usd
+pub(crate) fn run_spent_usd<'a>(
+    snapshot: &roko_core::dashboard_snapshot::DashboardSnapshot,
+    plan_ids: impl IntoIterator<Item = &'a str>,
+) -> f64 {
+    let spent: f64 = plan_ids
+        .into_iter()
+        .filter_map(|plan_id| snapshot.plans.get(plan_id))
+        .map(roko_core::dashboard_snapshot::PlanDisplayState::spent_usd)
+        .sum();
+    (spent * 1_000_000.0).round() / 1_000_000.0
+}
+
 /// Why a stopped run stopped, as the run's summary says it (gap-2c87f0).
 const fn stop_sentence(reason: PlanRunInterrupt) -> &'static str {
     match reason {
@@ -753,5 +783,286 @@ impl RunReport<'_> {
         for line in super::run_view::summary_lines(&summary, style) {
             let _ = writeln!(out, "{line}");
         }
+    }
+}
+
+/// What the close of a run reads besides its setup, services and plan set.
+pub(super) struct CloseInputs<'a> {
+    pub(super) workdir: &'a Path,
+    pub(super) plans_dir: &'a Path,
+    pub(super) run_id: String,
+    pub(super) promote: Option<String>,
+    pub(super) quiet: bool,
+    pub(super) json: bool,
+}
+
+/// Close a run whose plan set the driver settled: say why it stopped, close
+/// its batch, save its learning and metrics, stop the TUI, then print its
+/// summary or `--json` (see the module docs for why in this order). Returns
+/// the run's exit.
+pub(super) async fn close_run(
+    inputs: CloseInputs<'_>,
+    setup: RunSetup,
+    services: RunServices,
+    plan_set: PlanSetRun,
+) -> RunExit {
+    let CloseInputs {
+        workdir,
+        plans_dir,
+        run_id,
+        promote,
+        quiet,
+        json,
+    } = inputs;
+    let RunSetup {
+        run_start,
+        plans,
+        plan_execution_order,
+        mut run_view,
+        ..
+    } = setup;
+    let RunServices {
+        roko_config,
+        max_parallel_plans,
+        graph_run_config,
+        skipped_rungs,
+        graph_layout,
+        graph_learn_dir,
+        cascade_journal,
+        knowledge_batch,
+        state_hub,
+        section_outcomes,
+        self_model,
+        homeostasis,
+        graph_tui_bridge,
+        batch,
+        graph_task_dispatcher,
+        ..
+    } = services;
+    let PlanSetRun {
+        mut tui_session,
+        scheduler,
+        mut all_succeeded,
+        total_output_count,
+        plan_outcomes,
+        plan_task_verdicts,
+        plan_unverified_work,
+        stopped_by,
+        plan_count,
+        total_tasks,
+        ..
+    } = plan_set;
+    if let Some(reason) = stopped_by {
+        all_succeeded = false;
+        let unstarted = plan_execution_order
+            .iter()
+            .filter(|plan_id| !plan_outcomes.contains_key(*plan_id))
+            .count();
+        tracing::warn!(
+            signal = reason.label(),
+            unstarted,
+            "plan run stopped early; resume with --resume-plan"
+        );
+        let not_started = if unstarted > 0 {
+            format!("; {unstarted} plan(s) not started")
+        } else {
+            String::new()
+        };
+        graph_tui_bridge.log_event(
+            "graph.run_interrupted",
+            &format!("{} stopped the run{not_started}", reason.cause()),
+        );
+    }
+
+    let batch_close = close_batch(
+        batch.as_ref(),
+        &plans,
+        &graph_task_dispatcher,
+        promote.as_deref(),
+        &mut all_succeeded,
+        &graph_tui_bridge,
+    )
+    .await;
+
+    let plan_outcome_labels = plan_execution_order
+        .iter()
+        .map(|plan_id| {
+            let label = scheduler
+                .outcome(plan_id)
+                .map_or("not started", PlanOutcome::label);
+            (plan_id.clone(), serde_json::Value::from(label))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let plan_budgets = plans
+        .iter()
+        .map(|plan| {
+            let budget = graph_task_dispatcher.plan_budget_snapshot(&plan.id);
+            serde_json::json!({
+                "plan_id": plan.id,
+                "spent_usd": budget.spent_usd,
+                // Of it, what earlier processes of the run spent (bug-b7f6a8).
+                "carried_usd": budget.carried_usd,
+                "reserved_usd": budget.reserved_usd,
+                "ceiling_usd": budget.ceiling_usd,
+                "exhausted": budget.exhausted,
+                "dispatch_blocked": budget.dispatch_blocked,
+            })
+        })
+        .collect::<Vec<_>>();
+    // SPENT (design system §4.8): what the run's plans spent as its hub
+    // counts it, the figure every surface reads (find-43f45b).
+    let total_cost_usd = run_spent_usd(
+        &state_hub.current_snapshot(),
+        plans.iter().map(|plan| plan.id.as_str()),
+    );
+
+    if let Some(extension_chain) = graph_run_config.extension_chain.as_ref() {
+        let mut chain = extension_chain.lock().await;
+        for (name, error) in chain.shutdown_all().await {
+            tracing::warn!(extension = %name, %error, "extension shutdown failed");
+            all_succeeded = false;
+        }
+    }
+
+    // ── Run summary for the TUI ────────────────────────────────────
+    // The TUI closes on its own once the whole plan set is terminal; it is
+    // stopped explicitly below once post-run persistence finishes. The tally
+    // names how each plan ended, and is an error only when one failed: an
+    // unverified, cancelled or blocked plan did not fail (bug-db89d4).
+    if !all_succeeded {
+        let outcomes = plan_execution_order
+            .iter()
+            .map(|plan_id| scheduler.outcome(plan_id))
+            .collect::<Vec<_>>();
+        let message = format!(
+            "Graph Engine: {plan_count} plan(s): {}",
+            outcome_tally(&outcomes)
+        );
+        if outcomes.contains(&Some(PlanOutcome::Failed)) {
+            state_hub
+                .sender()
+                .publish(roko_core::DashboardEvent::Error { message });
+        } else {
+            graph_tui_bridge.log_event("graph.run_outcome", &message);
+        }
+    }
+    save_run_learning(
+        &RunLearned {
+            workdir,
+            roko_config: &roko_config,
+            knowledge_batch: knowledge_batch.as_deref(),
+            router: graph_run_config
+                .cascade_router
+                .as_deref()
+                .zip(cascade_journal.as_deref()),
+            section_outcomes: section_outcomes.as_deref(),
+            self_model: self_model.as_deref(),
+            homeostasis: homeostasis.as_deref(),
+            graph_layout: &graph_layout,
+            state_hub: &state_hub,
+        },
+        &plans,
+        &graph_task_dispatcher,
+        &plan_execution_order,
+        &scheduler,
+        stopped_by,
+    );
+    persist_run_metrics(
+        &PlanSetResults {
+            plan_outcomes: &plan_outcomes,
+            plan_task_verdicts: &plan_task_verdicts,
+        },
+        &plans,
+        &graph_task_dispatcher,
+        &run_id,
+        run_start,
+        total_tasks,
+        total_cost_usd,
+        &graph_learn_dir,
+        &graph_tui_bridge,
+    );
+
+    // Restores the terminal (and stderr) before the summary is printed.
+    if let Some(mut tui) = tui_session.take() {
+        tui.stop();
+    }
+    // The view leaves its table as the run ended (gap-2c87f0).
+    let view = match run_view.take() {
+        Some(view) => view.finish().await,
+        None => None,
+    };
+
+    let rungs = rung_report(&graph_layout, &plans, &graph_task_dispatcher);
+
+    // Each plan's run, by which its records are kept: the run's own id for a
+    // single plan's fresh checkpoint, a resumed checkpoint's recorded run, or
+    // one run per plan of a set (bug-c872f6).
+    let plan_runs: std::collections::BTreeMap<String, String> = plans
+        .iter()
+        .filter_map(|plan| {
+            graph_task_dispatcher
+                .plan_run_id(&plan.id)
+                .map(|plan_run| (plan.id.clone(), plan_run))
+        })
+        .collect();
+    // An unverified plan is not a failure: the run ends unverified when every
+    // plan succeeded or ended unverified (bug-db89d4).
+    let outcomes = plan_execution_order
+        .iter()
+        .map(|plan_id| scheduler.outcome(plan_id))
+        .collect::<Vec<_>>();
+    let unverified = stopped_by.is_none()
+        && !all_succeeded
+        && outcomes.contains(&Some(PlanOutcome::Unverified))
+        && outcomes.iter().all(|outcome| {
+            matches!(
+                outcome,
+                Some(PlanOutcome::Succeeded | PlanOutcome::Unverified)
+            )
+        });
+    let report = RunReport {
+        workdir,
+        plans_dir,
+        plans: &plans,
+        plan_execution_order: &plan_execution_order,
+        results: PlanSetResults {
+            plan_outcomes: &plan_outcomes,
+            plan_task_verdicts: &plan_task_verdicts,
+        },
+        plan_unverified_work: &plan_unverified_work,
+        scheduler: &scheduler,
+        graph_task_dispatcher: &graph_task_dispatcher,
+        run_id,
+        plan_runs,
+        all_succeeded,
+        unverified,
+        stopped_by,
+        plan_count,
+        total_tasks,
+        total_output_count,
+        total_cost_usd,
+        plan_budgets,
+        max_parallel_plans,
+        plan_outcome_labels,
+        rungs,
+        skipped_rungs: &skipped_rungs,
+        batch: batch.as_ref(),
+        batch_close,
+        view,
+        run_start,
+    };
+    if json {
+        report.print_json();
+    } else if !quiet {
+        report.print_summary().await;
+    }
+
+    RunExit {
+        code: match stopped_by {
+            Some(reason) => reason.exit_code(),
+            None if all_succeeded => EXIT_SUCCESS,
+            None => EXIT_FAILURE,
+        },
+        unverified,
     }
 }

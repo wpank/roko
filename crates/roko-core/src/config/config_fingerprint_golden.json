@@ -1,5 +1,5 @@
 {
-  "description": "Golden vectors for the config fingerprint (S01 section 4.7): \"b3:\" + hex(blake3(canon(redact(config)))). canon is RFC 8785 JSON canonicalization: object keys sorted by UTF-16 code units, no insignificant whitespace, ECMAScript number form (5.0 is 5, 1e21 is 1e+21), integers written exactly, and only quote, backslash and control characters escaped. redact replaces the value of every key that is `secrets`, ends with `_key` or contains `token` (ASCII case-insensitive) with \"<redacted>\", unless the value is a number or a boolean, which cannot be a secret (`max_tokens` stays in the hash); redacted_keys counts the replaced values. Every implementation (roko_core::config::fingerprint, the S08 driver) must reproduce each case.",
+  "description": "Golden vectors for the config fingerprint (S01 section 4.7): \"b3:\" + hex(blake3(canon(redact(config)))). canon is RFC 8785 JSON canonicalization: object keys sorted by UTF-16 code units, no insignificant whitespace, ECMAScript number form (5.0 is 5, 1e21 is 1e+21), integers written exactly, and only quote, backslash and control characters escaped. redact replaces the value of every key that names a secret with \"<redacted>\", unless the value is a number or a boolean, which cannot be a secret; redacted_keys counts the replaced values. A key names a secret when its last `_`- or `-`-separated word is one of KEY, KEYS, APIKEY, TOKEN, AUTHTOKEN, SECRET, SECRETS, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL or CREDENTIALS (ASCII case-insensitive: `api_key`, `auth_token`, `client_secret`, `secrets`), when it has no lowercase letter (an environment variable's name, `GITHUB_TOKEN`) and any of its words is one, or when it is `extra_headers`. A key that only mentions such a word is a setting and stays in the hash (`max_tokens`, `max_output_tokens`, `role_token_budgets`, `api_key_env`). Every implementation (roko_core::config::fingerprint, the S08 driver) must reproduce each case.",
   "cases": [
     {
       "name": "empty object",
@@ -74,6 +74,56 @@
       "canonical": "{\"agent\":{\"max_tokens\":4096,\"use_max_completion_tokens\":true},\"chain\":{\"wallet_key\":\"<redacted>\"},\"deploy\":{\"railway_api_token\":\"<redacted>\"},\"mcp\":{\"github\":{\"env\":{\"GITHUB_TOKEN\":\"<redacted>\",\"LOG_LEVEL\":\"info\"}}},\"platforms\":{\"slack\":{\"token\":\"<redacted>\"}},\"providers\":{\"zai\":{\"api_key_env\":\"ZAI_API_KEY\",\"base_url\":\"https://api.z.ai/v1\"}},\"secrets\":\"<redacted>\",\"serve\":{\"auth\":{\"api_key\":\"<redacted>\",\"enabled\":true}}}",
       "redacted_keys": 6,
       "hash": "b3:646d76930e8b395ee60c0c14c36b9b3a401c578fe463831393830f5a74a141f7"
+    },
+    {
+      "name": "settings named like secrets are hashed, secrets named like settings are not",
+      "input": {
+        "gates": {
+          "max_output_tokens": {
+            "default": 5000,
+            "reviewer": 800
+          }
+        },
+        "retrieval": {
+          "role_token_budgets": {
+            "implementer": 4000
+          }
+        },
+        "database": {
+          "host": "db.internal",
+          "password": "hunter2"
+        },
+        "signing": {
+          "passphrase": "correct horse",
+          "client_secret": "cs-1"
+        },
+        "serve": {
+          "auth": {
+            "api_keys": [
+              "k1",
+              "k2"
+            ],
+            "key_hash": "abc"
+          }
+        },
+        "agent": {
+          "env": {
+            "ROKO_SECRET_LLM_ANTHROPIC": "sk-ant-2",
+            "RUST_LOG": "info"
+          }
+        },
+        "providers": {
+          "zai": {
+            "api_key_env": "ZAI_API_KEY",
+            "extra_headers": {
+              "X-Title": "roko"
+            }
+          }
+        }
+      },
+      "canonical": "{\"agent\":{\"env\":{\"ROKO_SECRET_LLM_ANTHROPIC\":\"<redacted>\",\"RUST_LOG\":\"info\"}},\"database\":{\"host\":\"db.internal\",\"password\":\"<redacted>\"},\"gates\":{\"max_output_tokens\":{\"default\":5000,\"reviewer\":800}},\"providers\":{\"zai\":{\"api_key_env\":\"ZAI_API_KEY\",\"extra_headers\":\"<redacted>\"}},\"retrieval\":{\"role_token_budgets\":{\"implementer\":4000}},\"serve\":{\"auth\":{\"api_keys\":\"<redacted>\",\"key_hash\":\"abc\"}},\"signing\":{\"client_secret\":\"<redacted>\",\"passphrase\":\"<redacted>\"}}",
+      "redacted_keys": 6,
+      "hash": "b3:76b9151e7f6c00af0b408e83cc64e1c7e470d96821fc10419a64c3929e328791"
     },
     {
       "name": "numbers in ECMAScript form",

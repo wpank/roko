@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["apps/portal"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
 last_verified = 2026-12-09
 last_verified_rev = "c794e1b02"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-11 (portal audit, refactor round 2026-12-09)"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE --include='*.ts' --include='*.tsx' \"MAX_USAGE_SAMPLES|etaMinutes|critical_path_eta\" apps/portal/src && grep -q \"export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState\" apps/portal/src/lib/runState.ts && (cd apps/portal && npx tsc --noEmit && npx vitest run src/lib/runState.test.ts src/lib/runState.accept.test.ts src/lib/runState.cost.test.ts)"
+superseded = "2026-12-16: find-5f1433 split apps/portal/src/lib/runState.ts into apps/portal/src/lib/runState/ (fromSnapshot is in snapshot.ts) and deleted runState.cost.test.ts with runCostUsd; the second verify checks the new place"
+superseded_by = "714ce1a91"
+
+[[verify]]
+command = "! grep -rqE --include='*.ts' --include='*.tsx' \"MAX_USAGE_SAMPLES|etaMinutes|critical_path_eta\" apps/portal/src && grep -q \"export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState\" apps/portal/src/lib/runState/snapshot.ts && (cd apps/portal && npx tsc --noEmit && npx vitest run src/lib/runState.test.ts src/lib/runState.accept.test.ts src/lib/runState.edges.test.ts)"
 
 [closed]
 at = 2026-12-09

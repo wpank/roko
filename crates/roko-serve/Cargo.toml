@@ -65,7 +65,6 @@ roko-learn = { path = "../roko-learn" }
 roko-neuro = { path = "../roko-neuro", features = ["hdc"] }
 roko-dreams = { path = "../roko-dreams" }
 roko-gate = { path = "../roko-gate" }
-roko-gateway = { path = "../roko-gateway" }
 roko-fs = { path = "../roko-fs" }
 roko-mcp-stdio = { path = "../roko-mcp-stdio" }
 roko-compose = { path = "../roko-compose" }

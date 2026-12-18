@@ -8,13 +8,16 @@
 //! Claude-specific resume and tool-loop wiring are not needed.
 
 use crate::agent::{Agent, AgentResult};
-use crate::mcp::workspace_mcp_config;
+use crate::mcp::{McpConfig, workspace_mcp_config};
 use crate::process::{
     GRACE_STDIN_CLOSE_MS, KillTreeOnDrop, ResourceLimits, apply_credential_scrub,
     benign_stderr_warn_once, classify_benign_stderr, config_file_env_names, confined_command,
     kill_tree, register_spawned_pid, set_process_group, unregister_pid, write_prompt,
 };
+use crate::provider::claude_cli::stream::parse_stream_line;
 use crate::provider::error_classify::{ATTEMPT_TIMEOUT_MARKER, detect_provider_exhaustion};
+use crate::runtime_events::AgentRuntimeEvent;
+use crate::safety::contract::AgentContract;
 use crate::tool_loop::{StreamEvent, StreamEventKind};
 use crate::usage::{Usage, UsageObservation, UsageSource};
 use async_trait::async_trait;
@@ -44,6 +47,10 @@ pub mod hook;
 /// key files.
 const FILE_TOOL_MATCHER: &str = "Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob";
 
+/// The tools of the MCP servers a run is given, which Claude Code names
+/// `mcp__<server>__<tool>` and the guard holds to the run's contract.
+const MCP_TOOL_MATCHER: &str = "mcp__.*";
+
 /// The roko binary the guard hooks run (`roko hook pre-tool-use`, see
 /// [`hook`]): this process's own executable, found once. `None` when it
 /// cannot be found; every guarded call is then blocked.
@@ -57,22 +64,27 @@ fn guard_binary() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// The shell command of a guard hook running `check` (`bash` or `file`)
-/// with `binary`, roko's own executable. Claude Code runs hooks with `sh -c`
-/// and blocks the tool call only on exit 2; any other failure is a
-/// non-blocking error that lets the call run. So the command lets the call
-/// run only when the hook exits 0 and prints [`hook::ALLOW`], and exits 2
-/// otherwise: a refusal (the hook's `BLOCKED:` line), a binary that is gone
-/// or is not roko, or no binary at all.
-fn guard_hook_command(check: &str, binary: Option<&Path>) -> String {
+/// The shell command of a guard hook running `check` (`bash`, `file`, or
+/// `mcp` with the run's contract as `argument`) with `binary`, roko's own
+/// executable. Claude Code runs hooks with `sh -c` and blocks the tool call
+/// only on exit 2; any other failure is a non-blocking error that lets the
+/// call run. So the command lets the call run only when the hook exits 0 and
+/// prints [`hook::ALLOW`], and exits 2 otherwise: a refusal (the hook's
+/// `BLOCKED:` line), a binary that is gone or is not roko, or no binary at
+/// all.
+fn guard_hook_command(check: &str, argument: Option<&str>, binary: Option<&Path>) -> String {
     let Some(binary) = binary else {
         return "echo 'BLOCKED: roko could not find its own binary to run the command guard' >&2; \
                 exit 2"
             .to_string();
     };
-    let roko = format!("'{}'", binary.to_string_lossy().replace('\'', r"'\''"));
+    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let roko = quote(&binary.to_string_lossy());
+    let argument = argument
+        .map(|argument| format!(" {}", quote(argument)))
+        .unwrap_or_default();
     format!(
-        "verdict=$({roko} hook pre-tool-use {check}); status=$?\n\
+        "verdict=$({roko} hook pre-tool-use {check}{argument}); status=$?\n\
          [ \"$status\" -eq 0 ] && [ \"$verdict\" = '{allow}' ] && exit 0\n\
          [ \"$status\" -eq 2 ] || echo \"BLOCKED: roko's command guard gave no verdict (exit $status)\" >&2\n\
          exit 2",
@@ -124,32 +136,75 @@ pub fn build_settings_json() -> String {
     settings_json_for(&roko_core::audit_home::vault_roots(), guard_binary())
 }
 
+/// [`build_settings_json`] for a run under `contract`, with a third hook:
+/// every MCP tool call is held to the contract by roko's tool policy, as
+/// roko's own tool loop holds it (the `mcp` check, [`hook::mcp_verdict`]).
+/// The hook gets the contract on its command line, so it judges the run's
+/// own contract, its task's lists included.
+#[must_use]
+pub fn build_settings_json_under(contract: &AgentContract) -> String {
+    settings_json_with(
+        &roko_core::audit_home::vault_roots(),
+        guard_binary(),
+        Some(contract),
+    )
+}
+
 /// [`build_settings_json`] with the audit vault at `vault_roots` and the
 /// hooks running `guard` (none: every guarded call is blocked).
 fn settings_json_for(vault_roots: &[PathBuf], guard: Option<&Path>) -> String {
+    settings_json_with(vault_roots, guard, None)
+}
+
+/// [`settings_json_for`], with the MCP hook of a run under `contract` when
+/// there is one ([`build_settings_json_under`]).
+fn settings_json_with(
+    vault_roots: &[PathBuf],
+    guard: Option<&Path>,
+    contract: Option<&AgentContract>,
+) -> String {
     let mut deny = key_file_deny_rules();
     deny.extend(vault_deny_rules(vault_roots));
+    let mut pre_tool_use = vec![
+        serde_json::json!({
+            "matcher": "Bash",
+            "hooks": [{
+                "type": "command",
+                "command": guard_hook_command("bash", None, guard),
+            }]
+        }),
+        serde_json::json!({
+            "matcher": FILE_TOOL_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": guard_hook_command("file", None, guard),
+            }]
+        }),
+    ];
+    if let Some(contract) = contract {
+        // A contract that cannot be passed on blocks every MCP call.
+        let command = serde_json::to_string(contract).map_or_else(
+            |_| {
+                "echo 'BLOCKED: roko could not pass the run contract to its MCP guard' >&2; \
+                 exit 2"
+                    .to_string()
+            },
+            |contract| guard_hook_command("mcp", Some(&contract), guard),
+        );
+        pre_tool_use.push(serde_json::json!({
+            "matcher": MCP_TOOL_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": command,
+            }]
+        }));
+    }
     serde_json::json!({
         "permissions": {
             "deny": deny,
         },
         "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "Bash",
-                    "hooks": [{
-                        "type": "command",
-                        "command": guard_hook_command("bash", guard),
-                    }]
-                },
-                {
-                    "matcher": FILE_TOOL_MATCHER,
-                    "hooks": [{
-                        "type": "command",
-                        "command": guard_hook_command("file", guard),
-                    }]
-                }
-            ]
+            "PreToolUse": pre_tool_use,
         }
     })
     .to_string()
@@ -398,6 +453,47 @@ pub struct ClaudeCliAgent {
     /// `priced_observation`. Unset (`PricingConfig::default()`) keeps the "newest file in
     /// `config/prices/`, else the built-in copy" fallback.
     pricing: PricingConfig,
+}
+
+/// A `claude` command ready to spawn, with the MCP config file it passes,
+/// which must outlive the run: it is the command for everything else
+/// (`Deref`), and dropping it removes a file written for the run.
+struct ClaudeCommand {
+    command: Command,
+    _mcp_config: Option<ClaudeMcpConfig>,
+}
+
+impl std::ops::Deref for ClaudeCommand {
+    type Target = Command;
+
+    fn deref(&self) -> &Command {
+        &self.command
+    }
+}
+
+impl std::ops::DerefMut for ClaudeCommand {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.command
+    }
+}
+
+/// Where a run sends what its stream says while it runs.
+enum LiveEvents {
+    /// Each stream-json line's [`StreamEventKind`]s, and the run's usage so
+    /// far ([`Agent::run_streaming`]).
+    Kinds(mpsc::Sender<StreamEvent>),
+    /// Each stream-json line as provider-neutral [`AgentRuntimeEvent`]s
+    /// ([`ClaudeCliAgent::run_with_runtime_events`]).
+    Runtime(mpsc::Sender<AgentRuntimeEvent>),
+}
+
+/// The MCP config file a run passes (`--mcp-config`), in Claude Code's
+/// shape ([`ClaudeCliAgent::claude_mcp_config`]).
+struct ClaudeMcpConfig {
+    path: PathBuf,
+    /// The file written for the run, removed when this drops; `None` for a
+    /// file of the user's own passed as it is.
+    _written: Option<tempfile::TempPath>,
 }
 
 impl ClaudeCliAgent {
@@ -775,8 +871,10 @@ impl ClaudeCliAgent {
         self.discovered_mcp_config().map(|_| reason)
     }
 
-    /// The MCP config the run passes: the explicit one, or else the
-    /// workdir's own `.mcp.json` (never a file above it or in `$HOME`).
+    /// The MCP config the run reads its servers from: the explicit one, or
+    /// else the workdir's own `.mcp.json` (never a file above it or in
+    /// `$HOME`). [`claude_mcp_config`](Self::claude_mcp_config) hands it to
+    /// Claude Code.
     fn discovered_mcp_config(&self) -> Option<PathBuf> {
         if let Some(path) = &self.mcp_config {
             return Some(path.clone());
@@ -789,6 +887,53 @@ impl ClaudeCliAgent {
             }
             None => None,
         }
+    }
+
+    /// The MCP config file the run passes to Claude Code (`--mcp-config`),
+    /// which reads only its own shape, `mcpServers` (bug-33c4f8). roko's
+    /// config, `{"servers": [...]}`, is written in that shape to a file of
+    /// the run's own ([`McpConfig::to_claude_mcp_servers`]), removed with
+    /// the run's command, so one `.mcp.json` serves roko's tool loops and
+    /// Claude CLI runs alike. A file already in Claude Code's shape is
+    /// passed as it is.
+    ///
+    /// # Errors
+    ///
+    /// The config cannot be read or parsed, or the run's file written: the
+    /// run does not start without the servers it was given.
+    fn claude_mcp_config(&self) -> std::io::Result<Option<ClaudeMcpConfig>> {
+        let Some(source) = self.discovered_mcp_config() else {
+            return Ok(None);
+        };
+        let invalid = |detail: String| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("MCP config {}: {detail}", source.display()),
+            )
+        };
+        let text = std::fs::read_to_string(&source).map_err(|error| invalid(error.to_string()))?;
+        let value: Value =
+            serde_json::from_str(&text).map_err(|error| invalid(error.to_string()))?;
+        if value.get("mcpServers").is_some() {
+            return Ok(Some(ClaudeMcpConfig {
+                path: source,
+                _written: None,
+            }));
+        }
+        let config: McpConfig =
+            serde_json::from_value(value).map_err(|error| invalid(error.to_string()))?;
+        let mut file = tempfile::Builder::new()
+            .prefix("roko-claude-mcp-")
+            .suffix(".json")
+            .tempfile()?;
+        serde_json::to_writer_pretty(&mut file, &config.to_claude_mcp_servers())
+            .map_err(std::io::Error::other)?;
+        std::io::Write::flush(&mut file)?;
+        let written = file.into_temp_path();
+        Ok(Some(ClaudeMcpConfig {
+            path: written.to_path_buf(),
+            _written: Some(written),
+        }))
     }
 
     fn parse_stream_events(stdout: &str) -> Option<Vec<Value>> {
@@ -812,8 +957,14 @@ impl ClaudeCliAgent {
         })
     }
 
-    fn build_command(&self) -> std::io::Result<Command> {
-        let mut cmd = confined_command(&self.program, self.resource_limits.as_ref())?;
+    fn build_command(&self) -> std::io::Result<ClaudeCommand> {
+        let mut cmd =
+            confined_command(&self.program, self.resource_limits.as_ref()).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("process confinement unavailable: {error}"),
+                )
+            })?;
         cmd.args(&self.extra_args);
         // Claude removed `--bare`, but `--system-prompt` provides the part of
         // its contract Roko relies on: replacing Claude Code's built-in prompt
@@ -867,14 +1018,14 @@ impl ClaudeCliAgent {
         {
             cmd.arg("--disallowed-tools").arg(tools);
         }
-        let mcp_config = self.discovered_mcp_config();
+        let mcp_config = self.claude_mcp_config()?;
         if let Some(mcp_config) = &mcp_config {
-            cmd.arg("--mcp-config").arg(mcp_config);
+            cmd.arg("--mcp-config").arg(&mcp_config.path);
         }
         tracing::debug!(
             agent = %self.name,
             isolation = ?self.isolation.tags(),
-            mcp_config = ?mcp_config,
+            mcp_config = ?self.discovered_mcp_config(),
             "claude run isolated from the user's Claude Code configuration"
         );
         if let Some(resume) = &self.resume {
@@ -892,8 +1043,8 @@ impl ClaudeCliAgent {
         // agent; MCP servers still get the variables their config names.
         let scrub = self.credential_scrub.clone().keep_all(
             mcp_config
-                .as_deref()
-                .map(config_file_env_names)
+                .as_ref()
+                .map(|config| config_file_env_names(&config.path))
                 .unwrap_or_default(),
         );
         apply_credential_scrub(&mut cmd, &scrub);
@@ -915,16 +1066,14 @@ impl ClaudeCliAgent {
         );
         // Prevent "nested session" detection when spawning from within Claude Code.
         cmd.env_remove("CLAUDECODE");
-        Ok(cmd)
+        Ok(ClaudeCommand {
+            command: cmd,
+            _mcp_config: mcp_config,
+        })
     }
 
     fn debug_enabled() -> bool {
-        std::env::var_os("ROKO_DEBUG")
-            .map(|value| {
-                let value = value.to_string_lossy().trim().to_ascii_lowercase();
-                matches!(value.as_str(), "1" | "true" | "yes" | "on")
-            })
-            .unwrap_or(false)
+        roko_core::config::env_flag("ROKO_DEBUG")
     }
 
     fn parse_stream_event(line: &str) -> Option<Value> {
@@ -1490,17 +1639,14 @@ impl ClaudeCliAgent {
                 .any(|event| is_result(&event))
     }
 
-    /// Core subprocess runner shared by [`run`](Self::run) and
-    /// [`run_streaming`](Self::run_streaming).
+    /// Core subprocess runner shared by [`run`](Self::run),
+    /// [`run_streaming`](Self::run_streaming) and
+    /// [`run_with_runtime_events`](Self::run_with_runtime_events).
     ///
-    /// When `stream_tx` is `Some`, stream-json events are forwarded as
-    /// [`StreamEvent`]s as each line arrives (live streaming). When `None`,
-    /// the behaviour is identical to the original `run`.
-    async fn run_impl(
-        &self,
-        input: &Signal,
-        stream_tx: Option<mpsc::Sender<StreamEvent>>,
-    ) -> AgentResult {
+    /// When `live` is `Some`, each stream-json line is forwarded as it
+    /// arrives, in the shape `live` asks for. The result is the same either
+    /// way.
+    async fn run_impl(&self, input: &Signal, live: Option<LiveEvents>) -> AgentResult {
         let started = Instant::now();
 
         let prompt_text = match Self::prompt_text_from_input(input) {
@@ -1518,11 +1664,7 @@ impl ClaudeCliAgent {
         let mut cmd = match self.build_command() {
             Ok(command) => command,
             Err(error) => {
-                return self.failure(
-                    input,
-                    &format!("process confinement unavailable: {error}"),
-                    started,
-                );
+                return self.failure(input, &format!("claude not started: {error}"), started);
             }
         };
 
@@ -1575,7 +1717,7 @@ impl ClaudeCliAgent {
         // and forwarding StreamEventKind values when a sender is attached.
         let stdout_name = self.name.clone();
         let stdout_activity = has_activity.clone();
-        let stdout_stream_tx = stream_tx;
+        let stdout_live = live;
         let stdout_model = self.model.clone();
         let stdout_handle = tokio::spawn(async move {
             let Some(pipe) = stdout_pipe else {
@@ -1609,18 +1751,26 @@ impl ClaudeCliAgent {
                         &mut text_bytes,
                         &mut tool_count,
                     );
-                    if let Some(tx) = &stdout_stream_tx {
-                        for kind in Self::event_kinds_from_value(&event) {
-                            // Ignore send errors: receiver may have dropped.
-                            let _ = tx.send(StreamEvent::now(kind)).await;
+                    // Send errors are ignored: the receiver may have gone.
+                    match &stdout_live {
+                        Some(LiveEvents::Kinds(tx)) => {
+                            for kind in Self::event_kinds_from_value(&event) {
+                                let _ = tx.send(StreamEvent::now(kind)).await;
+                            }
+                            // The run is one call to the stream: each `Usage`
+                            // is its estimated total so far.
+                            if let Some(usage) = streamed.observe_live(&event, &stdout_model) {
+                                let _ = tx
+                                    .send(StreamEvent::now(StreamEventKind::Usage(usage)))
+                                    .await;
+                            }
                         }
-                        // The run is one call to the stream: each `Usage`
-                        // is its estimated total so far.
-                        if let Some(usage) = streamed.observe_live(&event, &stdout_model) {
-                            let _ = tx
-                                .send(StreamEvent::now(StreamEventKind::Usage(usage)))
-                                .await;
+                        Some(LiveEvents::Runtime(tx)) => {
+                            for runtime_event in parse_stream_line(trimmed) {
+                                let _ = tx.send(runtime_event).await;
+                            }
                         }
+                        None => {}
                     }
                 }
             }
@@ -1859,6 +2009,22 @@ impl ClaudeCliAgent {
             .with_trace(self.stderr_trace(&stderr))
             .with_usage_obs(self.priced_observation(&stream_usage, wall_ms))
     }
+
+    /// Run the agent, forwarding each stream-json line to `events` as it
+    /// arrives, as provider-neutral [`AgentRuntimeEvent`]s
+    /// ([`parse_stream_line`]): each assistant message's text, the tool calls
+    /// and their results, the usage, and the Claude session's id
+    /// (`SystemInit`, `TurnCompleted`), which a later run resumes with
+    /// [`with_resume`](Self::with_resume). An interactive chat reads its turn
+    /// from them. The result is what [`run`](Agent::run) returns.
+    pub async fn run_with_runtime_events(
+        &self,
+        input: &Signal,
+        events: mpsc::Sender<AgentRuntimeEvent>,
+    ) -> AgentResult {
+        self.run_impl(input, Some(LiveEvents::Runtime(events)))
+            .await
+    }
 }
 
 #[async_trait]
@@ -1889,7 +2055,8 @@ impl Agent for ClaudeCliAgent {
         _ctx: &Context,
         event_tx: mpsc::Sender<StreamEvent>,
     ) -> AgentResult {
-        self.run_impl(input, Some(event_tx)).await
+        self.run_impl(input, Some(LiveEvents::Kinds(event_tx)))
+            .await
     }
 }
 
@@ -2524,6 +2691,56 @@ mod tests {
             "--settings is {} bytes",
             settings.len()
         );
+        for role in ["implementer", "researcher", "strategist", "scribe"] {
+            let contract = AgentContract::load_for_role(role).expect("bundled contract");
+            let settings = build_settings_json_under(&contract);
+            assert!(
+                settings.len() < 96 * 1024,
+                "{role}: --settings is {} bytes",
+                settings.len()
+            );
+        }
+    }
+
+    /// gap-6cbbe6: the MCP hook's command hands the hook the run's contract
+    /// as one argument, intact through `sh -c` whatever quotes it holds.
+    #[test]
+    #[cfg(unix)]
+    fn the_mcp_hook_gets_the_run_s_contract_intact() {
+        let dir = tempdir().unwrap();
+        let received = dir.path().join("received");
+        let recorder = dir.path().join("recorder");
+        fs::write(
+            &recorder,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$4\" > '{}'\necho '{}'\n",
+                received.display(),
+                hook::ALLOW
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut contract = AgentContract::load_for_role("researcher").expect("bundled contract");
+        contract.role = "it's a \"role\" $(touch x)".to_string();
+        let json = serde_json::to_string(&contract).unwrap();
+
+        let output = run_hook(
+            &guard_hook_command("mcp", Some(&json), Some(&recorder)),
+            r#"{"tool_name":"mcp__github__create_issue","tool_input":{}}"#,
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(fs::read_to_string(&received).unwrap(), json);
+        assert!(!dir.path().join("x").exists());
+
+        let settings: Value =
+            serde_json::from_str(&settings_json_with(&[], Some(&recorder), Some(&contract)))
+                .unwrap();
+        assert_eq!(
+            settings.pointer("/hooks/PreToolUse/2/matcher"),
+            Some(&Value::from(MCP_TOOL_MATCHER))
+        );
+        let plain: Value = serde_json::from_str(&settings_json_for(&[], Some(&recorder))).unwrap();
+        assert!(plain.pointer("/hooks/PreToolUse/2").is_none());
     }
 
     /// The hook command blocks a call unless the hook gives its verdict: a
@@ -2547,7 +2764,7 @@ mod tests {
         let gone = dir.path().join("gone");
         let payload = r#"{"tool_input":{"command":"echo ok"}}"#;
 
-        let output = run_hook(&guard_hook_command("bash", Some(&allows)), payload);
+        let output = run_hook(&guard_hook_command("bash", None, Some(&allows)), payload);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         for binary in [
             Some(silent.as_path()),
@@ -2556,7 +2773,7 @@ mod tests {
             Some(gone.as_path()),
             None,
         ] {
-            let output = run_hook(&guard_hook_command("bash", binary), payload);
+            let output = run_hook(&guard_hook_command("bash", None, binary), payload);
             assert_eq!(output.status.code(), Some(2), "{binary:?}: {output:?}");
             assert!(
                 String::from_utf8_lossy(&output.stderr).contains("BLOCKED:"),
@@ -3755,7 +3972,9 @@ mod tests {
     #[test]
     fn only_explicit_caller_choices_widen_the_isolation() {
         let workdir = tempdir().unwrap();
+        // In Claude Code's own shape, so the run passes it as it is.
         let mcp_config = workdir.path().join("mcp.json");
+        fs::write(&mcp_config, r#"{"mcpServers": {}}"#).unwrap();
         let command = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
             .with_extra_args(["--setting-sources", "user,project,local"])
             .with_setting_sources("project")
@@ -3825,9 +4044,10 @@ mod tests {
         let args = args_of(&command);
         assert!(!args.iter().any(|arg| arg == "--mcp-config"), "{args:?}");
 
-        // The workspace's own config still reaches the run.
+        // The workspace's own config still reaches the run, in Claude
+        // Code's shape.
         let own = workdir.join(".mcp.json");
-        fs::write(&own, r#"{"servers":[]}"#).unwrap();
+        fs::write(&own, r#"{"servers":[{"name":"own","command":"own-mcp"}]}"#).unwrap();
         let command = ClaudeCliAgent::new("claude", &workdir, "claude-test-model")
             .build_command()
             .expect("build command");
@@ -3836,7 +4056,76 @@ mod tests {
             .iter()
             .position(|arg| arg == "--mcp-config")
             .expect("workspace MCP config");
-        assert_eq!(args[mcp + 1], own.to_string_lossy());
+        let passed: Value =
+            serde_json::from_str(&fs::read_to_string(&args[mcp + 1]).unwrap()).unwrap();
+        assert_eq!(passed["mcpServers"]["own"]["command"], "own-mcp");
+    }
+
+    /// bug-33c4f8: roko's MCP config (`{"servers": [...]}`) reaches a Claude
+    /// CLI run as a file in Claude Code's own shape (`mcpServers`), naming
+    /// the same servers, with their `${NAME}` placeholders left for Claude
+    /// Code to expand; an `untrusted` server, which its tier permits
+    /// nothing, is left out. The file is the run's own, gone with its
+    /// command; a file already in Claude Code's shape is passed as it is.
+    #[test]
+    fn the_claude_cli_gets_an_mcp_servers_file() {
+        let workdir = tempdir().unwrap();
+        let own = workdir.path().join(".mcp.json");
+        fs::write(
+            &own,
+            r#"{"servers": [
+                {"name": "github", "command": "roko-mcp-github", "args": ["--stdio"],
+                 "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}, "tier": "standard"},
+                {"name": "docs", "transport": "http", "endpoint": "https://mcp.example.test/mcp",
+                 "auth_token": "${DOCS_MCP_TOKEN}"},
+                {"name": "locked", "command": "locked-mcp", "tier": "untrusted"}
+            ]}"#,
+        )
+        .unwrap();
+        let mcp_config_of = |args: &[String]| {
+            let flag = args
+                .iter()
+                .position(|arg| arg == "--mcp-config")
+                .expect("an MCP config flag");
+            PathBuf::from(&args[flag + 1])
+        };
+
+        let command = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
+            .build_command()
+            .expect("build command");
+        let passed = mcp_config_of(&args_of(&command));
+        assert_ne!(passed, own, "the run got roko's own file");
+        let file: Value = serde_json::from_str(&fs::read_to_string(&passed).unwrap()).unwrap();
+        assert_eq!(
+            file,
+            serde_json::json!({"mcpServers": {
+                "github": {
+                    "type": "stdio",
+                    "command": "roko-mcp-github",
+                    "args": ["--stdio"],
+                    "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}
+                },
+                "docs": {
+                    "type": "http",
+                    "url": "https://mcp.example.test/mcp",
+                    "headers": {"Authorization": "Bearer ${DOCS_MCP_TOKEN}"}
+                }
+            }})
+        );
+        drop(command);
+        assert!(!passed.exists(), "the run's MCP file outlived its command");
+
+        let claudes = workdir.path().join("claude-mcp.json");
+        fs::write(
+            &claudes,
+            r#"{"mcpServers": {"docs": {"command": "docs-mcp"}}}"#,
+        )
+        .unwrap();
+        let command = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
+            .with_mcp_config(&claudes)
+            .build_command()
+            .expect("build command");
+        assert_eq!(mcp_config_of(&args_of(&command)), claudes);
     }
 
     /// bug-a70def: the isolation tests read no managed MCP config from the
@@ -5080,6 +5369,77 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"h
         assert!(
             tool_end_pos < tool_result_pos,
             "ToolCallEnd should precede ToolResult"
+        );
+    }
+
+    /// The chat's streaming turn (find-5304cc): each stream-json line reaches
+    /// the caller as it arrives, as provider-neutral runtime events, the
+    /// session's id among them, and the result is what `run` returns.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn run_with_runtime_events_forwards_the_stream_and_its_session() {
+        use tokio::sync::mpsc;
+        let tmp = tempdir().unwrap();
+        let script = tmp.path().join("claude-fake.sh");
+        let script_body = r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"sess-1","model":"claude-test-model","tools":[]}'
+printf '%s\n' '{"type":"assistant","subtype":"message","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"tu_1","name":"Read","input":{"path":"foo"}}]}}'
+printf '%s\n' '{"type":"tool","subtype":"result","tool_use_id":"tu_1","tool_name":"Read","content":"file contents"}'
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"sess-1","is_error":false,"result":"hello","usage":{"input_tokens":3,"output_tokens":4}}'
+"#;
+        fs::write(&script, script_body).unwrap();
+        {
+            let mut perms = fs::metadata(&script).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            fs::set_permissions(&script, perms).unwrap();
+        }
+
+        let agent = ClaudeCliAgent::new(&script, tmp.path(), "claude-test-model");
+        let (tx, mut rx) = mpsc::channel(32);
+        let result = agent.run_with_runtime_events(&prompt("hi"), tx).await;
+        assert!(
+            result.success,
+            "{}",
+            result.output.body.as_text().unwrap_or("unknown")
+        );
+
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            [
+                AgentRuntimeEvent::SystemInit {
+                    session_id: "sess-1".to_string(),
+                    model: "claude-test-model".to_string(),
+                },
+                AgentRuntimeEvent::MessageDelta {
+                    text: "hello".to_string(),
+                },
+                AgentRuntimeEvent::ToolCall {
+                    id: "tu_1".to_string(),
+                    name: "Read".to_string(),
+                },
+                AgentRuntimeEvent::ToolOutput {
+                    id: "tu_1".to_string(),
+                    output: "file contents".to_string(),
+                },
+                AgentRuntimeEvent::TurnCompleted {
+                    session_id: Some("sess-1".to_string()),
+                    total_cost_usd: None,
+                    num_turns: None,
+                    is_error: false,
+                },
+                AgentRuntimeEvent::TokenUsage {
+                    input_tokens: 3,
+                    output_tokens: 4,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                },
+            ]
         );
     }
 

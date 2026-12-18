@@ -41,14 +41,7 @@ impl MetricsLog {
     /// Path: `<workdir>/.roko/runs/{run_id}/metrics.jsonl`.
     #[must_use]
     pub fn for_workdir_run(workdir: impl AsRef<Path>, run_id: &str) -> Self {
-        Self::at(
-            workdir
-                .as_ref()
-                .join(".roko")
-                .join("runs")
-                .join(run_id)
-                .join("metrics.jsonl"),
-        )
+        Self::at(crate::RokoLayout::for_project(workdir).run_metrics(run_id))
     }
 
     /// Construct a run-scoped log from an existing `.roko/` directory.

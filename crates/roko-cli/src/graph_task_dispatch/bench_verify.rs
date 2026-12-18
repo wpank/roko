@@ -25,10 +25,8 @@ const BENCH_PHASE: &str = "bench";
 /// `workdir`.
 fn bench_baseline_path(workdir: &Path, plan_id: &str, task_id: &str) -> PathBuf {
     let name = format!("{plan_id}-{task_id}").replace(['/', '\\', ':', ' '], "_");
-    workdir
-        .join(".roko")
-        .join("bench")
-        .join("baselines")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .bench_baselines_dir()
         .join(format!("{name}.json"))
 }
 

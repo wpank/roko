@@ -14,8 +14,8 @@
 
 ## 1. Executive Summary
 
-Roko's architecture is **remarkably coherent** for a system of its scale (~1M LOC, 39
-crates, 10,300+ tests). The architecture uses two mediums (durable Signal, ephemeral
+Roko's architecture is **remarkably coherent** for a system of its scale (~1M LOC).
+The architecture uses two mediums (durable Signal, ephemeral
 Pulse) moving through two fabrics (Substrate for storage, Bus for transport), a
 seven-step universal loop, and three cognitive speeds (Gamma/Theta/Delta).
 

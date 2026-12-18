@@ -69,11 +69,8 @@ roko config show
 # Show config file path
 roko config path
 
-# Validate against schema
+# Run the config health check (read-only; --quick: offline)
 roko config validate
-
-# Run config health check (read-only)
-roko config doctor
 
 # List all recognized environment variables
 roko config env
@@ -85,7 +82,7 @@ roko config export --target railway
 ### Secret Management
 
 ```bash
-# Set a secret (profile-aware)
+# Keep a provider key in ~/.roko/.env (asks for it without echo)
 roko config secrets set ANTHROPIC_API_KEY
 
 # List stored secrets
@@ -94,8 +91,8 @@ roko config secrets list
 # Rotate a secret
 roko config secrets rotate ANTHROPIC_API_KEY
 
-# Check for exposed secrets
-roko config check-secrets
+# Check the config's ${VAR} references are set
+roko config secrets check
 ```
 
 ## Learning and Inspection
@@ -283,4 +280,4 @@ hint: run `roko config providers discover` to detect available providers
 - `crates/roko-cli/src/main.rs` -- CLI definition and global flags
 - `crates/roko-cli/src/commands/` -- Subcommand implementations
 - `crates/roko-cli/src/doctor.rs` -- Workspace diagnostics
-- `crates/roko-cli/src/config_cmd.rs` -- Config management
+- `crates/roko-cli/src/config_cmd/` -- Config management, one module per `roko config` subcommand

@@ -119,11 +119,11 @@ pub struct ApiKeySummary {
 /// Capability granted to an agent token.
 ///
 /// Each variant maps to a coarse scope used by the auth middleware to decide
-/// whether a bearer request is allowed to access a given route.
+/// whether a bearer request is allowed to access a given route. A token on
+/// disk may also name `Inference`, which no route needs any more and which
+/// loading drops (`stored_capabilities`).
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AgentCapability {
-    /// Submit inference requests to the LLM backends.
-    Inference,
     /// Invoke registered tools on behalf of an agent.
     Tools,
     /// Publish messages to the internal event bus.
@@ -134,6 +134,39 @@ pub enum AgentCapability {
     StoreRead,
 }
 
+/// A capability list as an agent token or a relay token on disk holds it,
+/// without `Inference`. Tokens could carry `Inference` while serve mounted
+/// `/api/inference/*`; those routes went in find-83dd18, so it granted nothing,
+/// and the capability went in find-a84e5a. A stored token that names it loads
+/// with the rest of its capabilities, and is written back without it. Any
+/// other name this binary does not know fails the load, as it always has.
+fn stored_capabilities<'de, D>(deserializer: D) -> Result<Vec<AgentCapability>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    /// A capability no route needs any more.
+    #[derive(Deserialize)]
+    enum Retired {
+        Inference,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Granted(AgentCapability),
+        Retired(Retired),
+    }
+
+    let stored = Vec::<Stored>::deserialize(deserializer)?;
+    Ok(stored
+        .into_iter()
+        .filter_map(|capability| match capability {
+            Stored::Granted(capability) => Some(capability),
+            Stored::Retired(Retired::Inference) => None,
+        })
+        .collect())
+}
+
 /// Persisted agent token record (secrets stored as SHA-256 hashes only).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentToken {
@@ -142,6 +175,7 @@ pub struct AgentToken {
     /// The agent this token was issued for.
     pub agent_id: String,
     /// Capabilities scoped to this token.
+    #[serde(deserialize_with = "stored_capabilities")]
     pub capabilities: Vec<AgentCapability>,
     /// ISO 8601 issuance timestamp.
     pub issued_at: String,
@@ -698,6 +732,7 @@ pub struct RelayToken {
     pub token_id: String,
     pub parent_token_id: String,
     pub issuer_agent_id: String,
+    #[serde(deserialize_with = "stored_capabilities")]
     pub delegated_capabilities: Vec<AgentCapability>,
     pub target_agent_id: String,
     /// Absolute maximum chain depth. `max_depth - depth` is the remaining
@@ -758,7 +793,7 @@ pub struct IssueRelayTokenResponse {
 // ─── Relay token storage helpers ─────────────────────────────────────────────
 
 fn relay_tokens_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("relay-tokens.json")
+    roko_fs::RokoLayout::for_project(workdir).relay_tokens_path()
 }
 
 #[derive(Deserialize)]
@@ -1249,13 +1284,13 @@ fn audit_actor(context: Option<&Extension<AuthContext>>) -> String {
 // ─── API key storage helpers ────────────────────────────────────────────────
 
 fn api_keys_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("api-keys.json")
+    roko_fs::RokoLayout::for_project(workdir).api_keys_path()
 }
 
 // ─── Agent token storage helpers ────────────────────────────────────────────
 
 fn agent_tokens_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("agent-tokens.json")
+    roko_fs::RokoLayout::for_project(workdir).agent_tokens_path()
 }
 
 // ─── API key handlers ───────────────────────────────────────────────────────
@@ -2021,12 +2056,78 @@ mod tests {
         (registry, claims)
     }
 
+    /// find-a84e5a: an agent token and a relay token stored while tokens could carry
+    /// `Inference` still load and authenticate, with the rest of their capabilities; the next
+    /// write leaves `Inference` out. A capability no roko ever knew still fails the load.
+    #[tokio::test]
+    async fn stored_tokens_that_name_inference_still_load() {
+        let dir = tmp_workdir();
+        let now = Utc::now();
+        let (root_secret, relay_secret) = ("roko_agent_older-root", "roko_relay_older-child");
+        let root = |capabilities: serde_json::Value| {
+            json!([{
+                "token_id": "older-root",
+                "agent_id": "older-agent",
+                "capabilities": capabilities,
+                "issued_at": now.to_rfc3339(),
+                "expires_at": now + Duration::hours(1),
+                "revoked": false,
+                "token_hash": hash_api_key(root_secret),
+            }])
+        };
+        let relay = json!([{
+            "token_id": "older-relay",
+            "parent_token_id": "older-root",
+            "issuer_agent_id": "older-agent",
+            "delegated_capabilities": ["Inference", "StoreRead"],
+            "target_agent_id": "older-child",
+            "max_depth": 2,
+            "depth": 1,
+            "issued_at": now,
+            "expires_at": now + Duration::minutes(5),
+            "revoked": false,
+            "token_hash": hash_api_key(relay_secret),
+        }]);
+        let agents_path = agent_tokens_path(dir.path());
+        std::fs::create_dir_all(agents_path.parent().expect("the state dir")).expect("state dir");
+        std::fs::write(
+            &agents_path,
+            root(json!(["Inference", "StoreRead"])).to_string(),
+        )
+        .expect("write agent tokens");
+        std::fs::write(relay_tokens_path(dir.path()), relay.to_string())
+            .expect("write relay tokens");
+
+        let registry = AuthRegistry::load(dir.path(), &[]).expect("tokens naming Inference load");
+        let claims = registry
+            .authenticate_agent_secret(root_secret)
+            .await
+            .expect("the older agent token authenticates");
+        assert_eq!(claims.capabilities, [AgentCapability::StoreRead]);
+        let delegated = registry
+            .authenticate_relay_secret(relay_secret)
+            .await
+            .expect("the older relay token authenticates");
+        assert_eq!(delegated.agent_id, "older-child");
+        assert_eq!(delegated.capabilities, [AgentCapability::StoreRead]);
+        registry
+            .revoke_agent_token("older-root")
+            .await
+            .expect("revoke the older token");
+        let written = std::fs::read_to_string(&agents_path).expect("read agent tokens");
+        assert!(!written.contains("Inference"), "{written}");
+
+        std::fs::write(&agents_path, root(json!(["Teleport"])).to_string())
+            .expect("write agent tokens");
+        assert!(AuthRegistry::load(dir.path(), &[]).is_err());
+    }
+
     #[tokio::test]
     async fn relay_issuance_links_parent_narrows_and_hashes_secret() {
         let dir = tmp_workdir();
         let (registry, root) = registry_with_root(
             &dir,
-            vec![AgentCapability::StoreRead, AgentCapability::Inference],
+            vec![AgentCapability::StoreRead, AgentCapability::BusPublish],
         )
         .await;
         let (token, plaintext) = registry
@@ -2034,7 +2135,7 @@ mod tests {
                 &root,
                 &relay_request(
                     "child-agent",
-                    vec![AgentCapability::Inference, AgentCapability::Inference],
+                    vec![AgentCapability::BusPublish, AgentCapability::BusPublish],
                     Some(4),
                 ),
             )
@@ -2048,7 +2149,7 @@ mod tests {
         assert_eq!(token.target_agent_id, "child-agent");
         assert_eq!(
             token.delegated_capabilities,
-            vec![AgentCapability::Inference]
+            vec![AgentCapability::BusPublish]
         );
         assert_eq!((token.depth, token.max_depth), (1, 4));
         assert!(!token.revoked);
@@ -2065,7 +2166,7 @@ mod tests {
     #[tokio::test]
     async fn relay_rejects_capability_widening_with_bad_request() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let error = registry
             .issue_relay_token(
                 &root,
@@ -2080,11 +2181,11 @@ mod tests {
     #[tokio::test]
     async fn relay_depth_bound_is_inherited_and_enforced() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (first, first_secret) = registry
             .issue_relay_token(
                 &root,
-                &relay_request("agent-b", vec![AgentCapability::Inference], Some(2)),
+                &relay_request("agent-b", vec![AgentCapability::BusPublish], Some(2)),
             )
             .await
             .expect("first delegation");
@@ -2095,7 +2196,7 @@ mod tests {
         let (second, second_secret) = registry
             .issue_relay_token(
                 &first_claims,
-                &relay_request("agent-c", vec![AgentCapability::Inference], None),
+                &relay_request("agent-c", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("second delegation");
@@ -2108,7 +2209,7 @@ mod tests {
         let error = registry
             .issue_relay_token(
                 &second_claims,
-                &relay_request("agent-d", vec![AgentCapability::Inference], None),
+                &relay_request("agent-d", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect_err("third delegation exceeds bound");
@@ -2118,11 +2219,11 @@ mod tests {
     #[tokio::test]
     async fn root_revocation_cascades_and_full_chain_validation_rejects_descendants() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (first, first_secret) = registry
             .issue_relay_token(
                 &root,
-                &relay_request("agent-b", vec![AgentCapability::Inference], Some(3)),
+                &relay_request("agent-b", vec![AgentCapability::BusPublish], Some(3)),
             )
             .await
             .expect("first delegation");
@@ -2133,7 +2234,7 @@ mod tests {
         let (_second, second_secret) = registry
             .issue_relay_token(
                 &first_claims,
-                &relay_request("agent-c", vec![AgentCapability::Inference], None),
+                &relay_request("agent-c", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("second delegation");
@@ -2163,11 +2264,11 @@ mod tests {
     #[tokio::test]
     async fn relay_revocation_cascades_to_its_descendants() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (first, first_secret) = registry
             .issue_relay_token(
                 &root,
-                &relay_request("agent-b", vec![AgentCapability::Inference], Some(3)),
+                &relay_request("agent-b", vec![AgentCapability::BusPublish], Some(3)),
             )
             .await
             .expect("first delegation");
@@ -2178,14 +2279,14 @@ mod tests {
         let (_second, second_secret) = registry
             .issue_relay_token(
                 &first_claims,
-                &relay_request("agent-c", vec![AgentCapability::Inference], None),
+                &relay_request("agent-c", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("second delegation");
         let (_sibling, sibling_secret) = registry
             .issue_relay_token(
                 &root,
-                &relay_request("agent-sibling", vec![AgentCapability::Inference], Some(3)),
+                &relay_request("agent-sibling", vec![AgentCapability::BusPublish], Some(3)),
             )
             .await
             .expect("sibling delegation");
@@ -2221,7 +2322,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_issuance_is_lossless_and_racing_revocation_fails_closed() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let registry = Arc::new(registry);
 
         let mut issuers = Vec::new();
@@ -2234,7 +2335,7 @@ mod tests {
                         &root,
                         &relay_request(
                             &format!("child-{index}"),
-                            vec![AgentCapability::Inference],
+                            vec![AgentCapability::BusPublish],
                             Some(2),
                         ),
                     )
@@ -2263,7 +2364,7 @@ mod tests {
                 registry
                     .issue_relay_token(
                         &root,
-                        &relay_request("racing-child", vec![AgentCapability::Inference], Some(2)),
+                        &relay_request("racing-child", vec![AgentCapability::BusPublish], Some(2)),
                     )
                     .await
             })
@@ -2293,13 +2394,13 @@ mod tests {
         let dir = tmp_workdir();
         let (registry, root) = registry_with_root(
             &dir,
-            vec![AgentCapability::Inference, AgentCapability::Tools],
+            vec![AgentCapability::BusPublish, AgentCapability::Tools],
         )
         .await;
         let (first, _) = registry
             .issue_relay_token(
                 &root,
-                &relay_request("agent-b", vec![AgentCapability::Inference], Some(3)),
+                &relay_request("agent-b", vec![AgentCapability::BusPublish], Some(3)),
             )
             .await
             .expect("first delegation");
@@ -2332,13 +2433,13 @@ mod tests {
     #[tokio::test]
     async fn child_expiry_is_capped_by_parent_and_huge_ttl_is_rejected() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (first, _) = registry
             .issue_relay_token(
                 &root,
                 &IssueRelayTokenRequest {
                     ttl_secs: 7200,
-                    ..relay_request("child", vec![AgentCapability::Inference], None)
+                    ..relay_request("child", vec![AgentCapability::BusPublish], None)
                 },
             )
             .await
@@ -2350,7 +2451,7 @@ mod tests {
                 &root,
                 &IssueRelayTokenRequest {
                     ttl_secs: i64::MAX,
-                    ..relay_request("child", vec![AgentCapability::Inference], None)
+                    ..relay_request("child", vec![AgentCapability::BusPublish], None)
                 },
             )
             .await
@@ -2412,11 +2513,11 @@ mod tests {
     #[tokio::test]
     async fn a_token_revoked_by_another_process_stays_revoked() {
         let dir = tmp_workdir();
-        let (first, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (first, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (_relay, relay_secret) = first
             .issue_relay_token(
                 &root,
-                &relay_request("child", vec![AgentCapability::Inference], None),
+                &relay_request("child", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("issue relay");
@@ -2437,14 +2538,14 @@ mod tests {
         second
             .insert_agent_token(AgentToken {
                 token_id: "other-token".to_string(),
-                ..root_token(other_secret, vec![AgentCapability::Inference])
+                ..root_token(other_secret, vec![AgentCapability::BusPublish])
             })
             .await
             .expect("insert another agent token");
         let error = second
             .issue_relay_token(
                 &root,
-                &relay_request("late-child", vec![AgentCapability::Inference], None),
+                &relay_request("late-child", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect_err("a revoked root cannot delegate");
@@ -2469,11 +2570,11 @@ mod tests {
     #[tokio::test]
     async fn a_relay_revoked_by_another_process_stays_revoked() {
         let dir = tmp_workdir();
-        let (first, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (first, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (revoked, revoked_secret) = first
             .issue_relay_token(
                 &root,
-                &relay_request("child", vec![AgentCapability::Inference], None),
+                &relay_request("child", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("issue relay");
@@ -2490,7 +2591,7 @@ mod tests {
         let (_sibling, sibling_secret) = second
             .issue_relay_token(
                 &root,
-                &relay_request("sibling", vec![AgentCapability::Inference], None),
+                &relay_request("sibling", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("issue sibling relay");
@@ -2508,7 +2609,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_token_writers_on_one_workspace_keep_every_token() {
         let dir = tmp_workdir();
-        let (first, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (first, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let first = Arc::new(first);
         let second = Arc::new(AuthRegistry::load(dir.path(), &[]).expect("load second"));
         let mut writers = Vec::new();
@@ -2518,7 +2619,7 @@ mod tests {
                 let root = root.clone();
                 let target = format!("child-{index}");
                 writers.push(tokio::spawn(async move {
-                    let request = relay_request(&target, vec![AgentCapability::Inference], None);
+                    let request = relay_request(&target, vec![AgentCapability::BusPublish], None);
                     store.issue_relay_token(&root, &request).await
                 }));
             }
@@ -2535,11 +2636,11 @@ mod tests {
     #[tokio::test]
     async fn unreadable_token_files_fail_closed_while_running() {
         let dir = tmp_workdir();
-        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::Inference]).await;
+        let (registry, root) = registry_with_root(&dir, vec![AgentCapability::BusPublish]).await;
         let (_relay, relay_secret) = registry
             .issue_relay_token(
                 &root,
-                &relay_request("child", vec![AgentCapability::Inference], None),
+                &relay_request("child", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect("issue relay");
@@ -2552,7 +2653,7 @@ mod tests {
         let error = registry
             .issue_relay_token(
                 &root,
-                &relay_request("late-child", vec![AgentCapability::Inference], None),
+                &relay_request("late-child", vec![AgentCapability::BusPublish], None),
             )
             .await
             .expect_err("issuing into an unreadable file must fail");
@@ -2596,13 +2697,13 @@ mod tests {
         let secret = "roko_agent_route-root";
         state
             .auth_registry
-            .insert_agent_token(root_token(secret, vec![AgentCapability::Inference]))
+            .insert_agent_token(root_token(secret, vec![AgentCapability::BusPublish]))
             .await
             .expect("insert root token");
         let app = routes().with_state(Arc::clone(&state));
         let body = json!({
             "target_agent_id": "child",
-            "delegated_capabilities": ["Inference"],
+            "delegated_capabilities": ["BusPublish"],
             "max_depth": 2,
         })
         .to_string();

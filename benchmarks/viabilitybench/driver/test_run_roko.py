@@ -544,7 +544,7 @@ def test_pinned_run_records_attempts_and_leaves_only_the_agents_tree(places, tmp
     assert [call["argv"][-1] for call in calls[:1]] == ["--version"]
     validate_argv, run_argv = calls[1]["argv"], calls[2]["argv"]
     assert validate_argv[validate_argv.index("plan"):][:4] == ["plan", "validate", "--strict", "--dag"]
-    assert run_argv[run_argv.index("plan"):][:2] == ["plan", "run"] and "--no-tui" in run_argv
+    assert run_argv[run_argv.index("plan"):][:2] == ["plan", "run"]
     # The arm file's `audit = false`: audits are on by default since gap-d76b1b and dispatch other models (bug-082810).
     assert "--no-audit" in run_argv and "--no-audit" not in validate_argv
     for argv in (validate_argv, run_argv):

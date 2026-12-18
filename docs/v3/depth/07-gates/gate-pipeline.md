@@ -145,7 +145,7 @@ This composability is intentional:
 
 - A pipeline can contain other pipelines (nesting)
 - Any code that accepts `&dyn Gate` can accept a pipeline
-- The adaptive threshold system, ratchet, and feedback systems work with
+- The adaptive threshold system and feedback systems work with
   pipelines without special-casing
 
 ---
@@ -183,32 +183,31 @@ which supports richer composition strategies through `GateComposition`:
 
 ```rust
 pub enum GateComposition {
-    Sequential,   // Default: one after another, short-circuit on fail
-    Parallel,     // All concurrently, merge verdicts
-    Voting(usize), // Quorum: pass if >= N inner gates pass
-    Fallback,     // Try in order, use first non-error verdict
+    Sequential,                   // Default: push order, short-circuit on first failure
+    Parallel(Vec<usize>),         // Run these gate indices concurrently (none named: all)
+    Voting { threshold: f64 },    // Pass if at least this fraction of the gates pass
+    Fallback(Vec<usize>),         // Run the other gates in order; if one fails, run these
 }
 ```
+
+A composition mode is a value on the pipeline, not a wrapper gate around
+other gates. The rung ladder's `GatePipelineBuilder` (`rung_dispatch.rs`)
+builds a `ComposedGatePipeline`.
 
 This allows constructing verification topologies like:
 
 ```rust
-// Standard 4-rung pipeline
-Sequential(vec![CompileGate, ClippyGate, TestGate, SymbolGate])
+// Standard 4-rung pipeline: CompileGate, ClippyGate, TestGate, SymbolGate in order
+let mut ladder = ComposedGatePipeline::new("ladder", GateComposition::Sequential);
 
-// Parallel lint: clippy + format check run concurrently
-Sequential(vec![
-    CompileGate,
-    Parallel(vec![ClippyGate, FormatGate]),
-    TestGate,
-])
+// Two independent checks at once: gates 0 and 1 run concurrently
+let mut lint = ComposedGatePipeline::new("lint", GateComposition::Parallel(vec![0, 1]));
 
-// LLM judge panel: 3 judges, pass if 2+ agree
-Voting { gates: vec![Judge1, Judge2, Judge3], quorum: 2 }
-
-// Degraded environment fallback
-Fallback(ClippyGate, GrepLintGate)
+// LLM judge panel: three judges, pass if at least half agree
+let mut panel = ComposedGatePipeline::new("judges", GateComposition::Voting { threshold: 0.5 });
 ```
+
+Each pipeline then takes its gates with `push`, in the order the indices name.
 
 ---
 
@@ -223,7 +222,7 @@ The orchestrator constructs a pipeline per task:
 4. Map each Rung to a concrete Box<dyn Gate>
 5. GatePipeline::new(gates).with_short_circuit(true)
 6. pipeline.verify(signal, ctx)
-7. Feed verdict to ratchet, thresholds, feedback
+7. Feed verdict to thresholds, feedback
 ```
 
 The pipeline is constructed fresh for each task execution:
@@ -258,7 +257,6 @@ GatePipeline.verify(signal, ctx)
     |
 Verdict flows to:
     +-- write: Verdict persisted as signal in Substrate
-    +-- react: GateRatchet.record_pass(plan_id, rung)
     +-- react: AdaptiveThresholds.update(rung, passed)
     +-- react: GateFeedback for agent context on retry
     +-- react: EfficiencyEvent for learning
@@ -313,8 +311,8 @@ The default pipeline executes gates sequentially. This is deliberate:
    which is the pipeline's primary optimization.
 3. **Simplicity.** Sequential execution has no synchronization concerns.
 
-The `ParallelGate` wrapper enables concurrent execution where appropriate
-(independent gates within the same logical step).
+`GateComposition::Parallel` runs independent gates within the same logical step
+concurrently, where that is worth it.
 
 ---
 

@@ -15,7 +15,7 @@ pub struct InertGraphSetting {
 /// Config keys set to non-default values that have no effect on `plan run`.
 ///
 /// Reported once per process when a Graph dispatcher is built and by
-/// `roko config doctor`, so operators stop relying on them.
+/// `roko config validate`, so operators stop relying on them.
 #[must_use]
 pub fn graph_engine_inert_settings(config: &RokoConfig) -> Vec<InertGraphSetting> {
     const LEGACY_GATES: &str = "only the deleted Runner-v2 gate pipeline read it";
@@ -32,6 +32,8 @@ pub fn graph_engine_inert_settings(config: &RokoConfig) -> Vec<InertGraphSetting
     const NO_WARM_POOL: &str = "no dispatch path pre-spawns or reuses agents";
     const PIPELINE_BAND: &str = "only `max_turns` in [pipeline.<tier>] affects plan run";
     const EVAL_WRITE_REMOVED: &str = "removed: audits author hidden tests in the vault";
+    const WATCHER_REMOVED: &str = "removed with its conductor watcher, whose signal no Graph \
+                                   run brings to an evaluation (find-06bbc6, find-a2f66a)";
 
     let defaults = RokoConfig::default();
     let (gates, default_gates) = (&config.gates, &defaults.gates);
@@ -139,6 +141,60 @@ pub fn graph_engine_inert_settings(config: &RokoConfig) -> Vec<InertGraphSetting
             NO_WARM_POOL,
         ),
     ];
+    let (conductor, default_conductor) = (&config.conductor, &defaults.conductor);
+    let watchers = &conductor.watchers;
+    checks.extend([
+        (
+            watchers.review_loop.is_some(),
+            "conductor.watchers.review_loop",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.spec_drift.is_some(),
+            "conductor.watchers.spec_drift",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.stuck_pattern.is_some(),
+            "conductor.watchers.stuck_pattern",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.time_overrun.is_some(),
+            "conductor.watchers.time_overrun",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.context_window_pressure.is_some(),
+            "conductor.watchers.context_window_pressure",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.cost_overrun.is_some(),
+            "conductor.watchers.cost_overrun",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.worktree_count.is_some(),
+            "conductor.watchers.worktree_count",
+            WATCHER_REMOVED,
+        ),
+        (
+            conductor.context_window_small_tokens != default_conductor.context_window_small_tokens,
+            "conductor.context_window_small_tokens",
+            WATCHER_REMOVED,
+        ),
+        (
+            conductor.context_window_opus_tokens != default_conductor.context_window_opus_tokens,
+            "conductor.context_window_opus_tokens",
+            WATCHER_REMOVED,
+        ),
+        (
+            conductor.context_pressure_lookback != default_conductor.context_pressure_lookback,
+            "conductor.context_pressure_lookback",
+            WATCHER_REMOVED,
+        ),
+    ]);
     for (key, band, default_band) in [
         (
             "pipeline.mechanical",
@@ -198,7 +254,7 @@ pub(super) fn warn_inert_graph_settings_once(config: &RokoConfig) {
         tracing::warn!(
             keys = %keys,
             "config keys set to non-default values have no effect on `plan run` \
-             (Graph engine); run `roko config doctor` for details"
+             (Graph engine); run `roko config validate --quick` for details"
         );
     });
 }
@@ -221,6 +277,34 @@ mod tests {
         assert_eq!(
             setting.reason,
             "removed: audits author hidden tests in the vault"
+        );
+    }
+
+    /// find-06bbc6: the keys of the removed conductor watchers still parse,
+    /// and `plan run` and `roko config validate` say they do nothing.
+    #[test]
+    fn removed_watcher_keys_are_reported_inert() {
+        let config = RokoConfig::from_toml(
+            "[conductor]\ncontext_pressure_lookback = 5\n\
+             [conductor.watchers.review_loop]\nmax_rejections = 4\n\
+             [conductor.watchers.stuck_pattern]\n\
+             [conductor.watchers.cost_overrun]\ncritical_usd = 2.0\n\
+             [conductor.watchers.worktree_count]\nmax_live = 3\n",
+        )
+        .expect("the removed watchers' keys parse");
+        let inert: Vec<&str> = graph_engine_inert_settings(&config)
+            .iter()
+            .map(|setting| setting.key)
+            .collect();
+        assert_eq!(
+            inert,
+            [
+                "conductor.watchers.review_loop",
+                "conductor.watchers.stuck_pattern",
+                "conductor.watchers.cost_overrun",
+                "conductor.watchers.worktree_count",
+                "conductor.context_pressure_lookback",
+            ]
         );
     }
 

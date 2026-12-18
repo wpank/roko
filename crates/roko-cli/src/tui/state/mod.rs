@@ -11,7 +11,7 @@
 //! - [`learning`] — Learning file sync, efficiency rates, provider status
 //! - [`signals`] — Unified log cache, signal/episode/log loading
 //! - [`scroll`] — Scroll-position management and log-level filtering
-//! - [`safety`] — Safety incident records
+//! - [`safety`] — The Safety sub-tab's rows: the immune controls in force
 //! - [`tests`] — All test cases
 
 // Sub-modules
@@ -52,23 +52,19 @@ use crate::plan::PlanSummary;
 // Supporting types
 // ---------------------------------------------------------------------------
 
-/// Pending command approval from an agent.
+/// A task a Graph run holds for review, offered for approval: an Approve or
+/// Reject command on the run's control channel decides it, or with no run
+/// attached a line in the review log.
 #[derive(Debug, Clone)]
 pub struct PendingApproval {
-    /// Agent that requested approval.
+    /// What the approval prompt names as asking: `review of <plan>/<task>`.
     pub agent_id: String,
-    /// Human-readable description of what the agent wants to do.
+    /// Human-readable description of what waits.
     pub description: String,
-    /// The raw command or tool call.
+    /// What the approval prompt shows.
     pub command: String,
-    /// Optional graph execution run ID (P1-40: SurfaceEvent command path).
-    pub run_id: Option<String>,
-    /// Optional approval identifier (P1-40: SurfaceEvent command path).
-    pub approval_id: Option<String>,
-    /// Whether this offers a task a Graph run holds for review, whose
-    /// `approval_id` is `<plan>/<task>`: an Approve or Reject command on the
-    /// run's control channel decides it, not an agent's request.
-    pub held_task: bool,
+    /// `<plan>/<task>`: what the decision names.
+    pub approval_id: String,
 }
 
 impl PendingApproval {
@@ -85,11 +81,10 @@ impl PendingApproval {
                 "Task {task_id} of plan {plan_id} passed its gates and waits for a review.\n\
                  Its diff is in the portal's review pane and in\n\
                  .roko/state/review-holds/{plan_id}/{task_id}.json.\n\
-                 y approves it and n rejects it, as roko plan review {plan_id} {task_id} does."
+                 y approves it and n rejects it, as roko plan review {plan_id} {task_id} does;\n\
+                 A approves every task that waits."
             ),
-            run_id: None,
-            approval_id: Some(id),
-            held_task: true,
+            approval_id: id,
         }
     }
 }
@@ -590,6 +585,12 @@ pub struct AgentOutputHistory {
     /// Per agent whose output arrives only through task-output rings: the
     /// ring last taken in, and the sequence number that followed it.
     ring_tails: HashMap<String, (Vec<String>, u64)>,
+    /// Per agent, the lines rings brought in since its last live line, oldest
+    /// first (bug-e462e5). The hub gives its snapshot a line before it sends
+    /// the line's `AgentOutput` event, so a ring can hold lines whose events
+    /// are still to come: [`Self::ingest_live_line`] takes them as already
+    /// recorded.
+    ring_unmatched: HashMap<String, VecDeque<String>>,
 }
 
 impl AgentOutputHistory {
@@ -790,6 +791,7 @@ impl AgentOutputHistory {
         self.oldest_seq.remove(agent_id);
         self.next_seq.remove(agent_id);
         self.ring_tails.remove(agent_id);
+        self.ring_unmatched.remove(agent_id);
         self.live_unscreened_seqs.remove(agent_id);
         self.settled_agents.remove(agent_id);
     }
@@ -814,9 +816,34 @@ impl AgentOutputHistory {
             None => 0,
         };
         self.ingest_lines(agent_id, &ring[new_from..], role);
+        let unmatched = self.ring_unmatched.entry(agent_id.to_string()).or_default();
+        unmatched.extend(ring[new_from..].iter().cloned());
+        // A line older than the ring is no event still to come.
+        while unmatched.len() > ring.len() {
+            unmatched.pop_front();
+        }
         let next = self.next_sequence(agent_id);
         self.ring_tails
             .insert(agent_id.to_string(), (ring.to_vec(), next));
+    }
+
+    /// Record one line an agent streamed live (an `AgentOutput` event),
+    /// unless a ring already brought it in (bug-e462e5): a line that one of
+    /// the ring lines still waiting for their events matches is that line,
+    /// and the lines before it in the ring are the ones whose events will not
+    /// come. Any other line is new, and the agent's output is the live
+    /// path's from then on ([`Self::ingest_ring`]). Returns whether the line
+    /// was recorded.
+    pub fn ingest_live_line(&mut self, agent_id: &str, line: &str, role: &str) -> bool {
+        if let Some(unmatched) = self.ring_unmatched.get_mut(agent_id) {
+            if let Some(at) = unmatched.iter().position(|taken| taken == line) {
+                unmatched.drain(..=at);
+                return false;
+            }
+            self.ring_unmatched.remove(agent_id);
+        }
+        self.ingest_line(agent_id, line, role);
+        true
     }
 
     /// Convert raw output lines into records and populate the history for
@@ -1068,17 +1095,13 @@ pub(crate) fn bounded_output_lines(lines: &VecDeque<String>) -> Vec<String> {
     lines.iter().skip(first).cloned().collect()
 }
 
-/// Live websocket-backed tail for one agent.
+/// The tail of one agent's output that the Agents tab's Live Stream panel
+/// shows: each line the hub delivered, decoded
+/// ([`TuiState::ingest_agent_output`]).
 #[derive(Debug, Clone, Default)]
 pub struct AgentStream {
     /// Recent streamed chunks for the Agents tab detail panel.
     pub chunks: VecDeque<String>,
-    /// Whether the backing websocket is currently connected.
-    pub connected: bool,
-    /// Whether the latest observed stream has completed.
-    pub completed: bool,
-    /// When the most recent chunk arrived.
-    pub last_chunk_at: Option<Instant>,
 }
 
 /// Per-agent routing and context metrics shown in the TUI.
@@ -2440,8 +2463,11 @@ pub struct TuiState {
     pub inbox_scroll: usize,
 
     // -- safety incidents (P2-06) --
-    /// Safety incidents loaded from `.roko/immune/` or extracted from log entries.
+    /// The immune controls in force, read from the ledgers under
+    /// `.roko/immune/` ([`safety`]), newest first.
     pub safety_incidents: Vec<SafetyIncident>,
+    /// The immune ledgers' stamps when they were last read.
+    immune_ledger_stamp: safety::ImmuneLedgerStamp,
 
     // -- providers (F10) --
     /// Provider status snapshots for the F10 Providers NERV tab.
@@ -2686,6 +2712,7 @@ impl Default for TuiState {
             inbox_items: Vec::new(),
             inbox_scroll: 0,
             safety_incidents: Vec::new(),
+            immune_ledger_stamp: [None, None],
 
             provider_statuses: Vec::new(),
             providers_sub_tab: 0,
@@ -3696,7 +3723,7 @@ impl TuiState {
         let config_path = self.workdir.join("roko.toml");
         let conductor_config = std::fs::read_to_string(&config_path)
             .ok()
-            .and_then(|text| toml::from_str::<roko_core::config::schema::RokoConfig>(&text).ok())
+            .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
             .map(|c| c.conductor)
             .unwrap_or_default();
         self.conductor_snapshot = super::widgets::conductor_panel::build_conductor_snapshot(

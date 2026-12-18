@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-graph"]
 created = 2026-10-01
-updated = 2026-10-02
+updated = 2026-12-15
 last_verified = 2026-10-02
 last_verified_rev = "4dc345a29"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["bug-91a34e"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn validate_flags_stub_cells' crates/roko-graph/src/engine.rs && cargo test -p roko-graph --lib validate_flags_stub_cells"
+superseded = "2026-12-15: e731ebc5f moved the Graph engine's tests from roko-graph/src/engine.rs to src/engine/tests.rs (find-9abfa0); the test is unchanged there"
+superseded_by = "e731ebc5f"
+
+[[verify]]
+command = "grep -qw 'fn validate_flags_stub_cells' crates/roko-graph/src/engine/tests.rs && cargo test -p roko-graph --lib validate_flags_stub_cells"
 
 [closed]
 at = 2026-10-02

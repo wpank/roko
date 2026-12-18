@@ -127,6 +127,9 @@ pub mod language;
 pub mod layout;
 pub mod lens_circuit_breaker;
 pub mod lens_registry;
+/// libtest's output (`cargo test`'s summaries, counts and failed tests): the
+/// one reader every crate uses.
+pub mod libtest;
 pub mod metric;
 pub mod namespace;
 pub mod obs {
@@ -204,6 +207,8 @@ pub mod signal;
 pub mod signal_kinds;
 /// Shared Server-Sent Events (SSE) line and frame parser (RFC 8895).
 pub mod sse;
+/// The Wilson score interval every crate puts around a pass rate.
+pub mod stats;
 pub mod task;
 pub mod telemetry_observe;
 pub mod telemetry_projections;
@@ -274,7 +279,7 @@ pub use dispatch_plan::{
     TransportAuth, TransportPlan,
 };
 pub use duration::{DurationParseError, parse_duration, parse_duration_ms};
-pub use error::{Result, RokoError};
+pub use error::{HarnessStop, Result, RokoError};
 pub use feed::{
     FeedAccess, FeedInfo, FeedKind, FeedPricingConfig, FeedRegistry, FeedRuntimeStatus,
     PaymentProtocol, PricingTier, SessionPricing,
@@ -292,7 +297,7 @@ pub use feeds::{
 pub use foundation::{
     BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
     EventConsumer, FeedbackEvent, FeedbackSink, GateClassification, GateConfig, GateReport,
-    GateRunner, GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
+    GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
     ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputImage, ModelInputMessage,
     ModelStreamEvent, SharedGateError, SharedGateEvaluator, SharedGateRequest, SharedGateVerdict,
     ShellGateCommand, TokenUsage, model_call_failure_to_stream, model_call_response_to_stream,

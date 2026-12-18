@@ -69,9 +69,9 @@ fn roko_run_share_serves_shares_and_keeps_its_effort() {
         &[
             "--model",
             "scripted",
+            "run",
             "--effort",
             "low",
-            "run",
             "--share",
             "--workdir",
             &repo,

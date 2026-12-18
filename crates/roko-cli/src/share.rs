@@ -15,7 +15,7 @@ use roko_core::obs::LogScrubber;
 /// `text` with its secrets redacted for a shared transcript
 /// ([`LogScrubber::scrub_transcript`]), by a scrubber that also holds the
 /// values in `~/.roko/.env` and `.roko/.env`, so that secrets added with
-/// `roko config set-secret` are redacted even when no pattern recognises
+/// `roko config secrets set` are redacted even when no pattern recognises
 /// their prefix.
 pub(crate) fn scrub_share_text(text: &str) -> String {
     static SCRUBBER: OnceLock<LogScrubber> = OnceLock::new();
@@ -38,7 +38,7 @@ fn build_share_scrubber() -> LogScrubber {
     let scrubber = LogScrubber::new();
     // Load global ~/.roko/.env
     if let Some(home) = std::env::var_os("HOME") {
-        let path = std::path::PathBuf::from(home).join(".roko").join(".env");
+        let path = roko_fs::RokoLayout::for_project(std::path::PathBuf::from(home)).env_file_path();
         load_env_file_into_scrubber(&scrubber, &path);
     }
     // Load project-local .roko/.env (relative to cwd at call time)

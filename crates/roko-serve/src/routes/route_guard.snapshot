@@ -53,8 +53,6 @@ GET     /api/auth/audit                                          guarded   read 
 DELETE  /api/auth/session                                        public
 GET     /api/auth/session                                        public
 POST    /api/auth/session                                        public
-POST    /api/cache/prune                                         guarded   write              config:edit    -
-GET     /api/cache/status                                        guarded   read               -              -
 GET     /api/chain/agents                                        guarded   read               -              -
 GET     /api/chain/blocks                                        guarded   read               -              -
 GET     /api/chain/bounties                                      guarded   read               -              -
@@ -67,13 +65,6 @@ PUT     /api/config                                              guarded   admin
 POST    /api/config/preset                                       guarded   admin              config:edit    -
 POST    /api/config/reload                                       guarded   admin              config:edit    -
 GET     /api/config/toml                                         guarded   read               -              -
-GET     /api/connectors                                          guarded   read               -              -
-POST    /api/connectors                                          guarded   write              config:edit    -
-DELETE  /api/connectors/{name}                                   guarded   write              config:edit    -
-POST    /api/connectors/{name}/execute                           guarded   write              config:edit    -
-GET     /api/connectors/{name}/health                            guarded   read               -              -
-POST    /api/connectors/{name}/query                             guarded   write              config:edit    -
-POST    /api/connectors/{name}/restart                           guarded   write              config:edit    -
 GET     /api/dashboard                                           guarded   read               -              -
 GET     /api/dashboard/runs                                      guarded   read               -              -
 POST    /api/defi/bonds                                          guarded   write              plan:execute   -
@@ -120,12 +111,6 @@ DELETE  /api/feeds/{id}                                          guarded   write
 GET     /api/feeds/{id}                                          guarded   read               -              -
 GET     /api/gates/summary                                       guarded   read               -              -
 GET     /api/gates/{gate_name}/history                           guarded   read               -              -
-POST    /api/gateway/batch/flush                                 guarded   write              plan:execute   -
-GET     /api/gateway/batch/result/{id}                           guarded   read               -              -
-POST    /api/gateway/batch/submit                                guarded   write              plan:execute   -
-POST    /api/gateway/inference                                   guarded   write              plan:execute   -
-GET     /api/gateway/models                                      guarded   read               -              -
-GET     /api/gateway/stats                                       guarded   read               -              -
 DELETE  /api/groups                                              guarded   write              plan:create    -
 GET     /api/groups                                              guarded   read               -              -
 PATCH   /api/groups                                              guarded   write              plan:create    -
@@ -155,11 +140,6 @@ GET     /api/heartbeats                                          guarded   read 
 POST    /api/heartbeats                                          guarded   write              config:edit    -
 GET     /api/history                                             guarded   read               -              -
 GET     /api/history/{id}                                        guarded   read               -              -
-POST    /api/inference/batch/submit                              guarded   write              plan:execute   -
-GET     /api/inference/batch/{id}                                guarded   read               -              -
-POST    /api/inference/complete                                  guarded   write              plan:execute   -
-GET     /api/integrations                                        guarded   read               -              -
-GET     /api/integrations/{name}                                 guarded   read               -              -
 DELETE  /api/invitations/{*path}                                 guarded   write              plan:create    -
 GET     /api/invitations/{*path}                                 guarded   read               -              -
 PATCH   /api/invitations/{*path}                                 guarded   write              plan:create    -
@@ -267,12 +247,6 @@ GET     /api/predictions/sessions/{id}                           guarded   read 
 GET     /api/providers                                           guarded   read               -              -
 GET     /api/providers/{id}/health                               guarded   read               -              -
 POST    /api/providers/{id}/test                                 guarded   write              config:edit    -
-GET     /api/rate-limits                                         guarded   read               -              -
-GET     /api/recipes                                             guarded   read               -              -
-POST    /api/recipes                                             guarded   write              config:edit    -
-DELETE  /api/recipes/{id}                                        guarded   write              config:edit    -
-GET     /api/recipes/{id}                                        guarded   read               -              -
-POST    /api/recipes/{id}/evaluate                               guarded   write              config:edit    -
 GET     /api/registries/events                                   guarded   read               -              -
 POST    /api/registries/indexer/rebuild                          guarded   admin              config:edit    -
 POST    /api/registries/indexer/sync                             guarded   admin              config:edit    -
@@ -299,11 +273,6 @@ PUT     /api/registries/{*path}                                  guarded   admin
 POST    /api/relay-tokens                                        guarded   admin              token:issue    -
 DELETE  /api/relay-tokens/{token_id}                             guarded   admin              token:issue    -
 GET     /api/relay/health                                        guarded   read               -              -
-GET     /api/research                                            guarded   read               -              -
-POST    /api/research/analyze                                    guarded   write              plan:execute   -
-POST    /api/research/enhance-plan/{plan}                        guarded   write              plan:execute   -
-POST    /api/research/enhance-tasks/{plan}                       guarded   write              plan:execute   -
-POST    /api/research/topic                                      guarded   write              plan:execute   -
 GET     /api/retention                                           guarded   read               -              -
 GET     /api/retrieval/query                                     guarded   read               -              -
 GET     /api/retrieval/stats                                     guarded   read               -              -
@@ -346,10 +315,6 @@ GET     /api/safety/controls                                     guarded   read 
 POST    /api/safety/controls/{agent_id}/release                  guarded   admin              config:edit    -
 GET     /api/safety/incidents                                    guarded   read               -              -
 GET     /api/safety/quarantine                                   guarded   read               -              -
-GET     /api/secrets                                             guarded   read               secrets:read   -
-DELETE  /api/secrets/{namespace}/{key}                           guarded   admin              secrets:write  -
-POST    /api/secrets/{namespace}/{key}                           guarded   admin              secrets:write  -
-POST    /api/secrets/{namespace}/{key}/test                      guarded   admin              secrets:write  -
 GET     /api/shared/{token}                                      public
 POST    /api/showcase/admin/bundles/reload                       guarded   admin              config:edit    -
 POST    /api/showcase/admin/login-unlock                         guarded   admin              config:edit    -
@@ -373,14 +338,7 @@ GET     /api/sse                                                 guarded   read 
 GET     /api/statehub/snapshot                                   guarded   read               -              -
 GET     /api/status                                              guarded   read               -              -
 GET     /api/status/disk                                         guarded   read               -              -
-GET     /api/subscriptions                                       guarded   read               -              -
-POST    /api/subscriptions                                       guarded   write              config:edit    -
-GET     /api/subscriptions/catalog                               guarded   read               -              -
 GET     /api/subscriptions/relay/status                          guarded   read               -              -
-DELETE  /api/subscriptions/{id}                                  guarded   write              config:edit    -
-PUT     /api/subscriptions/{id}                                  guarded   write              config:edit    -
-POST    /api/subscriptions/{id}/disable                          guarded   write              config:edit    -
-POST    /api/subscriptions/{id}/enable                           guarded   write              config:edit    -
 POST    /api/surface-events                                      guarded   write              config:edit    -
 GET     /api/tasks                                               guarded   read               -              -
 GET     /api/tasks/stats                                         guarded   read               -              -
@@ -392,11 +350,6 @@ GET     /api/team/me                                             guarded   read 
 GET     /api/team/members                                        guarded   read               -              -
 DELETE  /api/team/members/{did}                                  guarded   write              team:manage    -
 PUT     /api/team/members/{did}                                  guarded   write              team:manage    -
-GET     /api/templates                                           guarded   read               -              -
-POST    /api/templates                                           guarded   write              plan:create    -
-DELETE  /api/templates/{name}                                    guarded   write              plan:create    -
-GET     /api/templates/{name}                                    guarded   read               -              -
-POST    /api/templates/{name}/deploy                             guarded   write              plan:create    -
 DELETE  /api/terminal/sessions                                   public
 GET     /api/terminal/sessions                                   guarded   read               -              -
 GET     /api/terminal/sessions                                   public
@@ -416,23 +369,12 @@ PATCH   /api/terminal/sessions/{id}/input                        public
 POST    /api/terminal/sessions/{id}/input                        guarded   terminal:write     agent:spawn    -
 POST    /api/terminal/sessions/{id}/input                        public
 PUT     /api/terminal/sessions/{id}/input                        public
-GET     /api/triggers                                            guarded   read               -              -
-POST    /api/triggers                                            guarded   write              config:edit    -
-DELETE  /api/triggers/{name}                                     guarded   write              config:edit    -
-GET     /api/triggers/{name}                                     guarded   read               -              -
-POST    /api/triggers/{name}/fire                                guarded   write              config:edit    -
-GET     /api/triggers/{name}/history                             guarded   read               -              -
 GET     /api/truth_map                                           guarded   read               -              -
-POST    /api/vision-loop                                         guarded   write              plan:execute   -
-POST    /api/vision-loop/{run_id}/cancel                         guarded   write              plan:execute   -
-GET     /api/vision-loop/{run_id}/status                         guarded   read               -              -
 POST    /api/webhooks/generic                                    guarded   write              config:edit    -
 GET     /api/ws                                                  guarded   read               -              -
 GET     /health                                                  public
 POST    /mcp                                                     guarded   read               dashboard:view -
 GET     /metrics                                                 public
-GET     /platforms                                               unmounted
-GET     /platforms/{id}                                          unmounted
 GET     /ready                                                   public
 DELETE  /relay                                                   guarded   agent:write        agent:spawn    -
 GET     /relay                                                   guarded   read               -              -

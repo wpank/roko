@@ -43,7 +43,7 @@ use crate::extract::{RequestPayload, ValidJson, validate_with_validator};
 use crate::routes::run::spawn_background_run;
 use crate::runtime::RunResult;
 use crate::sanitize::sanitize_agent_content;
-use crate::state::{AgentRegistrationRecord, AppState, DiscoveredAgent, OperationStatus};
+use crate::state::{AgentRegistrationRecord, AppState, DiscoveredAgent};
 
 /// Fallback inline timeout when no config is loaded.
 const AGENT_MESSAGE_INLINE_TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
@@ -566,7 +566,7 @@ async fn create_agent(
     State(state): State<Arc<AppState>>,
     ValidJson(req): ValidJson<CreateAgentRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let agents_root = state.workdir.join(".roko").join("agents");
+    let agents_root = roko_fs::RokoLayout::for_project(&state.workdir).agents_dir();
     let agents_dir = resolve_agent_dir(&agents_root, &req.name)?;
     let manifest_path = agents_dir.join("manifest.toml");
 
@@ -835,11 +835,8 @@ async fn start_agent(
     // Validate first — agent_id is used in a filesystem path join below.
     validate_agent_path_segment(&agent_id)?;
     // 1. Verify agent manifest exists.
-    let manifest_path = state
-        .workdir
-        .join(".roko")
-        .join("agents")
-        .join(&agent_id)
+    let manifest_path = roko_fs::RokoLayout::for_project(&state.workdir)
+        .agent_dir(&agent_id)
         .join("manifest.toml");
     let known_in_discovery = state.discovered_agent(&agent_id).await.is_some();
 
@@ -1075,7 +1072,7 @@ async fn get_agent_config(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let agents_root = state.workdir.join(".roko").join("agents");
+    let agents_root = roko_fs::RokoLayout::for_project(&state.workdir).agents_dir();
     let agent_dir = resolve_agent_dir(&agents_root, &id)?;
     let manifest_path = agent_dir.join("manifest.toml");
     let deleted = agent_dir.join("DELETED").exists();
@@ -1647,30 +1644,31 @@ async fn wait_for_background_run(
     }
 }
 
+/// How background run `run_id` ended, once it has: `Failed` with the error
+/// that ended it, else `Completed` with its output, whatever its verdict.
+/// `None` while it runs, or when no run has the id.
 async fn background_run_completion(state: &AppState, run_id: &str) -> Option<RunCompletion> {
-    let runs = state.active_runs.read().await;
-    let handle = runs.get(run_id)?;
-    match &handle.status {
-        OperationStatus::Completed { result } => {
-            let response = handle
+    let table = state.runs.read().await;
+    let handle = table.prompt(run_id)?;
+    if !handle.status.state.is_terminal() {
+        // Its task ended without recording how the run ended.
+        return handle
+            .handle
+            .is_finished()
+            .then(|| completed_from_finished_handle(handle.result.as_ref()));
+    }
+    Some(match &handle.status.error {
+        Some(error) => RunCompletion::Failed {
+            error: error.clone(),
+        },
+        None => RunCompletion::Completed {
+            response: handle
                 .result
                 .as_ref()
                 .and_then(|result| result.output_text.clone())
-                .or_else(|| result.clone())
-                .unwrap_or_default();
-            Some(RunCompletion::Completed { response })
-        }
-        OperationStatus::Failed { error } => Some(RunCompletion::Failed {
-            error: error.clone(),
-        }),
-        OperationStatus::Cancelled => Some(RunCompletion::Failed {
-            error: "the run was cancelled".to_string(),
-        }),
-        OperationStatus::Running => handle
-            .handle
-            .is_finished()
-            .then(|| completed_from_finished_handle(handle.result.as_ref())),
-    }
+                .unwrap_or_default(),
+        },
+    })
 }
 
 fn completed_from_finished_handle(result: Option<&RunResult>) -> RunCompletion {
@@ -2427,7 +2425,7 @@ mode = "self_hosted"
 
         tokio::time::sleep(Duration::from_millis(20)).await;
 
-        assert!(state.active_runs.read().await.contains_key(&run_id));
+        assert!(state.runs.read().await.prompt(&run_id).is_some());
         let events = state.event_bus.replay_from(0);
         assert!(events.iter().any(|event| matches!(
             &event.payload,

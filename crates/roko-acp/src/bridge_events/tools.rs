@@ -1,4 +1,7 @@
-//! MCP tool resolution, builtin tool handler adapter, and tool helpers.
+//! The tools of an ACP session's tool loops: its session MCP servers' tools,
+//! and its built-in tools, served by roko-std's handlers
+//! ([`AcpBuiltinToolHandler`]); one resolver for both, and the helpers that
+//! show a tool call in the editor.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -9,18 +12,20 @@ use std::{
 
 use async_trait::async_trait;
 use roko_agent::dispatcher::HandlerResolver;
-use roko_agent::mcp::handler::capability_for_tool;
+use roko_agent::mcp::handler::check_tool_tier;
 use roko_agent::mcp::{McpClient, StdioTransport as McpStdioTransport, mcp_to_tool_def};
-use roko_agent::safety::capabilities::{PluginTier, check_plugin_tier};
+use roko_agent::safety::capabilities::PluginTier;
 use roko_agent::safety::contract::{AgentContract, ContractLoadMode, GovernanceRule};
 use roko_core::defaults::DEFAULT_MCP_DISCOVERY_TIMEOUT_SECS;
 use roko_core::tool::{
-    ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolResult, ToolSource,
+    ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolPermission, ToolResult, ToolSource,
 };
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use crate::builtin_tools::tool_permission_request;
+use crate::builtin_tools::{
+    RETRIEVE, format_tool_title, run_retrieve, tool_call_kind, tool_permission_request,
+};
 use crate::session::CancelToken;
 use crate::types::{
     ContentBlock, McpInitStatus, McpServerStatus, PermissionDecision, ToolCallKind, ToolCallStatus,
@@ -62,9 +67,9 @@ pub(crate) fn write_session_mcp_config(
     }
 
     let config = serde_json::json!({ "mcpServers": servers });
-    let roko_dir = workdir.join(".roko");
-    let _ = roko_core::roko_dir::create_dir_all(&roko_dir);
-    let path = roko_dir.join("session-mcp.json");
+    let layout = roko_core::layout::RokoLayout::for_project(workdir);
+    let _ = roko_core::roko_dir::create_dir_all(layout.root());
+    let path = layout.session_mcp_config_path();
     match std::fs::write(
         &path,
         serde_json::to_string_pretty(&config).unwrap_or_default(),
@@ -246,6 +251,7 @@ pub(crate) async fn setup_session_mcp_tools(
                     remote_name: tool.name.clone(),
                     event_sender: event_sender.clone(),
                     plugin_tier,
+                    needs: def.permission,
                     role: role.to_owned(),
                 }),
             );
@@ -306,11 +312,13 @@ pub(crate) fn unique_tool_name(base: &str, used: &mut HashSet<String>) -> String
     fallback
 }
 
-pub(crate) struct AcpMcpHandlerResolver {
+/// The handlers of a session's tool loop, by the name the model calls: its
+/// built-in tools and its session MCP servers' tools.
+pub(crate) struct AcpHandlerResolver {
     pub(crate) handlers: HashMap<String, Arc<dyn ToolHandler>>,
 }
 
-impl HandlerResolver for AcpMcpHandlerResolver {
+impl HandlerResolver for AcpHandlerResolver {
     fn resolve(&self, name: &str) -> Option<Arc<dyn ToolHandler>> {
         self.handlers.get(name).cloned()
     }
@@ -321,10 +329,15 @@ pub(crate) struct AcpMcpToolHandler {
     exposed_name: String,
     remote_name: String,
     event_sender: mpsc::Sender<CognitiveEvent>,
-    /// Plugin trust tier for this MCP server. Controls which capabilities the
-    /// tool may exercise: `Sandboxed` allows only reads, `Standard` and above
-    /// permit writes/exec/network according to the `check_plugin_tier` policy.
+    /// Plugin trust tier for this MCP server, which must permit what a call
+    /// of the tool needs (`check_tool_tier`): `Sandboxed` serves only a tool
+    /// that says it is read-only and closed-world, `Standard` and above
+    /// permit writes and the network.
     pub(crate) plugin_tier: PluginTier,
+    /// What a call of the tool needs: its definition's permission bits, which
+    /// `mcp_to_tool_def` reads from the server's annotations (a tool with
+    /// none may write and reaches the network).
+    needs: ToolPermission,
     /// The session's contract role, checked against the remote tool name.
     role: String,
 }
@@ -336,10 +349,9 @@ impl ToolHandler for AcpMcpToolHandler {
     }
 
     async fn execute(&self, call: ToolCall, ctx: &ToolContext) -> ToolResult {
-        // Plugin-tier gate: check whether this server's tier permits the
-        // capability implied by the remote tool name.
-        let required_capability = capability_for_tool(&self.remote_name);
-        if let Err(reason) = check_plugin_tier(self.plugin_tier, &required_capability) {
+        // Plugin-tier gate: the server's tier must permit what the tool's
+        // annotations say a call of it needs.
+        if let Err(reason) = check_tool_tier(self.plugin_tier, self.needs) {
             warn!(
                 tool = %self.exposed_name,
                 remote_tool = %self.remote_name,
@@ -440,17 +452,96 @@ impl roko_core::tool::CancelToken for AcpToolCancelToken {
 
 // ── Builtin tool handler adapter ──────────────────────────────────────
 
-/// Wraps [`execute_acp_builtin_tool`] in the [`ToolHandler`] trait so that
-/// the [`ToolLoop`] infrastructure can dispatch builtin tools identically to
-/// MCP tools.
+/// One of a session's built-in tools: roko-std's handler of that name, or
+/// ACP's own `retrieve`, with what an editor session adds around it. A tool
+/// that writes or runs a command waits for the editor's approval first, and
+/// the editor sees each call start and end.
+///
+/// Whether the session may call the tool at all is the dispatcher's to say:
+/// its `EffectiveToolPolicy` holds the call to the session role's contract,
+/// the call's tool lists and the session's capabilities before this runs.
 pub(crate) struct AcpBuiltinToolHandler {
-    pub(crate) tool_name: String,
-    pub(crate) session_id: String,
-    pub(crate) workdir: PathBuf,
-    pub(crate) event_sender: mpsc::Sender<CognitiveEvent>,
-    /// Agent role used to load the `AgentContract` for capability checking.
-    /// When empty, the default role contract is used.
-    pub(crate) role: String,
+    tool_name: String,
+    session_id: String,
+    /// Where `retrieve` searches; roko-std's tools work in the call's
+    /// worktree.
+    workdir: PathBuf,
+    event_sender: mpsc::Sender<CognitiveEvent>,
+}
+
+impl AcpBuiltinToolHandler {
+    /// The built-in tool `tool_name` of session `session_id`, showing its
+    /// calls on `event_sender`.
+    pub(crate) fn new(
+        tool_name: impl Into<String>,
+        session_id: impl Into<String>,
+        workdir: impl Into<PathBuf>,
+        event_sender: mpsc::Sender<CognitiveEvent>,
+    ) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            session_id: session_id.into(),
+            workdir: workdir.into(),
+            event_sender,
+        }
+    }
+
+    /// Asks the editor to approve a call that writes or runs a command.
+    /// Returns the refusal when it does not approve, or cannot be asked.
+    async fn editor_approval(&self, call: &ToolCall) -> Option<ToolResult> {
+        let (action, title, detail) = tool_permission_request(&self.tool_name, &call.arguments)?;
+        let (decision_sender, decision_receiver) = tokio::sync::oneshot::channel();
+        let request = CognitiveEvent::PermissionRequest {
+            payload: PermissionRequestPayload {
+                action,
+                title,
+                detail,
+            },
+            reply: PermissionReplyChannel::new(decision_sender),
+        };
+        if self.event_sender.send(request).await.is_err() {
+            warn!(
+                tool = %self.tool_name,
+                session_id = %self.session_id,
+                "ACP permission request could not reach the parent stream; denying tool"
+            );
+            return Some(ToolResult::err(ToolError::PermissionDenied(format!(
+                "tool '{}' requires editor approval",
+                self.tool_name
+            ))));
+        }
+        match decision_receiver.await {
+            Ok(PermissionDecision::Allow | PermissionDecision::AlwaysAllow) => None,
+            Ok(PermissionDecision::Reject) | Err(_) => {
+                warn!(
+                    tool = %self.tool_name,
+                    session_id = %self.session_id,
+                    "ACP mutation tool denied by editor permission gate"
+                );
+                Some(ToolResult::err(ToolError::PermissionDenied(format!(
+                    "tool '{}' was not approved by the editor",
+                    self.tool_name
+                ))))
+            }
+        }
+    }
+
+    /// Runs the call: `retrieve` here, any other tool by roko-std's handler.
+    async fn run(&self, call: ToolCall, ctx: &ToolContext) -> ToolResult {
+        if self.tool_name == RETRIEVE {
+            return match run_retrieve(&call.arguments, &self.workdir) {
+                Ok(text) => ToolResult::text(text),
+                Err(message) => ToolResult::err(ToolError::Other(format!("retrieve: {message}"))),
+            };
+        }
+        match roko_std::tool::handler_for(&self.tool_name) {
+            Some(handler) => handler.execute(call, ctx).await,
+            None => ToolResult::err(ToolError::Other(format!(
+                "unknown builtin tool: {}",
+                self.tool_name
+            ))),
+        }
+    }
 }
 
 #[async_trait]
@@ -460,138 +551,37 @@ impl ToolHandler for AcpBuiltinToolHandler {
     }
 
     async fn execute(&self, call: ToolCall, ctx: &ToolContext) -> ToolResult {
-        // Check denied_tools list — if this tool is explicitly denied, reject it.
-        if let Some(ref denied) = ctx.denied_tools
-            && denied.contains(&self.tool_name)
-        {
-            warn!(
-                tool = %self.tool_name,
-                session_id = %self.session_id,
-                reason = "denied_tools",
-                "ACP tool call denied"
-            );
-            return ToolResult::err(ToolError::Other(format!(
-                "tool '{}' is denied for this command",
-                self.tool_name
-            )));
+        if let Some(refusal) = self.editor_approval(&call).await {
+            return refusal;
         }
-        // Check allowed_tools list — if set, only tools in the list are permitted.
-        if let Some(ref allowed) = ctx.allowed_tools
-            && !allowed.contains(&self.tool_name)
-        {
-            warn!(
-                tool = %self.tool_name,
-                session_id = %self.session_id,
-                reason = "not_in_allowed_tools",
-                "ACP tool call denied"
-            );
-            return ToolResult::err(ToolError::Other(format!(
-                "tool '{}' is not in the allowed set for this command",
-                self.tool_name
-            )));
-        }
-
-        // AgentContract gate: verify the role's behavioral contract permits
-        // this tool. Unknown roles fall back to a deny-everything restricted
-        // contract so that unrecognised modes fail closed rather than open.
-        let role = if self.role.trim().is_empty() {
-            "default"
-        } else {
-            self.role.trim()
-        };
-        let contract =
-            AgentContract::load_for_role_with_mode(role, ContractLoadMode::RestrictedFallback)
-                .unwrap_or_else(|_| AgentContract::restricted(role));
-        if !contract.permits_tool(&self.tool_name) {
-            warn!(
-                tool = %self.tool_name,
-                session_id = %self.session_id,
-                role = %role,
-                reason = "contract_denied",
-                "ACP tool call denied by role contract"
-            );
-            return ToolResult::err(ToolError::PermissionDenied(format!(
-                "tool '{}' is not permitted for role '{role}'",
-                self.tool_name
-            )));
-        }
-
         debug!(
             tool = %self.tool_name,
             session_id = %self.session_id,
-            role = %role,
             "ACP tool call allowed"
         );
-
-        if let Some((action, title, detail)) =
-            tool_permission_request(&self.tool_name, &call.arguments)
-        {
-            let (decision_sender, decision_receiver) = tokio::sync::oneshot::channel();
-            let request = CognitiveEvent::PermissionRequest {
-                payload: PermissionRequestPayload {
-                    action,
-                    title,
-                    detail,
-                },
-                reply: PermissionReplyChannel::new(decision_sender),
-            };
-
-            if self.event_sender.send(request).await.is_err() {
-                warn!(
-                    tool = %self.tool_name,
-                    session_id = %self.session_id,
-                    "ACP permission request could not reach the parent stream; denying tool"
-                );
-                return ToolResult::err(ToolError::PermissionDenied(format!(
-                    "tool '{}' requires editor approval",
-                    self.tool_name
-                )));
-            }
-
-            match decision_receiver.await {
-                Ok(PermissionDecision::Allow | PermissionDecision::AlwaysAllow) => {}
-                Ok(PermissionDecision::Reject) | Err(_) => {
-                    warn!(
-                        tool = %self.tool_name,
-                        session_id = %self.session_id,
-                        "ACP mutation tool denied by editor permission gate"
-                    );
-                    return ToolResult::err(ToolError::PermissionDenied(format!(
-                        "tool '{}' was not approved by the editor",
-                        self.tool_name
-                    )));
-                }
-            }
-        }
-
-        // The agent `bash` marks its command with (gap-31e8a7): the call's
-        // agent when its context names one, else the session, which is the
-        // agent ACP accounts the session's costs to.
-        let agent_id = if ctx.correlation.agent_id.trim().is_empty() {
-            &self.session_id
-        } else {
-            &ctx.correlation.agent_id
-        };
-        let output = crate::builtin_tools::execute_acp_builtin_tool(
-            &self.tool_name,
-            &call.arguments,
-            &self.workdir,
-            &ctx.env_passthrough,
-            agent_id,
+        let tool_call_id = uuid::Uuid::new_v4().to_string();
+        send_cognitive_event(
             &self.event_sender,
+            CognitiveEvent::ToolCallStart {
+                tool_call_id: tool_call_id.clone(),
+                title: format_tool_title(&self.tool_name, &call.arguments),
+                kind: tool_call_kind(&self.tool_name),
+                locations: None,
+            },
         )
         .await;
-        ToolResult::text(output)
-    }
-}
-
-pub(crate) struct AcpBuiltinHandlerResolver {
-    pub(crate) handlers: HashMap<String, Arc<dyn ToolHandler>>,
-}
-
-impl HandlerResolver for AcpBuiltinHandlerResolver {
-    fn resolve(&self, name: &str) -> Option<Arc<dyn ToolHandler>> {
-        self.handlers.get(name).cloned()
+        let result = self.run(call, ctx).await;
+        let (status, text) = tool_result_for_editor(&result);
+        send_cognitive_event(
+            &self.event_sender,
+            CognitiveEvent::ToolCallComplete {
+                tool_call_id,
+                status,
+                content: vec![ContentBlock::Text { text }],
+            },
+        )
+        .await;
+        result
     }
 }
 

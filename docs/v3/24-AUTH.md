@@ -150,11 +150,16 @@ capability set.
 
 | Capability | What it grants |
 |------------|---------------|
-| `Inference` | Submit inference requests to LLM backends |
 | `Tools` | Invoke registered tools on behalf of an agent |
 | `BusPublish` | Publish messages to the internal event bus |
 | `StoreWrite` | Write to the knowledge / neuro store |
 | `StoreRead` | Read from the knowledge / neuro store |
+
+A token stored while tokens could also carry `Inference` (which no route needed once serve's
+`/api/inference` routes went, find-83dd18) still loads, without it: `Inference` is dropped from
+an agent token's capabilities and a relay token's delegated ones when the token file is read,
+and the next write of the file leaves it out (find-a84e5a). Any other unknown capability fails
+the load.
 
 **HTTP API**:
 
@@ -272,7 +277,6 @@ and `"read"`.
 | `/api/api-keys` | `admin` |
 | `/api/agent-tokens` | `admin` |
 | `/api/relay-tokens` | `admin` |
-| `/api/secrets` | `admin` |
 | `/api/config` | `admin` |
 | `/api/registries` | `admin` |
 | `/api/safety` | `admin` |

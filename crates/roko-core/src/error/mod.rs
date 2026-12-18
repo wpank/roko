@@ -187,6 +187,59 @@ pub enum RokoError {
         /// Human-readable error detail.
         message: String,
     },
+
+    /// The harness stopped an attempt for a reason of its own: no provider
+    /// failed, so a retry waits no provider backoff ([`HarnessStop`] says
+    /// whether there is one). It reaches the Graph engine typed, so neither
+    /// the engine nor the task's settlement reads its text (gap-4f5adb).
+    #[error("harness stop ({stop}): {message}")]
+    Harness {
+        /// Why the harness stopped the attempt.
+        stop: HarnessStop,
+        /// Human-readable detail.
+        message: String,
+    },
+}
+
+/// Why the harness stopped an attempt ([`RokoError::Harness`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum HarnessStop {
+    /// No rung of the routing ladder can run the task: every rung's model
+    /// failed its probe at plan start. Another attempt would be refused the
+    /// same way, so the task is not retried; a resume runs it again.
+    NoRung,
+    /// The try used up its rung's spend or time allowance: the agent's
+    /// failure on its rung, which the task retries at once.
+    RungAllowance,
+}
+
+impl HarnessStop {
+    /// The stop's stable name: `no_rung` or `rung_allowance`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoRung => "no_rung",
+            Self::RungAllowance => "rung_allowance",
+        }
+    }
+
+    /// Whether another attempt could get past the stop: a try that used up
+    /// its rung's allowance can, a task no rung can run cannot.
+    #[must_use]
+    pub const fn retryable(self) -> bool {
+        match self {
+            Self::NoRung => false,
+            Self::RungAllowance => true,
+        }
+    }
+}
+
+impl std::fmt::Display for HarnessStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl RokoError {
@@ -318,6 +371,15 @@ impl RokoError {
         }
     }
 
+    /// Construct the harness's stop of an attempt, for `message`.
+    #[must_use]
+    pub fn harness(stop: HarnessStop, message: impl Into<String>) -> Self {
+        Self::Harness {
+            stop,
+            message: message.into(),
+        }
+    }
+
     /// Returns a stable discriminant suitable for metrics and retry tables.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -344,6 +406,7 @@ impl RokoError {
             Self::PermissionDenied(_) => ErrorKind::PermissionDenied,
             Self::RateLimited(_) => ErrorKind::RateLimited,
             Self::Gateway { .. } => ErrorKind::Gateway,
+            Self::Harness { .. } => ErrorKind::Harness,
         }
     }
 
@@ -358,6 +421,8 @@ impl RokoError {
     /// - **Gateway**: uses the per-instance `retryable` field set during
     ///   `GatewayError` conversion (provider/rate-limit/cache errors are
     ///   retryable; budget/cancelled/convergence errors are not).
+    /// - **Harness**: never transient: no backoff gets past a harness stop.
+    ///   Whether another attempt can is [`HarnessStop::retryable`].
     #[must_use]
     pub const fn is_transient(&self) -> bool {
         match self {
@@ -473,6 +538,8 @@ pub enum ErrorKind {
     RateLimited,
     /// See [`RokoError::Gateway`].
     Gateway,
+    /// See [`RokoError::Harness`].
+    Harness,
 }
 
 impl ErrorKind {
@@ -502,6 +569,7 @@ impl ErrorKind {
             Self::PermissionDenied => "permission_denied",
             Self::RateLimited => "rate_limited",
             Self::Gateway => "gateway",
+            Self::Harness => "harness",
         }
     }
 
@@ -537,7 +605,8 @@ impl ErrorKind {
             | Self::Planning
             | Self::Verify
             | Self::Tool
-            | Self::Cancelled => false,
+            | Self::Cancelled
+            | Self::Harness => false,
         }
     }
 
@@ -583,7 +652,8 @@ impl ErrorKind {
         match self {
             // Expected flow -- user-initiated or informational.
             Self::Cancelled | Self::User => "info",
-            // Transient -- will be retried, warn operators.
+            // Transient -- will be retried, warn operators. A harness stop
+            // is the run's own policy at work.
             Self::Timeout
             | Self::RateLimited
             | Self::Io
@@ -591,7 +661,8 @@ impl ErrorKind {
             | Self::Chain
             | Self::Store
             | Self::Agent
-            | Self::Gateway => "warn",
+            | Self::Gateway
+            | Self::Harness => "warn",
             // Permanent -- something is wrong and needs attention.
             Self::NotFound
             | Self::Rejected
@@ -698,6 +769,7 @@ mod tests {
                 ErrorKind::PermissionDenied => RokoError::permission_denied("no fs write"),
                 ErrorKind::RateLimited => RokoError::rate_limited("429"),
                 ErrorKind::Gateway => RokoError::gateway("provider", true, "model down"),
+                ErrorKind::Harness => RokoError::harness(HarnessStop::NoRung, "no rung"),
             }
         }
 
@@ -724,6 +796,7 @@ mod tests {
             ErrorKind::PermissionDenied,
             ErrorKind::RateLimited,
             ErrorKind::Gateway,
+            ErrorKind::Harness,
         ];
 
         for kind in all {
@@ -756,6 +829,32 @@ mod tests {
         assert_eq!(ErrorKind::PermissionDenied.as_str(), "permission_denied");
         assert_eq!(ErrorKind::RateLimited.as_str(), "rate_limited");
         assert_eq!(ErrorKind::Gateway.as_str(), "gateway");
+        assert_eq!(ErrorKind::Harness.as_str(), "harness");
+    }
+
+    /// gap-4f5adb: a harness stop is typed, says which stop it is, and is no
+    /// transient failure, whether or not another attempt can get past it.
+    #[test]
+    fn a_harness_stop_says_which_stop_and_whether_a_retry_can_pass_it() {
+        let spent = RokoError::harness(HarnessStop::RungAllowance, "spent $0.50");
+        assert_eq!(spent.kind(), ErrorKind::Harness);
+        assert_eq!(
+            spent.to_string(),
+            "harness stop (rung_allowance): spent $0.50"
+        );
+        assert!(!spent.is_transient());
+        assert!(HarnessStop::RungAllowance.retryable());
+        let refused = RokoError::harness(HarnessStop::NoRung, "every rung failed its probe");
+        assert_eq!(
+            refused.to_string(),
+            "harness stop (no_rung): every rung failed its probe"
+        );
+        assert!(!refused.is_transient());
+        assert!(!HarnessStop::NoRung.retryable());
+        assert_eq!(
+            serde_json::to_string(&HarnessStop::RungAllowance).expect("serialize"),
+            "\"rung_allowance\""
+        );
     }
 
     #[test]
@@ -887,6 +986,7 @@ mod tests {
             ErrorKind::Verify,
             ErrorKind::Tool,
             ErrorKind::Cancelled,
+            ErrorKind::Harness,
         ];
         for kind in permanent {
             assert!(

@@ -560,7 +560,12 @@ async fn gemini_openai_compat_path_for_flash_lite() {
         },
     );
 
-    let agent = create_agent_for_model(&config, "gemini-2-5-flash-lite", AgentOptions::default())
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let options = AgentOptions {
+        immune_root: Some(workspace.path().to_path_buf()),
+        ..AgentOptions::default()
+    };
+    let agent = create_agent_for_model(&config, "gemini-2-5-flash-lite", options)
         .expect("create flash-lite agent");
     assert_eq!(agent.name(), "gemini-compat:gemini-2.5-flash-lite");
 

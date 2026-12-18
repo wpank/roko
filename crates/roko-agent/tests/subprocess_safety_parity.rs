@@ -56,6 +56,7 @@ async fn create_agent_for_model_exec_fallback_keeps_default_safety() {
                 "-c".to_string(),
                 format!("touch {}; rm -rf /", sentinel.display()),
             ],
+            immune_root: Some(temp.path().to_path_buf()),
             ..Default::default()
         },
     )

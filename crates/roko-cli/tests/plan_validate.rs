@@ -109,6 +109,44 @@ verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
     );
 }
 
+/// gap-0ea248: a roko.toml that still has a section roko removed (here
+/// `[tools]`, which serve wrote into every config it saved, and
+/// `[retrieval]`) loads with the section dropped and a warning, so `plan
+/// validate` reads the rest of it and the plan passes.
+#[test]
+fn plan_validate_reads_a_roko_toml_with_removed_sections() {
+    let temp = TempDir::new().unwrap();
+    write_plan(
+        temp.path(),
+        "good",
+        r#"
+[meta]
+plan = "good"
+
+[[task]]
+id = "T1"
+title = "Implement the validator"
+role = "implementer"
+files = ["src/lib.rs"]
+depends_on = []
+verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
+"#,
+    );
+    fs::write(
+        temp.path().join("roko.toml"),
+        "[tools]\nallow = []\ndeny = [\"bash\"]\n\n[tools.profiles]\n\n\
+         [retrieval]\nmode = \"hybrid\"\n",
+    )
+    .unwrap();
+
+    let assert = run_validate(&temp, &["plans"]).success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(
+        stdout.contains("\n  ✓ Ready to run\n"),
+        "unexpected stdout: {stdout}"
+    );
+}
+
 #[test]
 fn plan_validate_strict_allows_missing_task_outputs() {
     let temp = TempDir::new().unwrap();
@@ -1235,6 +1273,11 @@ gates = [{ id = "compile", kind = "compile", command = "cargo check -p roko-cli"
 /// handler already switched to the graph engine by a later, unrelated refactor -- and are marked
 /// archived or done/superseded instead, per this item's own "or deliberately archived" allowance,
 /// rather than patched with fabricated content.
+///
+/// Each plan is validated in a workspace of its own that holds a copy of the plan, of the files
+/// its tasks read and of the repository's `roko.toml` ([`copy_plan_with_context`]): `roko` writes
+/// its log and its workspace lock into the `.roko` of the workspace it runs in, which must not be
+/// the checkout's (bug-5971dc).
 #[test]
 fn five_stale_plans_pass_plan_validate() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1244,10 +1287,12 @@ fn five_stale_plans_pass_plan_validate() {
         "plans/portal-programme/08f-final-polish",
         "plans/workspace-doctor-improvements",
     ] {
+        let workspace = TempDir::new().unwrap();
+        copy_plan_with_context(&repo, dir, workspace.path());
         let assert = Command::cargo_bin("roko")
             .unwrap()
             .isolated()
-            .current_dir(&repo)
+            .current_dir(workspace.path())
             .arg("plan")
             .arg("validate")
             .arg(dir)
@@ -1283,6 +1328,48 @@ fn five_stale_plans_pass_plan_validate() {
             tasks_toml.contains(&needle),
             "{archived_dir}/tasks.toml should set [meta] {needle}"
         );
+    }
+}
+
+/// Copy the plan at `plan_dir` in `repo` into `workspace`, at the same relative path, with the
+/// files its tasks read (`context.read_files`) and the repository's `roko.toml`, so that
+/// `roko plan validate` in `workspace` checks the plan against the repository's files. A file the
+/// repository no longer has is not copied, for `plan validate` to report.
+fn copy_plan_with_context(repo: &Path, plan_dir: &str, workspace: &Path) {
+    copy_tree(&repo.join(plan_dir), &workspace.join(plan_dir));
+    fs::copy(repo.join("roko.toml"), workspace.join("roko.toml")).expect("copy roko.toml");
+    let tasks_toml = fs::read_to_string(repo.join(plan_dir).join("tasks.toml"))
+        .unwrap_or_else(|err| panic!("read {plan_dir}/tasks.toml: {err}"));
+    let tasks: toml::Value = toml::from_str(&tasks_toml).expect("parse the plan");
+    let read_files = tasks
+        .get("task")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|task| task.get("context")?.get("read_files")?.as_array())
+        .flatten()
+        .filter_map(|entry| entry.get("path")?.as_str());
+    for path in read_files {
+        let source = repo.join(path);
+        if source.is_file() {
+            let copy = workspace.join(path);
+            fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            fs::copy(&source, &copy).unwrap_or_else(|err| panic!("copy {path}: {err}"));
+        }
+    }
+}
+
+/// Copy the directory `from` to `to`, recursively.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
     }
 }
 

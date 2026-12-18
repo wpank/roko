@@ -98,7 +98,7 @@ Once emitted, the verdict Signal enters the standard cognitive loop:
 Gate verdict emitted
     |
     v
-Substrate.write(verdict_signal)     -- persisted to .roko/engrams.jsonl
+Recorded                           -- a plan run's verdict: .roko/runs/<run>/attempts.jsonl
     |
     v
 Scorer.score(verdict_signal)        -- appraise relevance and urgency
@@ -186,11 +186,6 @@ Process:
 
 Each verdict updates the per-rung EMA, adjusting retry budgets and skip
 advisories for future executions.
-
-### 4.6 Ratchet
-
-The ratchet records the highest rung passed, preventing regression. This
-tracking depends on verdict Signals flowing back through the system.
 
 ---
 

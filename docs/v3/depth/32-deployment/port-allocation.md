@@ -188,7 +188,7 @@ All configuration paths used by deployment:
 | Test | What It Validates |
 |------|------------------|
 | `cargo build --workspace --release` | Native build succeeds |
-| `cargo test --workspace` | 10,300+ tests pass |
+| `cargo test --workspace` | The workspace's tests pass |
 | `cargo build -p roko-core --no-default-features` | Minimal build works |
 | `docker build -f docker/roko-cli.Dockerfile .` | Docker slim builds |
 | `docker compose up --wait` | Local stack healthy |
@@ -203,7 +203,7 @@ All configuration paths used by deployment:
 > **Implementation status:** Native builds work on all target triples.
 > roko-serve runs on port 6677 (route counts in
 > `tools/http_route_inventory.snapshot.json`). The per-agent sidecar exposes 14 routes on dynamic ports.
-> ACP is wired with 180 tests. Docker images are designed but not built.
+> ACP is wired. Docker images are designed but not built.
 > Daemon mode is scaffolded on macOS, designed on Linux. Cloud deployment
 > is scaffolded for Railway, designed for Fly.io. The release pipeline
 > (release-plz, cargo-dist) is designed but not configured. WASM and edge

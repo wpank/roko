@@ -74,6 +74,50 @@ pub(crate) enum ServeCmd {
     },
 }
 
+/// `roko serve`'s options, as clap parses them: a subcommand that reports,
+/// stops, restarts or links the servers that run, or the flags that start one.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ServeArgs {
+    #[command(subcommand)]
+    pub(crate) action: Option<ServeCmd>,
+    /// Address to bind to (default: 127.0.0.1).
+    #[arg(long)]
+    pub(crate) bind: Option<String>,
+    /// Port number (default: `[server] port`, 6677). With --detach and no
+    /// --port: the configured port when it is free, else one the OS
+    /// picks; serve.json records it.
+    #[arg(long)]
+    pub(crate) port: Option<u16>,
+    /// Run the interactive TUI dashboard embedded in the server process.
+    /// The TUI reads live state directly from the server's StateHub
+    /// (zero-copy, no file polling).
+    #[arg(long, conflicts_with_all = ["detach", "idle_exit"])]
+    pub(crate) tui: bool,
+    /// Expose the PTY terminal routes.
+    #[arg(long)]
+    pub(crate) enable_terminal: bool,
+    /// Start the server in the background, in its own session, and
+    /// return once it answers. Idempotent: a server that runs for the
+    /// workdir already is reported, not started again. Its output goes
+    /// to <workdir>/.roko/logs/serve.log.
+    #[arg(long)]
+    pub(crate) detach: bool,
+    /// Exit gracefully after this many seconds with no run, no open
+    /// event stream or WebSocket, and no request but /health and /ready
+    /// (0: never).
+    #[arg(long, value_name = "SECS")]
+    pub(crate) idle_exit: Option<u64>,
+    /// With --detach: how long to wait for the server to answer
+    /// (default: 60).
+    #[arg(
+        long,
+        value_name = "SECS",
+        requires = "detach",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub(crate) wait: Option<u64>,
+}
+
 /// The flags of `roko serve` that start a server, in the foreground or with
 /// `--detach`.
 #[derive(Debug, Clone)]
@@ -83,6 +127,26 @@ pub(crate) struct ServeFlags {
     pub(crate) tui: bool,
     pub(crate) enable_terminal: bool,
     pub(crate) idle_exit: Option<u64>,
+}
+
+/// Run `roko serve`: its subcommand when one is given, else start a server,
+/// in the foreground or with `--detach` in the background.
+pub(crate) async fn dispatch_serve(cli: &Cli, args: ServeArgs) -> Result<i32> {
+    if let Some(action) = args.action {
+        return cmd_serve_action(cli, action).await;
+    }
+    let flags = ServeFlags {
+        bind: args.bind,
+        port: args.port,
+        tui: args.tui,
+        enable_terminal: args.enable_terminal,
+        idle_exit: args.idle_exit,
+    };
+    if args.detach {
+        cmd_serve_detach(cli, flags, args.wait).await
+    } else {
+        cmd_serve(cli, flags).await
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -195,90 +259,36 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
     // serve.json, the registry and /health name the workspace by its
     // canonical path (gap-fb1594).
     let wd = wd.canonicalize().unwrap_or(wd);
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&wd).root(),
+    )?;
     let config = resolve_config_for_workdir(cli, &wd)?;
-    let repo_registry = RepoRegistry::load(&config, &wd).unwrap_or_default();
-    let state_hub = roko_serve::state::AppState::state_hub_for_workdir(&wd);
-    // Create a shared MetricRegistry so the runtime and the HTTP
-    // server expose the same counters on /metrics (E09-T03).
-    let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
-    let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
-        config,
-        repo_registry,
-        state_hub.clone(),
-        Some(std::sync::Arc::clone(&metrics)),
-    );
-    runtime.prepare_workspace_extensions(&wd).await?;
-    let runtime = runtime.into_arc();
-
-    // Bootstrap: consistent workspace check + unified config load.
-    let boot = roko_cli::bootstrap::RokoBootstrap::new(
-        &wd,
-        roko_cli::bootstrap::BootOpts {
-            require_workspace: false, // serve auto-creates .roko/ via bootstrap_observability_dirs
-            require_provider: false,
-            acquire_lock: false, // workspace lock acquired above
-        },
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut roko_config = boot.config;
-    if let Some(bind) = bind.as_ref() {
-        roko_config.server.bind = bind.clone();
-    }
-    if let Some(port) = port {
-        roko_config.server.port = port;
-    }
-    if enable_terminal {
-        roko_config.serve.terminal_enabled = true;
-    }
-
-    // Capture bind/port before roko_config is moved into ServerBuildConfig.
-    let serve_bind = roko_config.server.bind.clone();
-    let serve_port = roko_config.server.port;
-    // Mint an ephemeral launch token when auth is enabled, the bind is
-    // loopback-only, and no API key is pre-configured.  The token is delivered
-    // via URL fragment — it never reaches a server log.
-    let launch_token: Option<String> = {
-        let auth = &roko_config.serve.auth;
-        if auth.enabled
-            && is_loopback_bind(&serve_bind)
-            && auth.api_key.is_empty()
-            && auth.api_keys.is_empty()
-        {
-            Some(format!(
-                "{}{}",
-                uuid::Uuid::new_v4().as_simple(),
-                uuid::Uuid::new_v4().as_simple()
-            ))
-        } else {
-            None
-        }
-    };
-    #[cfg(unix)]
-    let ipc_hub = state_hub.clone();
     // `--bind`, `--port` and `--enable-terminal` hold for the server's life,
     // also when it reloads roko.toml (bug-3eec27). `serve.json` records the
     // build, `--idle-exit` and `--config` too, so `roko serve restart` starts
     // the server the same way (gap-fb1594).
-    let server_config =
-        roko_serve::ServerBuildConfig::new(wd.clone(), runtime, roko_config, bind, port)
-            .with_terminal_enabled(enable_terminal)
-            .with_state_hub(state_hub)
-            .with_metrics(metrics)
-            .with_advertised_endpoint()
-            .with_build_info(build_info())
-            .with_idle_exit(idle_exit)
-            .with_config_file(
-                cli.config
-                    .clone()
-                    .map(|path| std::path::absolute(&path).unwrap_or(path)),
-            );
-    let server_config = if let Some(ref tok) = launch_token {
-        server_config.with_launch_token(tok.clone())
-    } else {
-        server_config
-    };
-    let server_builder = roko_serve::ServerBuilder::new(server_config);
+    let built = roko_cli::serve_runtime::build_server(
+        &wd,
+        config,
+        roko_cli::serve_runtime::ServeLaunch {
+            bind,
+            port,
+            enable_terminal,
+            idle_exit,
+            config_file: cli
+                .config
+                .clone()
+                .map(|path| std::path::absolute(&path).unwrap_or(path)),
+            build: build_info(),
+        },
+    )
+    .await?;
+    // The portal line falls back to the bind and port when serve.json cannot
+    // be read.
+    let (serve_bind, serve_port, launch_token) = (built.bind, built.port, built.launch_token);
+    #[cfg(unix)]
+    let ipc_hub = built.state_hub.clone();
+    let server_builder = built.builder;
 
     // Start the StateHub IPC server so `roko dashboard` in another terminal
     // can connect to the live event stream.  A bind failure (e.g. socket path
@@ -918,7 +928,7 @@ fn posture_checks(config: &roko_core::config::schema::RokoConfig) -> Vec<Posture
     } else {
         extras.join(", ")
     };
-    let public_bind = !is_loopback_bind(&config.server.bind);
+    let public_bind = !roko_cli::serve_runtime::is_loopback_bind(&config.server.bind);
     let mut checks = vec![
         PostureCheck {
             label: "terminal disabled (not exposed)".to_string(),
@@ -1004,6 +1014,8 @@ pub(crate) async fn cmd_deploy_railway(
     workers: Vec<String>,
     unsafe_public: bool,
 ) -> Result<i32> {
+    use roko_serve::deploy::railway_api::{RailwayApiBackend, RailwayDeploySpec};
+
     let workdir = resolve_workdir(cli);
     run_release_build(&workdir).await?;
 
@@ -1026,28 +1038,13 @@ pub(crate) async fn cmd_deploy_railway(
         .railway_api_token
         .as_deref()
         .ok_or_else(|| anyhow!("deploy.railway_api_token is required for Railway deployment"))?;
-    let repo_slug = git_remote_slug(&workdir)?;
-    let branch =
-        git_current_branch(&workdir).unwrap_or_else(|_| config.project.fresh_base_branch.clone());
-    let mut env_vars = collect_railway_env_vars();
-
-    // Generate a callback token shared between the control plane and all workers.
-    // It is sent as X-Roko-Worker-Token by each worker and validated by roko-serve
-    // before accepting POST /api/deployments/:id/callback requests.
-    // The token stays out of roko.toml and deployment state to avoid accidental leaks.
-    let callback_token = format!(
-        "rkcb_{}{}",
-        uuid::Uuid::new_v4().as_simple(),
-        uuid::Uuid::new_v4().as_simple()
-    );
-    env_vars.insert("ROKO_WORKER_CALLBACK_TOKEN".to_string(), callback_token);
-
+    let env_vars = railway_shared_env();
     // dec-648cce option (a): the serve API key goes to the control plane
     // alone. `env_vars` stays the shared base that mirage and every worker
     // below are built from, so it must never hold the key.
     let control_plane_env = railway_control_plane_env(&env_vars, &config.serve.auth.api_key);
 
-    // Load persisted project context as fallback for config-level IDs.
+    // Persisted project context is the fallback for config-level IDs.
     let saved_ctx = load_railway_context(&workdir);
     let project_id = deploy_config
         .project_id
@@ -1057,100 +1054,92 @@ pub(crate) async fn cmd_deploy_railway(
         .environment_id
         .clone()
         .or_else(|| saved_ctx.as_ref().map(|c| c.environment_id.clone()));
-
-    let backend = roko_serve::deploy::railway_api::RailwayApiBackend::new(
+    let backend = RailwayApiBackend::new(
         token.to_string(),
         project_id.clone(),
         environment_id.clone(),
     );
 
-    // 1. Deploy roko-serve (control plane)
-    let (deployment, railway_ctx) = backend
-        .deploy_roko_app(&roko_serve::deploy::railway_api::RailwayDeploySpec {
-            project_name: config.project.name.clone(),
-            project_id: project_id.clone(),
-            environment_id: environment_id.clone(),
-            service_name: "roko".to_string(),
-            repo_slug: repo_slug.clone(),
-            branch: branch.clone(),
-            dockerfile_path: "docker/roko.Dockerfile".to_string(),
-            root_directory: ".".to_string(),
-            healthcheck_path: "/api/health".to_string(),
-            volume_mount_path: "/workspace/.roko".to_string(),
-            region: deploy_config.default_region.clone(),
-            env_vars: control_plane_env,
-        })
-        .await?;
-
-    // Persist project context for subsequent deploys.
+    // 1. roko-serve, the control plane.
+    let control_spec = RailwayDeploySpec {
+        project_name: config.project.name.clone(),
+        project_id,
+        environment_id,
+        service_name: "roko".to_string(),
+        repo_slug: git_remote_slug(&workdir)?,
+        branch: git_current_branch(&workdir)
+            .unwrap_or_else(|_| config.project.fresh_base_branch.clone()),
+        dockerfile_path: "docker/roko.Dockerfile".to_string(),
+        root_directory: ".".to_string(),
+        healthcheck_path: "/api/health".to_string(),
+        volume_mount_path: "/workspace/.roko".to_string(),
+        region: deploy_config.default_region.clone(),
+        env_vars: control_plane_env,
+    };
+    let (deployment, railway_ctx) = backend.deploy_roko_app(&control_spec).await?;
     save_railway_context(&workdir, &railway_ctx)?;
-
     let control_url = deployment
         .url
         .as_deref()
         .ok_or_else(|| anyhow!("Railway deployment finished without a public URL"))?;
-
     println!("roko-serve: {control_url}");
 
-    // 2. Deploy mirage if requested
+    // The other services: the control plane's repository, branch and region,
+    // in the project and environment its deploy made or reused.
+    let in_project =
+        |service_name: String,
+         dockerfile: &str,
+         healthcheck: &str,
+         volume: &str,
+         env_vars: std::collections::HashMap<String, String>| RailwayDeploySpec {
+            project_id: Some(railway_ctx.project_id.clone()),
+            environment_id: Some(railway_ctx.environment_id.clone()),
+            service_name,
+            dockerfile_path: dockerfile.to_string(),
+            healthcheck_path: healthcheck.to_string(),
+            volume_mount_path: volume.to_string(),
+            env_vars,
+            ..control_spec.clone()
+        };
+
+    // 2. mirage, when asked for.
     if with_mirage {
         let mut mirage_env = env_vars.clone();
         mirage_env.insert(
             "MIRAGE_STATE_DIR".to_string(),
             "/workspace/.roko/state".to_string(),
         );
-
-        let (_mirage_dep, _) = backend
-            .deploy_roko_app(&roko_serve::deploy::railway_api::RailwayDeploySpec {
-                project_name: config.project.name.clone(),
-                project_id: Some(railway_ctx.project_id.clone()),
-                environment_id: Some(railway_ctx.environment_id.clone()),
-                service_name: "mirage".to_string(),
-                repo_slug: repo_slug.clone(),
-                branch: branch.clone(),
-                dockerfile_path: "docker/mirage.Dockerfile".to_string(),
-                root_directory: ".".to_string(),
-                healthcheck_path: "/relay/health".to_string(),
-                volume_mount_path: "/workspace/.roko".to_string(),
-                region: deploy_config.default_region.clone(),
-                env_vars: mirage_env,
-            })
-            .await?;
-
-        if let Some(url) = _mirage_dep.url.as_deref() {
+        let spec = in_project(
+            "mirage".to_string(),
+            "docker/mirage.Dockerfile",
+            "/relay/health",
+            "/workspace/.roko",
+            mirage_env,
+        );
+        let (mirage, _) = backend.deploy_roko_app(&spec).await?;
+        if let Some(url) = mirage.url.as_deref() {
             println!("mirage: {url}");
         }
     }
 
-    // 3. Deploy worker services for each requested template
+    // 3. A worker for each template, which it gets base64-encoded as
+    // ROKO_TEMPLATE_JSON.
     for template_name in &workers {
-        // Load the template to base64-encode as ROKO_TEMPLATE_JSON
         let template_json = load_template_for_deploy(&workdir, template_name)?;
         let template_b64 =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &template_json);
-
         let callback_id = uuid::Uuid::new_v4().to_string();
         let worker_env = railway_worker_env(&env_vars, template_b64, control_url, callback_id);
-
         let service_name = format!("roko-worker-{template_name}");
-        let (_worker_dep, _) = backend
-            .deploy_roko_app(&roko_serve::deploy::railway_api::RailwayDeploySpec {
-                project_name: config.project.name.clone(),
-                project_id: Some(railway_ctx.project_id.clone()),
-                environment_id: Some(railway_ctx.environment_id.clone()),
-                service_name: service_name.clone(),
-                repo_slug: repo_slug.clone(),
-                branch: branch.clone(),
-                dockerfile_path: "docker/worker.Dockerfile".to_string(),
-                root_directory: ".".to_string(),
-                healthcheck_path: "/health".to_string(),
-                volume_mount_path: "/home/roko/.roko".to_string(),
-                region: deploy_config.default_region.clone(),
-                env_vars: worker_env,
-            })
-            .await?;
-
-        if let Some(url) = _worker_dep.url.as_deref() {
+        let spec = in_project(
+            service_name.clone(),
+            "docker/worker.Dockerfile",
+            "/health",
+            "/home/roko/.roko",
+            worker_env,
+        );
+        let (worker, _) = backend.deploy_roko_app(&spec).await?;
+        if let Some(url) = worker.url.as_deref() {
             println!("{service_name}: {url}");
         }
     }
@@ -1163,6 +1152,22 @@ pub(crate) async fn cmd_deploy_railway(
     .await?;
 
     Ok(EXIT_SUCCESS)
+}
+
+/// The environment every Railway service of a deploy shares: the variables
+/// roko collects for Railway, and a fresh callback token. Each worker sends
+/// the token as `X-Roko-Worker-Token`, and roko-serve checks it before it
+/// accepts `POST /api/deployments/:id/callback`; it stays out of roko.toml
+/// and the deployment state, where it could leak.
+fn railway_shared_env() -> std::collections::HashMap<String, String> {
+    let mut env_vars = collect_railway_env_vars();
+    let callback_token = format!(
+        "rkcb_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    env_vars.insert("ROKO_WORKER_CALLBACK_TOKEN".to_string(), callback_token);
+    env_vars
 }
 
 pub(crate) async fn cmd_deploy_fly(
@@ -1366,7 +1371,7 @@ pub(crate) async fn cmd_deploy_docker(
 pub(crate) fn load_railway_context(
     workdir: &Path,
 ) -> Option<roko_serve::deploy::railway_api::RailwayProjectContext> {
-    let path = workdir.join(".roko/state/railway.json");
+    let path = roko_fs::RokoLayout::for_project(&workdir).railway_state_path();
     let text = std::fs::read_to_string(&path).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -1377,7 +1382,7 @@ pub(crate) fn save_railway_context(
     workdir: &Path,
     ctx: &roko_serve::deploy::railway_api::RailwayProjectContext,
 ) -> Result<()> {
-    let dir = workdir.join(".roko/state");
+    let dir = roko_fs::RokoLayout::for_project(&workdir).state_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join("railway.json");
     let json = serde_json::to_string_pretty(ctx).context("serialize railway context")?;
@@ -1601,6 +1606,35 @@ pub(crate) async fn register_deployment_github_webhooks(
     Ok(())
 }
 
+/// The events a deployment's GitHub webhook sends: the ones serve's webhook
+/// route (`roko-serve/src/routes/webhooks.rs`) turns into signals. CI
+/// results come as `check_suite`, the event the route graduates CI failures
+/// from; it answers a `check_run` delivery with 400.
+const DEPLOYMENT_WEBHOOK_EVENTS: [WebhookEventType; 6] = [
+    WebhookEventType::Push,
+    WebhookEventType::PullRequest,
+    WebhookEventType::Issues,
+    WebhookEventType::IssueComment,
+    WebhookEventType::PullRequestReview,
+    WebhookEventType::CheckSuite,
+];
+
+/// The events of [`DEPLOYMENT_WEBHOOK_EVENTS`] a hook subscribed to
+/// `events` does not send; none for a hook that sends every event (`*`).
+fn missing_webhook_events(events: &[WebhookEventType]) -> Vec<WebhookEventType> {
+    if events
+        .iter()
+        .any(|event| matches!(event, WebhookEventType::Unknown(name) if name == "*"))
+    {
+        return Vec::new();
+    }
+    DEPLOYMENT_WEBHOOK_EVENTS
+        .iter()
+        .filter(|event| !events.contains(event))
+        .cloned()
+        .collect()
+}
+
 pub(crate) async fn register_github_webhook(
     github: &octocrab::Octocrab,
     owner: &str,
@@ -1615,25 +1649,32 @@ pub(crate) async fn register_github_webhook(
         .await
         .with_context(|| format!("list GitHub webhooks for {owner}/{repo}"))?;
 
-    if existing_hooks
+    // An existing hook is left as it is: one registered before roko sent
+    // `check_suite` keeps sending `check_run`, which serve refuses.
+    if let Some(existing) = existing_hooks
         .iter()
-        .any(|hook| hook.name == "web" && hook.config.url == webhook_endpoint)
+        .find(|hook| hook.name == "web" && hook.config.url == webhook_endpoint)
     {
-        info!(owner = %owner, repo = %repo, "GitHub webhook already registered");
+        let missing = missing_webhook_events(&existing.events);
+        if missing.is_empty() {
+            info!(owner = %owner, repo = %repo, "GitHub webhook already registered");
+        } else {
+            warn!(
+                owner = %owner,
+                repo = %repo,
+                missing = ?missing,
+                "GitHub webhook already registered and left as it is, but it does not send \
+                 every event roko reads; add the missing ones to it in the repository's \
+                 webhook settings"
+            );
+        }
         return Ok(());
     }
 
     let hook = Hook {
         name: "web".to_string(),
         active: true,
-        events: vec![
-            WebhookEventType::Push,
-            WebhookEventType::PullRequest,
-            WebhookEventType::Issues,
-            WebhookEventType::IssueComment,
-            WebhookEventType::PullRequestReview,
-            WebhookEventType::CheckRun,
-        ],
+        events: DEPLOYMENT_WEBHOOK_EVENTS.to_vec(),
         config: HookConfig {
             url: webhook_endpoint,
             content_type: Some(ContentType::Json),
@@ -1744,22 +1785,46 @@ fn railway_control_plane_env(
 /// Accepts numeric IP addresses (`127.x.x.x`, `::1`) and the `localhost`
 /// hostname.  Conservative: unknown / parse-error → non-loopback.  A
 /// non-loopback bind must never receive an ephemeral launch token.
-fn is_loopback_bind(bind: &str) -> bool {
-    if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
-        ip.is_loopback()
-    } else {
-        bind.eq_ignore_ascii_case("localhost")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        FlyTomlConfig, PostureCheck, cmd_deploy_fly, fly_deploy_args, fly_plan_from_config,
-        posture_checks, railway_control_plane_env, railway_worker_env, write_fly_toml,
+        DEPLOYMENT_WEBHOOK_EVENTS, FlyTomlConfig, PostureCheck, cmd_deploy_fly, fly_deploy_args,
+        fly_plan_from_config, missing_webhook_events, posture_checks, railway_control_plane_env,
+        railway_worker_env, write_fly_toml,
     };
+    use octocrab::models::webhook_events::WebhookEventType;
     use roko_core::config::schema::RokoConfig;
     use std::collections::HashMap;
+
+    /// bug-f7d278: a deployment's webhook sends `check_suite`, the event the
+    /// webhook route graduates CI results from, and not `check_run`, which
+    /// the route answers with 400.
+    #[test]
+    fn the_deployment_webhook_sends_check_suite_not_check_run() {
+        assert!(
+            DEPLOYMENT_WEBHOOK_EVENTS.contains(&WebhookEventType::CheckSuite),
+            "{DEPLOYMENT_WEBHOOK_EVENTS:?}"
+        );
+        assert!(
+            !DEPLOYMENT_WEBHOOK_EVENTS.contains(&WebhookEventType::CheckRun),
+            "{DEPLOYMENT_WEBHOOK_EVENTS:?}"
+        );
+    }
+
+    /// bug-f7d278: a hook registered before is left as it is; the deploy
+    /// says which of the events roko reads it does not send.
+    #[test]
+    fn an_existing_hook_s_missing_events_are_named() {
+        let mut old = DEPLOYMENT_WEBHOOK_EVENTS.to_vec();
+        old.retain(|event| *event != WebhookEventType::CheckSuite);
+        old.push(WebhookEventType::CheckRun);
+        assert_eq!(
+            missing_webhook_events(&old),
+            vec![WebhookEventType::CheckSuite]
+        );
+        assert!(missing_webhook_events(&DEPLOYMENT_WEBHOOK_EVENTS).is_empty());
+        assert!(missing_webhook_events(&[WebhookEventType::Unknown("*".to_string())]).is_empty());
+    }
 
     /// 9307: the entrypoint keeps state in `ROKO_STATE_ROOT`, whose default
     /// `/workspace/.roko` is on the Machine's ephemeral disk, so a Fly config

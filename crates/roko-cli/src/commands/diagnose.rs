@@ -122,9 +122,10 @@ pub struct DiagnoseReport {
     /// What the report could not read or left out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
-    /// Top-level plan cost derived from `.roko/learn/efficiency.jsonl`,
-    /// summed over every recorded run of the plan. `None` when no efficiency
-    /// data exists for this plan. A Graph run's own spend is
+    /// What the plan's calls have cost over every recorded run, from the
+    /// cost ledger (`.roko/learn/costs.jsonl`, one row per call), as `roko
+    /// show` sums a plan's cost; calls of unknown cost are left out. `None`
+    /// when the ledger has no call of the plan. The last run's own SPENT is
     /// `graph_run.spent_usd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
@@ -224,6 +225,8 @@ pub struct RunStateSummary {
     pub tasks_total: usize,
     pub tasks_completed: usize,
     pub tasks_failed: usize,
+    /// The run's SPENT ([`GraphRunInfo::spent_usd`]), or with no readable
+    /// cost ledger the sum of its priced attempts.
     pub total_cost_usd: f64,
     /// Agent calls whose cost is unknown, which the total leaves out
     /// (backlog 2109).
@@ -255,7 +258,10 @@ pub struct GraphRunInfo {
     pub updated_at: Option<String>,
     /// Checkpoint manifest, relative to the workspace.
     pub checkpoint: String,
-    /// Actual provider spend in the run's cost ledger, in USD.
+    /// What the run's calls have cost so far, in USD, by the rule every
+    /// surface shares (SPENT, bug-80c642): its settled spend and the calls of
+    /// the tries still open, from one commit of its cost ledger. `None` when
+    /// the ledger cannot be read.
     pub spent_usd: Option<f64>,
     /// Spend reserved for a provider call that never settled, in USD.
     pub reserved_usd: Option<f64>,
@@ -556,7 +562,11 @@ fn checkpointed_plans_hint(workdir: &Path) -> String {
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().join("checkpoint.json").is_file())
+        .filter(|entry| {
+            crate::graph_checkpoint::GraphCheckpointPaths::in_dir(&entry.path())
+                .manifest
+                .is_file()
+        })
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     if plans.is_empty() {
@@ -849,9 +859,7 @@ fn run_readings(
     // Both parts come from one commit of the checkpoint, which settles a
     // try's spend as its agent's call ends, before its checks run and its
     // verdict closes it: each call counts once, settled or not (bug-80c642).
-    let spent_usd = checkpoint
-        .spent_micro_usd
-        .map(|spent| micro_to_usd(spent.saturating_add(checkpoint.held_micro_usd.unwrap_or(0))));
+    let spent_usd = checkpoint.spent_usd();
     let run_dir = RokoLayout::for_project(workdir).run_dir(&checkpoint.manifest.run_id);
     let cap_usd = roko_learn::telemetry::RunProvenanceManifest::load(&run_dir)
         .ok()
@@ -1082,86 +1090,9 @@ fn build_graph_report(
         .as_ref()
         .and_then(|definition| resume_info(workdir, plan_id, definition, &mut notes));
 
-    let failed_task = tasks
-        .iter()
-        .find(|task| task.state == TaskState::Failed)
-        .map(|task| {
-            let recent = task
-                .episode_ids
-                .len()
-                .saturating_sub(FAILED_TASK_EPISODE_IDS);
-            FailedTaskInfo {
-                task_id: task.task_id.clone(),
-                last_error: task.last_error.clone(),
-                files_changed: Vec::new(),
-                episode_ids: task.episode_ids[recent..].to_vec(),
-            }
-        });
-    let unfinished: HashSet<&str> = tasks
-        .iter()
-        .filter(|task| matches!(task.state, TaskState::Failed | TaskState::Incomplete))
-        .map(|task| task.task_id.as_str())
-        .collect();
-    let gate_results: Vec<GateResultInfo> = records
-        .gate_failures
-        .iter()
-        .filter(|record| unfinished.contains(record.task_id.as_str()))
-        .map(|record| GateResultInfo {
-            task_id: Some(record.task_id.clone()),
-            gate_name: record.gate_name.clone(),
-            rung: record.rung,
-            passed: false,
-            summary: record.summary.clone(),
-            duration_ms: 0,
-            classified_errors: classify_recorded_failure(record),
-        })
-        .collect();
-
-    let ids_in = |state: TaskState| -> Vec<String> {
-        tasks
-            .iter()
-            .filter(|task| task.state == state)
-            .map(|task| task.task_id.clone())
-            .collect()
-    };
-    let completed_tasks = ids_in(TaskState::Completed);
-    let failed_tasks = ids_in(TaskState::Failed);
-    let run_state = RunStateSummary {
-        tasks_total: definition
-            .as_ref()
-            .map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
-        tasks_completed: completed_tasks.len(),
-        tasks_failed: failed_tasks.len(),
-        total_cost_usd: checkpoint.spent_micro_usd.map_or_else(
-            || {
-                records
-                    .attempts
-                    .iter()
-                    .filter(|record| !roko_learn::costs_log::is_unpriced(record))
-                    .map(|record| record.cost_usd)
-                    .sum()
-            },
-            micro_to_usd,
-        ),
-        unpriced_calls: records
-            .attempts
-            .iter()
-            .filter(|record| roko_learn::costs_log::is_unpriced(record))
-            .count(),
-        total_tokens_in: records
-            .attempts
-            .iter()
-            .map(|record| record.input_tokens)
-            .sum(),
-        total_tokens_out: records
-            .attempts
-            .iter()
-            .map(|record| record.output_tokens)
-            .sum(),
-        total_agent_calls: records.attempts.len(),
-        completed_tasks,
-        failed_tasks,
-    };
+    let failed_task = failed_task_info(&tasks);
+    let gate_results = unfinished_gate_failures(&tasks, &records);
+    let run_state = run_state_summary(checkpoint, definition.as_ref(), &tasks, &records);
 
     let running = status == GraphCheckpointStatus::Running;
     let index = RunIndex::read(workdir, plan_id, run_id);
@@ -1191,7 +1122,7 @@ fn build_graph_report(
             checkpoint_status: status,
             updated_at: ms_to_rfc3339(checkpoint.manifest.updated_at_ms),
             checkpoint: relative_display(workdir, &checkpoint.paths.manifest),
-            spent_usd: checkpoint.spent_micro_usd.map(micro_to_usd),
+            spent_usd: checkpoint.spent_usd(),
             reserved_usd: checkpoint.reserved_micro_usd.map(micro_to_usd),
             earlier_runs_before: checkpoint.replaced_at_ms.and_then(ms_to_rfc3339),
             invalidated_on_resume: checkpoint.invalidated_on_resume.clone(),
@@ -1213,6 +1144,86 @@ fn build_graph_report(
         plan_check_running: index.plan_check_running.filter(|_| running),
         plan_check_finished: index.plan_check_finished.filter(|_| running),
         readings: Some(readings),
+    }
+}
+
+/// The first task the run failed, with its last error and its most recent
+/// episodes.
+fn failed_task_info(tasks: &[TaskDiagnosis]) -> Option<FailedTaskInfo> {
+    let task = tasks.iter().find(|task| task.state == TaskState::Failed)?;
+    let recent = task
+        .episode_ids
+        .len()
+        .saturating_sub(FAILED_TASK_EPISODE_IDS);
+    Some(FailedTaskInfo {
+        task_id: task.task_id.clone(),
+        last_error: task.last_error.clone(),
+        files_changed: Vec::new(),
+        episode_ids: task.episode_ids[recent..].to_vec(),
+    })
+}
+
+/// The gate failures the run recorded for the tasks it left failed or
+/// unfinished, each with its classified errors.
+fn unfinished_gate_failures(tasks: &[TaskDiagnosis], records: &RunRecords) -> Vec<GateResultInfo> {
+    let unfinished: HashSet<&str> = tasks
+        .iter()
+        .filter(|task| matches!(task.state, TaskState::Failed | TaskState::Incomplete))
+        .map(|task| task.task_id.as_str())
+        .collect();
+    records
+        .gate_failures
+        .iter()
+        .filter(|record| unfinished.contains(record.task_id.as_str()))
+        .map(|record| GateResultInfo {
+            task_id: Some(record.task_id.clone()),
+            gate_name: record.gate_name.clone(),
+            rung: record.rung,
+            passed: false,
+            summary: record.summary.clone(),
+            duration_ms: 0,
+            classified_errors: classify_recorded_failure(record),
+        })
+        .collect()
+}
+
+/// The run's tasks, its SPENT and its calls' tokens.
+fn run_state_summary(
+    checkpoint: &CheckpointInspection,
+    definition: Option<&PlanDefinition>,
+    tasks: &[TaskDiagnosis],
+    records: &RunRecords,
+) -> RunStateSummary {
+    let ids_in = |state: TaskState| -> Vec<String> {
+        tasks
+            .iter()
+            .filter(|task| task.state == state)
+            .map(|task| task.task_id.clone())
+            .collect()
+    };
+    let completed_tasks = ids_in(TaskState::Completed);
+    let failed_tasks = ids_in(TaskState::Failed);
+    let attempts = &records.attempts;
+    RunStateSummary {
+        tasks_total: definition.map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
+        tasks_completed: completed_tasks.len(),
+        tasks_failed: failed_tasks.len(),
+        total_cost_usd: checkpoint.spent_usd().unwrap_or_else(|| {
+            attempts
+                .iter()
+                .filter(|record| !roko_learn::costs_log::is_unpriced(record))
+                .map(|record| record.cost_usd)
+                .sum()
+        }),
+        unpriced_calls: attempts
+            .iter()
+            .filter(|record| roko_learn::costs_log::is_unpriced(record))
+            .count(),
+        total_tokens_in: attempts.iter().map(|record| record.input_tokens).sum(),
+        total_tokens_out: attempts.iter().map(|record| record.output_tokens).sum(),
+        total_agent_calls: attempts.len(),
+        completed_tasks,
+        failed_tasks,
     }
 }
 
@@ -1915,7 +1926,7 @@ fn classify_recorded_failure(record: &GateFailureRecord) -> Vec<ClassifiedError>
         error_class: class,
         file: None,
         line: None,
-        error_summary: truncate(headline, 200),
+        error_summary: term_style::truncate(headline, 200),
         suggestion: suggestion_for(class),
     }]
 }
@@ -2107,14 +2118,6 @@ fn suggestion_for(class: ErrorClass) -> Option<String> {
     )
 }
 
-/// The first `max` characters of `s`, marked with `...` when cut.
-fn truncate(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((cut, _)) => format!("{}...", &s[..cut]),
-        None => s.to_string(),
-    }
-}
-
 /// Whether a failure reason says the attempt or step ran out of time.
 fn mentions_timeout(text: &str) -> bool {
     text.to_ascii_lowercase().contains("timed out")
@@ -2189,24 +2192,25 @@ fn plural(count: usize) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// Cost collection from efficiency events
+// The plan's cost over its runs
 // ---------------------------------------------------------------------------
 
-/// Sum `cost_usd` from `.roko/learn/efficiency.jsonl` for entries whose
-/// `plan_id` matches. Returns `None` when no matching records exist or
-/// the file is absent.
+/// What `plan_id`'s calls have cost over every recorded run: the priced rows
+/// of the cost ledger (`.roko/learn/costs.jsonl`) that name the plan, as
+/// `roko show` sums them. `None` when the ledger has no row of the plan.
 fn collect_total_cost_usd(workdir: &Path, plan_id: &str) -> Option<f64> {
-    let costs: Vec<f64> =
-        read_jsonl_lossy::<Value>(&RokoLayout::for_project(workdir).efficiency_path())
-            .iter()
-            .filter(|event| event.get("plan_id").and_then(Value::as_str) == Some(plan_id))
-            .filter_map(|event| event.get("cost_usd").and_then(Value::as_f64))
+    let calls: Vec<roko_learn::costs_db::CostRecord> =
+        read_jsonl_lossy(&RokoLayout::for_project(workdir).costs_path())
+            .into_iter()
+            .filter(|call: &roko_learn::costs_db::CostRecord| call.plan_id == plan_id)
             .collect();
-    if costs.is_empty() {
-        None
-    } else {
-        Some(costs.iter().sum())
-    }
+    (!calls.is_empty()).then(|| {
+        calls
+            .iter()
+            .filter(|call| !roko_learn::costs_log::is_unpriced(call))
+            .map(|call| call.cost_usd)
+            .sum()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2780,14 +2784,39 @@ fn next_block(report: &DiagnoseReport, style: Style) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn truncate_cuts_on_character_boundaries() {
-        assert_eq!(truncate("short", 200), "short");
-        assert_eq!(truncate("✗✗✗✗", 2), "✗✗...");
-        assert_eq!(truncate("abcd", 4), "abcd");
+    // ── The plan's cost over its runs ────────────────────────────────
+
+    /// A cost ledger row: one call of `task` of `plan`, costing `cost_usd`.
+    fn ledger_row(plan: &str, task: &str, cost_usd: f64) -> String {
+        serde_json::to_string(&roko_learn::costs_db::CostRecord {
+            timestamp: "2026-12-17T10:00:00Z".to_string(),
+            model: "claude-sonnet-4-6".to_string(),
+            provider: "claude_cli".to_string(),
+            role: "implementer".to_string(),
+            plan_id: plan.to_string(),
+            task_id: task.to_string(),
+            complexity_band: String::new(),
+            input_tokens: 100,
+            output_tokens: 10,
+            cached_tokens: 0,
+            cost_usd,
+            duration_ms: 1_000,
+            success: true,
+            session_id: String::new(),
+            cost_source: roko_learn::telemetry::CostSource::default(),
+            priced: Some(true),
+            api_equiv_usd: None,
+            price_snapshot_id: None,
+        })
+        .expect("ledger row")
     }
 
-    // ── Cost collection tests ────────────────────────────────────────
+    /// `tmp`'s cost ledger holds `rows`.
+    fn write_ledger(tmp: &tempfile::TempDir, rows: &[String]) {
+        let path = RokoLayout::for_project(tmp.path()).costs_path();
+        std::fs::create_dir_all(path.parent().expect("learn dir")).unwrap();
+        std::fs::write(path, rows.join("\n")).unwrap();
+    }
 
     #[test]
     fn collect_total_cost_missing_file() {
@@ -2796,49 +2825,57 @@ mod tests {
         assert!(cost.is_none());
     }
 
+    /// find-765147: the plan's cost is read from the cost ledger, as `roko
+    /// show` reads it, and the efficiency log's cost figures count for
+    /// nothing.
     #[test]
     fn collect_total_cost_sums_matching_plan() {
         let tmp = tempfile::tempdir().unwrap();
-        let learn = tmp.path().join(".roko").join("learn");
-        std::fs::create_dir_all(&learn).unwrap();
-        let content = [
-            r#"{"plan_id":"plan-1","cost_usd":0.05,"task_id":"t1"}"#,
-            r#"{"plan_id":"plan-2","cost_usd":0.10,"task_id":"t2"}"#,
-            r#"{"plan_id":"plan-1","cost_usd":0.03,"task_id":"t3"}"#,
-        ]
-        .join("\n");
-        std::fs::write(learn.join("efficiency.jsonl"), content).unwrap();
+        write_ledger(
+            &tmp,
+            &[
+                ledger_row("plan-1", "t1", 0.05),
+                ledger_row("plan-2", "t2", 0.10),
+                ledger_row("plan-1", "t3", 0.03),
+            ],
+        );
+        let efficiency = RokoLayout::for_project(tmp.path()).efficiency_path();
+        std::fs::write(
+            efficiency,
+            r#"{"plan_id":"plan-1","cost_usd":9.0,"task_id":"t1"}"#,
+        )
+        .unwrap();
 
-        let cost = collect_total_cost_usd(tmp.path(), "plan-1");
-        assert!(cost.is_some());
-        let total = cost.unwrap();
-        assert!((total - 0.08).abs() < 1e-9);
+        let total = collect_total_cost_usd(tmp.path(), "plan-1").expect("the plan's cost");
+        assert!((total - 0.08).abs() < 1e-9, "{total}");
     }
 
     #[test]
     fn collect_total_cost_none_when_no_matching_plan() {
         let tmp = tempfile::tempdir().unwrap();
-        let learn = tmp.path().join(".roko").join("learn");
-        std::fs::create_dir_all(&learn).unwrap();
-        let content = r#"{"plan_id":"other","cost_usd":0.10,"task_id":"t1"}"#;
-        std::fs::write(learn.join("efficiency.jsonl"), content).unwrap();
+        write_ledger(&tmp, &[ledger_row("other", "t1", 0.10)]);
 
         let cost = collect_total_cost_usd(tmp.path(), "plan-1");
         assert!(cost.is_none());
     }
 
+    /// A malformed line is skipped, and a call of unknown cost counts for
+    /// nothing.
     #[test]
     fn collect_total_cost_tolerates_malformed_lines() {
         let tmp = tempfile::tempdir().unwrap();
-        let learn = tmp.path().join(".roko").join("learn");
-        std::fs::create_dir_all(&learn).unwrap();
-        let content = [
-            r#"{"plan_id":"plan-1","cost_usd":0.02,"task_id":"t1"}"#,
-            "this is not json",
-            r#"{"plan_id":"plan-1","cost_usd":0.01,"task_id":"t2"}"#,
-        ]
-        .join("\n");
-        std::fs::write(learn.join("efficiency.jsonl"), content).unwrap();
+        let mut unpriced: serde_json::Value =
+            serde_json::from_str(&ledger_row("plan-1", "t3", 0.0)).unwrap();
+        unpriced["priced"] = serde_json::Value::Bool(false);
+        write_ledger(
+            &tmp,
+            &[
+                ledger_row("plan-1", "t1", 0.02),
+                "this is not json".to_string(),
+                ledger_row("plan-1", "t2", 0.01),
+                unpriced.to_string(),
+            ],
+        );
 
         let cost = collect_total_cost_usd(tmp.path(), "plan-1");
         assert!(cost.is_some());

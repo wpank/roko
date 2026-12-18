@@ -220,7 +220,6 @@ const depth05 = [
 const depth06 = [
   ['system-prompt-builder-9-layer', '9-Layer System Prompt Builder'],
   ['5-stage-assembly-pipeline', '5-Stage Assembly Pipeline'],
-  ['enrichment-pipeline-13-step', '12-Step Enrichment Pipeline'],
   ['composer-trait', 'Composer Trait'],
   ['prompt-composer', 'Prompt Composer'],
   ['role-templates-11', '11 Role Templates'],
@@ -237,7 +236,7 @@ const depth06 = [
 const depth07 = [
   ['gate-trait', 'Gate Trait'],
   ['gate-pipeline', 'Gate Pipeline'],
-  ['gate-implementations-19', '19 Gate Implementations'],
+  ['gate-implementations', 'Gate Implementations'],
   ['7-rung-selector', '7-Rung Selector'],
   ['gate-dispatch-wiring', 'Gate Dispatch Wiring'],
   ['adaptive-thresholds-ema', 'Adaptive Thresholds (EMA)'],
@@ -248,8 +247,6 @@ const depth07 = [
   ['process-reward-models', 'Process Reward Models'],
   ['autonomous-eval-generation', 'Autonomous Eval Generation'],
   ['evoskills', 'EvoSkills'],
-  ['ratcheting', 'Ratcheting'],
-  ['forensic-ai-causal-replay', 'Forensic AI Causal Replay'],
 ]
 
 const depth08 = [
@@ -350,7 +347,6 @@ const depth12 = [
   ['forensic-ai', 'Forensic AI'],
   ['formal-verification', 'Formal Verification'],
   ['temporal-logic', 'Temporal Logic'],
-  ['adaptive-risk', 'Adaptive Risk'],
   ['mev-protection', 'MEV Protection'],
 ]
 
@@ -416,6 +412,7 @@ const depth19 = [
   ['builtin-tools', 'Built-in Tools'],
   ['mcp-architecture', 'MCP Architecture'],
   ['mcp-github', 'MCP GitHub'],
+  ['github-integration', 'GitHub Integration'],
   ['plugin-sdk', 'Plugin SDK'],
   ['plugin-loading-and-admission', 'Plugin Loading and Admission'],
   ['wasm-hooks-23', '23 WASM Hooks'],
@@ -515,7 +512,7 @@ const depth29 = [
 
 const depth30 = [
   ['conductor-architecture', 'Conductor Architecture'],
-  ['watcher-ensemble-12', '12-Watcher Ensemble'],
+  ['watcher-ensemble-12', 'Watcher Ensemble'],
   ['circuit-breaker', 'Circuit Breaker'],
   ['diagnosis-engine', 'Diagnosis Engine'],
   ['health-monitors', 'Health Monitors'],
@@ -539,6 +536,8 @@ const depth31 = [
   ['04-autocatalytic-compounding', 'Autocatalytic Compounding'],
   ['05-dgm-and-adas', 'DGM and ADAS'],
   ['06-dogfood-evidence', 'Dogfood Evidence'],
+  ['07-fast-development', 'FAST Development'],
+  ['08-evidence-bundles', 'Run Evidence Bundles'],
 ]
 
 const depth32 = [

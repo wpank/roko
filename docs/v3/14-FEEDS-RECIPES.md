@@ -14,9 +14,10 @@ health)
 Runtime `FeedCell` composition, bounded lifecycle supervision with
 exponential-backoff reconnect, three built-in serve-time feeds,
 canonical Bus Pulse routing via `FeedBusBridge`, recipe DAG
-validation/evaluation, atomic TOML recipe persistence, REST
-lifecycle/discovery/recipe APIs, CLI commands, and integration tests
-are all shipped. Deferred product work includes on-chain ERC-8004
+validation/evaluation, atomic TOML recipe persistence, REST feed
+lifecycle/discovery APIs, CLI commands, and integration tests
+are all shipped. Recipes have no REST API; `roko recipe` is their
+interface. Deferred product work includes on-chain ERC-8004
 feed advertisement, paid remote subscription routing, recipe template
 packs, backtesting, and dashboard authoring.
 
@@ -31,7 +32,6 @@ packs, backtesting, and dashboard authoring.
 | Recipe DAG types and evaluator | `crates/roko-core/src/recipe.rs` |
 | Recipe TOML store | `crates/roko-core/src/recipe_store.rs` |
 | Feed REST routes | `crates/roko-serve/src/routes/feeds.rs` |
-| Recipe REST routes | `crates/roko-serve/src/routes/recipes.rs` |
 | Feed CLI commands | `crates/roko-cli/src/commands/feed.rs` |
 | Recipe CLI commands | `crates/roko-cli/src/commands/recipe.rs` |
 | Built-in feed registration | `crates/roko-serve/src/state.rs` |
@@ -648,30 +648,8 @@ Public and private feeds bypass the payment gate.
 
 ### 7.2 Recipe Routes
 
-All recipe routes are under `/api/recipes`.
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/recipes` | List persisted recipe IDs |
-| `POST` | `/api/recipes` | Save a recipe (validates, auto-increments version) |
-| `GET` | `/api/recipes/{id}` | Load a recipe definition |
-| `DELETE` | `/api/recipes/{id}` | Delete a persisted recipe |
-| `POST` | `/api/recipes/{id}/evaluate` | Evaluate a recipe with JSON input map |
-
-#### Evaluate endpoint
-
-`POST /api/recipes/{id}/evaluate` accepts a JSON body mapping input
-feed names to numeric values:
-
-```json
-{
-  "left": 2.0,
-  "right": 6.0
-}
-```
-
-Returns the recipe output value (scalar or keyed object for multi-sink
-recipes).
+Serve has no recipe routes; `roko recipe list/show/validate/run` manages and evaluates recipes from the
+workspace (section 8.2).
 
 ---
 
@@ -848,7 +826,6 @@ Feed infrastructure is verified by tests in:
   cycle detection, validation errors
 - `crates/roko-core/src/recipe_store.rs` -- TOML round-trip, version
   auto-increment, path traversal rejection
-- `crates/roko-serve/src/routes/recipes.rs` -- empty store listing
 - `crates/roko-cli/src/commands/recipe.rs` -- input parsing
   (JSON literals vs. strings)
 
@@ -889,8 +866,7 @@ deferred and not claimed by the E27 acceptance:
 | Runtime supervision (`RuntimeRegistry`, `FeedHandle`, `ReconnectPolicy`) | `roko-core` | Shipped (E27) |
 | Recipe DAG (`Recipe`, `RecipeNode`, `RecipeEdge`, `ScoreOp`) | `roko-core` | Shipped (E27) |
 | Recipe TOML store (`RecipeStore`) | `roko-core` | Shipped (E27) |
-| Feed REST routes (14 endpoints) | `roko-serve` | Shipped (E27) |
-| Recipe REST routes (5 endpoints) | `roko-serve` | Shipped (E27) |
+| Feed REST routes (`/api/feeds`) | `roko-serve` | Shipped (E27) |
 | Feed CLI commands (7 subcommands) | `roko-cli` | Shipped (E27) |
 | Recipe CLI commands (4 subcommands) | `roko-cli` | Shipped (E27) |
 | Built-in feed registration (3 feeds) | `roko-serve` (state) | Shipped (E27) |

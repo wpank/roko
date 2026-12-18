@@ -13,7 +13,7 @@ updated = 2026-10-17
 last_verified = 2026-10-17
 source = "bug-be2a53 worker 2026-10-17: the check-side fix leaves tool commands and provider CLIs on the shared dir"
 discovered_from = "work:bug-be2a53"
-anchors = ["crates/roko-core/src/child_env.rs::apply_gate_env", "crates/roko-cli/src/dispatch_v2.rs::shared_target_dir"]
+anchors = ["crates/roko-core/src/child_env.rs::apply_gate_env"]
 links = { depends_on = [], blocks = [], related = ["bug-be2a53"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -45,7 +45,9 @@ purpose (`dispatch_v2.rs::shared_target_dir`, `ROKO_AGENT_SHARED_TARGET=1`), so 
 ## Where
 
 - `crates/roko-core/src/child_env.rs::apply_gate_env` (tool commands) and `CredentialScrub` (provider CLIs).
-- `crates/roko-cli/src/dispatch_v2.rs::shared_target_dir` (the FAST lane's sharing).
+- `crates/roko-cli/src/dispatch_v2.rs::shared_target_dir` (the FAST lane's sharing). 2026-12-15: deleted with the
+  test-only CLI invocation builder it belonged to (find-30598f); nothing live read `ROKO_AGENT_SHARED_TARGET`
+  (find-f855ec), so the FAST lane's sharing named here never ran.
 - The check-side rule to reuse: `child_env.rs::build_dir_is_own` and `drop_shared_build_dirs` (bug-be2a53).
 
 ## Current state

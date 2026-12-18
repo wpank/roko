@@ -58,7 +58,7 @@ File classifications:
 | 01 | Orchestration | 5 | 5 | 5 | 5 | 5 | 5 | **30/30** | Graph engine: Wired |
 | 02 | Agents | 5 | 5 | 5 | 4 | 5 | 4 | **28/30** | roko-agent: Wired (12 providers) |
 | 03 | Composition | 5 | 5 | 5 | 4 | 5 | 4 | **28/30** | roko-compose: Wired |
-| 04 | Verification | 5 | 5 | 5 | 5 | 5 | 5 | **30/30** | roko-gate: Wired (19 gates) |
+| 04 | Verification | 5 | 5 | 5 | 5 | 5 | 5 | **30/30** | roko-gate: Wired |
 | 05 | Learning | 5 | 5 | 5 | 5 | 5 | 5 | **30/30** | roko-learn: Wired |
 | 06 | Neuro | 5 | 5 | 5 | 4 | 5 | 4 | **28/30** | roko-neuro: Wired |
 | 07 | Conductor | 5 | 5 | 5 | 5 | 5 | 5 | **30/30** | roko-conductor: Wired |
@@ -100,7 +100,7 @@ Integration wiring saw the largest improvement (+0.9) reflecting the 48 accepted
 | roko-agent | 1,100+ | Yes | **Wired** (12 providers) | +550 tests, 7 new providers |
 | roko-agent-server | 200+ | Yes (sidecar) | **Wired** | New crate |
 | roko-serve | 800+ | Yes | **Wired** | +774 tests; route counts in `tools/http_route_inventory.snapshot.json` |
-| roko-gate | 500+ | Yes | **Wired** (19 gates) | +300 tests, 8 new gates |
+| roko-gate | 500+ | Yes | **Wired** | +300 tests, 8 new gates |
 | roko-compose | 300+ | Yes | **Wired** | +277 tests |
 | roko-conductor | 350+ | Yes | **Wired** (12 watchers) | +220 tests, +2 watchers |
 | roko-learn | 600+ | Yes | **Wired** | +252 tests, experiments live |
@@ -173,8 +173,8 @@ The v1 audit identified five rewrite-track candidates. Here is their resolution:
 | R1: roko-core kernel | Engram + Pulse model adopted, Bus as kernel trait | Done |
 | R2: roko-learn reorganization | Restructured with experiments, playbooks, bandits | Done |
 | R3: Substrate trait rewrite | Expanded with query/scan semantics, cold tier | Done |
-| R4: Gate pipeline | Expanded to 19 gates, 7-rung pipeline with adaptive thresholds | Done (incremental) |
-| R5: roko-compose engine | 9-layer SystemPromptBuilder with enrichment pipeline | Done |
+| R4: Gate pipeline | Expanded the gates to a 7-rung pipeline with adaptive thresholds | Done (incremental) |
+| R5: roko-compose engine | 9-layer SystemPromptBuilder | Done |
 
 All five were addressed, though R4 took the incremental rather than rewrite path.
 

@@ -196,7 +196,6 @@ These flags are `global = true`: each is accepted before the subcommand or after
 | `--log-format text\|json` | enum | `text` | Tracing log format. |
 | `--quiet` | flag | false | Suppress non-essential output. |
 | `--no-replan` | flag | false | Disable re-planning; gate failures become terminal failures. |
-| `--headless` | flag | false | Run as a headless daemon (background service). |
 | `--color auto\|always\|never` | enum | `auto` | Control ANSI color output. |
 | `--timing` | flag | false | Print elapsed time after command execution. Also enabled by `ROKO_TIMING=1`. |
 | `--no-serve` | flag | false | Do not start the HTTP control plane in the background. |
@@ -317,7 +316,7 @@ roko run <plan-dir> [--fresh] [--resume-plan [<path>]]
 The global flags (`--model`, `--role`, `--json`, `--effort`, `--quiet`) apply as usual.
 `roko run` does not classify intent: a question is not routed to research. Use
 `roko think "<question>"` or `roko research topic "<topic>"` for questions. For the full set
-of plan-run options (`--max-tasks`, `--budget-override`, `--approval` and the rest), run the
+of plan-run options (`--max-tasks`, `--budget-override`, `--tui` and the rest), run the
 plan with `roko plan run`.
 
 <details>
@@ -343,7 +342,7 @@ roko run "Deploy to staging" --serve
 runs ended and what they spent.
 
 ```
-roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
+roko status [--workdir <path>] [--details] [--quick] [--cfactor]
 ```
 
 | Flag | Description |
@@ -352,7 +351,6 @@ roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
 | `--details` | Add roko's internals: signal counts, efficiency events by role, prompt experiments, adaptive gate thresholds, and cost by model and plan. |
 | `--quick` | A compact three-line health summary: provider, learning state, workspace. |
 | `--cfactor` | Compute and persist the latest C-Factor snapshot. |
-| `--surfaces` | Print the CLI/TUI/backend surface inventory instead of the status. |
 
 A workspace after a build of 13 plans:
 
@@ -519,8 +517,7 @@ went, and the next command (`roko plan status` shows the same summary later).
 | `<plans-dir>` | required | Path to the plans directory. |
 | `--workdir <path>` | cwd | Working directory (repo root). |
 | `--resume-plan [<path>]` | — | Graph accepts a checkpoint root (one directory per plan) or a manifest file for a single-plan run; its default is `.roko/state/graph/`. Alias: `--resume-state`. |
-| `--tui` | false | Open the full-screen dashboard instead of the live view; it closes when the run ends. Alias: `--approval`. A plan with `[meta] approval = "per_task"` opens it by itself, to approve or reject each verified task. |
-| `--no-tui` | false | The live view, the default. Kept so scripts that pass it still work. |
+| `--tui` | false | Open the full-screen dashboard instead of the live view; it closes when the run ends. A plan with `[meta] approval = "per_task"` opens it by itself, to approve or reject each verified task. |
 | `--no-serve` | false | Don't start the HTTP control plane in the background. |
 | `--no-audit` | false | Run no random audits for this run (`[audit] enabled = false` does the same for every run). |
 | `--rich-topology` | false | Run each task as the production subgraph, with a gate step that runs roko-gate's full pipeline. |
@@ -576,7 +573,7 @@ roko plan run plans/ --resume-plan
 ```bash
 roko plan run plans/                                       # Run all plans (Graph engine, default)
 roko plan run plans/my-plan                                # Run one plan directory
-roko plan run plans/ --approval                            # Connected approval TUI
+roko plan run plans/ --tui                                 # Connected approval TUI
 roko plan run plans/ --dry-run                             # Preview without executing
 roko plan run plans/ --fresh                               # Archive old state and start clean
 roko plan run plans/ --resume-plan                         # Resume from last checkpoint
@@ -595,7 +592,7 @@ the plan with `roko run plans/<slug>`.
 
 ```
 roko plan generate <prompt...> [--from-file <path>] [--context <path>]...
-                   [--from-notes [--tag <tag>]] [--from-backlog <ids>]
+                   [--from-notes [--tag <tag>]]
 ```
 
 | Arg/Flag | Description |
@@ -605,7 +602,6 @@ roko plan generate <prompt...> [--from-file <path>] [--context <path>]...
 | `--context <path>` | Additional context files, directories or globs for the planner's prompt (repeatable). |
 | `--from-notes` | Read notes from `.roko/notes/`, cluster them, and write one plan per cluster. |
 | `--tag <tag>` | With `--from-notes`, use only notes with this tag. |
-| `--from-backlog <ids>` | Write plans from `tmp/backlog/<id>-*.md` specs (one ID or comma-separated IDs), with deterministic slugs. |
 
 The planner model is `[authoring] planner_model`; the global `--model` overrides it.
 A word after `roko plan` that names no subcommand is a usage error, not a prompt: write
@@ -614,7 +610,6 @@ A word after `roko plan` that names no subcommand is a usage error, not a prompt
 ```bash
 roko plan generate "Add OAuth2 login"            # writes plans/add-oauth2-login/
 roko plan generate --from-file oauth2-login.md --context src/auth/
-roko plan generate --from-backlog 206,120
 ```
 
 #### `roko plan regenerate`
@@ -646,7 +641,8 @@ They are unknown commands now, as are the deprecated aliases that outlived their
 | `roko show --live` | `roko show --dashboard` |
 | `roko replay --as-of <step>` | `roko replay --from-event <step>` |
 | `roko research enhance-prd <slug>` | `roko research enhance-plan <slug>` |
-| `roko backlog import` | `roko plan generate --from-backlog <ids>` |
+| `roko backlog import`, `list`, `mark-done` | `python3 tools/work.py`; `roko plan generate --from-file <spec>` |
+| `roko backlog audit` | `roko plan audit` |
 
 ---
 

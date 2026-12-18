@@ -105,10 +105,7 @@ fn is_remote_subscription_eligible(subscription: &Subscription, topic: &str) -> 
 
 /// Durable location of the relay subscription journal.
 pub(crate) fn journal_path(workdir: &Path) -> PathBuf {
-    workdir
-        .join(".roko")
-        .join("state")
-        .join("subscription-relay-journal.json")
+    roko_fs::RokoLayout::for_project(workdir).subscription_relay_journal_path()
 }
 
 fn unix_timestamp() -> u64 {

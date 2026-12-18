@@ -50,7 +50,6 @@ pub mod feedback;
 pub mod fswatcher;
 #[cfg(feature = "groups")]
 pub mod group_runtime;
-pub mod integrations;
 pub mod interrupted_runs;
 pub mod job_runner;
 pub mod jwks;
@@ -63,6 +62,7 @@ pub mod relay;
 pub mod retention;
 pub mod routes;
 pub mod run_end;
+pub mod run_table;
 pub mod runtime;
 pub mod runtime_event_bridge;
 mod runtime_projection;
@@ -105,7 +105,6 @@ use tracing::{debug, info, warn};
 use roko_core::Signal;
 use roko_core::config::schema::RokoConfig;
 use roko_core::config::showcase::PASSPHRASE_HASH_ENV;
-use roko_core::connector::{ConnectorHealth, ConnectorInfo, ConnectorKind, ConnectorStatus};
 use roko_core::dashboard_snapshot::DashboardEvent;
 use roko_core::feed::{FeedAccess, FeedInfo, FeedKind};
 use roko_core::foundation::EventConsumer;
@@ -333,26 +332,6 @@ impl ServerBuildConfig {
             .unwrap_or(&self.roko_config.server.bind)
     }
 
-    /// Resolve the effective port from CLI override or config.
-    pub fn effective_port(&self) -> u16 {
-        self.port.unwrap_or_else(|| {
-            // Prefer [serve].port when [server].port is still the default.
-            if self.roko_config.server.port == 6677 {
-                self.roko_config
-                    .serve
-                    .port
-                    .unwrap_or(self.roko_config.server.port)
-            } else {
-                self.roko_config.server.port
-            }
-        })
-    }
-
-    /// Resolve the effective address string (`bind:port`).
-    pub fn effective_addr(&self) -> String {
-        format!("{}:{}", self.effective_bind(), self.effective_port())
-    }
-
     /// Persist the resolved listener bind into the configuration shared with
     /// request handlers. CLI overrides must be visible to authorization checks;
     /// retaining the file value here can otherwise misclassify a public listener
@@ -377,23 +356,20 @@ impl ServerBuildConfig {
 /// `serve.acknowledge_public_risk` / `serve.auth.enabled` checks in
 /// [`validate_bind_safety`]).
 ///
-/// `PORT` stands in for the configured port only: an explicit `--port`
-/// beats it (gap-fb1594).
+/// The port is roko-core's one rule ([`ServerConfig::listen_port`]):
+/// `--port`, then `PORT`, then `[server].port` (gap-fb1594, bug-76085e).
+///
+/// [`ServerConfig::listen_port`]: roko_core::config::ServerConfig::listen_port
 pub(crate) fn resolve_bind_with_port_env(
-    config_bind: &str,
+    server: &roko_core::config::ServerConfig,
     cli_bind_override: Option<&str>,
-    config_port: u16,
     cli_port_override: Option<u16>,
     port_env: Option<&str>,
 ) -> Result<(String, u16)> {
-    let resolved_port = match (cli_port_override, port_env) {
-        (Some(port), _) => port,
-        (None, Some(value)) => value
-            .parse::<u16>()
-            .with_context(|| format!("PORT env var must be a valid u16 (got {value:?})"))?,
-        (None, None) => config_port,
-    };
-    let resolved_bind = cli_bind_override.unwrap_or(config_bind).to_string();
+    let resolved_port = server
+        .listen_port(cli_port_override, port_env)
+        .map_err(anyhow::Error::msg)?;
+    let resolved_bind = cli_bind_override.unwrap_or(&server.bind).to_string();
     Ok((resolved_bind, resolved_port))
 }
 
@@ -403,7 +379,6 @@ pub(crate) fn resolve_bind_with_port_env(
 /// constructed application state together so the same server implementation
 /// can be reused by the CLI and future embedders.
 pub struct ServerBuilder {
-    addr: String,
     config: ServerBuildConfig,
     state: Option<Arc<AppState>>,
 }
@@ -412,9 +387,7 @@ impl ServerBuilder {
     /// Start a new server builder from the resolved runtime config.
     #[must_use]
     pub fn new(config: ServerBuildConfig) -> Self {
-        let addr = config.effective_addr();
         Self {
-            addr,
             config,
             state: None,
         }
@@ -453,25 +426,20 @@ impl ServerBuilder {
         // port and keep the bind from config (default `127.0.0.1`). Setting
         // `[server].bind = "0.0.0.0"` in `roko.toml` is the explicit opt-in.
         // An explicit `--port` beats it (gap-fb1594).
-        let port_env = std::env::var("PORT")
-            .ok()
-            .filter(|_| self.config.port.is_none());
-        let addr = if let Some(value) = port_env.as_deref() {
-            let (bind, port) = resolve_bind_with_port_env(
-                &effective_bind,
-                self.config.bind.as_deref(),
-                self.config.roko_config.server.port,
-                self.config.port,
-                Some(value),
-            )?;
+        let port_env = std::env::var("PORT").ok();
+        let (bind, port) = resolve_bind_with_port_env(
+            &self.config.roko_config.server,
+            Some(&effective_bind),
+            self.config.port,
+            port_env.as_deref(),
+        )?;
+        if self.config.port.is_none() && port_env.is_some() {
             info!(
                 "PORT env var detected ({port}); binding to {bind}:{port} \
                  (set `[server].bind = \"0.0.0.0\"` for a public bind)"
             );
-            format!("{bind}:{port}")
-        } else {
-            self.addr.clone()
-        };
+        }
+        let addr = format!("{bind}:{port}");
 
         let workdir = self.config.workdir.clone();
         let runtime = Arc::clone(&self.config.runtime);
@@ -552,10 +520,6 @@ impl ServerBuilder {
         let _telemetry_producer_bridge = start_telemetry_producer_bridge(Arc::clone(&state));
         start_builtin_event_sources(Arc::clone(&state), roko_config.as_ref().clone());
         let _trigger_runtime = trigger_runtime::ensure_trigger_runtime(&state).await;
-        if let Err(error) = state.gateway_http.gateway.spawn_gateway_loop() {
-            warn!(%error, "failed to start E26 inference gateway handle loop");
-        }
-        let _gateway_batch_loop = state.gateway_http.spawn_batch_loop();
         let _config_watcher = config_watcher::start_config_watcher(Arc::clone(&state));
         let _calibration_mirror =
             routes::showcase::economics::start_calibration_mirror(Arc::clone(&state));
@@ -569,7 +533,6 @@ impl ServerBuilder {
         let _orchestrator_bridge =
             start_orchestrator_event_bridge_dedup(Arc::clone(&state), bridge_dedup);
         let _state_saver = start_state_snapshot_saver(Arc::clone(&state));
-        let _cascade_router_saver = start_cascade_router_saver(Arc::clone(&state));
         let _job_runner = job_runner::start_job_runner(Arc::clone(&state));
         let _cold_archival = start_cold_archival_timer(Arc::clone(&state));
         let _handle_gc = start_handle_gc(Arc::clone(&state));
@@ -696,7 +659,9 @@ impl ServerBuilder {
         // under .roko/ so long-running serve sessions do not grow one unbounded file.
         if let Some(rpc_url) = self.config.roko_config.chain.rpc_url.as_deref() {
             let rpc = rpc_url.to_string();
-            let log_dir = self.config.workdir.join(".roko");
+            let log_dir = roko_fs::RokoLayout::for_project(&self.config.workdir)
+                .root()
+                .to_path_buf();
             tokio::spawn(async move {
                 let watcher = std::env::current_exe()
                     .ok()
@@ -1102,12 +1067,22 @@ pub(crate) fn warn_if_auth_misconfigured(auth: &roko_core::config::ServeAuthConf
     }
 }
 
+/// Why a showcase serve with `[showcase] live_enabled = true` does not start: the showcase has no
+/// live run route (`POST /api/showcase/runs`, backlog task 9357 in held gap-05c4c0), so nothing
+/// would hold the caps `[showcase.caps]` promises a visitor's runs (gap-62db53, Will's decision
+/// of 2026-12-15 on CORE-16). The route that lands with 9357 enforces all seven, and lifts this.
+const LIVE_SLICES_REFUSAL: &str = "showcase.live_enabled must be false: the showcase has no live \
+     run route yet (backlog task 9357), so nothing would hold [showcase.caps] (max_tasks_per_run, \
+     max_run_wall_secs, runs_per_session_per_day, per_run_usd, daily_usd, total_usd, \
+     max_concurrent_runs)";
+
 /// Refuse to start a showcase serve that is half configured (S11 §4.7, 9320).
 ///
 /// With `[showcase] enabled = true`, serve starts only when auth is on in `enforce` mode,
 /// `showcase.public_origin` is set, `passphrase_hash` (`ROKO_SHOWCASE_PASSPHRASE_HASH`) is an
-/// Argon2id PHC string and no Privy app id is configured. Otherwise it would come up fail-open
-/// while looking configured. The error names every rule that fails.
+/// Argon2id PHC string, no Privy app id is configured and the live slices are off
+/// ([`LIVE_SLICES_REFUSAL`]). Otherwise it would come up fail-open while looking configured. The
+/// error names every rule that fails.
 ///
 /// # Errors
 ///
@@ -1135,6 +1110,9 @@ pub fn validate_showcase_mode(config: &RokoConfig, passphrase_hash: Option<&str>
     }
     if auth.privy_app_id.is_some() {
         missing.push("serve.auth.privy_app_id must not be set");
+    }
+    if showcase.live_enabled {
+        missing.push(LIVE_SLICES_REFUSAL);
     }
     if missing.is_empty() {
         return Ok(());
@@ -1258,7 +1236,6 @@ pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) 
     let _orchestrator_bridge =
         start_orchestrator_event_bridge_dedup(Arc::clone(&state), bridge_dedup);
     let _state_saver = start_state_snapshot_saver(Arc::clone(&state));
-    let _cascade_router_saver = start_cascade_router_saver(Arc::clone(&state));
     let _job_runner = job_runner::start_job_runner(Arc::clone(&state));
     let _cold_archival = start_cold_archival_timer(Arc::clone(&state));
     let router = build_server_router(
@@ -1494,7 +1471,7 @@ fn build_app_state(
     }
 
     // AppState loaded the cascade router every surface shares (bug-012303)
-    // from the persisted snapshot, so gateway selection reuses the learned
+    // from the persisted snapshot, so model selection reuses the learned
     // bandit state instead of rebuilding it on the first request.
     if let Some(router) = state.cascade_router.get_mut().as_ref() {
         let router_path = state.layout.cascade_router_path();
@@ -1533,20 +1510,16 @@ fn build_app_state(
         snapshot.knowledge_entries = knowledge;
     });
 
-    // Seed connector and feed registries with default entries so routes
-    // return real data instead of empty arrays (audit finding A3).
+    // Seed the feed registry with default entries so routes return real
+    // data instead of empty arrays (audit finding A3).
     seed_default_registries(&state);
 
     Ok(state)
 }
 
-/// Populate the connector and feed registries with default entries that
-/// reflect the actual on-disk data files. Called once during server startup
-/// before the `AppState` is shared behind an `Arc`.
-///
-/// Connectors registered:
-/// - **filesystem**: the local `.roko/` data directory (`Database` kind)
-/// - **neuro-store**: the durable knowledge store (`Database` kind)
+/// Populate the feed registry with default entries that reflect the actual
+/// on-disk data files. Called once during server startup before the
+/// `AppState` is shared behind an `Arc`.
 ///
 /// Feeds registered:
 /// - **signals**: `.roko/signals.jsonl` — raw signal log (`Raw` kind)
@@ -1562,48 +1535,6 @@ fn seed_default_registries(state: &AppState) {
 fn seed_default_registries_inner(state: &AppState) {
     let now = chrono::Utc::now();
     let layout = &state.layout;
-
-    // ── Connectors ────────────────────────────────────────────────────
-    let mut connectors = state.connectors.blocking_write();
-
-    let roko_root = layout.root().to_string_lossy().to_string();
-    connectors.register(ConnectorInfo {
-        name: "filesystem".to_string(),
-        kind: ConnectorKind::Database,
-        health: ConnectorHealth {
-            status: ConnectorStatus::Connected,
-            latency_ms: 0,
-            last_check: now,
-        },
-        created_at: now,
-        metadata: serde_json::json!({
-            "description": "Local .roko/ data directory",
-            "path": roko_root,
-        }),
-    });
-
-    let neuro_path = layout.root().join("neuro");
-    connectors.register(ConnectorInfo {
-        name: "neuro-store".to_string(),
-        kind: ConnectorKind::Database,
-        health: ConnectorHealth {
-            status: if neuro_path.exists() {
-                ConnectorStatus::Connected
-            } else {
-                ConnectorStatus::Disconnected
-            },
-            latency_ms: 0,
-            last_check: now,
-        },
-        created_at: now,
-        metadata: serde_json::json!({
-            "description": "Durable knowledge store (neuro)",
-            "path": neuro_path.to_string_lossy(),
-        }),
-    });
-
-    let connector_count = connectors.list().len();
-    drop(connectors);
 
     // ── Feeds ─────────────────────────────────────────────────────────
     let mut feeds = state.feeds.blocking_write();
@@ -1667,18 +1598,17 @@ fn seed_default_registries_inner(state: &AppState) {
     drop(feeds);
 
     info!(
-        connectors = connector_count,
         feeds = feed_count,
         signals_path = %signals_path.display(),
         episodes_path = %episodes_path.display(),
         efficiency_path = %efficiency_path.display(),
-        "seeded default connector and feed registries"
+        "seeded the default feed registry"
     );
 }
 
 /// Scan `.roko/jobs/*.json` and return a vec of `MarketplaceJob`.
 fn scan_marketplace_jobs(workdir: &Path) -> Vec<roko_core::MarketplaceJob> {
-    let dir = workdir.join(".roko").join("jobs");
+    let dir = roko_fs::RokoLayout::for_project(workdir).jobs_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
@@ -2204,9 +2134,6 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
         // it is bridged or listed here.
         ServerEvent::AgentTrace { .. }
         | ServerEvent::Episode { .. }
-        | ServerEvent::InferenceStarted { .. }
-        | ServerEvent::InferenceCompleted { .. }
-        | ServerEvent::InferenceFailed { .. }
         | ServerEvent::SomaticMarkerFired { .. }
         | ServerEvent::OperationStarted { .. }
         | ServerEvent::OperationCompleted { .. }
@@ -2674,29 +2601,10 @@ fn start_state_snapshot_saver(state: Arc<AppState>) -> JoinHandle<()> {
     })
 }
 
-/// Periodically save the cascade router every serve surface shares
-/// (bug-012303), so what serve learns reaches other processes while it runs.
-/// Each save merges into the snapshot on disk; shutdown saves once more.
-fn start_cascade_router_saver(state: Arc<AppState>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-        interval.tick().await; // skip the first immediate tick
-        loop {
-            tokio::select! {
-                _ = state.cancel.cancelled() => break,
-                _ = interval.tick() => {}
-            }
-            if let Err(err) = state.save_cascade_router().await {
-                warn!(error = %err, "periodic cascade router save failed");
-            }
-        }
-    })
-}
-
-/// Periodic GC for completed/failed operation handles (§15.6).
+/// Periodic GC of the run table's ended runs (§15.6).
 ///
-/// Without this, `active_runs`, `active_plans`, and `operations` HashMaps
-/// grow unboundedly as completed JoinHandles accumulate.
+/// Without this, the run table (`AppState::runs`) grows unboundedly as the
+/// handles of ended runs accumulate.
 fn start_handle_gc(state: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -2935,7 +2843,9 @@ fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
             }
 
             let workdir = &state.workdir;
-            let roko_dir = workdir.join(".roko");
+            let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+                .root()
+                .to_path_buf();
             if !roko_dir.is_dir() {
                 continue;
             }
@@ -4080,7 +3990,7 @@ mod tests {
     use roko_core::foundation::FeedbackEvent;
     use roko_gate::AdaptiveThresholds;
     use roko_learn::cascade_router::CascadeRouter;
-    use roko_learn::model_router::{CONTEXT_DIM, RoutingContext};
+    use roko_learn::model_router::CONTEXT_DIM;
     use serde_json::Value;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -4464,40 +4374,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn shutdown_persists_cascade_router_state() {
-        let dir = tempdir().expect("tempdir");
-        let workdir = dir.path().to_path_buf();
-        let state = build_app_state(
-            workdir.clone(),
-            Arc::new(NoOpRuntime),
-            roko_core::config::schema::RokoConfig::default(),
-            None,
-            None,
-            None,
-        )
-        .expect("build_app_state");
-
-        let router = CascadeRouter::new(vec!["claude-sonnet-4-6".to_string()]);
-        router.observe(vec![0.0; CONTEXT_DIM], 0, 1.0);
-        {
-            let mut guard = state.cascade_router.write().await;
-            *guard = Some(Arc::new(router));
-        }
-
-        state.shutdown().await;
-
-        let reloaded = CascadeRouter::load_or_new(
-            &state.layout.cascade_router_path(),
-            vec!["claude-sonnet-4-6".to_string()],
-        );
-        assert_eq!(reloaded.total_observations(), 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn shared_cascade_router_persists_gateway_and_feedback_observations() {
-        // bug-012303: serve builds one cascade router. The inference gateway
-        // routes with it, observations through any handle on it land in it,
-        // and saving AppState's router persists them.
+    async fn serve_model_calls_train_no_router() {
+        // find-c4e0f8: serve routes with the cascade router it loads at
+        // start, and its model calls are captures: no check settles them, so
+        // the model-call service's feedback observes nothing on the router,
+        // and shutdown writes no snapshot. Graph runs own the router.
         let dir = tempdir().expect("tempdir");
         let model = "claude-sonnet-4-6";
         let mut config = roko_core::config::schema::RokoConfig::default();
@@ -4524,15 +4405,6 @@ mod tests {
             .await
             .clone()
             .expect("serve loads one cascade router");
-        let gateway_router = state.gateway_http.gateway.cascade_router();
-        assert!(
-            Arc::ptr_eq(gateway_router, &router),
-            "the gateway routes with the shared router"
-        );
-
-        // A failed attempt, observed through the gateway's handle.
-        gateway_router.record_observation(&RoutingContext::default(), model, 0.0, false);
-        // A successful model call, as the model-call service reports one.
         state
             .model_call_service
             .feedback_sink()
@@ -4559,23 +4431,13 @@ mod tests {
             })
             .await
             .expect("record the model call");
-        assert_eq!(router.confidence_snapshot()[model], (2, 1));
+        assert_eq!(router.total_observations(), 0);
 
         state.shutdown().await;
 
-        let router_path = state.layout.cascade_router_path();
-        let reloaded = CascadeRouter::load_or_new(&router_path, vec![model.to_string()]);
-        assert_eq!(reloaded.confidence_snapshot()[model], (2, 1));
-        assert_eq!(reloaded.total_observations(), 2);
-        // The journaled model call is in the saved snapshot, and the save
-        // truncated the journal, so a replay cannot count it twice.
         let learn_dir = state.layout.learn_dir();
-        let segments_dir = learn_dir.join(roko_learn::wal::SEGMENTS_DIR);
-        for segment in std::fs::read_dir(&segments_dir).expect("the journal's segments") {
-            let path = segment.expect("segment").path();
-            let entries = roko_learn::wal::replay_wal(&path).expect("read the segment");
-            assert!(entries.is_empty(), "{} holds saved entries", path.display());
-        }
+        assert!(!state.layout.cascade_router_path().exists());
+        assert!(!learn_dir.join(roko_learn::wal::SEGMENTS_DIR).exists());
     }
 
     #[tokio::test]
@@ -4876,6 +4738,14 @@ mod tests {
         assert_eq!(started.elapsed(), grace);
     }
 
+    /// The `[server]` table with `bind` and the default port, 6677.
+    fn server_bound_to(bind: &str) -> roko_core::config::ServerConfig {
+        roko_core::config::ServerConfig {
+            bind: bind.to_string(),
+            ..roko_core::config::ServerConfig::default()
+        }
+    }
+
     /// T3-25: a `PORT` env override must replace **only** the port, leaving
     /// the configured bind (default `127.0.0.1`) intact. Cloud platforms set
     /// `PORT` to choose a port; they do not (and should not) imply a public
@@ -4883,10 +4753,9 @@ mod tests {
     #[test]
     fn port_env_override_keeps_loopback_bind_by_default() {
         let (bind, port) = resolve_bind_with_port_env(
-            "127.0.0.1", // server.bind default
-            None,        // no CLI --bind
-            6677,        // server.port default
-            None,        // no CLI --port
+            &server_bound_to("127.0.0.1"), // the [server] defaults
+            None,                          // no CLI --bind
+            None,                          // no CLI --port
             Some("8080"),
         )
         .expect("resolve");
@@ -4899,7 +4768,8 @@ mod tests {
     #[test]
     fn port_env_override_respects_explicit_public_bind() {
         let (bind, port) =
-            resolve_bind_with_port_env("0.0.0.0", None, 6677, None, Some("8080")).expect("resolve");
+            resolve_bind_with_port_env(&server_bound_to("0.0.0.0"), None, None, Some("8080"))
+                .expect("resolve");
         assert_eq!(bind, "0.0.0.0");
         assert_eq!(port, 8080);
     }
@@ -4910,12 +4780,13 @@ mod tests {
     /// `--port` beats it (gap-fb1594).
     #[test]
     fn port_env_override_respects_cli_bind_override() {
+        let loopback = server_bound_to("127.0.0.1");
         let (bind, port) =
-            resolve_bind_with_port_env("127.0.0.1", Some("10.0.0.5"), 6677, Some(7777), Some("80"))
+            resolve_bind_with_port_env(&loopback, Some("10.0.0.5"), Some(7777), Some("80"))
                 .expect("resolve");
         assert_eq!(bind, "10.0.0.5");
         assert_eq!(port, 7777);
-        let (_, port) = resolve_bind_with_port_env("127.0.0.1", None, 6677, None, Some("80"))
+        let (_, port) = resolve_bind_with_port_env(&loopback, None, None, Some("80"))
             .expect("resolve without --port");
         assert_eq!(port, 80);
     }
@@ -4924,14 +4795,14 @@ mod tests {
     /// fall through to config defaults).
     #[test]
     fn no_port_env_falls_back_to_cli_or_config() {
-        let (bind, port) = resolve_bind_with_port_env("127.0.0.1", None, 6677, None, None)
-            .expect("resolve fallback");
+        let loopback = server_bound_to("127.0.0.1");
+        let (bind, port) =
+            resolve_bind_with_port_env(&loopback, None, None, None).expect("resolve fallback");
         assert_eq!(bind, "127.0.0.1");
         assert_eq!(port, 6677);
 
-        let (bind, port) =
-            resolve_bind_with_port_env("127.0.0.1", Some("0.0.0.0"), 6677, Some(9999), None)
-                .expect("resolve overrides");
+        let (bind, port) = resolve_bind_with_port_env(&loopback, Some("0.0.0.0"), Some(9999), None)
+            .expect("resolve overrides");
         assert_eq!(bind, "0.0.0.0");
         assert_eq!(port, 9999);
     }
@@ -5004,8 +4875,13 @@ mod tests {
 
     #[test]
     fn invalid_port_env_returns_error() {
-        let err = resolve_bind_with_port_env("127.0.0.1", None, 6677, None, Some("not-a-port"))
-            .expect_err("non-numeric PORT must fail");
+        let err = resolve_bind_with_port_env(
+            &server_bound_to("127.0.0.1"),
+            None,
+            None,
+            Some("not-a-port"),
+        )
+        .expect_err("non-numeric PORT must fail");
         let msg = err.to_string();
         assert!(
             msg.contains("PORT env var must be a valid u16"),
@@ -5109,6 +4985,38 @@ mod tests {
             assert!(message.contains(rule), "{message}");
             assert!(message.contains("half configured"), "{message}");
             assert_eq!(message.matches(" must ").count(), 1, "{message}");
+        }
+    }
+
+    /// gap-62db53 (Will's decision of 2026-12-15 on CORE-16, option 3): the showcase has no live
+    /// run route yet (backlog task 9357), so nothing would hold `[showcase.caps]`. A showcase that
+    /// asks for its live slices refuses to start, naming the seven caps; one that is replay only
+    /// starts.
+    #[test]
+    fn showcase_mode_refuses_live_runs_while_nothing_holds_the_caps() {
+        const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+        let mut replay_only = RokoConfig::default();
+        replay_only.showcase.enabled = true;
+        replay_only.showcase.public_origin = Some("https://roko-showcase.fly.dev".to_string());
+        assert!(validate_showcase_mode(&replay_only, Some(HASH)).is_ok());
+
+        let mut live = replay_only.clone();
+        live.showcase.live_enabled = true;
+        let message = validate_showcase_mode(&live, Some(HASH))
+            .expect_err("live slices with no run route to hold the caps")
+            .to_string();
+        assert!(message.contains("showcase.live_enabled"), "{message}");
+        assert!(message.contains("9357"), "{message}");
+        for cap in [
+            "max_tasks_per_run",
+            "max_run_wall_secs",
+            "runs_per_session_per_day",
+            "per_run_usd",
+            "daily_usd",
+            "total_usd",
+            "max_concurrent_runs",
+        ] {
+            assert!(message.contains(cap), "{cap} missing from: {message}");
         }
     }
 

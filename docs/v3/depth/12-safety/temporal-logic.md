@@ -2,9 +2,9 @@
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/temporal-logic.md`
 > Canonical source: v1 `docs/archive/v1/11-safety/11-temporal-logic.md`
-> Status: **Specified**. LTL runtime monitoring and CTL pre-execution verification are
-> design-target extensions. The existing conductor, circuit breaker, and ghost turn
-> detection implement the core liveness and safety properties informally.
+> Status: **Design only**. roko does not implement temporal logic: nothing monitors the
+> event stream against LTL properties or checks a plan against CTL ones. Section 8 says what
+> keeps each property informally today.
 
 ---
 
@@ -229,13 +229,13 @@ The temporal properties described above are currently enforced informally throug
 
 | Property | Current enforcement |
 |---|---|
-| Authorization invariant | `SafetyLayer::check_pre_execution()` |
+| Authorization invariant | The role's tool policy (`EffectiveToolPolicy`) and `SafetyLayer` checks, asked by `ToolDispatcher` before any handler |
 | Taint monotonicity | `TaintTracker::mark_tainted()` join semantics |
 | Audit completeness | `emit_audit()` in ToolDispatcher |
-| Budget containment | `SafetyBudgetTracker::check()` |
+| Budget containment | The plan budget's reservation before each model call, and the contract's per-turn caps (`MaxCostPerTurn`, `MaxToolCallsPerTurn`) |
 | Corrigibility preservation | `CorrigibilityPipeline` const construction |
 | Task completion (liveness) | Ghost turn detection + circuit breaker |
-| Gate-before-persist | Gate pipeline in runner event loop |
+| Gate-before-persist | A task's checks run before its attempt is accepted into the plan branch (`graph_task_dispatch/verification.rs`) |
 
 The formal temporal logic framework would make these properties machine-checkable and
 provide automated violation detection for properties that are currently enforced by

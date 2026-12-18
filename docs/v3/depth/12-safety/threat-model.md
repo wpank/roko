@@ -134,10 +134,10 @@ not durably recorded. Replay cannot prove what happened.
 unauthorized compound effect.
 
 **Mitigations:**
-- Non-widening invariant: `delegate()` produces strictly weaker warrants.
+- Non-widening grants: `validate_delegation_at` (`safety/recursive.rs`) refuses a
+  meta-agent grant wider than its parent's.
 - Three-layer capability intersection (Cell x Graph x Space).
 - Corrigibility pipeline short-circuits on first veto.
-- Temporal logic monitoring for escalation patterns.
 
 ### Surface 7: Human checkpoint failure
 

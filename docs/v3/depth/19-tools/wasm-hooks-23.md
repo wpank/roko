@@ -13,11 +13,12 @@
 
 ## 1. Overview
 
-The plugin registry (`crates/roko-plugin/src/registry.rs`) validates that WASM
-extension modules only export functions from a fixed set of 23 named hook
-points. Any export outside this set causes admission rejection. This bounded
-contract prevents plugins from defining arbitrary entry points that could bypass
-the sandbox.
+The plugin registry (`crates/roko-plugin/src/registry.rs`) validates the module of
+a WASM extension package when it is published and when it is installed: every hook
+the extension's manifest declares must be one of a fixed set of 23 names and an
+export of the module with the hook's type. The module may import nothing from the
+host. The "When" and "Purpose" columns below are where each hook was meant to
+run; nothing calls any of them (the status note above).
 
 ---
 
@@ -124,65 +125,56 @@ const WASM_HOOK_NAMES: [&str; 23] = [
 ];
 ```
 
-Any exported function whose name is not in this set triggers a validation error
-and the package is rejected. This is a hard boundary -- there is no mechanism to
-register custom hook names.
+`validate_wasm_abi` rejects a package whose manifest declares no hook, a hook
+name outside this set, or the same hook twice, or whose module lacks a declared
+hook as an export of type `(i32, i32) -> i64`. There is no way to register another
+hook name. Exports the manifest does not declare are not checked.
 
 ---
 
-## 4. Execution Constraints
+## 4. Resource Bounds
 
-WASM hooks execute under strict resource bounds:
+The bounds are checked on the package, at publish and at install; with no runtime, none is
+enforced while code runs.
 
-| Constraint | Default | Enforcement |
+| Bound | Limit | Where it is checked |
 |---|---|---|
-| **Fuel metering** | 10,000,000 fuel units | `wasmi` fuel counter |
-| **Module size** | 32 MB max | Checked before compilation |
-| **Memory** | 256 MB max | `wasmi` memory limits |
-| **No filesystem** | Blocked | No host imports for FS |
-| **No network** | Blocked | No host imports for network |
+| **Module size** | 32 MiB | `validate_publishable_manifest`, before parsing the module |
+| **Fuel** | `fuel` within 1..=10,000,000 (`MAX_WASM_FUEL`) when set | `validate_wasm_abi`, on the manifest's value |
+| **Memory** | `memory_mb` within 1..=256 when set | `validate_wasm_abi`, on the manifest's value |
+| **Host access** | none: the module may import nothing | `validate_wasm_abi` |
 
-When fuel runs out, execution halts immediately. The hook returns an error
-result and the plugin is flagged for health degradation.
+`fuel` and `memory_mb` may sit in the extension's `config` or under `config.permissions`.
 
 ---
 
 ## 5. Hook Contract
 
-Each hook function has a standard signature:
+The ABI the validation checks:
 
-- Takes serialized input (pointer + length to linear memory)
-- Returns a status code (0 = success, non-zero = error)
-- Side effects are limited to the declared host imports
+- the module exports `memory` and `roko_alloc: (i32) -> i32`, through which a host would place a
+  hook's input in linear memory;
+- each declared hook is `(i32, i32) -> i64`: the pointer and length of a JSON payload in, a
+  status code out.
 
-Hooks that need to produce output write to a pre-allocated output buffer in
-linear memory. The host reads the buffer after the hook returns.
+No host reads a hook's result, and no status codes or output buffer are defined beyond this.
 
 ---
 
 ## 6. Relationship to the Immune Graph
 
-Hooks at the `pre_action` and `post_action` positions interact with the
-five-stage immune Graph (E34). Tool results traverse the immune pipeline
-regardless of whether they originate from a built-in tool or a plugin hook.
-The `on_tool_call` hook fires before the immune check, allowing plugins to
-log or modify parameters, but the actual execution decision is made by the
-immune system.
+None: no hook runs, so no hook sees or changes a tool call before the immune Graph
+([12-SAFETY](../../12-SAFETY.md)) does. A plugin's declarative tools are checked and confined by
+their handlers ([19-TOOLS-PLUGINS section 5.3](../../19-TOOLS-PLUGINS.md#53-declarative-tools)).
 
 ---
 
-## 7. Current Integration Targets
+## 7. Where Plugin Tools Reach Agents
 
-The E32 8/8 manifest confirms bounded all-23-hook WASM integration with the
-following live targets:
-
-| Target | Integration |
-|---|---|
-| Claude CLI MCP | Plugin-declared MCP tools via CLI passthrough |
-| Codex CLI MCP | Plugin-declared MCP tools via Codex provider |
-| Cursor ACP | Plugin tools through ACP sidecar |
-| Hermes ACP | Plugin tools through Hermes provider |
-| Native Gemini CLI MCP | Authenticated Gemini MCP tool dispatch |
+WASM hooks reach no agent. A plugin's declarative tools do: an agent of roko's own tool loop runs
+them in process, a Cursor CLI agent or a Hermes agent over ACP reaches them through a per-call
+MCP endpoint, and every other provider, the Claude, Codex and Gemini CLIs among them, refuses a
+run that has plugin tools ([MCP Integration](../05-agent/mcp-integration.md#11-plugin-mcp-integration)).
 
 Component-model Store/Bus hostcalls and OpenClaw/legacy one-shot parity remain
 open.
@@ -197,7 +189,7 @@ open.
 | WASM module validation | `crates/roko-plugin/src/registry.rs` |
 | Extension hook points | `crates/roko-core/src/extension.rs` |
 | Extension loader | `crates/roko-cli/src/runner/extension_loader.rs` |
-| Serve runtime hooks | `crates/roko-cli/src/serve_runtime.rs` |
+| Extension chain of serve-hosted runs | `crates/roko-cli/src/serve_runtime.rs` |
 
 ---
 

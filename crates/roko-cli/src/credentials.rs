@@ -56,10 +56,8 @@ const PROFILE: &str = "default";
 
 /// Path to the credentials file: `~/.roko/credentials.json`.
 pub fn credentials_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".roko")
-        .join("credentials.json")
+    roko_fs::RokoLayout::for_project(dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
+        .credentials_path()
 }
 
 /// Persist a credential under the "default" profile.

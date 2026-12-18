@@ -366,13 +366,14 @@ async fn safe_calls_pass_through_with_all_policies() {
         Arc::new(NoopHandler { tool_name: "bash" }) as Arc<dyn ToolHandler>,
     )]);
 
-    // Use with_defaults() but explicitly allow `bash` in the tool selector
-    // so the AllowExplicit policy permits it — matching production behavior
-    // where the role's TOML profile lists permitted tools.
-    let layer = SafetyLayer::with_defaults().with_tool_permission_policy(
-        roko_agent::safety::ToolPermissionPolicy::AllowExplicit,
-        vec!["bash".into()],
-    );
+    // Use with_defaults() under a contract that allows `bash` alone, as a
+    // role's contract or TOML profile lists the tools it may run.
+    let layer =
+        SafetyLayer::with_defaults().with_contract(roko_agent::safety::contract::AgentContract {
+            role: "bash-only".into(),
+            allowed_tools: Some(vec!["bash".into()]),
+            ..roko_agent::safety::contract::AgentContract::default()
+        });
     let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(layer);
 
     let call = ToolCall::new("safe", "bash", serde_json::json!({ "command": "ls -la" }));

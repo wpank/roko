@@ -128,7 +128,6 @@ capability beyond what was initially granted.
 
 This applies at multiple levels:
 
-- **Warrant delegation** -- `delegate()` produces strictly weaker sub-warrants.
 - **Sandbox levels** -- monotonic from None to Quarantine; escalation only.
 - **Taint levels** -- monotonic from Trusted to Untrusted; join only goes up.
 - **Capability intersection** -- Cell x Graph x Space is conjunctive; no layer widens another.

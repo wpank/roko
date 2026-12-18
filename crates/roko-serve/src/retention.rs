@@ -241,7 +241,9 @@ pub fn default_retention_policies() -> Vec<ArtifactRetentionPolicy> {
 /// `workdir` is the project root; artifacts are resolved under `workdir/.roko/`.
 #[must_use]
 pub fn check_retention(workdir: &Path) -> Vec<RetentionViolation> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     let policies = default_retention_policies();
     let mut violations = Vec::new();
 
@@ -323,7 +325,9 @@ pub fn check_retention(workdir: &Path) -> Vec<RetentionViolation> {
 /// When `dry_run` is true, violations are detected but no files are modified.
 /// Returns the list of actions taken (or that would be taken).
 pub fn apply_retention(workdir: &Path, dry_run: bool) -> Vec<RetentionAction> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     let policies = default_retention_policies();
     let mut actions = Vec::new();
 
@@ -454,7 +458,9 @@ pub fn apply_retention(workdir: &Path, dry_run: bool) -> Vec<RetentionAction> {
 /// Returns an error if any required file cannot be read or the output cannot
 /// be written.
 pub fn export_postmortem(workdir: &Path, output: &Path) -> anyhow::Result<()> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     let now: DateTime<Utc> = Utc::now();
 
     let mut postmortem = serde_json::json!({

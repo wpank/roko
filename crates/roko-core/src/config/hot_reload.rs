@@ -8,7 +8,6 @@
 //! | Section | Hot-reload | Notes |
 //! |---|---|---|
 //! | `[budget]` | Yes | Thresholds and degradation mode |
-//! | `[tools]` | Yes | Tool profile allow/deny lists |
 //! | `[learning]` | Yes | Learning subsystem toggles |
 //! | `[gates]` | Yes | Verify thresholds |
 //! | `[conductor]` | Yes | Conductor settings |
@@ -48,8 +47,6 @@ pub const DEFAULT_CONFIG_STALENESS_DAYS: u32 = 30;
 pub enum ConfigSection {
     /// `[budget]` — spending limits, thresholds, degradation mode.
     Budget,
-    /// `[tools]` — tool profiles and allow/deny lists.
-    Tools,
     /// `[learning]` — learning subsystem toggles.
     Learning,
     /// `[gates]` — gate thresholds and pipeline settings.
@@ -86,7 +83,6 @@ impl ConfigSection {
         matches!(
             self,
             Self::Budget
-                | Self::Tools
                 | Self::Learning
                 | Self::Gates
                 | Self::Conductor
@@ -101,7 +97,6 @@ impl ConfigSection {
     pub fn as_key(&self) -> &str {
         match self {
             Self::Budget => "budget",
-            Self::Tools => "tools",
             Self::Learning => "learning",
             Self::Gates => "gates",
             Self::Conductor => "conductor",
@@ -208,9 +203,7 @@ impl ConfigFreshness {
 
     fn persistence_path(path: &Path) -> std::path::PathBuf {
         if path.is_dir() {
-            path.join(".roko")
-                .join("state")
-                .join("config-freshness.json")
+            crate::layout::RokoLayout::for_project(path).config_freshness_path()
         } else {
             path.to_path_buf()
         }
@@ -264,13 +257,6 @@ pub fn config_diff(old: &RokoConfig, new: &RokoConfig) -> Vec<ConfigChange> {
                 old.budget.max_turn_usd,
                 new.budget.max_turn_usd,
             ),
-        });
-    }
-
-    if old.tools != new.tools {
-        changes.push(ConfigChange {
-            section: ConfigSection::Tools,
-            summary: "tool profile configuration changed".into(),
         });
     }
 
@@ -404,7 +390,6 @@ pub fn apply_hot_reload(
         if change.section.is_hot_reloadable() {
             match &change.section {
                 ConfigSection::Budget => current.budget = new_config.budget.clone(),
-                ConfigSection::Tools => current.tools = new_config.tools.clone(),
                 ConfigSection::Learning => current.learning = new_config.learning.clone(),
                 ConfigSection::Gates => {
                     current.gates = new_config.gates.clone();
@@ -586,7 +571,7 @@ mod tests {
         assert!(current.serve.mcp.allow_without_data_llm);
 
         new.agent.default_model = "another-model".to_string();
-        new.serve.port = Some(6799);
+        new.serve.share_ttl_days += 1;
         let sections: Vec<ConfigSection> = config_diff(&old, &new)
             .into_iter()
             .map(|change| change.section)
@@ -598,7 +583,6 @@ mod tests {
     #[test]
     fn config_section_hot_reload_classification() {
         assert!(ConfigSection::Budget.is_hot_reloadable());
-        assert!(ConfigSection::Tools.is_hot_reloadable());
         assert!(ConfigSection::Learning.is_hot_reloadable());
         assert!(ConfigSection::Gates.is_hot_reloadable());
         assert!(ConfigSection::Conductor.is_hot_reloadable());

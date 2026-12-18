@@ -1443,7 +1443,6 @@ const DYNAMIC_MAP_SECTIONS: &[&str] = &[
     "routing.ladder.max_turns",
     "routing.ladder.max_usd",
     "routing.ladder.max_secs",
-    "tools.profiles",
 ];
 
 /// Dynamic map sections whose entries are structs that deny unknown fields
@@ -1504,6 +1503,21 @@ const LEGACY_REMOVED_SECTIONS: &[(&str, &str)] = &[
 /// segment matches any one key: a role name, a routing tier.
 const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
     (
+        "github.auto_update_prs",
+        "github.auto_update_prs was removed because nothing read it: a plan run \
+         comments on no pull request",
+    ),
+    (
+        "github.sync_interval_hours",
+        "github.sync_interval_hours was removed because nothing read it: a plan run \
+         pushes no branch and syncs nothing to GitHub",
+    ),
+    (
+        "github.cleanup_merged_branches",
+        "github.cleanup_merged_branches was removed because nothing read it: a plan \
+         run's branches are local, and nothing deletes them on GitHub",
+    ),
+    (
         "prd",
         "the [prd] section was removed with the PRD pipeline (2026-10-02): plans come \
          straight from a prompt (`roko run --plan` or `roko plan generate`), so nothing \
@@ -1543,17 +1557,10 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
          runner.worktree_per_task (on by default) runs each task in its own git worktree",
     ),
     (
-        "tools.prefer_mcp",
-        "tools.prefer_mcp was removed because nothing read it",
-    ),
-    (
-        "tools.global_denied",
-        "tools.global_denied was removed because nothing read it; \
-         tools.deny is the current tool denylist",
-    ),
-    (
-        "tools.mcp_timeout_secs",
-        "tools.mcp_timeout_secs was removed because nothing read it",
+        "tools",
+        "the [tools] section was removed because no tool call read it: its allow, deny \
+         and [tools.profiles.<name>] lists narrowed nothing (gap-0ea248); list a role's tools \
+         in [agent.roles.<role>] tools to narrow what its agent may run",
     ),
     (
         "prompt.token_budget",
@@ -1678,6 +1685,11 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "server.workspace_gc_interval_secs was removed with the ephemeral workspace \
          routes it collected (/api/workspaces, gap-814eb8)",
     ),
+    (
+        "serve.port",
+        "serve.port was removed because [server].port sets the same port and roko serve \
+         counted only one of them (bug-76085e); set the port in [server].port",
+    ),
 ];
 
 /// Why the dotted `key` was removed, when [`REMOVED_CONFIG_KEYS`] lists it
@@ -1764,7 +1776,7 @@ fn remove_dotted_keys(
 ///
 /// Builds an allowed-key tree by serializing a default `RokoConfig` to a
 /// `toml::Value`, then walks the input recursively. Dynamic map sections
-/// (providers, models, profiles, agent.roles, tools.profiles) treat their
+/// (providers, models, profiles, agent.roles) treat their
 /// keys as user-defined names and validate each value against the map's
 /// value schema. [`OPEN_TABLES`] accept keys the schema does not name.
 /// Legacy removed sections produce targeted diagnostics.
@@ -1826,7 +1838,6 @@ fn build_schema_tree() -> toml::Value {
     use super::routing::RewardWeights;
     use super::schema::{DomainProfile, GateProfileConfig};
     use super::subscriptions::SubscriptionConfig;
-    use super::tools::ToolProfileConfig;
 
     let mut config = RokoConfig::default();
 
@@ -2015,7 +2026,6 @@ fn build_schema_tree() -> toml::Value {
     // appear in the serialized schema tree and are not stripped.
     config.github.owner = Some(String::new());
     config.github.repo = Some(String::new());
-    config.serve.port = Some(0);
     config.project.default_domain = Some(crate::task::TaskDomain::Code);
     config.subscriptions.push(SubscriptionConfig::default());
 
@@ -2113,11 +2123,6 @@ fn build_schema_tree() -> toml::Value {
     relay.public_url = Some(String::new());
     config.runner.max_concurrent_tasks = Some(0);
     config.dreams.scheduled_cron = Some(String::new());
-    // `tools.profiles` maps domains to tool profiles (a dynamic map section).
-    config
-        .tools
-        .profiles
-        .insert("_schema_sentinel".to_string(), ToolProfileConfig::default());
 
     let mut value =
         toml::Value::try_from(config).expect("sentinel RokoConfig must serialize to toml::Value");
@@ -2417,29 +2422,10 @@ pub fn serialize_effective(config: &RokoConfig) -> Result<String, toml::ser::Err
 /// The redaction marker replacing secret values in serialized output.
 pub const REDACTED_MARKER: &str = "[REDACTED]";
 
-/// Key name fragments that identify secret-bearing fields.
-///
-/// Any non-empty TOML leaf whose key contains one of these substrings
-/// (case-insensitive) is replaced with [`REDACTED_MARKER`], except `_env`
-/// metadata fields. Non-secret fields (model names, URLs without credentials,
-/// booleans, numerics) are left intact.
-const SECRET_KEY_FRAGMENTS: &[&str] = &[
-    "api_key",
-    "secret",
-    "token",
-    "password",
-    "credential",
-    "authorization",
-    "auth_token",
-    "private_key",
-    "wallet_key",
-    "passphrase",
-];
-
 /// Serialize the effective config as TOML with secret values redacted.
 ///
-/// Identical to [`serialize_effective`] except that leaf values whose keys
-/// match [`SECRET_KEY_FRAGMENTS`] are replaced with `[REDACTED]` before the
+/// Identical to [`serialize_effective`] except that the string values of
+/// secret keys ([`is_secret_key`]) are replaced with `[REDACTED]` before the
 /// TOML is emitted.  This is the function used by `roko config show --effective`
 /// so that resolved secrets are never leaked to stdout or logs.
 pub fn serialize_effective_redacted(config: &RokoConfig) -> Result<String, toml::ser::Error> {
@@ -2463,13 +2449,13 @@ pub fn redact_secrets_in_toml_str(raw: &str) -> String {
 /// Walk a [`toml::Value`] tree in-place, replacing secret-like string leaves
 /// with [`REDACTED_MARKER`].
 ///
-/// A value is considered secret when its parent key contains any of the
-/// substrings listed in [`SECRET_KEY_FRAGMENTS`] (compared case-insensitively).
-/// Environment-reference fields ending in `_env` are metadata and remain
-/// visible. Empty strings also remain unchanged so output still distinguishes
-/// an unconfigured secret from a configured one. Tables under `extra_headers`
-/// treat every non-empty string as secret regardless of key name, because
-/// header values frequently carry bearer tokens and API keys.
+/// A value is considered secret when its parent key names a secret
+/// ([`is_secret_key`]). Environment-reference fields ending in `_env` are
+/// metadata and remain visible. Empty strings also remain unchanged so output
+/// still distinguishes an unconfigured secret from a configured one. Tables
+/// under `extra_headers` treat every non-empty string as secret regardless of
+/// key name, because header values frequently carry bearer tokens and API
+/// keys.
 fn redact_secrets_in_toml(value: &mut toml::Value) {
     match value {
         toml::Value::Table(table) => {
@@ -2486,15 +2472,15 @@ fn redact_secrets_in_toml(value: &mut toml::Value) {
     }
 }
 
-/// Whether a config key names a secret-bearing field: it contains one of
-/// [`SECRET_KEY_FRAGMENTS`] and is not an `*_env` field, which holds an
-/// environment variable's name rather than a secret.
+/// Whether a config key names a secret-bearing field: roko's one rule,
+/// [`crate::child_env::is_secret_config_key`], which the config fingerprint,
+/// the env registry and the log scrubber share. A key whose last word is a
+/// credential's (`api_key`, `auth_token`, `client_secret`, `password`) names
+/// one; a key that only mentions such a word (`max_output_tokens`,
+/// `tokenizer_ratio`) or names the variable that holds one (`api_key_env`)
+/// does not.
 fn is_secret_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    !key.ends_with("_env")
-        && SECRET_KEY_FRAGMENTS
-            .iter()
-            .any(|fragment| key.contains(fragment))
+    crate::child_env::is_secret_config_key(key)
 }
 
 /// The dotted paths of the secrets in a config tree.
@@ -2943,7 +2929,7 @@ pub fn global_config_path() -> Option<PathBuf> {
         return None;
     }
 
-    let canonical = PathBuf::from(&home).join(".roko").join("config.toml");
+    let canonical = crate::layout::RokoLayout::for_project(&home).config_toml_path();
 
     if canonical.exists() {
         return Some(canonical);
@@ -4716,9 +4702,6 @@ env_passthrough = ["CARGO_*"]
 [github]
 owner = "nunchi"
 repo = "roko"
-
-[serve]
-port = 7788
 "#,
         )
         .expect("write roko.toml");
@@ -4745,7 +4728,6 @@ port = 7788
             ("architectural".to_string(), "claude-opus-4-6".to_string()),
         ]);
         assert_eq!(agent.tier_models, tiers);
-        assert_eq!(config.serve.port, Some(7788));
 
         // The keys that already had one.
         assert_eq!(agent.command.as_deref(), Some("claude"));
@@ -4949,6 +4931,36 @@ plan_timeout_secs = 99
         assert_eq!(parsed.runner.plan_timeout_secs, 99);
     }
 
+    /// gap-0ea248: `[tools]` was removed, since no tool call read its
+    /// `allow`, `deny` or tool profiles. An old file that sets them is told
+    /// why, once for the section, and still loads and parses, the sections
+    /// beside it keeping their values.
+    #[test]
+    fn removed_tools_section_still_loads() {
+        let text = r#"
+[tools]
+allow = ["web_fetch"]
+deny = ["bash"]
+
+[tools.profiles.research]
+extra_tools = ["web_search"]
+excluded_tools = ["write_file"]
+
+[runner]
+plan_timeout_secs = 99
+"#;
+        let value: toml::Value = text.parse().expect("parse the old file");
+        let diags = validate_known_config_paths(&value);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].key, "tools");
+        assert!(diags[0].message.contains("was removed"), "{diags:?}");
+
+        let loaded = deserialize_migrated_toml(text).expect("load the old file");
+        assert_eq!(loaded.runner.plan_timeout_secs, 99);
+        let parsed = RokoConfig::from_toml(text).expect("parse the old file");
+        assert_eq!(parsed.runner.plan_timeout_secs, 99);
+    }
+
     /// bug-d5051e: `config set` asks the removed-keys list about a key; a key
     /// inside a removed section counts as removed, a current key does not.
     #[test]
@@ -4957,7 +4969,7 @@ plan_timeout_secs = 99
         assert!(removed_config_key_reason("prompt.role").is_some());
         assert!(removed_config_key_reason("executor").is_some());
         assert!(removed_config_key_reason("executor.budget_usd").is_some());
-        assert_eq!(removed_config_key_reason("tools.deny"), None);
+        assert!(removed_config_key_reason("tools.deny").is_some());
         assert_eq!(removed_config_key_reason("executors.max"), None);
         let current = removed_config_key_reason("prompt.composition_strategy");
         assert_eq!(current, None);
@@ -5077,6 +5089,107 @@ workspace_gc_interval_secs = 300
             removed_config_key_reason("agent.roles.reviewer.model"),
             None
         );
+    }
+
+    /// bug-76085e: `[server].port` is the one key for roko serve's port. A
+    /// roko.toml that still sets `[serve].port` loads, is told that key is
+    /// gone, and the port is `[server].port`'s whatever either one holds.
+    #[test]
+    fn serve_port_is_removed_and_server_port_sets_the_port() {
+        for (server_port, serve_port) in [(7001, 7002), (6677, 7002), (7001, 6677)] {
+            let text = format!("[server]\nport = {server_port}\n\n[serve]\nport = {serve_port}\n");
+            let config = RokoConfig::from_toml(&text).expect("a config setting serve.port loads");
+            assert_eq!(config.server.port, server_port, "{text}");
+            assert_eq!(config.server.listen_port(None, None), Ok(server_port));
+
+            let value: toml::Value = text.parse().expect("parse");
+            let removed: Vec<String> = validate_known_config_paths(&value)
+                .into_iter()
+                .filter(|diagnostic| diagnostic.message.contains("[server].port"))
+                .map(|diagnostic| diagnostic.key)
+                .collect();
+            assert_eq!(removed, ["serve.port"], "{text}");
+        }
+        let reason = removed_config_key_reason("serve.port").expect("serve.port is removed");
+        assert!(reason.contains("[server].port"), "{reason}");
+    }
+
+    /// gap-9462b3: the loader decides secret keys by the shared word rule,
+    /// and no key of the config schema that holds text loses the protection
+    /// the substring rule it replaced gave it: each key the old fragments
+    /// matched (`api_key`, `secret`, `token`, `password`, `credential`,
+    /// `authorization`, `private_key`, `wallet_key`, `passphrase`, not an
+    /// `*_env` name) and that holds a string is still a secret. Only number
+    /// settings that mention a word (`max_output_tokens`, `tokenizer_ratio`)
+    /// stop being "secret".
+    #[test]
+    fn every_schema_key_the_substring_rule_hid_is_still_secret() {
+        const OLD_FRAGMENTS: [&str; 10] = [
+            "api_key",
+            "secret",
+            "token",
+            "password",
+            "credential",
+            "authorization",
+            "auth_token",
+            "private_key",
+            "wallet_key",
+            "passphrase",
+        ];
+        fn walk(value: &toml::Value, path: &str, out: &mut Vec<(String, String, bool)>) {
+            let Some(table) = value.as_table() else {
+                return;
+            };
+            for (key, child) in table {
+                let child_path = format!("{path}.{key}");
+                let text = child.is_str()
+                    || child
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(toml::Value::is_str));
+                out.push((child_path.clone(), key.clone(), text));
+                match child {
+                    toml::Value::Table(_) => walk(child, &child_path, out),
+                    toml::Value::Array(items) => {
+                        for item in items {
+                            walk(item, &child_path, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        walk(&build_schema_tree(), "", &mut keys);
+        assert!(keys.len() > 300, "walked the schema: {} keys", keys.len());
+
+        let old_rule = |key: &str| {
+            let key = key.to_ascii_lowercase();
+            !key.ends_with("_env") && OLD_FRAGMENTS.iter().any(|fragment| key.contains(fragment))
+        };
+        let lost: Vec<&str> = keys
+            .iter()
+            .filter(|(_, key, text)| *text && old_rule(key) && !is_secret_key(key))
+            .map(|(path, _, _)| path.as_str())
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "secret keys the shared rule misses: {lost:?}"
+        );
+        assert!(
+            keys.iter()
+                .any(|(_, key, _)| key == "api_key" && is_secret_key(key))
+        );
+        for setting in ["max_output_tokens", "tokenizer_ratio", "api_key_env"] {
+            assert!(!is_secret_key(setting), "{setting}");
+        }
+        for secret in [
+            "authorization",
+            "Authorization",
+            "client_secret",
+            "private_key",
+        ] {
+            assert!(is_secret_key(secret), "{secret}");
+        }
     }
 
     /// gap-e9660f: agents can read roko.toml, so a grep of the project would
@@ -5417,7 +5530,6 @@ workspace_gc_interval_secs = 300
     fn every_accepted_config_field_is_in_the_schema_tree() {
         use super::super::agent::RoleOverride;
         use super::super::provider::{ProviderLimits, ProviderRouting};
-        use super::super::tools::ToolProfileConfig;
 
         const UNKNOWN_PROBE: &str = "unknown field `__probe__`, expected ";
         // Aliases serde accepts that the tree leaves out on purpose:
@@ -5514,10 +5626,6 @@ workspace_gc_interval_secs = 300
                 "models._schema_sentinel.provider_routing",
                 struct_fields::<ProviderRouting>(),
             ),
-            (
-                "tools.profiles._schema_sentinel",
-                struct_fields::<ToolProfileConfig>(),
-            ),
         ];
         for (template, fields) in templates {
             assert!(!fields.is_empty(), "no serde fields for {template}");
@@ -5573,11 +5681,10 @@ name = "my-domain"
     }
 
     /// bug-ccfa0d: a `[profiles.<name>]` entry keeps the keys it does not
-    /// name in its flattened `extra` map, and `[tools.profiles.<name>]`
-    /// entries have a template, so validation accepts both, a typo inside a
-    /// tool profile is still reported, and a load keeps the values.
+    /// name in its flattened `extra` map, so validation accepts them and a
+    /// load keeps the values.
     #[test]
-    fn profile_extra_keys_and_tools_profiles_are_known_config_paths() {
+    fn profile_extra_keys_are_known_config_paths() {
         let text = r#"
 [profiles.docs]
 name = "docs"
@@ -5586,31 +5693,12 @@ house_style = "plain"
 
 [profiles.docs.review]
 depth = 2
-
-[tools.profiles.research]
-extra_tools = ["web_search", "web_fetch"]
-excluded_tools = ["write_file"]
 "#;
         let value: toml::Value = text.parse().expect("parse profiles toml");
         let diags = validate_known_config_paths(&value);
         assert!(
             diags.is_empty(),
             "profile keys must not produce diagnostics: {diags:?}"
-        );
-
-        let typo: toml::Value = "[tools.profiles.research]\nextra_tool = [\"bash\"]\n"
-            .parse()
-            .expect("parse typo toml");
-        let diags = validate_known_config_paths(&typo);
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.key == "tools.profiles.research.extra_tool"),
-            "expected a diagnostic for the tool-profile typo, got: {diags:?}"
-        );
-        assert_eq!(
-            schema_value_for_path("tools.profiles.research.extra_tools"),
-            Some(toml::Value::Array(Vec::new()))
         );
 
         let config = deserialize_migrated_toml(text).expect("load profiles config");
@@ -5621,9 +5709,6 @@ excluded_tools = ["write_file"]
             Some(&toml::Value::String("plain".to_string()))
         );
         assert!(docs.extra.contains_key("review"));
-        let research = &config.tools.profiles["research"];
-        assert_eq!(research.extra_tools, ["web_search", "web_fetch"]);
-        assert_eq!(research.excluded_tools, ["write_file"]);
     }
 
     /// 9120: `[gates.packs.<domain>]` entries are known config paths, a typo

@@ -1,9 +1,12 @@
 //! `roko` binary entrypoint.
 //!
 //! See [`roko_cli`] for the lib-side description. The binary holds the clap
-//! tree (`Cli`, `Command` and the subcommand enums in `commands/`) and the
-//! dispatch to each command's handler, plus a positional `[prompt]` for
-//! one-shot mode.
+//! tree (`Cli`, `Command`, and in `commands/` each command's options struct
+//! and subcommand enum) and the dispatch to each command's handler, plus a
+//! positional `[prompt]` for one-shot mode. `main` sets the process up in
+//! steps, one function each (crash-report hook, `.env` files and the secret
+//! scrubber, the command line, `roko acp`'s early exit, tracing, the
+//! runtime), and `dispatch_subcommand` gives each command one arm.
 //!
 //! The flags every command shares are global (`global = true` on `Cli`):
 //! `--workdir`, `--repo`, `--json`, `--config`, `--model` and the rest are
@@ -49,13 +52,13 @@ use agent_serve::AgentCmd;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use commands::audit::AuditCmd;
-use commands::backlog::BacklogCmd;
 use commands::bench::BenchCmd;
 use commands::cache::CacheCmd;
+use commands::completions::CompletionShell;
 use commands::config_cmd::ConfigCmd;
 use commands::config_preset::ConfigPresetCmd;
 use commands::effects::EffectsCmd;
-use commands::experiment::{ExperimentCmd, dispatch_experiment};
+use commands::index::IndexCmd;
 use commands::job::JobCmd;
 use commands::knowledge::KnowledgeCmd;
 use commands::learn::LearnCmd;
@@ -66,18 +69,16 @@ use commands::run_index::RunIndexCmd;
 use commands::safety::SafetyCmd;
 use commands::server::{DaemonCmd, DeployCmd};
 use commands::showcase::ShowcaseCmd;
-use commands::util::{CompletionShell, IndexCmd};
 use octocrab::Octocrab;
 use octocrab::models::hooks::{Config as HookConfig, ContentType, Hook};
 use octocrab::models::webhook_events::WebhookEventType;
 use roko_agent::process::{cleanup_orphaned_agents, reap_orphaned_children};
 use roko_agent::translate::BackendResponse;
 use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
-use roko_cli::serve_runtime::RokoCliRuntime;
 use roko_cli::tui::App;
 use roko_cli::{
     Config, DashboardScaffold, EditTarget, InjectKind, InjectRequest, PageId, PipeMode, Plan,
-    RepoRegistry, Source, WizardInputs, config_cmd, load_resolved_config, run_init_wizard,
+    RepoRegistry, Source, config_cmd, load_resolved_config,
 };
 pub use roko_cli::{model_selection, repo_context};
 use roko_core::agent::{AgentRole, ProviderKind};
@@ -87,7 +88,7 @@ use roko_core::shutdown::GracefulShutdown;
 use roko_core::task::{TaskCategory, TaskComplexityBand};
 use roko_core::{ContentHash, Context, DaimonPolicy, Kind, Query, Store};
 use roko_core::{Headlines, TaskMetric, compute_headlines};
-use roko_dreams::{DreamAgentConfig, DreamLoopConfig, DreamRunner};
+use roko_dreams::DreamRunner;
 use roko_fs::{FileSubstrate, FsObservabilitySinks};
 use roko_learn::cascade_router::{CascadeRouteExplanation, CascadeRouter};
 use roko_learn::cfactor::{CFactor, trend_arrow as cfactor_trend_arrow};
@@ -188,6 +189,27 @@ pub enum LogFormat {
     Json,
 }
 
+/// The agent options of the commands that start their agent calls
+/// themselves, `roko run` and `roko research`. They are not global flags: a
+/// plan run takes each task's role and effort from its plan and `[agent]`
+/// config, and the other commands start no agent of their own, so only the
+/// commands that read these accept them.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub(crate) struct AgentArgs {
+    /// The agent's role, such as `implementer` or `researcher`.
+    #[arg(long, global = true, env = "ROKO_ROLE")]
+    pub(crate) role: Option<String>,
+    /// Reasoning effort, over `[agent] default_effort` and the role's own.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        ignore_case = true,
+        env = "ROKO_EFFORT"
+    )]
+    pub(crate) effort: Option<Effort>,
+}
+
 impl std::fmt::Display for Effort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -257,6 +279,76 @@ fn long_version() -> &'static str {
 }
 
 // -----------------------------------------------------------------------
+// Command groups
+// -----------------------------------------------------------------------
+
+/// The groups `roko --help` lists the commands in, in this order. Every
+/// visible command is in one group and every name is a visible command
+/// (`command_groups_cover_the_visible_commands` in main_tests), so the list
+/// cannot drift from the commands roko has. A group names top-level commands
+/// only: `roko help <command>` lists a command's subcommands.
+const COMMAND_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Core workflow",
+        &[
+            "init", "setup", "run", "status", "show", "diagnose", "doctor", "resume",
+        ],
+    ),
+    ("Planning", &["plan"]),
+    ("Agents", &["agent"]),
+    ("Research", &["research", "think", "note"]),
+    ("Knowledge", &["knowledge"]),
+    ("Learning", &["learn", "audit"]),
+    ("Jobs", &["job"]),
+    ("Benchmarks", &["bench", "demo"]),
+    ("Configuration", &["config"]),
+    ("Safety", &["safety", "effects"]),
+    ("Code intelligence", &["index", "impact"]),
+    ("Graphs and feeds", &["graph", "feed", "recipe", "trigger"]),
+    (
+        "Server",
+        &[
+            "serve", "acp", "daemon", "deploy", "worker", "showcase", "github",
+        ],
+    ),
+    ("Interactive", &["dashboard", "screenshot", "vision-loop"]),
+    ("Accounts", &["login", "logout", "whoami"]),
+    (
+        "Utilities",
+        &[
+            "cache",
+            "run-index",
+            "replay",
+            "history",
+            "inject",
+            "completions",
+            "new",
+            "explain",
+        ],
+    ),
+];
+
+/// `roko --help`'s COMMAND GROUPS section, written from [`COMMAND_GROUPS`].
+fn command_groups_help() -> &'static str {
+    use std::sync::OnceLock;
+    static HELP: OnceLock<String> = OnceLock::new();
+    HELP.get_or_init(|| {
+        let width = COMMAND_GROUPS
+            .iter()
+            .map(|(group, _)| group.len() + 1)
+            .max()
+            .unwrap_or(0);
+        let lines: Vec<String> = COMMAND_GROUPS
+            .iter()
+            .map(|(group, commands)| {
+                format!("  {:<width$} {}", format!("{group}:"), commands.join(", "))
+            })
+            .collect();
+        format!("COMMAND GROUPS:\n{}", lines.join("\n"))
+    })
+}
+
+// -----------------------------------------------------------------------
 // CLI structure
 // -----------------------------------------------------------------------
 
@@ -267,30 +359,12 @@ fn long_version() -> &'static str {
     version,
     long_version = long_version(),
     about = "Roko --- agent toolkit\n\nQuick start: roko setup, roko run \"<task>\", roko status\nRun roko help <command> for details.",
-    after_long_help = "\
-COMMAND GROUPS:
-  Core workflow:     init, run, status, doctor
-  Planning:          plan
-  Agents:            agent (create, start, stop, chat, serve)
-  Research:          research, think, note
-  Knowledge:         knowledge (query, dream, custody, archive)
-  Learning:          learn (router, experiments, efficiency, reflexes, inspect)
-  Jobs:              job
-  Benchmarks:        bench
-  Configuration:     config (providers, models, subscriptions, plugins, secrets, preset)
-  Code intelligence: index
-  Server:            serve, acp, daemon, deploy, worker
-  Interactive:       dashboard
-  Utilities:         cache, replay, history, inject, completions, new, explain"
+    after_long_help = command_groups_help()
 )]
 struct Cli {
     /// Override the config file (default: `./roko.toml`).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-
-    /// Set the agent role / persona.
-    #[arg(long, global = true)]
-    role: Option<String>,
 
     /// Force the model slug for this invocation, bypassing adaptive routing.
     ///
@@ -319,14 +393,6 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     workdir: Option<PathBuf>,
 
-    /// Resume a previous session by ID.
-    #[arg(long, global = true)]
-    resume: Option<String>,
-
-    /// Set reasoning effort level.
-    #[arg(long, global = true, value_enum)]
-    effort: Option<Effort>,
-
     /// Emit JSON output instead of human-readable text.
     #[arg(long, global = true)]
     json: bool,
@@ -342,10 +408,6 @@ struct Cli {
     /// Enable verbose tracing output to stderr. Without this, tracing goes only to .roko/roko.log.
     #[arg(long, short = 'v', global = true)]
     verbose: bool,
-
-    /// Run as a headless daemon (background service).
-    #[arg(long, global = true)]
-    headless: bool,
 
     /// Control color output: auto (default), always, never.
     ///
@@ -459,6 +521,9 @@ where
 
 /// The first bare word of `args`, past the program name, options and their
 /// values, when it names no subcommand and is not a prompt of several words.
+/// An option `roko` itself does not take (a subcommand's, such as `run`'s
+/// `--effort`, given before it) ends the search: clap's own error names it,
+/// rather than the option's value read as a command.
 fn leading_unknown_word(cmd: &clap::Command, args: &[std::ffi::OsString]) -> Option<String> {
     let mut words = args.iter().skip(1).map(|arg| arg.to_string_lossy());
     while let Some(word) = words.next() {
@@ -466,6 +531,10 @@ fn leading_unknown_word(cmd: &clap::Command, args: &[std::ffi::OsString]) -> Opt
             return None;
         }
         let takes_value = if let Some(long) = word.strip_prefix("--") {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            if !cmd.get_arguments().any(|arg| is_long_option(arg, name)) {
+                return None;
+            }
             !long.contains('=') && option_takes_value(cmd, |arg| is_long_option(arg, long))
         } else if let Some(short) = word.strip_prefix('-') {
             let short = short.chars().last();
@@ -505,7 +574,8 @@ fn is_subcommand(cmd: &clap::Command, word: &str) -> bool {
 #[derive(Debug, Subcommand)]
 enum Command {
     // ── Core workflow ────────────────────────────────────────────────
-    /// Create `.roko/` and a default `roko.toml` in `path` (default: cwd).
+    /// Create `.roko/` and a default `roko.toml` in `path` (default: the
+    /// global `--workdir`, else `--repo`, else the current directory).
     ///
     /// The model ladder climbs only models this machine runs: the providers
     /// whose API key is set (in the shell or `~/.roko/.env`) or whose agent
@@ -518,21 +588,7 @@ Examples:
   roko init --profile rust          Write the Rust profile's gate rungs
   roko init --model glm-4-7         Run every task on one model
   roko init --demo                  Initialize and seed demo data")]
-    Init {
-        /// Directory to initialize (default: current dir).
-        path: Option<PathBuf>,
-        /// Generate cloud-ready defaults for deployment.
-        #[arg(long)]
-        cloud: bool,
-        /// Project profile whose gate rungs to write (rust, typescript, go,
-        /// python, solidity, general); detected from the project's files when
-        /// not given.
-        #[arg(long)]
-        profile: Option<String>,
-        /// Seed realistic demo data after initialization.
-        #[arg(long)]
-        demo: bool,
-    },
+    Init(commands::init_cmd::InitArgs),
     /// Run a prompt, or a plan directory, through the Graph engine.
     ///
     /// A prompt is sized first. A trivial or simple prompt runs as a one-task
@@ -556,75 +612,7 @@ Examples:
   roko run --dry-run \"Fix the login bug\"         Show how the prompt would run
   roko run plans/add-oauth2-login                Run an existing plan
   roko --json run \"Fix the login bug\"            Print the run report as JSON")]
-    Run {
-        /// The prompt (quote it), or a plan directory such as `plans/<slug>`.
-        #[arg(value_name = "PROMPT_OR_PLAN", required = true, num_args = 1..)]
-        prompt: Vec<String>,
-        /// Write a plan before running, whatever the prompt's size.
-        #[arg(long)]
-        plan: bool,
-        /// Run nothing: show how the prompt would run, or with `--plan` write
-        /// the plan and stop. With a plan directory, preview the plan.
-        #[arg(long)]
-        dry_run: bool,
-        /// Run a `--plan` plan without asking first.
-        #[arg(long, short = 'y')]
-        yes: bool,
-        /// Force the prompt's size instead of detecting it: trivial and simple
-        /// run one task, standard and complex write a plan first.
-        #[arg(long, value_enum)]
-        complexity: Option<RunComplexity>,
-        /// Additional context files, directories or globs for the planner.
-        #[arg(long = "context", value_name = "PATH")]
-        context: Vec<PathBuf>,
-        /// Disable cascade routing for this run.
-        #[arg(long)]
-        no_cascade: bool,
-        /// Start the HTTP control plane alongside the run (one task).
-        #[arg(long)]
-        serve: bool,
-        /// Generate a shareable URL for the run (one task; starts serve if needed).
-        #[arg(long)]
-        share: bool,
-        /// Override the provider for this run (e.g. anthropic, openai, ollama, moonshot).
-        #[arg(long)]
-        provider: Option<String>,
-        /// Retries after a failed attempt of a task.
-        #[arg(long)]
-        max_retries: Option<u32>,
-        /// The work domain of a one-task run (`code`, `research`, `docs`,
-        /// `chain` or a custom label), which picks its tool policy and
-        /// verifier pack. Default: the project's `default_domain`.
-        #[arg(long, value_name = "LABEL")]
-        domain: Option<String>,
-        /// With a plan directory: archive old run state and start from scratch.
-        #[arg(long)]
-        fresh: bool,
-        /// With a plan directory: resume from engine state, as `roko plan run
-        /// --resume-plan` does (bare: the Graph checkpoints in `.roko/state/graph/`).
-        #[arg(
-            long = "resume-plan",
-            value_name = "PATH",
-            num_args = 0..=1,
-            default_missing_value = ".roko/state/graph"
-        )]
-        resume_plan: Option<PathBuf>,
-        /// Maximize mode for this run alone, as `roko plan run --no-holdout`
-        /// sets it: no learning loop is withheld, no route explores and the
-        /// spec gate holds no task out, though every decision is still
-        /// logged (decision 4115).
-        #[arg(long)]
-        no_holdout: bool,
-        /// Run no audits, as `roko plan run --no-audit` does: no green
-        /// attempt is drawn for a deep audit, for this run alone, so audits
-        /// spend nothing (decision 7103).
-        #[arg(long)]
-        no_audit: bool,
-        /// With a plan directory: open the full-screen dashboard on a
-        /// terminal instead of the live view, as `roko plan run --tui` does.
-        #[arg(long)]
-        tui: bool,
-    },
+    Run(commands::run_cmd::RunArgs),
     /// What is running, how the last runs ended and what they spent, and what to run next.
     #[command(
         visible_alias = "s",
@@ -635,22 +623,7 @@ Examples:
   roko status --json                Output status as JSON for scripting
   roko status --cfactor             Compute and show C-Factor metrics"
     )]
-    Status {
-        /// Print a compact 3-line health summary (provider, learning state, workspace).
-        #[arg(long, conflicts_with = "cfactor", conflicts_with = "surfaces")]
-        quick: bool,
-        /// Compute and persist the latest C-Factor snapshot.
-        #[arg(long)]
-        cfactor: bool,
-        /// Print the CLI/TUI/backend surface inventory instead of session status.
-        #[arg(long)]
-        surfaces: bool,
-        /// Print roko's internals too: signal counts, efficiency events by
-        /// role, prompt experiments, adaptive gate thresholds, and cost by
-        /// model and plan.
-        #[arg(long)]
-        details: bool,
-    },
+    Status(commands::status::StatusArgs),
     /// Inspect the configured GitHub workflow integration.
     Github {
         #[command(subcommand)]
@@ -670,38 +643,9 @@ Examples:
   roko show auth-redesign           Detail for a work item or plan id
   roko show --dashboard              Open the dashboard/TUI
   roko show --follow                Stream live events from roko serve")]
-    Show {
-        /// Open the interactive TUI dashboard.
-        #[arg(long)]
-        dashboard: bool,
-        /// Stream live events from a running roko serve instance via SSE.
-        #[arg(long, short = 'f')]
-        follow: bool,
-        /// URL of the roko serve instance for --follow (default: http://localhost:6677).
-        #[arg(long, default_value = "http://localhost:6677")]
-        serve_url: String,
-        /// One of: costs, agents, knowledge, plans, learning, history, or a work id.
-        #[arg(value_name = "SUBCOMMAND_OR_WORK_ID")]
-        subject: Option<String>,
-        /// Count recent activity since WHEN: a span such as 24h or 7d, a YYYY-MM-DD date, an
-        /// RFC 3339 time, or `all` (default: 7d).
-        #[arg(long, value_name = "WHEN")]
-        since: Option<String>,
-    },
+    Show(commands::show::ShowArgs),
     /// Diagnose self-hosted workspace bootstrap state.
-    Doctor {
-        /// Limit diagnostics to one area (`disk` or `network`).
-        #[arg(value_enum)]
-        subject: Option<DoctorSubject>,
-        /// roko-serve base URL or explicit health endpoint to probe.
-        #[arg(long)]
-        serve_url: Option<String>,
-        /// With `disk`: remove the leftover attempt checkouts of plans whose
-        /// checkpoint succeeded, failed or was cancelled, once untouched for
-        /// 7 days, unless they have changes. Their branches are kept.
-        #[arg(long)]
-        fix: bool,
-    },
+    Doctor(commands::doctor::DoctorArgs),
     /// Inspect and safely prune workspace-local build/evidence caches.
     #[command(after_help = "\
 Examples:
@@ -767,21 +711,18 @@ Examples:
         #[command(subcommand)]
         cmd: AuditCmd,
     },
-    /// Interactive setup wizard: detect providers, init workspace, verify.
+    /// Interactive setup wizard: detect providers, init workspace, verify
+    /// (`--global`: write the global config).
     #[command(after_help = "\
 Examples:
   roko setup                        Interactive guided setup
   roko setup --quick                Auto-detect everything, write config, no prompts
   roko setup --yes                  Non-interactive (use first available provider)
-  roko setup --workdir /path        Setup in a specific directory")]
-    Setup {
-        /// Non-interactive mode: skip prompts, use first available provider.
-        #[arg(long)]
-        yes: bool,
-        /// Auto-detect all available providers, write config, print summary — no prompts.
-        #[arg(long)]
-        quick: bool,
-    },
+  roko setup --workdir /path        Setup in a specific directory
+  roko setup --global               Write the global config: agent CLI, token budget, gates
+  roko setup --global --agent claude --non-interactive
+                                    The same with no questions")]
+    Setup(commands::setup::SetupArgs),
     /// Diagnose why a plan failed: a readable report, or structured JSON with `--json`.
     #[command(after_help = "\
 Examples:
@@ -799,16 +740,11 @@ Examples:
     },
 
     // ── Planning ────────────────────────────────────────────────────
-    /// Manage plans (list, show, create, validate, run, generate).
+    /// Manage, generate and run plans.
     #[command(visible_alias = "p")]
     Plan {
         #[command(subcommand)]
         cmd: PlanCmd,
-    },
-    /// List and audit `tmp/backlog` items against the plan runs on record.
-    Backlog {
-        #[command(subcommand)]
-        cmd: BacklogCmd,
     },
 
     // ── Agents ──────────────────────────────────────────────────────
@@ -823,6 +759,11 @@ Examples:
     Research {
         #[command(subcommand)]
         cmd: ResearchCmd,
+        #[command(flatten)]
+        agent: AgentArgs,
+        /// Resume the research agent's session by its id.
+        #[arg(long, global = true, value_name = "SESSION")]
+        resume: Option<String>,
     },
     /// Research a question without executing agents or changing source files.
     #[command(after_help = "\
@@ -861,7 +802,7 @@ Examples:
     },
 
     // ── Jobs ────────────────────────────────────────────────────────
-    /// Manage marketplace jobs (list, create, match, show, execute, cancel).
+    /// Manage marketplace jobs.
     Job {
         #[command(subcommand)]
         cmd: JobCmd,
@@ -874,7 +815,7 @@ Examples:
     },
     /// Demo setup and management.
     #[command(subcommand)]
-    Demo(DemoCmd),
+    Demo(commands::demo::DemoCmd),
 
     // ── Configuration (providers, models, subscriptions, etc.) ──────
     /// Manage global and project config, providers, models, subscriptions, plugins.
@@ -898,7 +839,7 @@ Examples:
     },
 
     // ── Feeds ────────────────────────────────────────────────────────
-    /// Inspect runtime data feeds (list, status).
+    /// Inspect and manage runtime data feeds.
     Feed {
         #[command(subcommand)]
         cmd: commands::feed::FeedCmd,
@@ -911,7 +852,7 @@ Examples:
     },
 
     // ── Triggers ────────────────────────────────────────────────────
-    /// Manage trigger bindings (list, show, create, fire).
+    /// Manage trigger bindings.
     Trigger {
         #[command(subcommand)]
         cmd: commands::trigger::TriggerCmd,
@@ -931,62 +872,10 @@ Examples:
   roko serve stop --workdir ~/code/app         Stop it (--force: even with runs going)
   roko serve restart --all                     Restart every idle serve on this roko binary"
     )]
-    Serve {
-        #[command(subcommand)]
-        action: Option<commands::server::ServeCmd>,
-        /// Address to bind to (default: 127.0.0.1).
-        #[arg(long)]
-        bind: Option<String>,
-        /// Port number (default: `[server] port`, 6677). With --detach and no
-        /// --port: the configured port when it is free, else one the OS
-        /// picks; serve.json records it.
-        #[arg(long)]
-        port: Option<u16>,
-        /// Run the interactive TUI dashboard embedded in the server process.
-        /// The TUI reads live state directly from the server's StateHub
-        /// (zero-copy, no file polling).
-        #[arg(long, conflicts_with_all = ["detach", "idle_exit"])]
-        tui: bool,
-        /// Expose the PTY terminal routes.
-        #[arg(long)]
-        enable_terminal: bool,
-        /// Start the server in the background, in its own session, and
-        /// return once it answers. Idempotent: a server that runs for the
-        /// workdir already is reported, not started again. Its output goes
-        /// to <workdir>/.roko/logs/serve.log.
-        #[arg(long)]
-        detach: bool,
-        /// Exit gracefully after this many seconds with no run, no open
-        /// event stream or WebSocket, and no request but /health and /ready
-        /// (0: never).
-        #[arg(long, value_name = "SECS")]
-        idle_exit: Option<u64>,
-        /// With --detach: how long to wait for the server to answer
-        /// (default: 60).
-        #[arg(
-            long,
-            value_name = "SECS",
-            requires = "detach",
-            value_parser = clap::value_parser!(u64).range(1..)
-        )]
-        wait: Option<u64>,
-    },
+    Serve(commands::server::ServeArgs),
     /// Start ACP (Agent Client Protocol) server for editor integration.
-    Acp {
-        /// Configuration profile.
-        #[arg(long, default_value = "default")]
-        profile: String,
-        /// Path to roko.toml config file.
-        #[arg(long)]
-        config: Option<PathBuf>,
-        /// Path to a global roko.toml merged with the workspace/editor config.
-        #[arg(long)]
-        global_config: Option<PathBuf>,
-        /// Log file path (stdout is the protocol channel).
-        #[arg(long, default_value = ".roko/acp.log")]
-        log_file: PathBuf,
-    },
-    /// Manage daemon mode (start, stop, status, logs, install).
+    Acp(commands::acp::AcpArgs),
+    /// Run roko as a background daemon, and manage it.
     Daemon {
         #[command(subcommand)]
         cmd: DaemonCmd,
@@ -1005,26 +894,7 @@ Examples:
 
     // ── Interactive ─────────────────────────────────────────────────
     /// Launch the dashboard TUI.
-    Dashboard {
-        /// Specific dashboard page slug to render.
-        #[arg(long)]
-        page: Option<String>,
-        /// List all available page slugs.
-        #[arg(long)]
-        list_pages: bool,
-        /// Force text-mode output instead of the interactive terminal UI.
-        #[arg(long)]
-        text: bool,
-        /// Render all TUI tabs headlessly to text files in the given directory and exit.
-        #[arg(long)]
-        snapshot: Option<PathBuf>,
-        /// Use high-contrast color scheme for accessibility (WCAG 2.1 AA).
-        #[arg(long)]
-        high_contrast: bool,
-        /// Disable animations for reduced-motion accessibility.
-        #[arg(long)]
-        reduced_motion: bool,
-    },
+    Dashboard(commands::dashboard::DashboardArgs),
 
     /// Capture TUI screenshots as text files for headless inspection.
     Screenshot(commands::screenshot::ScreenshotArgs),
@@ -1037,24 +907,7 @@ Examples:
   roko login --api-key                    Login with an API key (prompts)
   roko login --api-key --check            Validate stored API key credential
   roko login https://my-server.com        Login to a remote server")]
-    Login {
-        /// URL of the roko-serve instance (default: http://localhost:6677).
-        #[arg(default_value = "http://localhost:6677")]
-        url: String,
-        /// Login with an API key instead of browser auth.
-        #[arg(long)]
-        api_key: bool,
-        /// Non-interactive: validate stored credential only.
-        #[arg(long, requires = "api_key")]
-        check: bool,
-        /// URL of the dashboard for browser auth (default: http://localhost:5173).
-        #[arg(
-            long,
-            env = "NUNCHI_DASHBOARD_URL",
-            default_value = "http://localhost:5173"
-        )]
-        dashboard_url: String,
-    },
+    Login(commands::auth::LoginArgs),
     /// Remove stored credentials.
     Logout,
     /// Show current authentication status.
@@ -1062,50 +915,18 @@ Examples:
 
     // ── Vision loop ───────────────────────────────────────────────────
     /// Iterative vision-guided UI refinement loop.
-    VisionLoop {
-        /// Source file to iterate on (e.g. src/pages/Home.tsx).
-        target_file: PathBuf,
-        /// What the UI should look/feel like.
-        #[arg(long)]
-        goal: String,
-        /// URL to screenshot (e.g. http://localhost:5173).
-        #[arg(long)]
-        url: String,
-        /// Maximum iterations (default: 10).
-        #[arg(long, default_value_t = 10)]
-        max_iter: u32,
-        /// Score threshold (1-10) for early stopping (default: 9.0).
-        #[arg(long, default_value_t = 9.0)]
-        target_score: f64,
-        /// Consecutive target hits before stopping (default: 2).
-        #[arg(long, default_value_t = 2)]
-        consecutive_target: u32,
-        /// Score drop from peak that triggers rollback (default: 3.0).
-        #[arg(long, default_value_t = 3.0)]
-        regression_threshold: f64,
-        /// Vision model key from roko.toml (auto-detected if omitted).
-        #[arg(long)]
-        model: Option<String>,
-        /// Viewport width in pixels (default: 1280).
-        #[arg(long, default_value_t = 1280)]
-        viewport_width: u32,
-        /// Viewport height in pixels (default: 720).
-        #[arg(long, default_value_t = 720)]
-        viewport_height: u32,
-        /// Milliseconds to wait after writing (HMR settle time, default: 2000).
-        #[arg(long, default_value_t = 2000)]
-        wait_ms: u64,
-    },
+    VisionLoop(commands::vision_loop::VisionLoopArgs),
 
     // ── Utilities ───────────────────────────────────────────────────
-    /// Resume a plan execution from its last checkpoint.
+    /// Resume plan runs from their Graph checkpoints in `.roko/state/graph/`.
     #[command(after_help = "\
 Examples:
-  roko resume                         Resume from default snapshot
-  roko resume run_4823                Resume a specific run by ID
+  roko resume                         Resume every plan's checkpoint
+  roko resume graph-run-20261003T101500   Resume one run's plan
   roko resume --max-tasks 2           Resume, running at most 2 tasks per plan at once")]
     Resume {
-        /// Run or plan ID to resume (optional — defaults to most recent snapshot).
+        /// A Graph run's id: resume that run's plan from its checkpoint.
+        /// Without it, every plan with a checkpoint resumes.
         run_id: Option<String>,
         /// Maximum concurrent tasks per plan (0 keeps the config/default
         /// value). Any value resumes the run: it is not part of the
@@ -1117,19 +938,7 @@ Examples:
     ///
     /// Traversal is breadth-first with lexicographic parent ordering so
     /// branching output is deterministic.
-    Replay {
-        /// Signal hash (64 hex chars) to walk.
-        hash: String,
-        /// Show forensic detail: timestamps, full hashes, metadata.
-        #[arg(long)]
-        forensic: bool,
-        /// Include only events at or after this traversal index (1-based, inclusive).
-        #[arg(long)]
-        from_event: Option<String>,
-        /// Output format: tree (default) or json.
-        #[arg(long)]
-        format: Option<String>,
-    },
+    Replay(commands::replay::ReplayArgs),
     /// List or show past chat session summaries.
     #[command(after_help = "\
 Examples:
@@ -1200,17 +1009,7 @@ Examples:
     // ── Hidden: dynamic completion endpoint ───────────────────────────
     /// Internal: emit newline-delimited completion candidates for shells.
     #[command(name = "__complete", hide = true)]
-    Complete {
-        /// Shell requesting completions (bash, zsh, fish).
-        #[arg(long)]
-        shell: CompletionShell,
-        /// Space-separated command path typed so far (e.g. "config providers").
-        #[arg(long, default_value = "")]
-        path: String,
-        /// The word currently being completed.
-        #[arg(long, default_value = "")]
-        current: String,
-    },
+    Complete(commands::completions::CompleteArgs),
 }
 
 // -----------------------------------------------------------------------
@@ -1228,14 +1027,6 @@ fn parse_decay_factor(value: &str) -> std::result::Result<f64, String> {
     }
 }
 
-#[derive(Debug, Subcommand)]
-enum DemoCmd {
-    /// Build release binary and prepare workspace for demos.
-    Setup,
-    /// Pre-warm the LLM response cache with demo prompts.
-    Warm,
-}
-
 impl PlanCmd {
     /// Whether dispatching this command can change plan state or artifacts.
     ///
@@ -1250,14 +1041,15 @@ impl PlanCmd {
             | Self::Validate { .. }
             | Self::Index { .. }
             | Self::Queue { .. }
-            | Self::Run { .. }
+            | Self::Run(_)
             | Self::Pause { .. }
             | Self::Resume { .. }
             | Self::Cancel { .. }
             | Self::Retry { .. }
             | Self::Budget { .. }
             | Self::Review { .. }
-            | Self::Status { .. } => false,
+            | Self::Status { .. }
+            | Self::Audit => false,
             Self::Regenerate { dry_run, .. } => !dry_run,
             Self::Create { .. }
             | Self::Generate { .. }
@@ -1320,13 +1112,24 @@ static CRASH_REPORT_WORKDIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock:
 /// workspace's, else (for a panic before parsing) `ROKO_WORKDIR`'s, else the
 /// current directory's.
 fn crash_report_dir(parsed_workdir: Option<&Path>) -> PathBuf {
-    parsed_workdir
+    let workdir = parsed_workdir
         .map(Path::to_path_buf)
         .or_else(|| env::var_os("ROKO_WORKDIR").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".roko")
+        .unwrap_or_else(|| PathBuf::from("."));
+    roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf()
 }
 
+/// The `roko` process: set it up, run the command, exit with its code.
+///
+/// The order of the steps is the contract. The Claude CLI's hook runs
+/// first, untouched by any of the rest; the crash-report hook goes in before
+/// anything can panic; the `.env` files load before the command line is
+/// parsed (clap reads `NUNCHI_DASHBOARD_URL` and the like from the
+/// environment) and before any config; `roko acp` runs before tracing,
+/// since stdout is its protocol channel; and the tracing subscriber is in
+/// place before the Tokio runtime, so the runtime's tasks log through it.
 fn main() {
     // ── The Claude CLI's PreToolUse hook ────────────────────────────
     // `roko hook pre-tool-use <check>` judges one tool call of a Claude CLI
@@ -1339,56 +1142,95 @@ fn main() {
         std::process::exit(code);
     }
 
-    // ── Crash report panic hook ─────────────────────────────────────
-    // Install a global panic hook that writes a structured crash report
-    // to `.roko/crash-report.json` before the default handler runs.
-    // This must be as early as possible so all panics are captured.
-    {
-        let default_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            // Extract the panic message.
-            let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
-                Some((*s).to_string())
-            } else {
-                info.payload().downcast_ref::<String>().cloned()
-            };
+    install_crash_report_hook();
+    let scrubber = load_startup_env();
+    let cli = parse_command_line();
 
-            // Include location if available.
-            let message = if let (Some(msg), Some(loc)) = (&message, info.location()) {
-                Some(format!("{msg} at {loc}"))
-            } else {
-                message
-            };
-
-            // Capture backtrace (respects RUST_BACKTRACE env var).
-            let backtrace = {
-                let bt = std::backtrace::Backtrace::force_capture();
-                let text = bt.to_string();
-                if text.is_empty() || text.contains("disabled") {
-                    None
-                } else {
-                    Some(text)
-                }
-            };
-
-            let report = roko_core::build_crash_report(
-                message,
-                backtrace,
-                env!("CARGO_PKG_VERSION"),
-                env!("ROKO_RUSTC_VERSION"),
-            );
-
-            // Write into the invoked command's workspace once it is known.
-            let roko_dir = crash_report_dir(CRASH_REPORT_WORKDIR.get().map(PathBuf::as_path));
-
-            roko_core::write_crash_report(&roko_dir, &report);
-
-            // Call the default handler so the process still prints the
-            // panic message and exits with the expected code.
-            default_hook(info);
-        }));
+    // ── ACP early exit ───────────────────────────────────────────────
+    // ACP mode uses stdio for JSON-RPC, so we MUST NOT install any
+    // tracing subscriber that writes to stdout.  Fork into its own
+    // Tokio runtime here, before the CLI subscriber is initialised.
+    if let Some(Command::Acp(args)) = &cli.command {
+        commands::acp::run_and_exit(&cli, args);
     }
 
+    // Every command's output follows the same choice of colour (gap-cf3940).
+    roko_cli::term_style::set_color_choice(cli.color.choice());
+    let timing_enabled = cli.timing || roko_core::config::env_flag("ROKO_TIMING");
+    let started_at = Instant::now();
+
+    let workdir = process_workdir(&cli);
+    let _log_guard = init_tracing(&cli, &workdir, scrubber);
+
+    let result = run_command(cli);
+    if timing_enabled {
+        print_timing(started_at);
+    }
+    let code = result.unwrap_or_else(|e| {
+        let msg = format_error_with_hint(&e);
+        eprintln!("error: {msg}");
+        EXIT_SYSTEM_ERROR
+    });
+    std::process::exit(code);
+}
+
+/// Install a global panic hook that writes a structured crash report to
+/// `.roko/crash-report.json` of the invoked command's workspace (or of the
+/// current directory until it is known), then runs the default hook, so the
+/// process still prints the panic and exits with the usual code. It goes in
+/// first, so every later panic is captured.
+fn install_crash_report_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Extract the panic message.
+        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            Some((*s).to_string())
+        } else {
+            info.payload().downcast_ref::<String>().cloned()
+        };
+
+        // Include location if available.
+        let message = if let (Some(msg), Some(loc)) = (&message, info.location()) {
+            Some(format!("{msg} at {loc}"))
+        } else {
+            message
+        };
+
+        // Capture backtrace (respects RUST_BACKTRACE env var).
+        let backtrace = {
+            let bt = std::backtrace::Backtrace::force_capture();
+            let text = bt.to_string();
+            if text.is_empty() || text.contains("disabled") {
+                None
+            } else {
+                Some(text)
+            }
+        };
+
+        let report = roko_core::build_crash_report(
+            message,
+            backtrace,
+            env!("CARGO_PKG_VERSION"),
+            env!("ROKO_RUSTC_VERSION"),
+        );
+
+        // Write into the invoked command's workspace once it is known.
+        let roko_dir = crash_report_dir(CRASH_REPORT_WORKDIR.get().map(PathBuf::as_path));
+
+        roko_core::write_crash_report(&roko_dir, &report);
+
+        // Call the default handler so the process still prints the
+        // panic message and exits with the expected code.
+        default_hook(info);
+    }));
+}
+
+/// Load the startup `.env` files ([`load_startup_env_files`]) into the
+/// environment and install the process's one secret scrubber over what they
+/// set and the provider keys: the log layers scrub with it, and the
+/// persistence writers redact its secrets from what they write. A `.env` file
+/// that cannot be read ends the process with [`EXIT_SYSTEM_ERROR`].
+fn load_startup_env() -> std::sync::Arc<roko_core::obs::LogScrubber> {
     let startup_env_redactions = match load_startup_env_files() {
         Ok(values) => values,
         Err(e) => {
@@ -1396,91 +1238,58 @@ fn main() {
             std::process::exit(EXIT_SYSTEM_ERROR);
         }
     };
-    // One scrubber for the process: the log layers scrub with it, and the
-    // persistence writers redact its secrets (the `.env` values and provider
-    // keys) from what they write.
-    let scrubber = roko_fs::observability::RunScrubber::install(&startup_env_redactions);
+    roko_fs::observability::RunScrubber::install(&startup_env_redactions)
+}
 
+/// Parse the command line (clap exits on `--help`, `--version` or an
+/// error), apply the environment's overrides to it, and make `--config
+/// <file>` the config of every load in this process, as `ROKO_CONFIG` would
+/// be, without reaching child processes (bug-4ed3c2). A file that does not
+/// exist is left to the command: `setup` creates it, and `plan run` refuses
+/// it.
+fn parse_command_line() -> Cli {
     let mut cli = try_parse_cli(std::env::args_os()).unwrap_or_else(|error| error.exit());
     apply_env_overrides(&mut cli);
-    // `--config <file>` is the config of every load in this process, as
-    // `ROKO_CONFIG` would be, without reaching child processes (bug-4ed3c2).
-    // A file that does not exist is left to the command: `setup` creates it,
-    // and `plan run` refuses it.
     if let Some(path) = &cli.config {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
         let _ = roko_core::config::loader::set_config_path_override(path);
     }
+    cli
+}
 
-    // ── ACP early exit ───────────────────────────────────────────────
-    // ACP mode uses stdio for JSON-RPC, so we MUST NOT install any
-    // tracing subscriber that writes to stdout.  Fork into its own
-    // Tokio runtime here, before the CLI subscriber is initialised.
-    #[cfg(feature = "acp")]
-    if let Some(Command::Acp {
-        ref profile,
-        ref config,
-        ref global_config,
-        ref log_file,
-    }) = cli.command
-    {
-        let acp_config = roko_acp::AcpConfig {
-            workdir: acp_workdir(&cli),
-            profile: profile.clone(),
-            config_path: config.clone(),
-            global_config_path: global_config.clone(),
-            log_file: log_file.clone(),
-        };
-        let runtime = match tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(e) => {
-                tracing::error!(%e, "failed to build Tokio runtime for ACP");
-                std::process::exit(EXIT_FAILURE);
-            }
-        };
-        let code = runtime.block_on(async {
-            match roko_acp::run_acp_server(acp_config).await {
-                Ok(()) => EXIT_SUCCESS,
-                Err(e) => {
-                    eprintln!("error: {e:#}");
-                    EXIT_FAILURE
-                }
-            }
-        });
-        std::process::exit(code);
-    }
-    #[cfg(not(feature = "acp"))]
-    if matches!(cli.command, Some(Command::Acp { .. })) {
-        eprintln!(
-            "error: ACP support is not included in this build; rebuild roko with `--features acp`"
-        );
-        std::process::exit(EXIT_FAILURE);
-    }
+/// The workspace the process's own files go to: the log, crash reports and
+/// the agent PID registry. `--workdir`, else `--repo`/cwd. A `--workdir` that
+/// is not a directory is left to the command to report, rather than created
+/// here for the log (gap-fb1594). It records the directory for the
+/// crash-report hook and the registry as it returns.
+fn process_workdir(cli: &Cli) -> PathBuf {
+    let workdir = match &cli.workdir {
+        Some(workdir) if workdir.is_dir() => workdir.clone(),
+        _ => resolve_repo(cli),
+    };
+    roko_agent::process::set_registry_root(&workdir);
+    let _ = CRASH_REPORT_WORKDIR.set(workdir.clone());
+    workdir
+}
 
-    // ── TUI mode detection ─────────────────────────────────────────
+/// Install the tracing subscriber: a daily-rotated log file in `workdir`'s
+/// `.roko/` always, and stderr only with `--verbose`, `ROKO_LOG`/`RUST_LOG`
+/// or `ROKO_LOG_RAW`. Both scrub secrets with `scrubber` unless
+/// `ROKO_LOG_RAW` is on. A terminal UI (bare `roko` chat on a terminal,
+/// `roko serve --tui`) logs to its own file and never to stderr, which would
+/// corrupt the screen. The returned guard flushes the file writer when it
+/// drops, so `main` holds it until the process exits.
+fn init_tracing(
+    cli: &Cli,
+    workdir: &Path,
+    scrubber: std::sync::Arc<roko_core::obs::LogScrubber>,
+) -> tracing_appender::non_blocking::WorkerGuard {
     // Unified chat (no subcommand, TTY stdin) also needs file-based tracing
     // to prevent serve/pheromone logs from corrupting the inline chat display.
-    let unified_chat_mode = cli.command.is_none()
-        && !cli.headless
-        && cli.prompt.is_none()
-        && std::io::stdin().is_terminal();
+    let unified_chat_mode =
+        cli.command.is_none() && cli.prompt.is_none() && std::io::stdin().is_terminal();
     let tui_mode =
-        unified_chat_mode || matches!(&cli.command, Some(Command::Serve { tui: true, .. }));
-
-    // ── Color mode ──────────────────────────────────────────────────
-    let use_color = cli.color.should_color();
-    // Every command's output follows the same choice (gap-cf3940).
-    roko_cli::term_style::set_color_choice(cli.color.choice());
-
-    // ── Timing mode ─────────────────────────────────────────────────
-    let timing_enabled = cli.timing
-        || env::var("ROKO_TIMING")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-    let started_at = Instant::now();
+        unified_chat_mode || matches!(&cli.command, Some(Command::Serve(args)) if args.tui);
 
     // In TUI mode, route ALL tracing output to a file instead of stderr.
     // This must be done here, before the global subscriber is set, to
@@ -1496,27 +1305,14 @@ fn main() {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("roko=info"))
     };
 
-    // ROKO_LOG_RAW=1 disables secret redaction (useful for debugging).
-    let raw_logs = env::var("ROKO_LOG_RAW")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-
-    let ansi_logs = use_color;
-
-    // Determine the workdir for log file placement, crash reports and the agent
-    // PID registry: `--workdir`, else `--repo`/cwd. A `--workdir` that is not
-    // a directory is left to the command to report, rather than created here
-    // for the log (gap-fb1594).
-    let workdir = match &cli.workdir {
-        Some(workdir) if workdir.is_dir() => workdir.clone(),
-        _ => resolve_repo(&cli),
-    };
-    roko_agent::process::set_registry_root(&workdir);
-    let _ = CRASH_REPORT_WORKDIR.set(workdir.clone());
+    // ROKO_LOG_RAW, when on, disables secret redaction (useful for debugging).
+    let raw_logs = roko_core::config::env_flag("ROKO_LOG_RAW");
 
     // File layer: write to .roko/roko.log with day-based rotation.
     // In TUI mode, use serve-tui.log to keep it separate from the main log.
-    let log_dir = workdir.join(".roko");
+    let log_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     let log_file_name = if tui_mode {
         "serve-tui.log"
     } else {
@@ -1531,7 +1327,7 @@ fn main() {
     // Day-based rolling appender: writes roko.log.YYYY-MM-DD (or serve-tui.log.YYYY-MM-DD)
     // so long-running sessions do not grow a single unbounded file.
     let rolling_appender = tracing_appender::rolling::daily(&log_dir, log_file_name);
-    let (non_blocking_writer, _log_guard) = tracing_appender::non_blocking(rolling_appender);
+    let (non_blocking_writer, log_guard) = tracing_appender::non_blocking(rolling_appender);
     let file_layer = Some(
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
@@ -1555,7 +1351,7 @@ fn main() {
         Some(
             tracing_subscriber::fmt::layer()
                 .with_target(false)
-                .with_ansi(ansi_logs)
+                .with_ansi(cli.color.should_color())
                 .event_format(RedactingFormat::new(
                     tracing_subscriber::fmt::format(),
                     scrubber,
@@ -1571,7 +1367,15 @@ fn main() {
         .with(stderr_layer)
         .with(filter)
         .init();
+    log_guard
+}
 
+/// Run the parsed command on a multi-threaded Tokio runtime, with SIGTERM
+/// leading to a graceful shutdown, and return its result: its exit code, or
+/// the error `main` prints (with a hint when one fits) before exiting with
+/// [`EXIT_SYSTEM_ERROR`]. A runtime that cannot be built ends the process
+/// with [`EXIT_FAILURE`].
+fn run_command(cli: Cli) -> Result<i32> {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1585,23 +1389,7 @@ fn main() {
     let shutdown = setup_graceful_shutdown();
     install_sigterm_handler(&runtime, shutdown.clone());
 
-    let code = match runtime.block_on(dispatch(cli)) {
-        Ok(code) => {
-            if timing_enabled {
-                print_timing(started_at);
-            }
-            code
-        }
-        Err(e) => {
-            if timing_enabled {
-                print_timing(started_at);
-            }
-            let msg = format_error_with_hint(&e);
-            eprintln!("error: {msg}");
-            EXIT_SYSTEM_ERROR
-        }
-    };
-    std::process::exit(code);
+    runtime.block_on(dispatch(cli))
 }
 
 // -----------------------------------------------------------------------
@@ -1681,12 +1469,12 @@ fn error_hint(msg: &str) -> Option<&'static str> {
         }
         if lower.contains("provider") {
             return Some(
-                "check the provider's API key: run `roko config check-secrets`, then \
+                "check the provider's API key: run `roko config secrets check`, then \
                  `roko config providers test --all`",
             );
         }
         return Some(
-            "check your API key: `roko config check-secrets` checks model provider keys; \
+            "check your API key: `roko config secrets check` checks model provider keys; \
              ROKO_API_KEY or `roko login` authenticates to roko serve",
         );
     }
@@ -1745,9 +1533,6 @@ async fn dispatch(mut cli: Cli) -> Result<i32> {
     if let Some(command) = cli.command.take() {
         return dispatch_subcommand(command, &cli).await;
     }
-    if cli.headless {
-        return commands::util::cmd_headless(&cli).await;
-    }
     // Bare prompt: `roko "fix the bug"` → one-shot inline dispatch
     if let Some(prompt) = &cli.prompt {
         return roko_cli::unified::cmd_oneshot_inline(prompt, cli.quiet).await;
@@ -1760,82 +1545,19 @@ async fn dispatch(mut cli: Cli) -> Result<i32> {
     roko_cli::unified::cmd_unified_chat(cli.config.as_deref(), cli.quiet, cli.no_serve).await
 }
 
+/// Run one subcommand: each arm hands the command's own arguments to its
+/// handler in `commands/`, which takes its workspace from [`resolve_workdir`]
+/// and its output mode from `cli.json`. The arms follow the order of
+/// [`Command`]'s groups; a handler returns the process's exit code.
 async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
     match command {
-        Command::Init {
-            path,
-            cloud,
-            profile,
-            demo,
-        } => {
-            commands::util::cmd_init(path, cloud, profile, cli.model.clone(), demo).await?;
-            Ok(EXIT_SUCCESS)
-        }
-        Command::Run {
-            prompt,
-            plan,
-            dry_run,
-            yes,
-            complexity,
-            context,
-            no_cascade,
-            serve,
-            share,
-            provider,
-            max_retries,
-            domain,
-            fresh,
-            resume_plan,
-            no_holdout,
-            no_audit,
-            tui,
-        } => {
-            commands::run_cmd::cmd_run(
-                cli,
-                commands::run_cmd::RunArgs {
-                    input: prompt,
-                    plan,
-                    dry_run,
-                    yes,
-                    complexity: complexity.map(RunComplexity::into_plan_complexity),
-                    context,
-                    no_cascade,
-                    serve,
-                    share,
-                    provider,
-                    max_retries,
-                    domain,
-                    fresh,
-                    resume_plan,
-                    no_holdout,
-                    no_audit,
-                    tui,
-                },
-            )
-            .await
-        }
-        Command::Status {
-            quick,
-            cfactor,
-            surfaces,
-            details,
-        } => {
-            let code = commands::status::cmd_status(cli, quick, cfactor, surfaces, details).await?;
-            Ok(code)
-        }
+        // ── Core workflow ──────────────────────────────────────────
+        Command::Init(args) => commands::init_cmd::run_init(cli, args).await,
+        Command::Run(args) => commands::run_cmd::cmd_run(cli, args).await,
+        Command::Status(args) => commands::status::cmd_status(cli, args).await,
         Command::Github { cmd } => commands::github::cmd_github(cli, cmd).await,
-        Command::Show {
-            dashboard,
-            follow,
-            serve_url,
-            subject,
-            since,
-        } => commands::show::cmd_show(cli, dashboard, follow, serve_url, subject, since).await,
-        Command::Doctor {
-            subject,
-            serve_url,
-            fix,
-        } => commands::util::cmd_doctor(cli, subject, serve_url, fix).await,
+        Command::Show(args) => commands::show::cmd_show(cli, args).await,
+        Command::Doctor(args) => commands::doctor::cmd_doctor(cli, args).await,
         Command::Cache { cmd } => commands::cache::cmd_cache(cli, cmd).await,
         Command::RunIndex { cmd } => commands::run_index::cmd_run_index(cli, cmd).await,
         Command::Safety { cmd } => {
@@ -1844,220 +1566,67 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Effects { cmd } => commands::effects::cmd_effects(cli, cmd).await,
         Command::Showcase { cmd } => commands::showcase::cmd_showcase(cmd),
         Command::Audit { cmd } => commands::audit::cmd_audit(cli, cmd),
-        Command::Setup { yes, quick } => commands::setup::cmd_setup(cli, yes, quick).await,
+        Command::Setup(args) => commands::setup::cmd_setup(cli, args).await,
         Command::Diagnose { plan_id, verbose } => {
-            let wd = resolve_workdir(cli);
-            commands::diagnose::cmd_diagnose(&wd, &plan_id, verbose, cli.json)
+            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, verbose, cli.json)
         }
-        Command::Plan { cmd } => {
-            let wd = resolve_workdir(cli);
-            let command_can_mutate = cmd.should_rebuild_indexes();
-            let result = commands::plan::cmd_plan(cli, cmd).await;
-            let should_rebuild =
-                should_rebuild_plan_indexes(command_can_mutate, result.as_ref().ok().copied());
-            finish_with_index_rebuild(result, &wd, should_rebuild)
-        }
+        // ── Planning, agents, research, knowledge, learning ────────
+        Command::Plan { cmd } => commands::plan::dispatch_plan(cli, cmd).await,
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
-        Command::Research { cmd } => {
-            let wd = resolve_workdir(cli);
-            let result = commands::research::cmd_research(cli, cmd).await;
-            finish_with_index_rebuild(result, &wd, true)
+        Command::Research { cmd, agent, resume } => {
+            let workdir = resolve_workdir(cli);
+            let result =
+                commands::research::cmd_research(cli, &agent, resume.as_deref(), cmd).await;
+            finish_with_index_rebuild(result, &workdir, true)
         }
         Command::Think { question } => commands::think::cmd_think(cli, question).await,
         Command::Note { tags, text } => {
-            let wd = resolve_workdir(cli);
-            commands::note::cmd_note(&wd, text, tags, cli.json)
+            commands::note::cmd_note(&resolve_workdir(cli), text, tags, cli.json)
         }
         Command::Knowledge { cmd } => commands::knowledge::dispatch_knowledge(cli, cmd).await,
         Command::Learn { cmd } => commands::learn::dispatch_learn(cli, cmd).await,
         Command::Job { cmd } => commands::job::cmd_job(cli, cmd).await,
-        Command::Backlog { cmd } => commands::backlog::cmd_backlog(cli, cmd).await,
         Command::Bench { cmd } => commands::bench::cmd_bench(cli, cmd).await,
-        Command::Demo(cmd) => {
-            let workdir = match &cmd {
-                DemoCmd::Setup | DemoCmd::Warm => resolve_workdir(cli),
-            };
-            match cmd {
-                DemoCmd::Setup => {
-                    roko_cli::demo_cmd::cmd_demo_setup(&workdir)?;
-                    Ok(EXIT_SUCCESS)
-                }
-                DemoCmd::Warm => {
-                    roko_cli::demo_cmd::cmd_demo_warm(&workdir).await?;
-                    Ok(EXIT_SUCCESS)
-                }
-            }
-        }
-        Command::Config { cmd } => {
-            match cmd {
-                ConfigCmd::Experiments { cmd: exp_cmd } => {
-                    return dispatch_experiment(cli, exp_cmd);
-                }
-                ConfigCmd::Plugins { cmd: plugin_cmd } => {
-                    return commands::config_cmd::cmd_plugin(cli, plugin_cmd).await;
-                }
-                ConfigCmd::Secrets { cmd: secrets_cmd } => {
-                    let workdir = resolve_workdir(cli);
-                    roko_cli::secrets::dispatch_secrets(&secrets_cmd, &workdir).await?;
-                    return Ok(EXIT_SUCCESS);
-                }
-                ConfigCmd::Mcp { cmd: mcp_cmd } => {
-                    let workdir = resolve_workdir(cli);
-                    commands::mcp::dispatch_mcp_cmd(&mcp_cmd, &workdir).await?;
-                    return Ok(EXIT_SUCCESS);
-                }
-                ConfigCmd::Preset { cmd: preset_cmd } => {
-                    return commands::config_preset::cmd_config_preset(cli, preset_cmd).await;
-                }
-                other => {
-                    commands::config_cmd::dispatch_config(cli, other).await?;
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        Command::Index { cmd } => commands::util::cmd_index(cli, cmd),
+        Command::Demo(cmd) => commands::demo::cmd_demo(cli, cmd).await,
+        // ── Configuration, code intelligence, graphs, feeds, triggers ──
+        Command::Config { cmd } => commands::config_cmd::dispatch_config(cli, cmd).await,
+        Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
             commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
         }
         Command::Feed { cmd } => commands::feed::cmd_feed(cli, cmd).await,
         Command::Recipe { cmd } => commands::recipe::cmd_recipe(cli, cmd),
         Command::Trigger { cmd } => commands::trigger::cmd_trigger(cli, cmd).await,
-        Command::Serve {
-            action: Some(action),
-            ..
-        } => commands::server::cmd_serve_action(cli, action).await,
-        Command::Serve {
-            action: None,
-            bind,
-            port,
-            tui,
-            enable_terminal,
-            detach,
-            idle_exit,
-            wait,
-        } => {
-            let flags = commands::server::ServeFlags {
-                bind,
-                port,
-                tui,
-                enable_terminal,
-                idle_exit,
-            };
-            if detach {
-                commands::server::cmd_serve_detach(cli, flags, wait).await
-            } else {
-                commands::server::cmd_serve(cli, flags).await
-            }
-        }
-        Command::Acp {
-            profile,
-            config,
-            global_config,
-            log_file,
-        } => {
-            #[cfg(feature = "acp")]
-            {
-                let acp_config = roko_acp::AcpConfig {
-                    workdir: acp_workdir(cli),
-                    profile,
-                    config_path: config,
-                    global_config_path: global_config,
-                    log_file,
-                };
-                roko_acp::run_acp_server(acp_config).await?;
-                Ok(EXIT_SUCCESS)
-            }
-            #[cfg(not(feature = "acp"))]
-            {
-                let _ = (profile, config, global_config, log_file);
-                anyhow::bail!(
-                    "ACP support is not included in this build; rebuild roko with `--features acp`"
-                )
-            }
-        }
+        // ── Server and deployment ──────────────────────────────────
+        Command::Serve(args) => commands::server::dispatch_serve(cli, args).await,
+        Command::Acp(args) => commands::acp::cmd_acp(cli, args).await,
         Command::Daemon { cmd } => commands::server::cmd_daemon(cli, cmd).await,
         Command::Deploy { cmd } => commands::server::cmd_deploy(cli, cmd).await,
         Command::Worker { port } => {
             roko_cli::worker::run_worker(port).await?;
             Ok(EXIT_SUCCESS)
         }
-        Command::Dashboard {
-            page,
-            list_pages,
-            text,
-            snapshot,
-            high_contrast,
-            reduced_motion,
-        } => {
-            #[allow(unsafe_code)]
-            if high_contrast {
-                unsafe { std::env::set_var("ROKO_HIGH_CONTRAST", "1") };
-            }
-            #[allow(unsafe_code)]
-            if reduced_motion {
-                unsafe { std::env::set_var("ROKO_REDUCED_MOTION", "1") };
-            }
-            if let Some(snapshot_dir) = snapshot {
-                return commands::dashboard::cmd_dashboard_snapshot(cli, &snapshot_dir).await;
-            }
-            commands::dashboard::cmd_dashboard(cli, page, list_pages, text, None).await
-        }
+        // ── Interactive, authentication and utilities ──────────────
+        Command::Dashboard(args) => commands::dashboard::dispatch_dashboard(cli, args).await,
         Command::Screenshot(args) => {
             commands::screenshot::cmd_screenshot(resolve_workdir(cli), args)
         }
-        // ── Vision loop ───────────────────────────────────────────
-        Command::VisionLoop {
-            target_file,
-            goal,
-            url,
-            max_iter,
-            target_score,
-            consecutive_target,
-            regression_threshold,
-            model,
-            viewport_width,
-            viewport_height,
-            wait_ms,
-        } => {
-            let config = roko_cli::vision_loop::VisionLoopConfig {
-                target_file,
-                goal,
-                url,
-                max_iterations: max_iter,
-                target_score,
-                consecutive_target,
-                regression_threshold,
-                model_key: model,
-                viewport_width,
-                viewport_height,
-                wait_ms,
-            };
-            let result = roko_cli::vision_loop::cmd_vision_loop(config).await?;
-            println!("Vision loop complete: {}", result.stop_reason);
-            println!(
-                "  iterations: {}, best score: {:.1} (iteration {})",
-                result.iterations_completed, result.best_score, result.best_iteration
-            );
-            println!("  run ID: {}", result.run_id);
-            Ok(EXIT_SUCCESS)
-        }
+        Command::Login(args) => commands::auth::cmd_login(args).await,
+        Command::Logout => commands::auth::cmd_logout(),
+        Command::Whoami => commands::auth::cmd_whoami().await,
+        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(args).await,
         Command::Resume { run_id, max_tasks } => {
             commands::plan::cmd_resume(cli, run_id, max_tasks).await
         }
-        Command::Replay {
-            hash,
-            forensic,
-            from_event,
-            format,
-        } => commands::util::cmd_replay(cli, hash, forensic, from_event, format).await,
+        Command::Replay(args) => commands::replay::cmd_replay(cli, args).await,
         Command::History { id } => commands::history::cmd_history(cli, id),
         Command::Inject {
             session,
             kind,
             payload,
-        } => commands::util::cmd_inject(cli, session, &kind, payload).await,
+        } => commands::inject::cmd_inject(cli, session, &kind, payload).await,
         Command::Completions { shell } => {
-            commands::util::print_completions(shell);
+            commands::completions::print_completions(shell);
             Ok(EXIT_SUCCESS)
         }
         Command::New {
@@ -2065,32 +1634,15 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             name,
             output,
         } => commands::util::cmd_new(&type_name, &name, output),
-        Command::Explain { topic, depth } => {
-            if commands::util::cmd_explain(&topic, depth) {
-                Ok(EXIT_SUCCESS)
-            } else {
-                Ok(EXIT_FAILURE)
-            }
-        }
+        Command::Explain { topic, depth } => Ok(if commands::util::cmd_explain(&topic, depth) {
+            EXIT_SUCCESS
+        } else {
+            EXIT_FAILURE
+        }),
         Command::Impact { base, files } => {
             commands::impact::cmd_impact(cli, &base, &files, cli.json).await
         }
-        Command::Login {
-            url,
-            api_key,
-            check,
-            dashboard_url,
-        } => commands::auth::cmd_login(&url, api_key, check, &dashboard_url).await,
-        Command::Logout => commands::auth::cmd_logout(),
-        Command::Whoami => commands::auth::cmd_whoami().await,
-        Command::Complete {
-            shell: _,
-            path,
-            current,
-        } => {
-            commands::util::cmd_complete(&path, &current);
-            Ok(EXIT_SUCCESS)
-        }
+        Command::Complete(args) => commands::completions::run_complete(&args),
     }
 }
 
@@ -2104,12 +1656,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
 /// flag differently.
 fn resolve_workdir(cli: &Cli) -> PathBuf {
     cli.workdir.clone().unwrap_or_else(|| resolve_repo(cli))
-}
-
-/// The workspace an ACP server serves: `--workdir` as given, else the
-/// current directory, as the editor started it (`--repo` is not read).
-fn acp_workdir(cli: &Cli) -> PathBuf {
-    cli.workdir.clone().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// `--repo`, else the current directory, canonicalized.
@@ -2153,7 +1699,7 @@ fn enclosing_project_of_data_dir(dir: &Path) -> Option<PathBuf> {
         }
         if ancestor.join("roko.toml").is_file()
             || ancestor.join(".git").exists()
-            || ancestor.join(".roko").is_dir()
+            || roko_fs::RokoLayout::for_project(ancestor).root().is_dir()
         {
             return None;
         }
@@ -2198,10 +1744,11 @@ fn resolve_plans_dir(workdir: &Path, explicit: Option<&Path>) -> PathBuf {
 /// |-------------------|----------------|---------------------------------------------|
 /// | `ROKO_LOG`        | `--verbose`    | Authoritative log verbosity for all roko binaries |
 /// | `ROKO_MODEL`      | `--model`      | Override when `--model` not given            |
-/// | `ROKO_EFFORT`     | `--effort`     | Override when `--effort` not given            |
-/// | `ROKO_ROLE`       | `--role`       | Override when `--role` not given              |
-/// | `ROKO_QUIET`      | `--quiet`      | Enable quiet if "1" or "true"                |
+/// | `ROKO_QUIET`      | `--quiet`      | Enable quiet when on (`roko_core::config::env_flag`) |
 /// | `ROKO_LOG_FORMAT`  | `--log-format` | Override when default "text" is in effect     |
+///
+/// `ROKO_ROLE` and `ROKO_EFFORT` stand in for `--role` and `--effort` on the
+/// commands that take them ([`AgentArgs`]), as clap reads them.
 fn apply_env_overrides(cli: &mut Cli) {
     if cli.model.is_none()
         && let Ok(val) = env::var("ROKO_MODEL")
@@ -2210,33 +1757,7 @@ fn apply_env_overrides(cli: &mut Cli) {
         cli.model = Some(val);
     }
 
-    if cli.effort.is_none()
-        && let Ok(val) = env::var("ROKO_EFFORT")
-    {
-        match val.to_ascii_lowercase().as_str() {
-            "low" => cli.effort = Some(Effort::Low),
-            "medium" => cli.effort = Some(Effort::Medium),
-            "high" => cli.effort = Some(Effort::High),
-            "max" => cli.effort = Some(Effort::Max),
-            _ => {
-                eprintln!(
-                    "warning: ROKO_EFFORT={val:?} is not valid (expected low/medium/high/max), ignoring"
-                );
-            }
-        }
-    }
-
-    if cli.role.is_none()
-        && let Ok(val) = env::var("ROKO_ROLE")
-        && !val.is_empty()
-    {
-        cli.role = Some(val);
-    }
-
-    if !cli.quiet
-        && let Ok(val) = env::var("ROKO_QUIET")
-        && (val == "1" || val.eq_ignore_ascii_case("true"))
-    {
+    if !cli.quiet && roko_core::config::env_flag("ROKO_QUIET") {
         cli.quiet = true;
     }
 
@@ -2282,7 +1803,7 @@ fn confirm_destructive(message: &str, quiet: bool) -> bool {
     }
 }
 
-/// Resolve config from a specific workdir, applying CLI overrides.
+/// Resolve config from a specific workdir, applying the global `--model`.
 fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
     let (mut config, repo_base) = if let Some(p) = &cli.config {
         (Config::from_file(p)?, p.parent().unwrap_or(workdir))
@@ -2322,10 +1843,6 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
     // layered config resolution via `--config`.
     let _repo_registry = RepoRegistry::load(&config, repo_base)?;
 
-    // Apply CLI overrides.
-    if let Some(role) = &cli.role {
-        config.prompt.role.clone_from(role);
-    }
     if let Some(model) = &cli.model {
         config.agent.model = Some(model.clone());
         // Non-Claude CLIs often still expect the model as a positional arg.
@@ -2333,7 +1850,16 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
             config.agent.args.insert(0, model.clone());
         }
     }
-    if let Some(effort) = &cli.effort {
+
+    Ok(config)
+}
+
+/// Apply a command's `--role` and `--effort` ([`AgentArgs`]) to `config`.
+fn apply_agent_args(config: &mut Config, agent: &AgentArgs) {
+    if let Some(role) = &agent.role {
+        config.prompt.role.clone_from(role);
+    }
+    if let Some(effort) = &agent.effort {
         config.agent.effort = effort.to_string();
         // Claude handles effort natively; preserve the prompt budget only for
         // the older stdin/stdout backends.
@@ -2346,31 +1872,6 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
             };
             config.prompt.token_budget = budget;
         }
-    }
-
-    Ok(config)
-}
-
-fn apply_resume_session_override(config: &mut Config, resume: Option<String>) {
-    let Some(session_id) = resume
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-
-    if let Some(existing) = config
-        .agent
-        .env
-        .iter_mut()
-        .find(|(key, _)| key.eq_ignore_ascii_case("ROKO_SESSION_ID"))
-    {
-        existing.1 = session_id;
-    } else {
-        config
-            .agent
-            .env
-            .push(("ROKO_SESSION_ID".to_string(), session_id));
     }
 }
 
@@ -2431,7 +1932,9 @@ fn install_sigterm_handler(_runtime: &tokio::runtime::Runtime, _shutdown: Gracef
 
 fn bootstrap_observability_dirs(workdir: &Path) -> std::io::Result<()> {
     // Only create .roko/ if the user has expressed intent (roko.toml exists or .roko/ already exists).
-    if !workdir.join("roko.toml").exists() && !workdir.join(".roko").exists() {
+    if !workdir.join("roko.toml").exists()
+        && !roko_fs::RokoLayout::for_project(workdir).root().exists()
+    {
         return Ok(());
     }
     roko_fs::RokoLayout::for_project(workdir).create_startup_dirs()?;
@@ -2504,7 +2007,7 @@ fn load_startup_env_files() -> Result<Vec<(String, String)>> {
 
     // 1. Global: ~/.roko/.env — lower priority, does NOT override existing env vars.
     if let Some(home) = env::var_os("HOME") {
-        let global_env = PathBuf::from(home).join(".roko").join(".env");
+        let global_env = roko_fs::RokoLayout::for_project(PathBuf::from(home)).env_file_path();
         if global_env.is_file() {
             let entries = load_env_file(&global_env)?;
             record_dotenv_entries(&mut dotenv_names, &entries, false, |name| env::var_os(name));
@@ -2555,9 +2058,6 @@ fn load_env_file(path: &Path) -> Result<Vec<(String, String)>> {
         .with_context(|| format!("parse {}", path.display()))?;
     Ok(entries)
 }
-
-// Re-export for crate-internal callers (e.g. `crate::resolve_mcp_config_with_autodiscovery`).
-pub use commands::mcp::resolve_mcp_config_with_autodiscovery;
 
 // -----------------------------------------------------------------------
 // Tests

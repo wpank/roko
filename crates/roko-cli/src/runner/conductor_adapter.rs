@@ -2,7 +2,7 @@
 //! bounded [`ConductorRing`] they go into.
 //!
 //! The conductor watchers consume typed [`Signal`] streams (ghost-turn
-//! signals, gate verdicts, compile diagnostics, cost metrics, plan phases).
+//! signals, gate verdicts, compile diagnostics, plan phases).
 //! The Graph dispatcher (`graph_task_dispatch/supervision.rs`) feeds the ring
 //! through the pure mapping functions here: [`graph_task_event_to_signal`]
 //! and [`graph_text_turn_signal`] for an attempt's live output, and
@@ -27,10 +27,6 @@ use roko_graph::cells::{GraphTaskEvent, TaskDispatchOutcomeKind};
 const PLAN_ID_TAG: &str = "plan_id";
 /// Tag key for task identification.
 const TASK_TAG: &str = "task";
-/// Tag key used on `Kind::Metric` signals for the metric name.
-const METRIC_NAME_TAG: &str = "name";
-/// Tag key used on `Kind::Metric` signals for the numeric value.
-const METRIC_VALUE_TAG: &str = "value";
 /// Tag key for severity on intervention signals.
 const SEVERITY_TAG: &str = "severity";
 
@@ -49,16 +45,14 @@ pub const ATTEMPT_TAG: &str = "attempt";
 ///   plan for the circuit breaker;
 /// - `Text` becomes a turn in the ghost-turn watcher's schema, meaningful
 ///   unless it is empty ([`graph_text_turn_signal`] also marks repeats);
-/// - `ToolCall` becomes a meaningful turn: acting ends a run of ghost turns.
-///   It is not mapped to an agent action: carrying only the tool name, a few
-///   reads in a row would look like a loop to the stuck-pattern watcher;
-/// - `Usage` with a cost becomes a `plan_cost` metric of that cost;
+/// - `ToolCall` becomes a meaningful turn: acting ends a run of ghost turns;
 /// - `AttemptTerminal` becomes a plan phase naming the outcome.
 ///
 /// Gate verdicts are not Graph task events: the dispatcher reports each
 /// settled verify run through [`gate_verdict_signal`] and
-/// [`compile_diagnostic_signal`]. `ToolOutput`, `Progress` and `Usage`
-/// without a cost map to `None`.
+/// [`compile_diagnostic_signal`]. `ToolOutput`, `Progress` and `Usage` map
+/// to `None`: no watcher reads them (the plan budget holds spend before
+/// each model call).
 #[must_use]
 pub fn graph_task_event_to_signal(
     plan_id: &str,
@@ -79,18 +73,6 @@ pub fn graph_task_event_to_signal(
             graph_text_turn_signal(plan_id, task_id, !text.trim().is_empty())
         }
         GraphTaskEvent::ToolCall { .. } => graph_text_turn_signal(plan_id, task_id, true),
-        GraphTaskEvent::Usage {
-            cost_usd: Some(cost),
-            ..
-        } if cost.is_finite() && *cost > 0.0 => Some(
-            Signal::builder(Kind::Metric)
-                .body(Body::text(format!("plan_cost={cost:.4}")))
-                .tag(METRIC_NAME_TAG, "plan_cost")
-                .tag(METRIC_VALUE_TAG, format!("{cost:.4}"))
-                .tag(PLAN_ID_TAG, plan_id)
-                .tag(TASK_TAG, task_id)
-                .build(),
-        ),
         GraphTaskEvent::AttemptTerminal {
             attempt_id,
             outcome,
@@ -336,8 +318,6 @@ impl Default for ConductorRing {
 ///
 /// The returned value is the maximum of the three axes, clamped to `[0.0, 1.0]`.
 /// When no conductor is configured, pass all-zeros to obtain a neutral `0.0` load.
-///
-/// Moved from `runner/event_loop.rs` during Runner-v2 deletion.
 pub fn compute_conductor_load(
     active_agents: u32,
     ready_queue_depth: u32,
@@ -468,19 +448,17 @@ mod tests {
         assert!(meaningful(tool_call));
     }
 
+    /// No conductor watcher reads spend (find-a2f66a): the plan budget is
+    /// held before each model call, so usage maps to no signal.
     #[test]
-    fn graph_usage_with_a_cost_maps_to_a_cost_metric() {
+    fn graph_usage_maps_to_no_signal() {
         let usage = |cost_usd| GraphTaskEvent::Usage {
             input_tokens: 10,
             output_tokens: 20,
             cost_usd,
         };
-        let signal = graph_signal(usage(Some(0.42))).expect("a cost maps");
-        assert_eq!(signal.kind, Kind::Metric);
-        assert_eq!(signal.tag(METRIC_NAME_TAG), Some("plan_cost"));
-        assert_eq!(signal.tag(METRIC_VALUE_TAG), Some("0.4200"));
+        assert!(graph_signal(usage(Some(0.42))).is_none());
         assert!(graph_signal(usage(None)).is_none());
-        assert!(graph_signal(usage(Some(0.0))).is_none());
     }
 
     #[test]
@@ -551,6 +529,78 @@ mod tests {
         ];
         let eval = Conductor::default().evaluate_full(&broken_run, &Context::now());
         assert!(eval.decision.is_continue(), "{:?}", eval.decision);
+    }
+
+    /// find-a2f66a: each of the conductor's watchers fires on the signals a
+    /// Graph run makes for it: an attempt's live output (`ghost-turn`) or a
+    /// task's settled verify runs, through this module's mappers. A watcher
+    /// with no Graph producer has no entry and fails the test, so one that
+    /// cannot fire on a Graph run is wired or gone.
+    #[test]
+    fn every_conductor_watcher_can_fire_on_a_graph_run() {
+        use roko_conductor::Conductor;
+        use roko_core::React as _;
+
+        let verify_run = |passed: bool, failed_tests: Option<u32>| {
+            gate_verdict_signal(&GateRun {
+                plan_id: "plan-1",
+                task_id: "task-1",
+                gate: "verify[0:test]",
+                rung: 0,
+                passed,
+                failure_kind: None,
+                failure_class: None,
+                duration_ms: 10,
+                test_count: failed_tests.map(|failed| TestCount::new(4, failed, 0)),
+            })
+            .expect("a verify run maps")
+        };
+        let graph_stream = |watcher: &str| -> Option<Vec<Signal>> {
+            let started = graph_signal(GraphTaskEvent::AttemptStarted {
+                attempt_id: "run-1/plan-1/task-1/1".into(),
+            })
+            .expect("a start maps");
+            Some(match watcher {
+                "ghost-turn" => vec![started, graph_text(""), graph_text(""), graph_text("")],
+                "iteration-loop" => vec![
+                    started,
+                    verify_run(false, None),
+                    verify_run(false, None),
+                    verify_run(false, None),
+                ],
+                "test-failure-budget" => vec![
+                    started,
+                    verify_run(false, Some(1)),
+                    verify_run(false, Some(3)),
+                ],
+                "compile-fail-repeat" => std::iter::once(started)
+                    .chain((0..3).map(|_| {
+                        compile_diagnostic_signal(
+                            "plan-1",
+                            "task-1",
+                            "error[E0308]: mismatched types",
+                        )
+                        .expect("a diagnostic maps")
+                    }))
+                    .collect(),
+                _ => return None,
+            })
+        };
+
+        let conductor = Conductor::default();
+        for watcher in conductor.watcher_names() {
+            let stream = graph_stream(watcher)
+                .unwrap_or_else(|| panic!("no Graph run signal feeds the {watcher} watcher"));
+            let fired: Vec<String> = conductor
+                .decide(&stream, &Context::now())
+                .iter()
+                .filter_map(|signal| signal.tag("watcher").map(str::to_owned))
+                .collect();
+            assert!(
+                fired.iter().any(|name| name == watcher),
+                "{watcher} did not fire on its Graph signals: {fired:?}"
+            );
+        }
     }
 
     #[test]

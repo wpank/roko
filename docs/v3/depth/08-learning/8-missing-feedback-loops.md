@@ -14,7 +14,7 @@
 Beer's Viable System Model (Beer 1972), Good Regulator Theorem
 (Conant & Ashby 1970), double-loop learning (Argyris & Schon 1978)
 
-**Source:** `crates/roko-learn/src/cascade_router.rs` (loops 1, 2, 6, 7, 8),
+**Source:** `crates/roko-learn/src/cascade_router.rs` (loops 1, 2, 6, 7),
 `crates/roko-learn/src/efficiency.rs` (loop 3),
 `crates/roko-cli/src/runner/` (loop 4),
 `crates/roko-learn/src/playbook_rules.rs` (loop 5),
@@ -51,7 +51,7 @@ deviation, driving the system back toward equilibrium.
 |  5. Skills -> Prompts     Skill library -> prompt injection           |
 |  6. Cost -> Routing       Budget pressure -> model selection          |
 |  7. Latency -> Reward     Response latency -> bandit reward signal    |
-|  8. Experiments -> Static Experiment winners -> static routing table  |
+|  8. Experiments -> Static Experiment winners -> their prompt sections |
 |                                                                       |
 +---------------------------------------------------------------------+
 ```
@@ -627,80 +627,69 @@ pub struct RewardWeights {
 ## 10. Loop 8: Experiments -> Static
 
 **Source:** `ExperimentStore` (concluded experiments with identified winners)
-**Target:** Static routing table (stage-1 defaults)
-**Mechanism:** When a prompt experiment concludes with a clear winner, update
-the static configuration to use the winning variant. When a model experiment
-identifies the best model for a (role, complexity) pair, update the static
-routing table.
-**Status:** Wired. Concluded experiments persist their winner; the cascade
-router's static table is updated.
+**Target:** Prompt composition (the canonical section each experiment tests)
+**Mechanism:** When a prompt experiment concludes, its winner replaces its
+section's content in every later prompt of a Graph run.
+**Status:** Partial. On Graph runs with learning on, attempts draw and settle
+prompt-experiment arms (`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`),
+and a concluded experiment's winner fills its section in every later prompt, as
+a treatment that counts no trial. An experiment exists only when someone creates
+one (`roko learn experiments create`). Nothing writes a winner into static
+config or the cascade router's static role table: `ExperimentStore::apply_winners`,
+`promote_all_to_config` and `CascadeRouter::load_static_overrides` have no
+production caller. roko has no model A/B experiments; prompt experiments are the
+only ones it runs.
 
 ### 10.1 Data Flow
 
 ```
 +-----------------------+     +-------------------------+     +------------------+
-|  ExperimentStore      |---->|  Significance Tester     |---->|  Static Config   |
-|  (concluded expts     |     |  (chi-squared or         |     |  (roko.toml      |
-|   with variant data)  |     |   z-test for winner)     |     |   updates)       |
+|  ExperimentStore      |---->|  ConclusionRule         |---->|  Prompt builder  |
+|  (randomized          |     |  (difference CSs: a     |     |  (winner fills   |
+|   observations)       |     |   winner concludes it)  |     |   its section)   |
 +-----------------------+     +-------------------------+     +------------------+
 ```
 
 ### 10.2 Transform Function
 
+The rule that concludes an experiment is in
+[experiments-ab.md](experiments-ab.md) section 4. Once it has, preparing an
+attempt's treatments (`ExperimentStore::prepare_attempt_assignments`) takes the
+winner instead of a draw:
+
 ```rust
-// Source: ExperimentStore concluded experiments
-pub struct ExperimentConclusion {
-    pub experiment_id: String,
-    pub section_name: String,
-    pub winner_variant: String,
-    pub winner_pass_rate: f64,
-    pub baseline_pass_rate: f64,
-    pub delta: f64,
-    pub p_value: f64,
-    pub sample_size: usize,
-}
-
-// Transform: statistical significance test
-fn experiments_to_static_transform(
-    conclusion: &ExperimentConclusion,
-    min_delta: f64,     // default: 0.05 (5% improvement required)
-    max_p_value: f64,   // default: 0.05
-    min_samples: usize, // default: 50
-) -> Option<ConfigUpdate> {
-    if conclusion.delta < min_delta
-        || conclusion.p_value > max_p_value
-        || conclusion.sample_size < min_samples
-    {
-        return None; // Not significant enough to promote
-    }
-
-    Some(ConfigUpdate {
-        key: format!("prompt.{}.variant", conclusion.section_name),
-        old_value: "baseline".into(),
-        new_value: conclusion.winner_variant.clone(),
-        reason: format!(
-            "Experiment {} concluded: variant '{}' improved pass rate \
-             by {:.1}% (p={:.4}, n={})",
-            conclusion.experiment_id,
-            conclusion.winner_variant,
-            conclusion.delta * 100.0,
-            conclusion.p_value,
-            conclusion.sample_size,
-        ),
-        requires_review: true,
-    })
-}
+// Source: the experiment on a canonical section of the attempt's prompt
+let learning_eligible = experiment.status == ExperimentStatus::Running;
+let (variant, propensity) = if learning_eligible {
+    // Running: a uniform draw over the active variants, propensity 1/k
+    experiment
+        .draw_variant(attempt_key)
+        .map(|(variant, propensity)| (variant.clone(), propensity))
+        .ok_or_else(|| /* conflict: no active variant */)?
+} else {
+    // Concluded: the persisted winner, propensity 1
+    let winner = experiment
+        .winner_id
+        .as_deref()
+        .and_then(|winner_id| experiment.variants.iter().find(|variant| variant.id == winner_id))
+        .cloned()
+        .ok_or_else(|| /* conflict: no persisted winner */)?;
+    (winner, 1.0)
+};
+// Sink: the prompt builder swaps variant.content into that section
+// (apply_prompt_experiment_assignments); settling a treatment that is not
+// learning_eligible counts no trial.
 ```
 
 ### 10.3 Specification
 
 | Property | Value |
 |----------|-------|
-| Latency requirement | Batch (checked every 50 episodes). Config changes need human review |
+| Latency requirement | Per attempt. The rule is read on every recorded observation, and a concluded winner applies from the next prompt assembled |
 | Update frequency | On experiment conclusion |
-| Failure mode if loop breaks | Experiment results are transient -> system re-runs same experiments indefinitely |
-| Recovery | Manual config update based on experiment logs |
-| Impact | Makes experiment improvements permanent in the static routing table |
+| Failure mode if loop breaks | A concluded experiment's winner no longer reaches prompts, and its result has no effect |
+| Recovery | `roko learn experiments report <name>` shows the winner and the archived statistics |
+| Impact | Keeps a concluded experiment's winner in its section on every later Graph run with learning on |
 
 ---
 
@@ -715,7 +704,7 @@ fn experiments_to_static_transform(
 | 5 | Skills -> Prompts | SkillLibrary | SystemPromptBuilder | **Wired** |
 | 6 | Cost -> Routing | Budget guardrails | CascadeRouter tier | **Wired** |
 | 7 | Latency -> Reward | LatencyRegistry | Bandit reward signal | **Wired** |
-| 8 | Experiments -> Static | ExperimentStore | Static config | **Wired** |
+| 8 | Experiments -> Static | ExperimentStore | The tested prompt section | **Partial** |
 
 ---
 

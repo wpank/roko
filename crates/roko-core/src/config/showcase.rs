@@ -3,8 +3,10 @@
 //!
 //! It is off by default. With `enabled = true`, serve refuses to start half configured: auth
 //! must enforce, `public_origin` must be set, `ROKO_SHOWCASE_PASSPHRASE_HASH` must hold an
-//! Argon2id PHC string, and Privy must be off (`roko_serve::validate_showcase_mode`). The
-//! session, login, caps, idle and models tables are read by the showcase routes. Their defaults
+//! Argon2id PHC string, Privy must be off, and `live_enabled` must be false while the showcase
+//! has no live run route to hold `[showcase.caps]` (backlog task 9357, gap-62db53;
+//! `roko_serve::validate_showcase_mode`). The session, login, idle and models tables are read by
+//! the showcase routes; the caps by nothing yet. Their defaults
 //! follow D22 (sessions and lockout) and D37 (the idle timer); `caps.total_usd` is open question
 //! D41.
 
@@ -30,7 +32,8 @@ pub struct ShowcaseConfig {
     /// Login requires an exact `Origin` match.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
-    /// The live slices (run console, audit draws). Off: F1 is replay only.
+    /// The live slices (run console, audit draws). Off: F1 is replay only. Serve refuses to
+    /// start with it on until the live run route that enforces `caps` exists (task 9357).
     pub live_enabled: bool,
     /// Where the verified replay bundles live.
     pub bundle_root: String,
@@ -134,7 +137,9 @@ impl Default for ShowcaseLoginConfig {
     }
 }
 
-/// `[showcase.caps]`: the global spending caps of the live slices (S11 §4.4).
+/// `[showcase.caps]`: the global spending caps of the live slices (S11 §4.4). The live run route
+/// (backlog task 9357) is to enforce all seven; until it exists serve refuses `live_enabled =
+/// true`, so no visitor run can start without them (gap-62db53).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShowcaseCapsConfig {

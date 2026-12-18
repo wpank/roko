@@ -34,7 +34,7 @@ use sha2::Sha256;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::dispatch_v2::CliPluginMcpConfig;
+use super::cli_provider::CliPluginMcpConfig;
 
 const SERVER_NAME: &str = "roko_plugins";
 const TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);

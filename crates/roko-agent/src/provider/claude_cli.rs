@@ -7,7 +7,7 @@ pub use stream::{
 
 use crate::Agent;
 use crate::ExecAgent;
-use crate::claude_cli_agent::{ClaudeCliAgent, build_settings_json};
+use crate::claude_cli_agent::{ClaudeCliAgent, build_settings_json, build_settings_json_under};
 use crate::exec::CodexOperationPolicy;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
@@ -60,9 +60,14 @@ impl ProviderAdapter for ClaudeCliAdapter {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let timeout_ms = options.effective_timeout_ms(provider.timeout_ms);
 
+        // Under a contract, the settings hold MCP tool calls to it as well.
+        let settings = options
+            .agent_contract
+            .as_ref()
+            .map_or_else(build_settings_json, build_settings_json_under);
         let mut agent = ClaudeCliAgent::new(command, current_dir, model.slug.clone())
             .with_timeout_ms(timeout_ms)
-            .with_settings_json(build_settings_json())
+            .with_settings_json(settings)
             .with_bare_mode(options.bare_mode)
             .with_dangerously_skip_permissions(options.dangerously_skip_permissions)
             .with_credential_scrub(provider_credential_scrub(provider, options))
@@ -747,8 +752,9 @@ mod tests {
         let args_file = tmp.path().join("args.txt");
         let prompt_file = tmp.path().join("prompt.txt");
         let env_file = tmp.path().join("env.txt");
+        // In Claude Code's own shape, which the run passes as it is.
         let mcp_config = tmp.path().join("mcp.json");
-        fs::write(&mcp_config, "{}").expect("write mcp config");
+        fs::write(&mcp_config, r#"{"mcpServers": {}}"#).expect("write mcp config");
         let mcp_config_arg = mcp_config.clone();
 
         let script_body = format!(

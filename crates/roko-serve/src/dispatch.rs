@@ -5,7 +5,7 @@
 //! while enforcing per-subscription concurrency, cooldown, and dedup
 //! constraints.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -23,15 +23,13 @@ use roko_agent::chat_types::FinishReason;
 use roko_agent::mcp::{McpConfig, McpServerConfig, workspace_mcp_config};
 use roko_agent::provider::{AgentOptions, create_agent_for_model};
 use roko_agent::{Agent, AgentResult};
-use roko_compose::SystemPromptBuilder;
+use roko_compose::system_prompt_builder::normalize_for_caching;
 use roko_core::OperatingFrequency;
 use roko_core::agent::{AgentRole, resolve_model};
 use roko_core::config::schema::{
     RokoConfig, SubscriptionConfig, SubscriptionFilterConfig, SubscriptionTrigger,
 };
-use roko_core::tool::ExternalAction;
 use roko_core::tool::ToolRegistry;
-use roko_core::tool::role_allowlist::role_allowlist;
 use roko_core::{Body, Context as RokoContext, Kind, ObservableEvent, Provenance, Signal};
 use roko_core::{ContentHash, Verdict};
 use roko_daimon::{AffectEngine as _, AffectEvent};
@@ -41,10 +39,7 @@ use roko_learn::episode_logger::{
     Episode, EpisodeGateVerdict, EpisodeLogger, Usage as EpisodeUsage,
 };
 use roko_learn::events::{AgentEvent, EventBus as LearningEventBus};
-use roko_learn::model_call_feedback::{
-    ModelCallFeedback, ModelCallFeedbackRecorder, load_recovered_router,
-};
-use roko_learn::prompt_experiment::ExperimentStore;
+use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
 use roko_neuro::spawn_episode_distillation;
 use roko_std::tool::StaticToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -69,49 +64,6 @@ pub trait AgentDispatcher: Send + Sync {
 
 /// Public subscription filter type used by the subscription API.
 pub type SubscriptionFilter = SubscriptionFilterConfig;
-
-/// Extended episode metadata for webhook- and event-driven agents.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WebhookEpisodeMetadata {
-    /// Signal kind that triggered the agent.
-    #[serde(default)]
-    pub trigger_kind: String,
-    /// Content hash of the trigger signal.
-    #[serde(default)]
-    pub trigger_signal_hash: String,
-    /// Source integration that emitted the trigger.
-    #[serde(default)]
-    pub trigger_source: String,
-    /// Template name used to dispatch the agent.
-    #[serde(default)]
-    pub agent_template: String,
-    /// Optional experiment variant for A/B testing.
-    #[serde(default)]
-    pub experiment_variant: Option<String>,
-    /// External actions performed while handling the trigger.
-    #[serde(default)]
-    pub external_actions: Vec<ExternalAction>,
-}
-
-impl WebhookEpisodeMetadata {
-    fn new(
-        trigger_kind: impl Into<String>,
-        trigger_signal_hash: impl Into<String>,
-        trigger_source: impl Into<String>,
-        agent_template: impl Into<String>,
-        experiment_variant: Option<String>,
-        external_actions: Vec<ExternalAction>,
-    ) -> Self {
-        Self {
-            trigger_kind: trigger_kind.into(),
-            trigger_signal_hash: trigger_signal_hash.into(),
-            trigger_source: trigger_source.into(),
-            agent_template: agent_template.into(),
-            experiment_variant,
-            external_actions,
-        }
-    }
-}
 
 /// Resolved per-repo context for a dispatch. When a webhook signal comes
 /// from a known repository, the dispatch uses repo-specific paths for data
@@ -374,11 +326,9 @@ fn downgrade_model_slug(current: &str, config: &RokoConfig) -> Option<String> {
     None
 }
 
-async fn apply_pending_anomalies(
-    state: &Arc<AppState>,
+fn apply_pending_anomalies(
     template: &AgentTemplate,
     session_root: &Path,
-    repo_layout: Option<&RokoLayout>,
     routed_model: &mut String,
     config: &RokoConfig,
 ) -> Result<()> {
@@ -403,20 +353,14 @@ async fn apply_pending_anomalies(
                 }
             }
             Anomaly::QualityDegradation { avg_drop } => {
+                // A detector's reading of template dispatches is no settled
+                // verdict, so it trains no router (find-c4e0f8).
                 warn!(
                     template = %template.name,
                     model = %queued.model_slug,
                     avg_drop,
-                    "quality degradation detected; recording negative router observation"
+                    "quality degradation detected"
                 );
-                record_cascade_router_outcome_with_layout(
-                    state,
-                    config,
-                    &queued.model_slug,
-                    false,
-                    repo_layout,
-                )
-                .await?;
             }
             Anomaly::PromptLoop { repeated_count } => {
                 return Err(anyhow::anyhow!(
@@ -445,21 +389,12 @@ async fn run_anomaly_preflight(
     let session_root = repo_ctx
         .map(|ctx| ctx.repo_workdir.as_path())
         .unwrap_or_else(|| state.workdir.as_path());
-    let repo_layout = repo_ctx.map(|ctx| &ctx.layout);
     let base_config = state.load_roko_config().as_ref().clone();
     let effective_config = repo_ctx
         .and_then(|ctx| ctx.repo_config.clone())
         .unwrap_or(base_config);
 
-    apply_pending_anomalies(
-        state,
-        template,
-        session_root,
-        repo_layout,
-        routed_model,
-        &effective_config,
-    )
-    .await?;
+    apply_pending_anomalies(template, session_root, routed_model, &effective_config)?;
 
     let prompt_hash = prompt_hash_u64(dispatch_signal);
     if let Some(Anomaly::PromptLoop { repeated_count }) =
@@ -549,19 +484,7 @@ pub fn start_dispatch_loop(state: Arc<AppState>) -> JoinHandle<()> {
 #[async_trait]
 impl AgentDispatcher for TemplateAgentDispatcher {
     async fn dispatch(&self, template: AgentTemplate, signal: Signal) -> Result<AgentResult> {
-        let experiment_variant = template.experiment.as_ref().and_then(|experiment| {
-            load_template_experiment_variant(&self.workdir, &experiment.name)
-        });
-        let mut system_prompt = build_template_system_prompt(
-            &template,
-            Some(&signal),
-            experiment_variant
-                .as_ref()
-                .map(|(_, section_name, content)| TemplateExperimentVariant {
-                    section_name: section_name.as_str(),
-                    content: content.as_str(),
-                }),
-        );
+        let mut system_prompt = build_template_system_prompt(&template, Some(&signal));
         // 4B.06: Inject cross-repo context so the agent knows about
         // the multi-repo setup.
         if !self.repo_listing.is_empty() {
@@ -570,9 +493,12 @@ impl AgentDispatcher for TemplateAgentDispatcher {
         let allowed_tools = build_allowed_tools_csv(&template);
         // Use repo-specific workdir when available (4B.04).
         let effective_workdir = self.repo_workdir.as_deref().unwrap_or(&self.workdir);
+        // Held until the agent's run is over: a config written for this
+        // template is removed when it drops.
         let mcp_config = resolve_template_mcp_config(
             self.base_mcp_config.as_ref(),
             effective_workdir,
+            roko_fs::RokoLayout::for_project(&self.workdir).root(),
             &template,
         )?;
         let agent = build_agent(
@@ -580,23 +506,13 @@ impl AgentDispatcher for TemplateAgentDispatcher {
             &template,
             &system_prompt,
             &allowed_tools,
-            mcp_config.as_ref(),
+            mcp_config.as_ref().map(TemplateMcpConfig::path),
             effective_workdir,
             effective_workdir,
         )?;
         let ctx = dispatch_context(&template, &signal);
-        let mut result = agent.run(&signal, &ctx).await;
-        if let Some((variant_id, _, _)) = experiment_variant {
-            result
-                .output
-                .tags
-                .insert("experiment_variant".into(), variant_id.clone());
-            result
-                .output
-                .tags
-                .insert("experiment_variant_id".into(), variant_id);
-            result.output.id = result.output.content_hash();
-        }
+        let result = agent.run(&signal, &ctx).await;
+        drop(mcp_config);
         Ok(result)
     }
 }
@@ -879,7 +795,7 @@ impl SubscriptionRegistry {
             })
             .collect();
 
-        let subs_dir = workdir.as_ref().join(".roko").join("subscriptions");
+        let subs_dir = roko_fs::RokoLayout::for_project(workdir.as_ref()).subscriptions_dir();
         if let Ok(entries) = fs::read_dir(&subs_dir) {
             let mut files: Vec<PathBuf> = entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -2100,47 +2016,11 @@ async fn record_template_dispatch_feedback(
         state.provider_health.record_failure(&provider_id);
     }
 
-    let cascade_model_slugs = template_cascade_model_slugs(config, &model_slug);
-    let global_learn_dir = state.layout.learn_dir();
-    let cascade_path = learn_dir.join("cascade-router.json");
-    let used_cached_router = if learn_dir == global_learn_dir.as_path() {
-        let router_guard = state.cascade_router.read().await;
-        // A model the shared router does not track is observed by the
-        // recorder below, on a router loaded with the template's models.
-        if let Some(router) = router_guard
-            .as_ref()
-            .filter(|router| router.model_index_for_slug(&model_slug).is_some())
-        {
-            // The observation is journaled until the save below folds it.
-            state.cascade_journal.observe_model_call(
-                router,
-                &model_slug,
-                "template_dispatch",
-                learning_success,
-                latency_ms,
-            );
-            if let Err(error) = state.cascade_journal.save(router) {
-                warn!(
-                    path = %cascade_path.display(),
-                    error = %error,
-                    "failed to persist cached template dispatch cascade observation"
-                );
-            }
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    let recorder = if used_cached_router || cascade_model_slugs.is_empty() {
-        ModelCallFeedbackRecorder::without_cascade_router(learn_dir.to_path_buf())
-    } else {
-        ModelCallFeedbackRecorder::from_learn_dir(learn_dir.to_path_buf(), cascade_model_slugs)
-    };
-    // The template's agent runs outside the model-call service, so nothing
-    // else costs its call (bug-c1f6b8).
-    let recorder = recorder.with_cost_records();
+    // A template dispatch is a capture: no check settles it, so it trains no
+    // router (find-c4e0f8). Its agent runs outside the model-call service, so
+    // nothing else costs its call (bug-c1f6b8).
+    let recorder = ModelCallFeedbackRecorder::without_cascade_router(learn_dir.to_path_buf())
+        .with_cost_records();
 
     if let Err(error) = recorder
         .record(ModelCallFeedback {
@@ -2192,38 +2072,19 @@ fn provider_id_for_template_model(config: &RokoConfig, model_key_or_slug: &str) 
         .filter(|provider| !provider.trim().is_empty())
 }
 
-fn template_cascade_model_slugs(config: &RokoConfig, model_slug: &str) -> Vec<String> {
-    let mut model_slugs = config.model_slugs_for_cascade();
-    if !model_slug.trim().is_empty() && !model_slugs.iter().any(|slug| slug == model_slug) {
-        model_slugs.push(model_slug.to_string());
-    }
-    model_slugs.sort();
-    model_slugs.dedup();
-    model_slugs
-}
-
-/// One resolved experiment variant to inject into a template system prompt.
-struct TemplateExperimentVariant<'a> {
-    /// Canonical prompt section name (e.g. `"constraints"`, `"conventions"`).
-    section_name: &'a str,
-    /// Replacement content for that section.
-    content: &'a str,
-}
-
-fn build_template_system_prompt(
-    template: &AgentTemplate,
-    signal: Option<&Signal>,
-    experiment_variant: Option<TemplateExperimentVariant<'_>>,
-) -> String {
+/// The system prompt a template agent gets: the template's rendered prompt and its output
+/// format's instructions, with the whitespace normalised for prompt caching.
+///
+/// A template's prompt is its own whole system prompt. It is not one of the role prompts roko
+/// composes for plan tasks (`RoleSystemPromptSpec` over the layered `SystemPromptBuilder`), so
+/// none of the builder's layers applies; only its whitespace rule does (find-4b831a).
+fn build_template_system_prompt(template: &AgentTemplate, signal: Option<&Signal>) -> String {
     let role_prompt = match signal {
         Some(signal) => {
             TemplateRegistry::render_prompt_with_signal(template, &HashMap::new(), Some(signal))
         }
         None => TemplateRegistry::render_prompt(template, &HashMap::new()),
     };
-    // Append format instructions before experiment replacement so that the
-    // final assembled string is a complete prompt that section replacement
-    // can navigate.
     let mut prompt = role_prompt;
     if let Some(format_instructions) = output_format_instructions(&template.output_format) {
         if !format_instructions.is_empty() {
@@ -2233,77 +2094,7 @@ fn build_template_system_prompt(
             prompt.push_str(&format_instructions);
         }
     }
-    let prompt = SystemPromptBuilder::new(prompt).build();
-
-    // P1-ACP-2: Use canonical section replacement instead of appending a new
-    // "## Experiment Variant" heading so that serve template dispatches match
-    // the runner's replacement + receipt protocol.
-    if let Some(variant) = experiment_variant
-        && !variant.content.trim().is_empty()
-    {
-        let section_name = variant.section_name;
-        let variant_content = variant.content.trim();
-        match roko_compose::section_heading_for_name(section_name) {
-            Some(heading) => {
-                if let Some(heading_start) = prompt.find(heading) {
-                    let content_start = heading_start + heading.len();
-                    let rest = &prompt[content_start..];
-                    let next_heading_offset = serve_find_next_heading(rest);
-                    let content_end = content_start + next_heading_offset;
-                    let mut result = String::with_capacity(prompt.len());
-                    result.push_str(&prompt[..content_start]);
-                    result.push_str("\n\n");
-                    result.push_str(variant_content);
-                    result.push_str("\n\n");
-                    result.push_str(prompt[content_end..].trim_start());
-                    return result;
-                }
-                // Heading not present — fall back to append with a labeled section.
-                tracing::debug!(
-                    section = section_name,
-                    heading,
-                    "serve experiment section heading not found; appending"
-                );
-                let mut result = prompt;
-                if !result.is_empty() {
-                    result.push_str("\n\n");
-                }
-                result.push_str("## Experiment Variant\n\n");
-                result.push_str(variant_content);
-                result
-            }
-            None => {
-                // Heading-less section (e.g. `role_identity`): replace content
-                // before the first heading, or replace the whole prompt.
-                let first_heading = serve_find_next_heading(&prompt);
-                if first_heading > 0 {
-                    let mut result = String::with_capacity(prompt.len());
-                    result.push_str(variant_content);
-                    result.push_str("\n\n");
-                    result.push_str(prompt[first_heading..].trim_start());
-                    result
-                } else {
-                    variant_content.to_string()
-                }
-            }
-        }
-    } else {
-        prompt
-    }
-}
-
-/// Find the byte offset of the next markdown `## ` heading in `text`.
-/// Returns `text.len()` if no heading is found.
-fn serve_find_next_heading(text: &str) -> usize {
-    let trimmed = text.trim_start_matches('\n');
-    let skip = text.len() - trimmed.len();
-    if trimmed.starts_with("## ") {
-        return skip;
-    }
-    text[skip..]
-        .find("\n## ")
-        .map(|pos| skip + pos + 1)
-        .unwrap_or(text.len())
+    normalize_for_caching(&prompt)
 }
 
 /// Build a cross-repo context section for the system prompt.
@@ -2362,28 +2153,20 @@ fn build_allowed_tools_csv(template: &AgentTemplate) -> String {
     names.join(",")
 }
 
-/// Load an experiment variant for a template, returning the variant id, the
-/// canonical section name, and the variant content.
-///
-/// Returning the section name allows `build_template_system_prompt` to
-/// replace the named section rather than appending a new heading.
-fn load_template_experiment_variant(
-    workdir: &Path,
-    experiment_name: &str,
-) -> Option<(String, String, String)> {
-    let path = workdir.join(".roko").join("learn").join("experiments.json");
-    let store = ExperimentStore::load_or_new(&path);
-    store.assign_variant_with_section(experiment_name)
-}
-
+/// The tools a template of `role_name` gets when it names none: roko-std's
+/// tools the role's tool policy lets it run, as its tool loop would
+/// (`roko_agent::safety::role_policy`, gap-1149ce). A role that names no
+/// [`AgentRole`] gets none.
 fn default_allowed_tools_for_role(role_name: &str) -> Vec<String> {
     let Some(role) = parse_agent_role(role_name) else {
         return Vec::new();
     };
 
-    let registry = StaticToolRegistry::new();
-    role_allowlist(role, registry.all())
-        .into_iter()
+    let policy = roko_agent::safety::role_policy(role);
+    StaticToolRegistry::new()
+        .all()
+        .iter()
+        .filter(|tool| policy.check(tool).is_ok())
         .map(|tool| tool.name.clone())
         .collect()
 }
@@ -2399,13 +2182,45 @@ fn parse_agent_role(role_name: &str) -> Option<AgentRole> {
         .find(|role| role.label().eq_ignore_ascii_case(role_name))
 }
 
+/// The MCP config a template dispatch hands its agent: the workspace's own,
+/// or one written for the template's servers alone. A written one lives in
+/// serve's `.roko/runtime/template-mcp/`, readable by its user only (an MCP
+/// server's entry can carry its credentials), and is removed when this drops,
+/// once the agent's run is over.
+#[derive(Debug)]
+struct TemplateMcpConfig {
+    path: PathBuf,
+    written: bool,
+}
+
+impl TemplateMcpConfig {
+    fn path(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl Drop for TemplateMcpConfig {
+    fn drop(&mut self) {
+        if self.written
+            && let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(path = %self.path.display(), %error, "failed to remove a template's MCP config");
+        }
+    }
+}
+
+/// The MCP config for a dispatch of `template` in `workdir`: the configured
+/// or discovered one, or, for a template that names its MCP servers, one
+/// with only those servers, written under `roko_dir`.
 fn resolve_template_mcp_config(
     base_mcp_config: Option<&PathBuf>,
     workdir: &Path,
+    roko_dir: &Path,
     template: &AgentTemplate,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<TemplateMcpConfig>> {
     if template.mcp_servers.is_empty() {
-        return Ok(base_mcp_config.cloned().or_else(|| {
+        let path = base_mcp_config.cloned().or_else(|| {
             workspace_mcp_config(workdir).and_then(|result| match result {
                 Ok((path, _)) => Some(path),
                 Err(err) => {
@@ -2413,6 +2228,10 @@ fn resolve_template_mcp_config(
                     None
                 }
             })
+        });
+        return Ok(path.map(|path| TemplateMcpConfig {
+            path,
+            written: false,
         }));
     }
 
@@ -2461,15 +2280,18 @@ fn resolve_template_mcp_config(
     }
 
     let generated = McpConfig { servers };
-    let dir = std::env::temp_dir().join("roko-template-mcp");
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let path = dir.join(format!("{}-{}.mcp.json", template.name, Uuid::new_v4()));
-    std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&generated).context("serialize template MCP config")?,
-    )
-    .with_context(|| format!("write {}", path.display()))?;
-    Ok(Some(path))
+    let dir = roko_dir.join("runtime").join("template-mcp");
+    roko_core::roko_dir::create_dir_all(&dir)
+        .with_context(|| format!("create {}", dir.display()))?;
+    let path = dir.join(format!("{}.mcp.json", Uuid::new_v4()));
+    let rendered =
+        serde_json::to_string_pretty(&generated).context("serialize template MCP config")?;
+    roko_core::io::atomic_write_owner_only(&path, rendered.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
+    Ok(Some(TemplateMcpConfig {
+        path,
+        written: true,
+    }))
 }
 
 fn dispatch_context(template: &AgentTemplate, signal: &Signal) -> RokoContext {
@@ -2578,31 +2400,6 @@ async fn append_dispatch_episode(
     episode.turns = turns;
     episode.tokens_used = tokens_used;
     episode.external_actions = Vec::new();
-    let webhook_metadata = WebhookEpisodeMetadata::new(
-        episode.trigger_kind.clone(),
-        episode.trigger_signal_hash.clone(),
-        signal.provenance.author.clone(),
-        episode.agent_template.clone(),
-        outcome
-            .result
-            .output
-            .tag("experiment_variant")
-            .map(ToString::to_string),
-        Vec::new(),
-    );
-
-    if let Some(variant) = webhook_metadata.experiment_variant.as_deref() {
-        episode.extra.insert(
-            "experiment_variant".into(),
-            Value::String(variant.to_string()),
-        );
-    }
-    if let Some(variant_id) = outcome.result.output.tag("experiment_variant_id") {
-        episode.extra.insert(
-            "experiment_variant_id".into(),
-            Value::String(variant_id.to_string()),
-        );
-    }
     if !outcome.success {
         episode.failure_reason = Some("agent dispatch or template gate failure".into());
     }
@@ -2805,90 +2602,6 @@ async fn apply_affect_signature(state: &AppState, episode: &mut Episode) {
     );
 }
 
-/// Record a confidence outcome for `model` on the cascade router.
-///
-/// `model` may be a `[models.*]` key or a slug; the router tracks slugs, so
-/// both it and the templates' models are resolved first (bug-efd2b0).
-async fn record_cascade_router_outcome_with_layout(
-    state: &Arc<AppState>,
-    config: &RokoConfig,
-    model: &str,
-    success: bool,
-    repo_layout: Option<&RokoLayout>,
-) -> Result<()> {
-    let model_slug = resolve_model(config, model).slug;
-    let model_slugs = {
-        let templates = state.templates.read().await;
-        let mut slugs = Vec::new();
-        let mut seen = HashSet::new();
-
-        for loaded in templates.list() {
-            let slug = resolve_model(config, &loaded.model).slug;
-            if seen.insert(slug.clone()) {
-                slugs.push(slug);
-            }
-        }
-
-        if seen.insert(model_slug.clone()) {
-            slugs.push(model_slug.clone());
-        }
-
-        slugs
-    };
-
-    let path = repo_layout
-        .map(RokoLayout::cascade_router_path)
-        .unwrap_or_else(|| RokoLayout::for_project(&state.workdir).cascade_router_path());
-    if path == state.layout.cascade_router_path() {
-        let router_guard = state.cascade_router.read().await;
-        if let Some(router) = router_guard.as_ref() {
-            if router.record_confidence_outcome(&model_slug, success) {
-                state
-                    .cascade_journal
-                    .save(router)
-                    .with_context(|| format!("save {}", path.display()))?;
-            }
-            return Ok(());
-        }
-    }
-    record_cascade_router_observation_at(&path, model_slugs, &model_slug, success)?;
-    Ok(())
-}
-
-pub(crate) fn record_cascade_router_observation(
-    workdir: &Path,
-    model_slugs: Vec<String>,
-    model_slug: &str,
-    success: bool,
-) -> Result<bool> {
-    let path = RokoLayout::for_project(workdir).cascade_router_path();
-    record_cascade_router_observation_at(&path, model_slugs, model_slug, success)
-}
-
-fn record_cascade_router_observation_at(
-    path: &Path,
-    model_slugs: Vec<String>,
-    model_slug: &str,
-    success: bool,
-) -> Result<bool> {
-    // Ensure parent directory exists for per-repo paths.
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-
-    // The snapshot first takes what a crashed writer journaled and never
-    // saved, so this save does not leave it behind (bug-8a78e1).
-    let cascade_router = load_recovered_router(path, model_slugs);
-    if cascade_router.record_confidence_outcome(model_slug, success) {
-        cascade_router
-            .save(path)
-            .with_context(|| format!("save {}", path.display()))?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
 fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern = pattern.as_bytes();
     let text = text.as_bytes();
@@ -2932,6 +2645,7 @@ mod tests {
     use roko_core::{Body, Kind, Provenance};
     use roko_learn::cascade_router::CascadeRouter;
     use roko_learn::costs_db::CostRecord;
+    use roko_learn::model_call_feedback::load_recovered_router;
     use uuid::Uuid;
 
     use crate::deploy::create_backend;
@@ -3149,93 +2863,35 @@ filter = { path = "src/*.rs" }
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
-        let prompt = build_template_system_prompt(&template, None, None);
+        let prompt = build_template_system_prompt(&template, None);
         assert!(prompt.contains("You are the template role."));
         assert!(prompt.contains("Output valid JSON only"));
     }
 
+    /// A template's prompt goes out with its whitespace normalised for prompt
+    /// caching (find-4b831a): `\r\n` and `\r` become `\n`, each line loses its
+    /// trailing whitespace, tabs become four spaces and the last newline goes.
     #[test]
-    fn build_template_system_prompt_replaces_named_section_not_appends() {
-        // P1-ACP-2: Serve must replace the canonical section in the prompt
-        // rather than appending a new "## Experiment Variant" heading.
-        // Use "conventions" which has a known heading "## Project Conventions".
+    fn template_system_prompt_normalises_whitespace_for_caching() {
         let template = AgentTemplate {
-            name: "section-replace-template".into(),
+            name: "whitespace-template".into(),
             description: "Test template".into(),
             model: "claude-test".into(),
             role: "implementer".into(),
-            system_prompt: "Role preamble.\n\n## Project Conventions\n\nOriginal conventions.\n\n## Other Section\n\nOther content."
-                .into(),
+            system_prompt: "Role line  \r\n\tindented\rlast \t\n".into(),
             max_turns: 4,
-            output_format: crate::templates::TemplateOutputFormat::Markdown,
+            output_format: crate::templates::TemplateOutputFormat::None,
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
-        let variant = TemplateExperimentVariant {
-            section_name: "conventions",
-            content: "Experiment conventions content.",
-        };
-        let prompt = build_template_system_prompt(&template, None, Some(variant));
-
-        // The experiment content must appear.
-        assert!(
-            prompt.contains("Experiment conventions content."),
-            "prompt should contain experiment content: {prompt}"
-        );
-        // The original conventions section must be replaced, not preserved.
-        assert!(
-            !prompt.contains("Original conventions."),
-            "prompt should not contain the original section: {prompt}"
-        );
-        // The other section should remain.
-        assert!(
-            prompt.contains("Other content."),
-            "prompt should retain other sections: {prompt}"
-        );
-        // There must not be a raw "Experiment Variant" heading — the section
-        // was replaced in-place, not appended.
-        assert!(
-            !prompt.contains("## Experiment Variant"),
-            "prompt must not contain append-style heading: {prompt}"
-        );
-    }
-
-    #[test]
-    fn build_template_system_prompt_appends_when_section_not_found() {
-        // When the named section is not present in the prompt, the serve path
-        // falls back to appending the content under "## Experiment Variant".
-        let template = AgentTemplate {
-            name: "fallback-template".into(),
-            description: "Test template".into(),
-            model: "claude-test".into(),
-            role: "implementer".into(),
-            system_prompt: "A prompt without a conventions section.".into(),
-            max_turns: 4,
-            output_format: crate::templates::TemplateOutputFormat::Markdown,
-            mcp_servers: Vec::new(),
-            allowed_tools: Vec::new(),
-            denied_tools: Vec::new(),
-            experiment: None,
-            provider: None,
-        };
-
-        let variant = TemplateExperimentVariant {
-            section_name: "conventions",
-            content: "Fallback content.",
-        };
-        let prompt = build_template_system_prompt(&template, None, Some(variant));
-        assert!(
-            prompt.contains("Fallback content."),
-            "fallback prompt should contain experiment content: {prompt}"
-        );
+        let prompt = build_template_system_prompt(&template, None);
+        assert_eq!(prompt, "Role line\n    indented\nlast");
     }
 
     #[test]
@@ -3251,7 +2907,6 @@ filter = { path = "src/*.rs" }
             mcp_servers: Vec::new(),
             allowed_tools: vec!["read_file".into(), "grep".into(), "bash".into()],
             denied_tools: vec!["grep".into()],
-            experiment: None,
             provider: None,
         };
 
@@ -3298,16 +2953,43 @@ filter = { path = "src/*.rs" }
             mcp_servers: vec!["filesystem".into()],
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
-        let generated = resolve_template_mcp_config(None, tmp.path(), &template).expect("resolve");
-        let generated = generated.expect("generated path");
-        let rendered = std::fs::read_to_string(&generated).expect("read generated config");
+        let roko_dir = tmp.path().join(".roko");
+        let generated = resolve_template_mcp_config(None, tmp.path(), &roko_dir, &template)
+            .expect("resolve")
+            .expect("generated config");
+        assert!(
+            generated
+                .path()
+                .starts_with(roko_dir.join("runtime/template-mcp"))
+        );
+        let rendered = std::fs::read_to_string(generated.path()).expect("read generated config");
         let parsed: McpConfig = serde_json::from_str(&rendered).expect("parse generated config");
         assert_eq!(parsed.servers.len(), 1);
         assert_eq!(parsed.servers[0].name, "filesystem");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(generated.path())
+                .expect("generated config")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "only its user reads it");
+        }
+
+        // The written config is removed once the dispatch drops it; the
+        // workspace's own is never removed.
+        let path = generated.path().clone();
+        drop(generated);
+        assert!(!path.exists());
+        let own = TemplateMcpConfig {
+            path: mcp_path.clone(),
+            written: false,
+        };
+        drop(own);
+        assert!(mcp_path.exists());
     }
 
     #[test]
@@ -3520,7 +3202,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         let signal = Signal::builder(Kind::Prompt)
@@ -3553,10 +3234,12 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
                 .expect("read provider health");
         assert!(provider_health.contains("template_cli"));
 
-        let cascade_router =
-            std::fs::read_to_string(workdir.join(".roko/learn/cascade-router.json"))
-                .expect("read cascade router");
-        assert!(cascade_router.contains("claude-sonnet-4-6"));
+        // A template dispatch is a capture: no check settles it, so it
+        // trains no router (find-c4e0f8).
+        assert!(
+            !workdir.join(".roko/learn/cascade-router.json").exists(),
+            "a template dispatch wrote the router"
+        );
 
         let health = state.provider_health.get("template-cli");
         assert_eq!(health.total_attempts, 1);
@@ -3646,7 +3329,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         state
@@ -3682,9 +3364,9 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
     }
 
     #[tokio::test]
-    async fn a_template_dispatch_is_observed_once_on_the_router() {
-        // bug-efd2b0: a dispatch updates the router once, journaled on the
-        // served model's arm, not once more when its turn completes.
+    async fn a_template_dispatch_leaves_the_router_unchanged() {
+        // find-c4e0f8: a template dispatch is a capture, so it observes
+        // nothing on the router serve routes with, and writes no snapshot.
         let tmp = tempfile::tempdir().expect("tempdir");
         let workdir = tmp.path().to_path_buf();
         let script = write_fake_claude_script(
@@ -3761,7 +3443,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         state
@@ -3790,18 +3471,15 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             .await
             .clone()
             .expect("shared cascade router");
-        assert_eq!(
-            router.confidence_snapshot().get("claude-sonnet-4-6"),
-            Some(&(1, 1)),
-            "one trial, on the served model's arm"
-        );
-        assert_eq!(router.total_observations(), 1);
+        assert_eq!(router.total_observations(), 0);
+        assert!(!state.layout.cascade_router_path().exists());
     }
 
     #[tokio::test]
-    async fn a_quality_anomaly_is_recorded_on_the_models_slug() {
-        // bug-efd2b0: the anomaly path may name a model by its config key;
-        // the router tracks slugs, so the outcome lands on the slug's arm.
+    async fn a_quality_anomaly_trains_no_router() {
+        // find-c4e0f8: a quality anomaly the detector saw in template
+        // dispatches is no settled verdict, so the preflight that drains it
+        // logs it and leaves the router as it was.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.models.insert(
@@ -3825,15 +3503,39 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         );
         let router = Arc::new(CascadeRouter::new(vec!["claude-sonnet-4-6".to_string()]));
         *state.cascade_router.write().await = Some(Arc::clone(&router));
-
-        record_cascade_router_outcome_with_layout(&state, &config, "template-model", false, None)
-            .await
-            .expect("record the anomaly's outcome");
-
-        assert_eq!(
-            router.confidence_snapshot().get("claude-sonnet-4-6"),
-            Some(&(1, 0))
+        queue_pending_anomaly(
+            &state.workdir,
+            Anomaly::QualityDegradation { avg_drop: 0.4 },
+            "template-model".to_string(),
         );
+        let template = AgentTemplate {
+            name: "anomaly-template".into(),
+            description: "Test template anomaly".into(),
+            model: "template-model".into(),
+            role: "implementer".into(),
+            system_prompt: "You are the template role.".into(),
+            max_turns: 4,
+            output_format: crate::templates::TemplateOutputFormat::Markdown,
+            mcp_servers: Vec::new(),
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
+            provider: None,
+        };
+        let signal = Signal::builder(Kind::Prompt)
+            .body(Body::text("dispatch this"))
+            .provenance(Provenance::trusted("test"))
+            .build();
+        let mut routed_model = "template-model".to_string();
+
+        run_anomaly_preflight(&state, &template, &signal, None, &mut routed_model)
+            .await
+            .expect("the preflight logs the anomaly");
+
+        assert_eq!(router.total_observations(), 0);
+        let counts = router.confidence_snapshot();
+        let counts = counts.get("claude-sonnet-4-6");
+        assert!(counts.is_none_or(|counts| *counts == (0, 0)), "{counts:?}");
+        assert!(!state.layout.cascade_router_path().exists());
     }
 
     #[test]
@@ -3869,28 +3571,5 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
 
         let downgraded = downgrade_model_slug("claude-opus-4-6", &config);
         assert_eq!(downgraded.as_deref(), Some("claude-haiku-4-5"));
-    }
-
-    /// bug-8a78e1: serve records a router observation on the snapshot once
-    /// it holds what a crashed writer journaled and never saved.
-    #[test]
-    fn a_serve_observation_lands_on_a_crashed_writers_journal() {
-        use roko_learn::model_call_feedback::ModelCallJournal;
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("learn").join("cascade-router.json");
-        let models = || vec!["model-a".to_string()];
-        {
-            let router = CascadeRouter::new(models());
-            let journal = ModelCallJournal::for_snapshot(&path);
-            journal.observe_model_call(&router, "model-a", "implementer", true, 1_000);
-            // The writer dies before it saves.
-        }
-
-        let recorded = record_cascade_router_observation_at(&path, models(), "model-a", false)
-            .expect("record the observation");
-        assert!(recorded);
-        let saved = load_recovered_router(&path, models());
-        assert_eq!(saved.confidence_snapshot()["model-a"], (2, 1));
     }
 }

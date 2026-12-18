@@ -5,7 +5,8 @@ Each end-to-end test runs a prebuilt roko (ROKO_BIN, default target/debug/roko)
 on a fixture plan in a throwaway workspace whose claude_cli provider is the
 deterministic plans/portal-programme/_harness/fake-claude, so a run takes
 seconds and costs nothing. Nothing here builds roko; gap-09e478's verify builds
-it first. The collector-level tests need no binary.
+it first, and CI's golden-path job runs the suite on the roko its canaries
+built. The collector-level tests need no binary.
 
     python3 scripts/test_run_evidence_graph.py [-k PATTERN]
 """
@@ -26,7 +27,9 @@ from unittest import mock
 REPO = pathlib.Path(__file__).resolve().parents[1]
 COLLECTOR = REPO / "scripts" / "run_evidence.py"
 FAKE_CLAUDE = REPO / "plans" / "portal-programme" / "_harness" / "fake-claude"
-ROKO_BIN = pathlib.Path(os.environ.get("ROKO_BIN") or REPO / "target" / "debug" / "roko")
+# Absolute, because each run starts in its own workspace: a relative ROKO_BIN
+# (`ROKO_BIN=target/debug/roko`) names a path from where the suite was started.
+ROKO_BIN = pathlib.Path(os.environ.get("ROKO_BIN") or REPO / "target" / "debug" / "roko").absolute()
 AGENT_TEXT = "Wrote the requested artifacts."
 
 _spec = importlib.util.spec_from_file_location("run_evidence", COLLECTOR)
@@ -152,7 +155,7 @@ class GraphRunCase(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable, str(COLLECTOR), "--require-events", "--deadline", "120", "--label", plan,
-                "--", str(ROKO_BIN), "plan", "run", f"plans/{plan}", "--no-tui", "--max-retries", "0",
+                "--", str(ROKO_BIN), "plan", "run", f"plans/{plan}", "--max-retries", "0",
                 "--log-file", "{bundle}/events.jsonl", *native,
             ],
             cwd=self.ws,
@@ -219,8 +222,14 @@ class GraphBundleScenarios(GraphRunCase):
         self.assertGreaterEqual(len(rows), 1)
         self.assertEqual({row["run_id"] for row in rows}, {plan["run_id"]})
         self.assertEqual({row["node_id"] for row in rows}, {"T01"})
-        self.assertEqual(read_json(bundle / plan["checkpoint"]["artifact"])["run_id"], plan["run_id"])
-        self.assertEqual(read_json(bundle / plan["costs"]["artifact"])["run_id"], plan["run_id"])
+        checkpoint = read_json(bundle / plan["checkpoint"]["artifact"])
+        self.assertEqual(checkpoint["run_id"], plan["run_id"])
+        # Since checkpoint schema v5 the committed generation holds the plan's
+        # spend, and there is no costs.json (find-b6a2af).
+        self.assertEqual(plan["costs"], {"copied": False, "reason": "absent"})
+        spent = checkpoint["committed"]["spent_micro_usd"]
+        self.assertGreater(spent, 0)
+        self.assertEqual(plan["cost_usd_ledger"], round(spent / 1e6, 6))
         self.assertEqual(plan["diagnose"]["command_exit_code"], 0)
         self.assertEqual(read_json(bundle / plan["diagnose"]["artifact"])["plan_id"], "one")
         self.assertEqual(read_json(bundle / "metrics.json")["verification"]["gates_passed"], 1)
@@ -336,27 +345,31 @@ class GraphBundleScenarios(GraphRunCase):
             events = read_jsonl(bundle / events_log["artifact"])
             self.assertGreater(events_log["lines_selected"], 0)
             self.assertEqual(len(events), events_log["lines_selected"])
-            run_ids = set().union(*(run_evidence.collect_named_values(row, "run_id") for row in events))
+            run_ids = set().union(*(run_evidence.line_run_ids(row) for row in events))
             self.assertEqual(run_ids, {run_id})
             sampling = read_json(bundle / "summary.json")["collection"]["status_sampling"]
             self.assertEqual(sampling["state"], "sampled")
 
 
 class FastWrapper(GraphRunCase):
-    def test_dev_fast_bundle_validates(self) -> None:
+    def fast(self, plan: str) -> subprocess.CompletedProcess[str]:
+        """Run `./dev.sh fast plans/<plan>` in the workspace."""
         # dev.sh runs from its own directory, so linking it and the collector
         # into the workspace makes `./dev.sh fast` run the workspace's plan.
         (self.ws / "scripts").mkdir()
         (self.ws / "scripts" / "run_evidence.py").symlink_to(COLLECTOR)
         (self.ws / "dev.sh").symlink_to(REPO / "dev.sh")
-        result = subprocess.run(
-            ["./dev.sh", "fast", "--min-free-gib", "0", "--min-free-percent", "0", "plans/one"],
+        return subprocess.run(
+            ["./dev.sh", "fast", "--min-free-gib", "0", "--min-free-percent", "0", f"plans/{plan}"],
             cwd=self.ws,
             env={**self.env, "ROKO_FAST_BIN": str(ROKO_BIN)},
             capture_output=True,
             text=True,
             timeout=300,
         )
+
+    def test_dev_fast_bundle_validates(self) -> None:
+        result = self.fast("one")
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         bundle = self.bundle_from(result)
         self.assertTrue(bundle.name.split("-", 1)[1].startswith("roko-fast"))
@@ -367,6 +380,38 @@ class FastWrapper(GraphRunCase):
         self.assert_one_lifecycle(bundle, "succeeded")
         self.assertEqual(self.graph_plan(bundle, "one")["status"], "succeeded")
         self.assert_derived_only(bundle)
+
+    def test_fast_run_keeps_its_provenance_manifest(self) -> None:
+        """The bundle and the run's own record directory are two directories (bug-5c16f2).
+
+        The run takes the bundle's name as its run id, so a bundle under
+        `.roko/runs` was the run's record directory: the collector's
+        manifest.json stood where the run keeps its provenance manifest, which
+        the run then could not read or write, and the run's records landed in
+        the bundle.
+        """
+        result = self.fast("one")
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        bundle = self.bundle_from(result)
+        run_id = read_json(bundle / "manifest.json")["run_id"]
+        records = self.ws / ".roko" / "runs" / run_id
+
+        # The run's provenance manifest, with the invocation that ran it.
+        provenance = read_json(records / "manifest.json")
+        self.assertEqual(
+            (provenance["schema_version"], provenance.get("kind"), provenance["run_id"]),
+            ("roko.run_manifest/1", "plan_run", run_id),
+        )
+        self.assertEqual(provenance["plan_ids"], ["one"])
+        self.assertEqual(len(provenance["invocations"]), 1)
+        self.assertTrue((records / "attempts.jsonl").is_file())
+        self.assertNotEqual(bundle.resolve(), records.resolve())
+
+        # The bundle holds the collector's files only.
+        self.assertEqual(read_json(bundle / "manifest.json")["schema_version"], run_evidence.SCHEMA_VERSION)
+        for name in ("attempts.jsonl", "decisions.jsonl", "exposures.jsonl", "predictions.jsonl", "census.json"):
+            self.assertFalse((bundle / name).exists(), f"{name} is the run's record, not evidence")
+        self.assert_validates(bundle)
 
 
 class CollectorUnits(unittest.TestCase):
@@ -423,6 +468,68 @@ class CollectorUnits(unittest.TestCase):
             metrics = run_evidence.event_metrics(events)
         self.assertEqual([gate["timeout_ms"] for gate in metrics["graph_gates"]], [1500, 2500])
         self.assertEqual((metrics["gate_failed"], metrics["timeouts"]), (2, 2))
+
+    def test_a_line_belongs_to_its_own_run_not_to_the_runs_its_payload_names(self) -> None:
+        """The run trend a Graph run publishes as it ends names earlier runs in its buckets."""
+
+        def line(kind: str, logged_by: str, **event: object) -> dict:
+            return {"type": f"dashboard.{kind}", "run_id": logged_by, "seq": 1, "ts_millis": 1, "event": {"type": kind, **event}}
+
+        rows = [
+            {"type": "run.started", "run_id": "r2", "timestamp_ms": 1},
+            line("efficiency_trend_updated", "r2", buckets=[{"run_id": "r1"}, {"run_id": "r2"}]),
+            {"type": "run.completed", "run_id": "r2", "timestamp_ms": 2},
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            events = pathlib.Path(raw) / "events.jsonl"
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.assertEqual(run_evidence.validate_events_jsonl(events)["run_ids"], ["r2"])
+            self.assertEqual(run_evidence.event_metrics(events)["runner_run_ids"], ["r2"])
+            # A wrapped event that names another run as its own is still that run's.
+            rows.insert(2, line("run_completed", "r2", run_id="r1"))
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.assertEqual(run_evidence.validate_events_jsonl(events)["run_ids"], ["r1", "r2"])
+
+    def test_token_counts_survive_redaction_and_secret_fields_do_not(self) -> None:
+        """A ledger row's whitelisted token counts are kept; a secret-named field is not (find-bea068)."""
+        counts = {"input_tokens": 12, "output_tokens": 3, "cache_read_tokens": 1, "reasoning_tokens": 0}
+        row = run_evidence.redact_json(run_evidence.slim_ledger_row("efficiency.jsonl", {"plan_id": "p", **counts}))
+        self.assertEqual({key: row[key] for key in counts}, counts)
+        secrets = run_evidence.redact_json({"token": "a", "access_token": "b", "GITHUB_TOKEN": "c", "api_key": "d"})
+        self.assertEqual(set(secrets.values()), {"<redacted>"})
+
+    def test_retries_and_prompt_tokens_are_read_from_the_graph_log(self) -> None:
+        """A Graph run logs one `retry_feedback` per retry and one `prompt_assembled` per attempt."""
+
+        def line(kind: str, **event: object) -> dict:
+            payload = {"type": kind, "plan_id": "p", "task_id": "T01", **event}
+            return {"type": f"dashboard.{kind}", "run_id": "r", "seq": 1, "ts_millis": 1, "event": payload}
+
+        rows = [
+            {"type": "run.started", "run_id": "r", "timestamp_ms": 1},
+            line("prompt_assembled", attempt=1, estimated_tokens=1200),
+            line("retry_feedback", attempt=1, next_attempt=2, check="verify"),
+            line("prompt_assembled", attempt=2, estimated_tokens=1500),
+            {"type": "run.completed", "run_id": "r", "timestamp_ms": 2, "outcome": "succeeded"},
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            events = pathlib.Path(raw) / "events.jsonl"
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            metrics = run_evidence.event_metrics(events)
+            lifecycle = run_evidence.validate_events_jsonl(events)
+        self.assertEqual((metrics["retries"], metrics["prompt_estimated_tokens"]), (1, 2700))
+        self.assertEqual((lifecycle["run_start_count"], lifecycle["run_terminal_count"]), (1, 1))
+
+    def test_a_plans_spend_is_read_from_its_checkpoint_before_costs_json(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            plan_dir = pathlib.Path(raw)
+            # Schema v5: the committed generation holds the spend; there is no costs.json.
+            self.assertEqual(run_evidence.graph_plan_spend({"committed": {"spent_micro_usd": 1200}}, plan_dir), 1200)
+            self.assertIsNone(run_evidence.graph_plan_spend({}, plan_dir))
+            # A v2 or v3 checkpoint has no generation and keeps its spend in costs.json.
+            (plan_dir / "costs.json").write_text(json.dumps({"spent_micro_usd": 700}))
+            self.assertEqual(run_evidence.graph_plan_spend({}, plan_dir), 700)
+            self.assertEqual(run_evidence.graph_plan_spend({"committed": {"spent_micro_usd": 1200}}, plan_dir), 1200)
 
     def test_fresh_run_of_equal_size_is_sliced_from_the_start(self) -> None:
         """A byte offset alone would skip a fresh log that regrew to the old size."""

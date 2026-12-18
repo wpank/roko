@@ -25,5 +25,7 @@ pub fn workspace_relative_plans_dir(workdir: &Path) -> PathBuf {
 /// Resolve the workspace-local `.roko` root.
 #[must_use]
 pub fn roko_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf()
 }

@@ -220,7 +220,7 @@ pub fn print_setup_instructions() {
     eprintln!("To set one up, choose one of:");
     eprintln!();
     eprintln!("  # Config-based setup (recommended):");
-    eprintln!("  roko config init                   # guided setup wizard");
+    eprintln!("  roko setup                         # guided setup wizard");
     eprintln!("  roko config providers add <name>   # interactive provider setup");
     eprintln!();
     eprintln!("  # Set a provider API key directly:");

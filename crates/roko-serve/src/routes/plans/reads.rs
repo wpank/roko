@@ -53,10 +53,10 @@ pub(super) async fn list_plans(
 /// first (gap-6774b5): the plan summary's fields, with `status: "writing"`
 /// and no tasks, and `writing`, what the write is doing and has spent.
 async fn writing_rows(state: &AppState, listed: &[PlanSummaryRow]) -> Vec<PlanSummaryRow> {
-    let operations = state.operations.read().await;
-    let mut writes: Vec<_> = operations
-        .values()
-        .filter(|operation| matches!(operation.status, OperationStatus::Running))
+    let table = state.runs.read().await;
+    let mut writes: Vec<_> = table
+        .operations()
+        .filter(|operation| operation.is_live())
         .filter_map(|operation| Some((operation, operation.write.as_ref()?)))
         .filter(|(_, write)| !listed.iter().any(|row| row.summary.id == write.plan_id))
         .collect();
@@ -161,9 +161,11 @@ async fn run_facts(
     state: &AppState,
     id: &str,
 ) -> Option<(Option<f64>, chrono::DateTime<chrono::Utc>)> {
-    let active = state.active_plans.read().await;
-    let key = active_run_for(&active, id).or_else(|| finished_run_for(&active, id))?;
-    let handle = active.get(&key)?;
+    let table = state.runs.read().await;
+    let key = table
+        .live_plan_for(id)
+        .or_else(|| table.ended_plan_for(id))?;
+    let handle = table.plan(&key)?;
     Some((handle.max_usd, handle.started_at))
 }
 
@@ -259,11 +261,7 @@ pub(super) async fn plan_costs(
     let plan = resolve_plan(&state, &id).await?;
 
     // Read efficiency events from the learning log.
-    let efficiency_path = state
-        .workdir
-        .join(".roko")
-        .join("learn")
-        .join("efficiency.jsonl");
+    let efficiency_path = roko_fs::RokoLayout::for_project(&state.workdir).efficiency_path();
     let content = tokio::fs::read_to_string(&efficiency_path)
         .await
         .unwrap_or_default();

@@ -739,13 +739,15 @@ impl TurnBudget {
     }
 }
 
-// ─── ToolPermissions (per-role tool allowlist) ────────────────────────────
+// ─── ToolPermissions (a set of tool capabilities) ─────────────────────────
 
-/// What a role is allowed to do with the filesystem and shell.
+/// A set of tool capabilities: reading, writing, running commands, git and
+/// the network.
 ///
-/// Mirrors the per-role permission matrix in `mori-agents/03`. Roles with
-/// `write=false` run with `--dangerously-skip-permissions` still enforcing
-/// read-only; roles with `exec=false` cannot spawn subprocesses.
+/// What each role may do is not written here. roko-agent derives it from the
+/// role's roko-std tool profile through its tool policy
+/// (`roko_agent::safety::role_permissions`), so a role's restrictions are
+/// written once, in the profiles (gap-1149ce).
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolPermissions {
@@ -762,7 +764,7 @@ pub struct ToolPermissions {
 }
 
 impl ToolPermissions {
-    /// Full access (for implementers, refactorers).
+    /// Reading, writing, running commands and git, without the network.
     #[must_use]
     pub const fn full() -> Self {
         Self {
@@ -774,7 +776,7 @@ impl ToolPermissions {
         }
     }
 
-    /// Read-only (for reviewers, auditors, critics).
+    /// Reading alone.
     #[must_use]
     pub const fn read_only() -> Self {
         Self {
@@ -786,7 +788,7 @@ impl ToolPermissions {
         }
     }
 
-    /// Read + exec (for validators, testers — can run code but not edit).
+    /// Reading and running commands, without editing.
     #[must_use]
     pub const fn read_exec() -> Self {
         Self {
@@ -798,7 +800,7 @@ impl ToolPermissions {
         }
     }
 
-    /// Full access including network (for researchers).
+    /// Reading, running commands and the network, without editing.
     #[must_use]
     pub const fn networked() -> Self {
         Self {
@@ -1114,52 +1116,6 @@ impl AgentRole {
         TurnBudget::new(base)
     }
 
-    /// Default tool permissions for this role.
-    #[must_use]
-    pub const fn tool_permissions(self) -> ToolPermissions {
-        match self {
-            // Write access for code-producing roles.
-            Self::Implementer
-            | Self::AutoFixer
-            | Self::Refactorer
-            | Self::MergeResolver
-            | Self::Scribe => {
-                let mut p = ToolPermissions::full();
-                p.git = matches!(self, Self::MergeResolver);
-                p
-            }
-
-            // Read + exec (can run tests, never edit).
-            Self::IntegrationTester
-            | Self::TerminalValidator
-            | Self::LifecycleTester
-            | Self::CrossSystemTester
-            | Self::FullLoopValidator
-            | Self::DependencyValidator
-            | Self::RegressionDetector
-            | Self::PerformanceSentinel
-            | Self::CoverageTracker
-            | Self::ErrorDiagnoser
-            | Self::SnapshotComparator => ToolPermissions::read_exec(),
-
-            // Network-enabled research.
-            Self::Researcher => ToolPermissions::networked(),
-
-            // Pure reviewers / watchers — read only.
-            Self::Conductor
-            | Self::Strategist
-            | Self::Architect
-            | Self::Auditor
-            | Self::QuickReviewer
-            | Self::Critic
-            | Self::PrePlanner
-            | Self::DocVerifier
-            | Self::SpecDriftDetector
-            | Self::PlanLifecycleManager
-            | Self::PatternExtractor => ToolPermissions::read_only(),
-        }
-    }
-
     /// Stable numeric index for array indexing.
     #[must_use]
     pub const fn index(self) -> usize {
@@ -1392,32 +1348,6 @@ mod tests {
         assert_eq!(AgentRole::Architect.model_tier(), ModelTier::Premium);
         assert_eq!(AgentRole::Conductor.model_tier(), ModelTier::Fast);
         assert_eq!(AgentRole::Implementer.model_tier(), ModelTier::Standard);
-    }
-
-    #[test]
-    fn auditor_is_read_only() {
-        let p = AgentRole::Auditor.tool_permissions();
-        assert!(p.read);
-        assert!(!p.write);
-        assert!(!p.exec);
-    }
-
-    #[test]
-    fn implementer_has_write_and_exec() {
-        let p = AgentRole::Implementer.tool_permissions();
-        assert!(p.read);
-        assert!(p.write);
-        assert!(p.exec);
-    }
-
-    #[test]
-    fn researcher_has_network() {
-        assert!(AgentRole::Researcher.tool_permissions().network);
-    }
-
-    #[test]
-    fn merge_resolver_has_git() {
-        assert!(AgentRole::MergeResolver.tool_permissions().git);
     }
 
     #[test]

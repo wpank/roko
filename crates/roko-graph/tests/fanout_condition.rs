@@ -242,7 +242,8 @@ fn node_output_skipped_properties() {
 #[tokio::test]
 async fn engine_runs_linear_graph() {
     use roko_graph::cell::CellContext;
-    use roko_graph::engine::{GraphEngine, NodeStatus, default_registry};
+    use roko_graph::default_registry;
+    use roko_graph::engine::{GraphEngine, NodeStatus};
     use roko_graph::loader;
 
     let toml_str = r#"

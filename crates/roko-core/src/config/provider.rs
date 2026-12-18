@@ -567,7 +567,7 @@ impl ProviderConfig {
     /// stage nor refuse a tool call that acts on the outside world (9131), as
     /// a chat host's run requires. An `openai_compat` provider whose `command`
     /// is a Codex binary runs as Codex. Dispatch classifies a resolved target
-    /// the same way (`roko-cli`'s `dispatch_v2::runs_own_tools`).
+    /// the same way (`roko-cli`'s `dispatch::provider::runs_own_tools`).
     #[must_use]
     pub fn runs_in_own_tool_loop(&self) -> bool {
         match self.kind {

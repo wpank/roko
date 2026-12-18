@@ -40,7 +40,7 @@ impl TuiState {
         // The orchestrator state of a state built without a hub comes from
         // the runner status file.
         if !self.workdir.as_os_str().is_empty() {
-            let state_dir = self.workdir.join(".roko").join("state");
+            let state_dir = roko_fs::RokoLayout::for_project(&self.workdir).state_dir();
             let runner_read = crate::runner::status_file::read_runner_status(&state_dir);
             match &runner_read {
                 crate::runner::status_file::RunnerStatusRead::Live(s) => {

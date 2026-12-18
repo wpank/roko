@@ -55,18 +55,21 @@ The `DreamEngine::schedule()` method reads episodes from the Neuro store to
 determine whether enough unprocessed material has accumulated:
 
 ```rust
-let episodes_path = self.workdir.join(".roko").join("episodes.jsonl");
+let episodes_path =
+    roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
 let episodes = block_on(EpisodeLogger::read_all_lossy(&episodes_path)).ok()?;
 let last_report = load_latest_dream_report(&self.report_dir()).ok().flatten();
-let cutoff = last_report
-    .as_ref()
-    .and_then(|report| report.processed_through.or(Some(report.started_at)));
+let now = Utc::now();
+let heartbeat = self.heartbeat_snapshot(&episodes, last_report.as_ref(), now);
 
-let recent: Vec<&Episode> = episodes
-    .iter()
-    .filter(|episode| cutoff.is_none_or(|ts| episode.timestamp > ts))
-    .collect();
+if !heartbeat.enough_recent_episodes {
+    return None;
+}
 ```
+
+`heartbeat_snapshot` counts the episodes after the last report's
+`processed_through` (its `started_at` when it has none) against
+`min_episodes_for_dream`.
 
 ### Data Flow: Dreams to Neuro
 
@@ -150,9 +153,9 @@ sleep depotentiates emotional charge while preserving informational content.
 The `EpisodeLogger` records agent turns. Dreams consume these as raw material:
 
 ```rust
-let episodes = Arc::new(EpisodeLogger::new(
-    self.workdir.join(".roko").join("episodes.jsonl"),
-));
+let episodes_path =
+    roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
+let episodes = Arc::new(EpisodeLogger::new(episodes_path.clone()));
 ```
 
 The `processed_through` timestamp in the dream report allows subsequent
@@ -164,7 +167,8 @@ Dreams can generate playbook revisions. The `PlaybookStore` is passed
 directly to the `DreamCycle`:
 
 ```rust
-let playbooks_root = self.workdir.join(".roko").join("learn").join("playbooks");
+let playbooks_root =
+    roko_core::layout::RokoLayout::for_project(&self.workdir).playbooks_dir();
 let playbooks = Arc::new(PlaybookStore::new(playbooks_root));
 let mut cycle = DreamCycle::new(episodes, knowledge, playbooks, dispatcher);
 ```
@@ -410,7 +414,7 @@ The complete event flow for a dream cycle touching all subsystems:
 | **Neuro** (Knowledge) | L1 | Bidirectional | Substrate scans + promotion Pulses; insights to Neuro |
 | **Daimon** (Affect) | L1 | Bidirectional | PAD context to dreams; depotentiation to Daimon |
 | **Learn** (Episodes) | L1 | Neuro-mediated | Episodes, playbooks, patterns, routing |
-| **Compose** (Context) | L2 | Dreams to Context | Post-dream insights injected; Pulses refresh enrichment |
+| **Compose** (Context) | L2 | Dreams to Context | Post-dream insights injected |
 | **Gate** (Validation) | L3 | Bidirectional | Gate results to dreams; threshold updates to gates |
 | **Mesh** (Coordination) | L4 | Bidirectional | Dream insights to Mesh; peer insights to Dreams |
 | **Orchestrator** (Plans) | L4 | Bidirectional | Idle windows to dreams; feedback to plans |

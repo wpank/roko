@@ -1,8 +1,11 @@
 //! Executor-neutral TUI command transport (#233).
 //!
-//! This module defines the bounded UI-to-live-executor transport that both
-//! the interactive TUI and CLI file-based control paths use to issue commands
-//! to a running executor (runner-v2, graph engine, or a fake test adapter).
+//! This module defines the bounded UI-to-live-executor transport that the
+//! interactive TUI and the run's control socket (`roko plan
+//! pause/resume/cancel/retry`, `roko plan budget raise`, `roko inject` and
+//! roko serve's pause and resume, [`crate::inject`]) use to issue commands to
+//! a running Graph plan run (or a fake test adapter). Each command is
+//! acknowledged.
 //!
 //! # Design
 //!
@@ -431,46 +434,6 @@ pub fn ack_for(
 }
 
 // ---------------------------------------------------------------------------
-// Conversion: ControlCommand -> ExecutionCommand at the polling boundary
-// ---------------------------------------------------------------------------
-
-/// Convert a file-based `ControlCommand` (from `.roko/state/control.json`)
-/// into an `ExecutionCommand`, scoped to the given run.
-pub fn control_command_to_execution(
-    ctrl: &crate::runner::types::ControlCommand,
-    run_id: &str,
-) -> ExecutionCommand {
-    use crate::runner::types::ControlAction;
-
-    let kind = match ctrl.command {
-        ControlAction::Pause => ExecutionCommandKind::Pause,
-        ControlAction::Resume => ExecutionCommandKind::Resume,
-        ControlAction::Cancel => ExecutionCommandKind::Cancel,
-        ControlAction::Retry => ExecutionCommandKind::SoftRetry,
-        // A raise naming no positive amount asks for $0, which no plan
-        // takes.
-        ControlAction::RaiseBudget => ExecutionCommandKind::RaiseBudget {
-            ceiling_micro_usd: ctrl
-                .budget_usd
-                .and_then(crate::graph_task_dispatch::plan_ceiling_micro_usd)
-                .unwrap_or(0),
-            requested_by: "control.json".to_string(),
-        },
-    };
-
-    ExecutionCommand {
-        command_id: new_command_id(),
-        correlation_id: new_command_id(),
-        run_id: run_id.to_string(),
-        plan_id: ctrl.plan_id.clone(),
-        task_id: ctrl.task_id.clone(),
-        attempt: None,
-        issued_at_ms: now_ms(),
-        kind,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -633,51 +596,12 @@ mod tests {
     }
 
     #[test]
-    fn control_command_conversion() {
-        let ctrl = crate::runner::types::ControlCommand {
-            command: crate::runner::types::ControlAction::Pause,
-            plan_id: Some("p1".into()),
-            task_id: None,
-            budget_usd: None,
-        };
-        let exec_cmd = control_command_to_execution(&ctrl, "run-42");
-        assert_eq!(exec_cmd.kind, ExecutionCommandKind::Pause);
-        assert_eq!(exec_cmd.run_id, "run-42");
-        assert_eq!(exec_cmd.plan_id.as_deref(), Some("p1"));
-    }
-
-    /// backlog 2118: a raise written to control.json reaches the run as a
-    /// raise of the plan it names, in micro-USD; one that names no positive
-    /// amount asks for $0, which no plan takes.
-    #[test]
-    fn control_command_conversion_carries_a_budget_raise() {
-        use crate::runner::types::{ControlAction, ControlCommand};
-
-        let mut ctrl = ControlCommand {
-            command: ControlAction::RaiseBudget,
-            plan_id: Some("p1".into()),
-            task_id: None,
-            budget_usd: Some(0.25),
-        };
-        let raise = |ceiling_micro_usd| ExecutionCommandKind::RaiseBudget {
-            ceiling_micro_usd,
-            requested_by: "control.json".to_string(),
-        };
-        let kind = control_command_to_execution(&ctrl, "run-42").kind;
-        assert_eq!(kind, raise(250_000));
-        assert_eq!(kind.to_string(), "raise-budget($0.2500)");
-        ctrl.budget_usd = Some(-1.0);
-        let kind = control_command_to_execution(&ctrl, "run-42").kind;
-        assert_eq!(kind, raise(0));
-
-        let json = r#"{"command":"raise_budget","plan_id":"p1","budget_usd":2.5}"#;
-        let parsed: ControlCommand = serde_json::from_str(json).expect("parse");
-        assert_eq!(parsed.command, ControlAction::RaiseBudget);
-        assert_eq!(parsed.budget_usd, Some(2.5));
-    }
-
-    #[test]
     fn display_impls() {
+        let raise = ExecutionCommandKind::RaiseBudget {
+            ceiling_micro_usd: 250_000,
+            requested_by: "roko plan budget raise".to_string(),
+        };
+        assert_eq!(raise.to_string(), "raise-budget($0.2500)");
         assert_eq!(ExecutionCommandKind::Pause.to_string(), "pause");
         assert_eq!(ExecutionCommandKind::Resume.to_string(), "resume");
         assert_eq!(ExecutionCommandKind::SoftRetry.to_string(), "soft-retry");

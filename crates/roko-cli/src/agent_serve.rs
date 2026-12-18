@@ -22,6 +22,8 @@ use roko_agent::{
 use roko_agent_server::{AgentServer, BearerAuth, DispatchLike, SidecarDispatchError};
 use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
 use roko_cli::agents_registry::{self, AgentEntry};
+use roko_cli::chat_inline::ChatView;
+use roko_core::layout::RokoLayout;
 use roko_core::{Body, Context, Kind, MessageContent, Signal};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -295,15 +297,6 @@ fn reject_unsupported_serve_flags(args: &AgentServeArgs) -> Result<()> {
 
 // ─── Chat launch configuration ──────────────────────────────────────────
 
-/// UI mode for the chat session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatUiMode {
-    /// Inline ratatui TUI (default on TTY).
-    InlineTui,
-    /// Line-oriented REPL (default on non-TTY / --text).
-    LineRepl,
-}
-
 /// Unified chat launch configuration resolved before dispatch.
 ///
 /// Both the direct-provider and sidecar/serve chat backends use the same
@@ -317,8 +310,8 @@ pub struct ChatLaunchConfig {
     pub provider: Option<String>,
     /// Optional model key override.
     pub model: Option<String>,
-    /// UI mode.
-    pub ui_mode: ChatUiMode,
+    /// The view: inline on a terminal, lines when piped or with `--text`.
+    pub ui_mode: ChatView,
     /// Working directory.
     pub workdir: PathBuf,
     /// roko-serve base URL.
@@ -413,9 +406,9 @@ pub fn resolve_chat_launch(
     // UI mode: --text forces line REPL; otherwise use TTY detection.
     use std::io::IsTerminal;
     let ui_mode = if text || !std::io::stdout().is_terminal() {
-        ChatUiMode::LineRepl
+        ChatView::Lines
     } else {
-        ChatUiMode::InlineTui
+        ChatView::Inline
     };
 
     Ok(ChatLaunchConfig {
@@ -654,7 +647,9 @@ impl AgentServeRuntimeConfig {
         // Try standard locations for the cognitive loop graph definition.
         let candidates = [
             workdir.join("examples/graphs/cognitive-loop.toml"),
-            workdir.join(".roko/graphs/cognitive-loop.toml"),
+            RokoLayout::for_project(&workdir)
+                .graphs_dir()
+                .join("cognitive-loop.toml"),
         ];
         let toml_path = candidates.iter().find(|p| p.exists())?;
 
@@ -715,10 +710,16 @@ impl AgentServeRuntimeConfig {
             persist_tick_state: true,
             loop_level: None,
         };
-        let checkpoint_dir = workdir
-            .join(".roko/state/hot")
-            .join(safe_hot_state_component(&self.agent_id))
-            .join(safe_hot_state_component(&graph.metadata.name));
+        let checkpoint_dir = RokoLayout::for_project(&workdir)
+            .hot_state_dir()
+            .join(roko_core::layout::path_component_or(
+                &self.agent_id,
+                "graph",
+            ))
+            .join(roko_core::layout::path_component_or(
+                &graph.metadata.name,
+                "graph",
+            ));
 
         info!(
             agent_id = %self.agent_id,
@@ -827,24 +828,6 @@ impl AgentServeRuntimeConfig {
     }
 }
 
-fn safe_hot_state_component(value: &str) -> String {
-    let component: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if component.is_empty() || component == "." || component == ".." {
-        "graph".to_string()
-    } else {
-        component
-    }
-}
-
 #[derive(Debug, Clone)]
 struct StartupSnapshot {
     agent_id: String,
@@ -873,7 +856,7 @@ impl DispatchLike for ServingAgentDispatcher {
         // (no-op), JSONL with result/assistant events, content block arrays,
         // and nested `result`/`content` fields.
         let raw = result.output.body.as_text().unwrap_or_default();
-        let content = roko_cli::chat::extract_clean_text(raw);
+        let content = roko_cli::serve_client::extract_clean_text(raw);
 
         Ok(ChatResponse {
             content,
@@ -918,67 +901,27 @@ fn extract_prompt(request: &ChatRequest) -> Option<String> {
     })
 }
 
-/// Run a chat session using the unified `ChatLaunchConfig`.
-///
-/// Routes to the correct backend (direct provider vs. sidecar/serve) and
-/// UI mode (inline TUI vs. line REPL) based on the resolved config.
+/// Run a chat session using the unified `ChatLaunchConfig`: the one chat
+/// front end, over HTTP with the agent, or in process on `--provider`'s
+/// models, in the inline or the line view.
 async fn run_chat_with_launch(launch: ChatLaunchConfig) -> Result<()> {
-    if let Some(provider_name) = &launch.provider {
-        // Direct provider mode: build resolved config and call the
-        // direct provider chat with the shared config path.
-        let config = roko_core::config::loader::load_config_unified(&launch.workdir)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut provider_config = roko_core::config::schema::RokoConfig::default();
-        provider_config.providers.extend(config.providers.clone());
-        provider_config.models.extend(config.models.clone());
-
-        // Apply model override from ChatLaunchConfig.
-        if let Some(ref model_key) = launch.model {
-            provider_config.agent.default_model = model_key.clone();
-        } else if !config.agent.default_model.is_empty() {
-            provider_config.agent.default_model = config.agent.default_model.clone();
-        }
-        provider_config.agent.default_effort = config.agent.default_effort.clone();
-        provider_config.agent.bare_mode = config.agent.bare_mode;
-        provider_config.agent.timeout_ms = config.agent.timeout_ms;
-        provider_config.agent.fallback_model = config.agent.fallback_model.clone();
-        provider_config.agent.tier_models = config.agent.tier_models.clone();
-        provider_config.agent.env = config.agent.env.clone();
-
-        info!(
-            target = %launch.target,
-            provider = %provider_name,
-            model = ?launch.model,
-            ui_mode = ?launch.ui_mode,
-            "chat session: direct provider dispatch"
-        );
-
-        roko_cli::chat::run_direct_provider_chat(
-            &launch.target,
-            provider_name,
-            &provider_config,
-            &launch.workdir,
-        )
-        .await?;
-    } else {
-        // Sidecar / serve mode.
-        info!(
-            target = %launch.target,
-            ui_mode = ?launch.ui_mode,
-            serve_url = %launch.serve_url,
-            "chat session: sidecar/serve dispatch"
-        );
-
-        match launch.ui_mode {
-            ChatUiMode::InlineTui => {
-                roko_cli::chat_inline::run_chat_inline(&launch.target, &launch.serve_url).await?;
-            }
-            ChatUiMode::LineRepl => {
-                roko_cli::chat::run_chat_repl(&launch.target, &launch.serve_url).await?;
-            }
-        }
-    }
-    Ok(())
+    info!(
+        target = %launch.target,
+        provider = ?launch.provider,
+        model = ?launch.model,
+        ui_mode = ?launch.ui_mode,
+        serve_url = %launch.serve_url,
+        "chat session"
+    );
+    roko_cli::chat_inline::run_agent_chat(
+        &launch.target,
+        &launch.serve_url,
+        launch.provider.as_deref(),
+        launch.model.as_deref(),
+        launch.ui_mode,
+        &launch.workdir,
+    )
+    .await
 }
 
 /// Run `roko agent ...` in `workdir` (the global `--workdir`, else
@@ -1252,7 +1195,7 @@ fn run_agent_list(workdir: Option<&Path>, json: bool, name_filter: Option<&str>)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agents_dir = wd.join(".roko").join("agents");
+    let agents_dir = RokoLayout::for_project(&wd).agents_dir();
     if !agents_dir.exists() {
         if json {
             println!(
@@ -1505,7 +1448,7 @@ pub(crate) fn run_agent_start(name: &str, bind: &str, workdir: Option<&Path>) ->
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agent_dir = wd.join(".roko").join("agents").join(name);
+    let agent_dir = RokoLayout::for_project(&wd).agent_dir(name);
     let manifest_path = agent_dir.join("manifest.toml");
 
     if !manifest_path.exists() {
@@ -1520,7 +1463,7 @@ pub(crate) fn run_agent_start(name: &str, bind: &str, workdir: Option<&Path>) ->
     }
 
     let domain = read_domain_from_manifest(&manifest_path);
-    let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
+    let log_dir = RokoLayout::for_project(&wd).agent_log_dir(name);
 
     // The running check, the spawn and the new entry happen under the
     // registry's lock, so two starts of one agent cannot both pass the check.
@@ -1696,7 +1639,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agent_dir = wd.join(".roko").join("agents").join(name);
+    let agent_dir = RokoLayout::for_project(&wd).agent_dir(name);
     let manifest_path = agent_dir.join("manifest.toml");
 
     if !manifest_path.exists() {
@@ -1751,7 +1694,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
         if let Some(ref s) = started_str {
             obj["started_at"] = serde_json::json!(s);
         }
-        let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
+        let log_dir = RokoLayout::for_project(&wd).agent_log_dir(name);
         if log_dir.exists() {
             obj["log_dir"] = serde_json::json!(log_dir.display().to_string());
         }
@@ -1772,7 +1715,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
             started_str.unwrap_or_else(|| "-".to_string())
         );
         println!("Manifest: {}", manifest_path.display());
-        let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
+        let log_dir = RokoLayout::for_project(&wd).agent_log_dir(name);
         if log_dir.exists() {
             println!("Logs:     {}", log_dir.display());
         }
@@ -1869,7 +1812,7 @@ pub(crate) async fn run_agent_create(
     validate_manifest(&manifest).map_err(|e| anyhow::anyhow!("manifest validation failed: {e}"))?;
 
     // Step 3: Write to disk.
-    let agents_dir = wd.join(".roko").join("agents").join(name);
+    let agents_dir = RokoLayout::for_project(&wd).agent_dir(name);
     std::fs::create_dir_all(&agents_dir)
         .with_context(|| format!("create agent directory at {}", agents_dir.display()))?;
 
@@ -1907,7 +1850,7 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agent_dir = wd.join(".roko").join("agents").join(name);
+    let agent_dir = RokoLayout::for_project(&wd).agent_dir(name);
     if !agent_dir.exists() {
         bail!("agent '{}' not found at {}", name, agent_dir.display());
     }
@@ -2030,7 +1973,7 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
         let wd = wd.clone();
         let name = name.to_string();
         async move {
-            let backup_dir = wd.join(".roko").join("backups").join(format!(
+            let backup_dir = RokoLayout::for_project(&wd).backups_dir().join(format!(
                 "{}-{}",
                 name,
                 chrono::Utc::now().format("%Y%m%d-%H%M%S")
@@ -2038,12 +1981,10 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
             std::fs::create_dir_all(&backup_dir)?;
 
             let backup_sources = [
-                wd.join(".roko").join("engrams.jsonl"),
-                wd.join(".roko").join("episodes.jsonl"),
-                wd.join(".roko").join("neuro").join("knowledge.jsonl"),
-                wd.join(".roko")
-                    .join("neuro")
-                    .join("knowledge-confirmations.jsonl"),
+                RokoLayout::for_project(&wd).engrams_path(),
+                RokoLayout::for_project(&wd).episodes_path(),
+                RokoLayout::for_project(&wd).knowledge_path(),
+                RokoLayout::for_project(&wd).knowledge_confirmations_path(),
             ];
 
             let mut backed_up = 0u32;
@@ -2367,7 +2308,7 @@ mod tests {
             dir.path(),
         )
         .unwrap();
-        assert_eq!(launch.ui_mode, ChatUiMode::LineRepl);
+        assert_eq!(launch.ui_mode, ChatView::Lines);
         assert_eq!(launch.target, "chat-agent");
     }
 

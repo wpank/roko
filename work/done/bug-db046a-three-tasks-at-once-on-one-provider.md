@@ -2,7 +2,7 @@
 id = "bug-db046a"
 kind = "bug"
 title = "three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try failed on main's CI after PR #90: its stand-in refused only a call landing within 3 s of two others, and the 60-calls-a-minute limiter bucket every mock_api test shares sent the three calls 4 and 5 s apart"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "release"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph-dispatch"]
 created = 2026-12-18
 updated = 2026-12-18
 last_verified = 2026-12-18
+last_verified_rev = "bafe2e689"
 source = "main's push CI after PR #90: run 49312017890, job 151731826507, commit b8a594ea5 (2026-12-14)"
 discovered_from = "ci:49312017890"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::spawn_concurrency_limited_mock", "crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try", "crates/roko-agent/src/rate_limit.rs::ProviderRateLimiter::acquire"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-4b6844", "gap-fbb0bc", "
 
 [[verify]]
 command = "sed -n '/fn spawn_concurrency_limited_mock/,/^    }$/p' crates/roko-cli/src/graph_task_dispatch/failover.rs | grep -q 'refused_at' && sed -n '/fn three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try/,/^    }$/p' crates/roko-cli/src/graph_task_dispatch/failover.rs | grep -q 'shift_remove(\"mock_api\")' && cargo test -p roko-cli --lib graph_task_dispatch::failover::tests::three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try"
+
+[closed]
+at = 2026-12-18
+at_ts = "2026-12-18T13:47:00Z"
+commit = "bafe2e689"
+by = "r2-failover-flake (refactor round 2)"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "bafe2e689: spawn_concurrency_limited_mock (failover.rs tests) decides by order, not by a time window: the calls it takes stay in flight until it has refused one, then for hold, and a call ends as its answer goes out. The test gives its provider an id of its own (two_at_once_api) and the stand-in a base path of its own, so no other test shares its 60-calls-a-minute slot bucket (the 35 mock_api tests, 106 calls, dried it 25 s into a 6-thread module run in a probe of ProviderRateLimiter::acquire, after which calls went out a second apart) or its learned limit. Red first: with T3 dispatched 4 s late the old stand-in failed as on CI run 49312017890 (one 429 in all: 200, 200, 200; left 0, right 1); the fixed test passes with that delay (7.1 s) and fails against a limiter that never learns a limit (note_refusal a no-op). As committed it passes in 3.2 s, 5 runs of 5; roko-cli graph_task_dispatch 519 passed with 4 and with 8 test threads; rcargo test -p roko-cli 4388 passed, 0 failed, 23 ignored; clippy -p roko-cli clean; nightly fmt."
 +++
 
 ## Problem

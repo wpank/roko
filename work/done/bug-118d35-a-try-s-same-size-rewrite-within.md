@@ -2,7 +2,7 @@
 id = "bug-118d35"
 kind = "bug"
 title = "A try's same-size rewrite within the checkout's timestamp tick reads as unchanged on Linux"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-std/tools", "roko-cli/graph_task_dispatch"]
 created = 2026-12-18
 updated = 2026-12-18
 last_verified = 2026-12-18
+last_verified_rev = "a7d133868"
 source = "CI run 50281447883 (PR #91, Test + Clippy, job 155088503982, ubuntu-26.04): roko-cli plan_runner test a_failure_across_two_tasks_goes_back_as_one_try_at_both_files settled already_satisfied"
 discovered_from = "worker r2-snapshot-mtime (refactor round 2, 2026-12-18)"
 anchors = ["crates/roko-std/src/tool/builtin/checkout_tree.rs::snapshot_tree", "crates/roko-cli/src/graph_task_dispatch/diff_snapshot.rs::attempt_diff"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-fc05a3", "gap-56f761", "
 
 [[verify]]
 command = "grep -q 'fn copy_index' crates/roko-std/src/tool/builtin/checkout_tree.rs && grep -rqw 'fn a_racily_clean_rewrite_is_in_the_snapshot' crates/roko-std/src && cargo test -p roko-std --lib a_racily_clean_rewrite_is_in_the_snapshot"
+
+[closed]
+at = 2026-12-18
+at_ts = "2026-12-18T13:13:57Z"
+commit = "a7d133868"
+forced = false
+evidence = "a7d133868: roko-std checkout_tree::snapshot_tree copies the index through copy_index, which stamps the scratch copy with the index file mtime (read before the copy), so the copy racy-git check is the real index one; doc comment says why. Red first: a_racily_clean_rewrite_is_in_the_snapshot failed on the old code on Linux (Docker rust:1.96.1-slim, kernel 6.8, ext4, git 2.47.3; snapshot held bone), passes with the fix (roko-std lib 224/224 there). macOS cannot show it red: std::fs::copy keeps the time through fclonefileat and through its fcopyfile COPYFILE_ALL fallback, also on an HFS+ RAM disk. Checks: rcargo test -p roko-std (lib 224, integration 40/17/14, doc 4) pass; roko-cli --lib graph_task_dispatch + graph_execution::plan_runner 623 pass (1 ignored) incl. a_failure_across_two_tasks_goes_back_as_one_try_at_both_files; clippy -p roko-std -D warnings clean; nightly fmt clean."
 +++
 
 ## Problem

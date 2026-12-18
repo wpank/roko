@@ -2,7 +2,7 @@
 id = "bug-acfa17"
 kind = "bug"
 title = "test_paperlint's commit-span test fails about one run in 70 (main's CI run 49312017890): a fixture commit's random short sha comes out all digits, which paperlint doesn't read as a commit"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "release"
@@ -11,6 +11,7 @@ subsystem = ["tools/paperlint", "ci"]
 created = 2026-12-18
 updated = 2026-12-18
 last_verified = 2026-12-18
+last_verified_rev = "ba5190055"
 source = "CI run 49312017890 on main's push after PR #90 (job 151731826822), refactor round 2, 2026-12-18"
 discovered_from = "ci:49312017890"
 anchors = ["tools/test_paperlint.py::FixtureRepo", "tools/paperlint.py::COMMIT_SPAN"]
@@ -22,6 +23,17 @@ command = "GIT_AUTHOR_DATE='@1765000082 +0000' GIT_COMMITTER_DATE='@1765000082 +
 
 [[verify]]
 command = "GIT_AUTHOR_DATE='@1765000130 +0000' GIT_COMMITTER_DATE='@1765000130 +0000' python3 -B -c 'import sys; sys.path.insert(0, \"tools\"); import paperlint, test_paperlint as t; c = t.FixtureRepo; c.setUpClass(); c.tearDownClass(); sys.exit(not (paperlint.COMMIT_SPAN.match(c.sha) and paperlint.COMMIT_SPAN.match(c.side)))'"
+
+[closed]
+at = 2026-12-18
+at_ts = "2026-12-18T12:32:14Z"
+commit = "ba5190055"
+by = "r2-paperlint-flake (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+model = "claude-opus-5-5"
+forced = false
+evidence = "ba5190055: FixtureRepo.commit re-makes a fixture commit (--amend with a numbered message, at most 20 tries) until its 9-hex short sha matches paperlint.COMMIT_SPAN, so sha and side always mix letters and digits. Red first with the test unchanged: at commit date @1765000082 +0000 the side sha was 051539555 and test_commit_spans failed with the message of CI run 49312017890 (0 != 1 : paperlint: 1 file clean); at @1765000130 +0000 the main sha was 588964016 and the test passed with Repo.in_history broken. With the fix the side commit is re-made as fb8359220 and the main one as 805633c9f, and both [[verify]] commands pass (each failed before). python3 -m unittest discover -s tools -p test_*.py: 117 OK; tools/test_paperlint.py at both dates: 30 OK each. The other commit-making tools tests (test_work, test_work_backfill, test_work_telemetry) accept any [0-9a-f]{7,40} prefix, so they are not exposed."
 +++
 
 ## Problem

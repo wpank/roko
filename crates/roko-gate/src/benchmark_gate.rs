@@ -206,10 +206,9 @@ impl BenchmarkRegressionGate {
 
     /// Resolve the baseline file path for a given gate name.
     fn baseline_path(&self, working_dir: &Path) -> PathBuf {
-        let dir = self
-            .baseline_dir
-            .clone()
-            .unwrap_or_else(|| working_dir.join(".roko/bench/baselines"));
+        let dir = self.baseline_dir.clone().unwrap_or_else(|| {
+            roko_core::layout::RokoLayout::for_project(working_dir).bench_baselines_dir()
+        });
         // Sanitize the gate name to make it safe as a filename.
         let safe_name = self.name.replace(['/', '\\', ':', ' '], "_");
         dir.join(format!("{safe_name}.json"))

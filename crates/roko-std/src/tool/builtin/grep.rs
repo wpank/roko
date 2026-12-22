@@ -1,4 +1,5 @@
-//! `grep` — search file contents for a regex pattern.
+//! `grep` — search file contents for a regular expression, optionally in the
+//! files an `include` glob matches.
 //!
 //! Category: [`ToolCategory::Read`]. Permission: read-only.
 //! Concurrency: [`ToolConcurrency::Parallel`]. Idempotent: yes.
@@ -16,8 +17,9 @@ use super::sandbox::{refuse_key_file, require_string, require_within_worktree, r
 pub const NAME: &str = "grep";
 
 /// Human-readable description sent to the LLM.
-pub const DESCRIPTION: &str = "Search file contents for a literal-substring or simple \
-    regex-like pattern across the worktree.";
+pub const DESCRIPTION: &str = "Search file contents across the worktree for a regular \
+    expression (Rust regex syntax); a pattern that is no valid regular expression is matched \
+    as literal text.";
 
 /// Build the [`ToolDef`] for `grep`.
 #[must_use]
@@ -33,7 +35,7 @@ pub fn tool_def() -> ToolDef {
         "properties": {
             "pattern": {
                 "type": "string",
-                "description": "Substring or pattern to search for in file contents."
+                "description": "Regular expression to search file contents for, line by line (Rust regex syntax). A pattern that is no valid regular expression is matched as literal text."
             },
             "path": {
                 "type": "string",
@@ -46,7 +48,7 @@ pub fn tool_def() -> ToolDef {
             },
             "include": {
                 "type": "string",
-                "description": "Glob filter for files to search (e.g. \"*.rs\")."
+                "description": "Glob filter for files to search (e.g. \"*.rs\"), matched against a file's name; a glob with a '/' (e.g. \"src/**/*.rs\") is matched against the file's path from the worktree root."
             }
         },
         "required": ["pattern"],
@@ -59,8 +61,10 @@ pub fn tool_def() -> ToolDef {
 
 /// Handler for `grep` (§36.19).
 ///
-/// Day-one implementation: **literal substring** search (no regex
-/// metacharacters interpreted). Supports three output modes:
+/// Matches `pattern` against each line as a regular expression (the `regex`
+/// crate, which runs in linear time whatever the pattern); a pattern that is
+/// no valid regular expression is matched as literal text, so a model that
+/// sends `foo(` still finds it. Supports three output modes:
 ///
 /// - `mode: "content"` (default) — lines matching, formatted
 ///   `path:line_no:content`
@@ -68,10 +72,8 @@ pub fn tool_def() -> ToolDef {
 ///   at least one match
 /// - `mode: "count"` — `path:count` per file that matched
 ///
-/// Optional `path` argument narrows the search to a subdirectory.
-///
-/// A real regex backend ships in a follow-up (it'll add the `regex`
-/// crate); this day-one version keeps roko-std dependency-light.
+/// Optional `path` argument narrows the search to a subdirectory, and
+/// `include` to the files its glob matches ([`include_matches`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Handler;
 
@@ -97,6 +99,18 @@ impl ToolHandler for Handler {
             .get("path")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(".");
+        let include = call
+            .arguments
+            .get("include")
+            .and_then(serde_json::Value::as_str)
+            .map(|glob| glob.trim_start_matches("./").to_string())
+            .filter(|glob| !glob.is_empty());
+        let matcher = match regex::Regex::new(&pattern)
+            .or_else(|_| regex::Regex::new(&regex::escape(&pattern)))
+        {
+            Ok(matcher) => matcher,
+            Err(e) => return ToolResult::Err(ToolError::Other(format!("grep: pattern: {e}"))),
+        };
         // Both resolved alike, so results print relative to the worktree
         // however its path was spelled (a symlinked temp dir, say).
         let worktree_root = match resolve_path(ctx.worktree(), ".") {
@@ -111,9 +125,10 @@ impl ToolHandler for Handler {
                 Err(e) => return ToolResult::Err(e),
             }
         };
-        let result =
-            tokio::task::spawn_blocking(move || search(&root, &worktree_root, &pattern, &mode))
-                .await;
+        let result = tokio::task::spawn_blocking(move || {
+            search(&root, &worktree_root, &matcher, include.as_deref(), &mode)
+        })
+        .await;
         match result {
             Ok(Ok(output)) => ToolResult::text(output),
             Ok(Err(e)) => ToolResult::Err(ToolError::Other(format!("grep: {e}"))),
@@ -122,10 +137,22 @@ impl ToolHandler for Handler {
     }
 }
 
+/// Whether `include` keeps the file at `rel_path`, its `/`-separated path
+/// from the worktree root: a glob with a `/` is matched against that path
+/// (`**` spans directories), any other against the file's name.
+fn include_matches(include: &str, rel_path: &str) -> bool {
+    if include.contains('/') {
+        return super::glob::glob_matches(include, rel_path);
+    }
+    let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    super::glob::segment_match(include.as_bytes(), name.as_bytes())
+}
+
 fn search(
     root: &std::path::Path,
     worktree_root: &std::path::Path,
-    pattern: &str,
+    matcher: &regex::Regex,
+    include: Option<&str>,
     mode: &str,
 ) -> Result<String, String> {
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
@@ -160,6 +187,11 @@ fn search(
             if refuse_key_file(&path).is_err() {
                 continue;
             }
+            let rel_path = path.strip_prefix(worktree_root).unwrap_or(&path);
+            let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+            if include.is_some_and(|glob| !include_matches(glob, &rel_str)) {
+                continue;
+            }
             // Skip files that look binary (naive: any null byte in first 1024 bytes).
             let Ok(contents) = std::fs::read(&path) else {
                 continue;
@@ -170,11 +202,9 @@ fn search(
             let Ok(text) = std::str::from_utf8(&contents) else {
                 continue;
             };
-            let rel_path = path.strip_prefix(worktree_root).unwrap_or(&path);
-            let rel_str = rel_path.to_string_lossy().replace('\\', "/");
             let mut count = 0usize;
             for (idx, line) in text.lines().enumerate() {
-                if line.contains(pattern) {
+                if matcher.is_match(line) {
                     count += 1;
                     if mode == "content" {
                         content_lines.push(format!("{rel_str}:{}:{line}", idx + 1));

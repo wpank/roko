@@ -1,7 +1,6 @@
-//! Core types for the runner v2 event-driven plan executor.
-//!
-//! These types form the protocol between the agent stream parser, the event
-//! loop, and the TUI bridge.
+//! Core runner types: the run configuration ([`RunConfig`]), the events
+//! and outcomes the TUI bridge and the Graph run's records carry, and the
+//! plan timeout setting ([`effective_plan_timeout_secs`]).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -22,64 +21,6 @@ use roko_fs::RokoLayout;
 
 const fn default_true() -> bool {
     true
-}
-
-// ---------------------------------------------------------------------------
-// ControlCommand — file-based IPC for CLI control of a running plan
-// ---------------------------------------------------------------------------
-
-/// A command written to `.roko/state/control.json` by CLI subcommands and
-/// consumed (then deleted) by the runner event loop every 250 ms.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ControlCommand {
-    /// The control action to perform.
-    pub command: ControlAction,
-    /// Optional plan identifier for plan-scoped commands.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_id: Option<String>,
-    /// Optional task identifier for task-scoped retry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
-    /// The new ceiling, in USD, of a [`ControlAction::RaiseBudget`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_usd: Option<f64>,
-}
-
-/// Control actions that can be sent to a running plan executor.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlAction {
-    /// Pause the runner: finish the current agent turn, then stop dispatching.
-    Pause,
-    /// Resume dispatching after a pause.
-    Resume,
-    /// Cancel a specific plan (requires `plan_id`).
-    Cancel,
-    /// Retry failed tasks in a plan (optionally a specific task).
-    Retry,
-    /// Raise the budget ceiling of a running plan (requires `plan_id`) to
-    /// `budget_usd` for the rest of its run (backlog 2118).
-    RaiseBudget,
-}
-
-impl ControlCommand {
-    /// Read and remove the control file atomically. Returns `None` if the file
-    /// does not exist or cannot be parsed.
-    pub fn poll(state_dir: &Path) -> Option<Self> {
-        let path = state_dir.join("control.json");
-        let content = std::fs::read_to_string(&path).ok()?;
-        let _ = std::fs::remove_file(&path);
-        serde_json::from_str(&content).ok()
-    }
-
-    /// Write this command to the control file for the runner to pick up.
-    pub fn write(&self, state_dir: &Path) -> std::io::Result<()> {
-        let path = state_dir.join("control.json");
-        std::fs::create_dir_all(state_dir)?;
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        std::fs::write(&path, json)
-    }
 }
 
 /// Effective plan wall-clock timeout in seconds; `0` is none. A Graph plan
@@ -2345,7 +2286,8 @@ fn new_run_id() -> String {
 
 // ─── Run Config ─────────────────────────────────────────────────────────
 
-/// Configuration for a runner v2 execution.
+/// A plan run's configuration: its paths, its config, and the services the
+/// run builds from them (extensions, the cascade router, the conductor).
 #[derive(Clone)]
 pub struct RunConfig {
     /// Typed layout for `.roko/` paths under [`Self::workdir`].
@@ -2437,7 +2379,7 @@ pub struct RunConfig {
     pub extension_chain: Option<Arc<tokio::sync::Mutex<roko_core::extension::ExtensionChain>>>,
     /// Learned model selection router (persists across runs).
     pub cascade_router: Option<Arc<roko_learn::cascade_router::CascadeRouter>>,
-    /// Optional Daimon affect/somatic state used by runner v2 dispatch hooks.
+    /// Optional Daimon affect/somatic state the run's dispatch hooks read.
     /// `None` preserves smoke-test/default behavior without affect modulation.
     pub daimon_state: Option<Arc<Mutex<roko_daimon::DaimonState>>>,
     /// MCP connector tracking registry.
@@ -2523,7 +2465,7 @@ impl RunConfig {
         Arc::new(Mutex::new(state))
     }
 
-    /// Build a runner-v2 config from the effective project config.
+    /// Build a run's config from the effective project config.
     #[must_use]
     pub fn from_roko_config(workdir: PathBuf, plan_dir: PathBuf, roko_config: RokoConfig) -> Self {
         let model = if roko_config.agent.default_model.trim().is_empty() {
@@ -2829,8 +2771,6 @@ impl std::fmt::Debug for RunConfig {
             .finish()
     }
 }
-
-// ── Report types (moved from event_loop.rs during Runner-v2 deletion) ────
 
 #[cfg(test)]
 mod tests {

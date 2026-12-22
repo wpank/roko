@@ -1076,10 +1076,8 @@ fn adaptive_thinking(
     })
 }
 
-/// Default thinking budget by model-family substring.
-///
-/// Matches the heuristic in `roko-gateway::thinking_cap` so the direct
-/// Anthropic API path and the gateway path agree on defaults.
+/// Default thinking budget by model-family substring: the most for Opus, the
+/// least for Haiku.
 fn default_thinking_budget(model: &str) -> u32 {
     let model = model.to_ascii_lowercase();
     if model.contains("opus") {

@@ -1,6 +1,8 @@
 # Single gate: just compile
 #
-# The simplest possible graph -- a single node that runs `cargo check`.
+# The simplest possible graph -- a single node that runs
+# `cargo check --workspace` in the workspace. A `command` in the node's config
+# runs instead; `timeout_secs` bounds it (an hour by default).
 # Useful for quick sanity checks or as a template for custom graphs.
 #
 # Usage:
@@ -19,5 +21,3 @@ capabilities = ["read_fs", "shell"]
 id = "compile"
 cell_type = "gate.compile"
 outputs = ["artifact"]
-[nodes.config]
-workspace = "."

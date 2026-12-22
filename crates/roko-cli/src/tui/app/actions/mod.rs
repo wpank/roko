@@ -400,7 +400,7 @@ impl App {
             ..Default::default()
         };
 
-        let jobs_dir = self.workdir.join(".roko").join("jobs");
+        let jobs_dir = roko_fs::RokoLayout::for_project(&self.workdir).jobs_dir();
         if let Err(e) = std::fs::create_dir_all(&jobs_dir) {
             self.notifications
                 .push_back(super::super::modals::Notification::error(&format!(
@@ -546,79 +546,132 @@ impl App {
             })
     }
 
-    /// Send the run an Approve, or a Reject, for the task a Graph run holds
-    /// for review that the pending approval offers (1218), and close its
-    /// prompt. The offer stays until the task no longer waits, and the run's
-    /// acknowledgement shows. `false` when no held task is offered.
-    pub(super) fn decide_held_task(&mut self, approved: bool) -> bool {
-        use super::super::modals::Notification;
-        use crate::execution_control::{CommandSendError, ExecutionCommandKind};
-
+    /// Approve, or reject, the task a Graph run holds for review that the
+    /// pending approval offers (1218), and close its prompt. The offer stays
+    /// until the task no longer waits. Nothing happens when no task is
+    /// offered.
+    pub(super) fn decide_held_task(&mut self, approved: bool) {
         let Some(approval_id) = self
             .tui_state
             .pending_approval
             .as_ref()
-            .filter(|pending| pending.held_task)
-            .and_then(|pending| pending.approval_id.clone())
+            .map(|pending| pending.approval_id.clone())
         else {
-            return false;
+            return;
         };
+        self.close_approval_prompt();
+        self.send_held_task_decisions(&[approval_id], approved);
+    }
+
+    /// Approve every task a Graph run holds for review that the last
+    /// snapshot shows waiting and this TUI has not decided yet, each by its
+    /// own decision, and close the approval prompt (bug-04e175).
+    pub(super) fn approve_every_held_task(&mut self) {
+        let undecided: Vec<String> = self
+            .held_tasks
+            .iter()
+            .filter(|(_, decided)| !**decided)
+            .map(|(approval_id, _)| approval_id.clone())
+            .collect();
+        if undecided.is_empty() {
+            return;
+        }
+        self.close_approval_prompt();
+        self.send_held_task_decisions(&undecided, true);
+    }
+
+    /// Close the approval prompt, if it is open.
+    fn close_approval_prompt(&mut self) {
         if matches!(
             self.tui_state.active_modal,
             Some(ModalState::Approval { .. })
         ) {
             self.tui_state.active_modal = None;
         }
+    }
+
+    /// Decide each held task `approval_ids` names (`<plan>/<task>`) through
+    /// the review log, as the module doc says: an Approve or Reject command to
+    /// the attached run, whose acknowledgement shows, or with no run attached
+    /// a line recorded here. A task decided so is not offered again while it
+    /// waits for the run to take the decision.
+    fn send_held_task_decisions(&mut self, approval_ids: &[String], approved: bool) {
+        use super::super::modals::Notification;
+        use crate::execution_control::{CommandSendError, ExecutionCommandKind};
+
         let Some(sender) = &self.exec_cmd_sender else {
-            let message = format!("no connected run: decide {approval_id} with roko plan review");
-            self.notifications.push_back(Notification::warn(message));
-            return true;
+            let (decision, note) = if approved {
+                ("approved", "")
+            } else {
+                ("rejected", "rejected in the TUI")
+            };
+            for approval_id in approval_ids {
+                let Some((plan_id, task_id)) = approval_id.rsplit_once('/') else {
+                    continue;
+                };
+                let recorded = crate::graph_task_dispatch::record_review(
+                    &self.workdir,
+                    plan_id,
+                    task_id,
+                    decision,
+                    note,
+                );
+                match recorded {
+                    Ok(attempt_key) => {
+                        if let Some(decided) = self.held_tasks.get_mut(approval_id) {
+                            *decided = true;
+                        }
+                        self.notifications.push_back(Notification::info(format!(
+                            "{decision} attempt {attempt_key} of {approval_id}"
+                        )));
+                    }
+                    Err(error) => {
+                        self.notifications
+                            .push_back(Notification::warn(format!("{approval_id}: {error}")));
+                    }
+                }
+            }
+            return;
         };
-        let (plan_id, task_id) = approval_id
-            .rsplit_once('/')
-            .map(|(plan_id, task_id)| (plan_id.to_string(), task_id.to_string()))
-            .unzip();
-        let kind = if approved {
-            ExecutionCommandKind::Approve { approval_id }
-        } else {
-            ExecutionCommandKind::RejectApproval {
-                approval_id,
-                reason: "rejected in the TUI".to_string(),
-            }
-        };
-        let cmd = sender.build_command(kind.clone(), plan_id, task_id, None);
-        let cmd_id = cmd.command_id.clone();
-        match sender.try_send(cmd) {
-            Ok(()) => {
-                self.pending_exec_commands.insert(cmd_id, kind);
-            }
-            Err(CommandSendError::Full(_)) => {
-                self.notifications
-                    .push_back(Notification::warn("command queue full"));
-            }
-            Err(CommandSendError::Disconnected(_)) => {
-                self.notifications
-                    .push_back(Notification::warn("executor disconnected"));
+        for approval_id in approval_ids {
+            let (plan_id, task_id) = approval_id
+                .rsplit_once('/')
+                .map(|(plan_id, task_id)| (plan_id.to_string(), task_id.to_string()))
+                .unzip();
+            let kind = if approved {
+                ExecutionCommandKind::Approve {
+                    approval_id: approval_id.clone(),
+                }
+            } else {
+                ExecutionCommandKind::RejectApproval {
+                    approval_id: approval_id.clone(),
+                    reason: "rejected in the TUI".to_string(),
+                }
+            };
+            let cmd = sender.build_command(kind.clone(), plan_id, task_id, None);
+            let cmd_id = cmd.command_id.clone();
+            match sender.try_send(cmd) {
+                Ok(()) => {
+                    self.pending_exec_commands.insert(cmd_id, kind);
+                    if let Some(decided) = self.held_tasks.get_mut(approval_id) {
+                        *decided = true;
+                    }
+                }
+                Err(CommandSendError::Full(_)) => {
+                    self.notifications
+                        .push_back(Notification::warn("command queue full"));
+                }
+                Err(CommandSendError::Disconnected(_)) => {
+                    self.notifications
+                        .push_back(Notification::warn("executor disconnected"));
+                }
             }
         }
-        true
     }
 
     pub(super) fn dismiss_all_modals(&mut self) {
         // A held task's offer outlives its prompt: closing the prompt decides
         // nothing.
-        let held_task = self
-            .tui_state
-            .pending_approval
-            .as_ref()
-            .is_some_and(|pending| pending.held_task);
-        let approval_open = matches!(
-            self.tui_state.active_modal,
-            Some(ModalState::Approval { .. })
-        );
-        if approval_open && !held_task {
-            let _ = self.resolve_active_approval(false);
-        }
         self.tui_state.active_modal = None;
         self.tui_state.pending_confirm = None;
         if self.tui_state.input_mode == InputMode::Confirm {

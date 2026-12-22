@@ -19,8 +19,6 @@ members = [
     "crates/roko-plugin",
     # Agent backends: provider adapters, dispatcher, tool loop, MCP client, safety layer.
     "crates/roko-agent",
-    # Centralized, key-isolated inference processing pipeline.
-    "crates/roko-gateway",
 
     # Chain client + wallet trait abstractions (reads + signed writes)
     "crates/roko-chain",

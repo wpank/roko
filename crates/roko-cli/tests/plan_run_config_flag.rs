@@ -66,7 +66,7 @@ fn plan_run_with_config(workdir: &Path, config: &Path) -> Output {
         .current_dir(workdir)
         .arg("--config")
         .arg(config)
-        .args(["plan", "run", "plans/config", "--no-tui", "--workdir"])
+        .args(["plan", "run", "plans/config", "--workdir"])
         .arg(workdir)
         .env_remove("ROKO_CONFIG")
         .output()

@@ -3,7 +3,9 @@
 //! [`find_mcp_config`] searches upward from a starting directory for the
 //! nearest `.mcp.json` config file, for discovery. [`workspace_mcp_config`]
 //! reads only the workspace's own file, for agent runs. Both parse it into
-//! [`McpConfig`].
+//! [`McpConfig`], roko's shape (`{"servers": [...]}`), which every consumer
+//! reads; a Claude CLI run gets it in Claude Code's own shape
+//! ([`McpConfig::to_claude_mcp_servers`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -71,6 +73,49 @@ impl McpConfig {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         load_config(path).map(|(_path, cfg)| cfg)
     }
+
+    /// This config in Claude Code's MCP config shape,
+    /// `{"mcpServers": {"<name>": {...}}}`, for a Claude CLI run
+    /// (`--mcp-config`), which reads no other (bug-33c4f8): a stdio server
+    /// as its `command`, `args` and `env`, an HTTP one as its `url` with its
+    /// `auth_token` as a bearer `Authorization` header. `${NAME}` placeholders
+    /// stay as they are, for Claude Code to expand from the run's
+    /// environment, so no secret is written out.
+    ///
+    /// Claude Code calls the servers itself, so their tiers do not reach
+    /// those calls; an `untrusted` server, whose tier permits nothing, is
+    /// left out.
+    #[must_use]
+    pub fn to_claude_mcp_servers(&self) -> serde_json::Value {
+        let servers = self
+            .servers
+            .iter()
+            .filter(|server| server.tier != PluginTier::Untrusted)
+            .map(|server| {
+                let entry = match server.transport {
+                    McpTransportConfig::Stdio => serde_json::json!({
+                        "type": "stdio",
+                        "command": server.command,
+                        "args": server.args,
+                        "env": server.env,
+                    }),
+                    McpTransportConfig::Http => {
+                        let mut entry = serde_json::json!({
+                            "type": "http",
+                            "url": server.endpoint.clone().unwrap_or_default(),
+                        });
+                        if let Some(token) = &server.auth_token {
+                            entry["headers"] =
+                                serde_json::json!({ "Authorization": format!("Bearer {token}") });
+                        }
+                        entry
+                    }
+                };
+                (server.name.clone(), entry)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        serde_json::json!({ "mcpServers": servers })
+    }
 }
 
 /// Walk up from `start_dir` looking for a `.mcp.json` file.
@@ -135,12 +180,16 @@ fn load_config(path: &Path) -> Result<(PathBuf, McpConfig), ConfigError> {
     Ok((path.to_path_buf(), config))
 }
 
-/// Commands considered safe to spawn as MCP server processes.
+/// Commands considered safe to spawn as MCP server processes: roko's own MCP
+/// servers, the common runtimes and the reference servers.
 ///
 /// Doctor checks warn when a configured MCP server command falls outside this
-/// list. Operators can extend the set via `[security.mcp_allowed_commands]` in
-/// `roko.toml` (not yet wired), but the defaults cover the common case.
+/// list, and report an allowed command that is not on `PATH`. Operators can
+/// extend the set via `[security.mcp_allowed_commands]` in `roko.toml` (not
+/// yet wired), but the defaults cover the common case.
 pub const DEFAULT_ALLOWED_COMMANDS: &[&str] = &[
+    "roko-mcp-github",
+    "roko-mcp-code",
     "npx",
     "node",
     "deno",

@@ -10,6 +10,7 @@ use roko_core::child_env::{self, CredentialScrub};
 use roko_core::defaults::{
     DEFAULT_MCP_RESPONSE_TIMEOUT_SECS, DEFAULT_MCP_STDIN_WRITE_TIMEOUT_SECS,
 };
+use roko_core::tool::ToolPermission;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -172,6 +173,30 @@ impl McpToolAnnotations {
             destructive: hint([get(|a| a.destructive_hint), None], !read_only),
             idempotent: hint([get(|a| a.idempotent), get(|a| a.idempotent_hint)], false),
             open_world: hint([get(|a| a.open_world), get(|a| a.open_world_hint)], true),
+        }
+    }
+}
+
+impl EffectiveHints {
+    /// What a call of the tool needs, as roko's permission bits: reading
+    /// always; writing unless the tool is read-only, or when it says it is
+    /// destructive (conflicting claims take the dangerous one); the network
+    /// when it reaches the open world. `exec` and `git` stay off: an MCP
+    /// tool runs in its server's process, not in the agent's shell.
+    ///
+    /// These bits are an MCP tool's [`ToolPermission`] (`mcp_to_tool_def`),
+    /// which the sandbox, the tool policy and the server's trust tier
+    /// ([`check_tool_tier`](super::handler::check_tool_tier)) all read, so
+    /// they never disagree about a tool. A tool that says nothing may write
+    /// and reaches the network.
+    #[must_use]
+    pub const fn permission(&self) -> ToolPermission {
+        ToolPermission {
+            read: true,
+            write: !self.read_only || self.destructive,
+            exec: false,
+            git: false,
+            network: self.open_world,
         }
     }
 }

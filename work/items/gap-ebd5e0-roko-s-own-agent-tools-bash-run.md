@@ -70,3 +70,5 @@ environment has no GitHub token and an empty `GH_CONFIG_DIR`, as the bug-3c4600 
 
 Filed by roko-credfix while fixing bug-3c4600 (hermes-roko-v5 round, 2026-10-16). See
 `tmp/hermes-roko-v5/findings/roko-credfix.md`.
+
+2026-12-16 (R2-6, find-b0ab90, 5169bccfb): an ACP session runs roko-std's `bash` now, so the ACP leg of this item is the roko-std leg. `roko_gate::gate_env::inherit_tool_env_from`, which only ACP's `bash` called, has no caller left but its own test; the fix can delete it.

@@ -297,7 +297,9 @@ pub async fn run_swe_bench(options: SweBenchOptions) -> Result<SweBenchReport> {
         bail!("--agent-command is required when --agent-mode=command");
     }
 
-    roko_core::roko_dir::create_dir_all(&options.workdir.join(".roko").join("bench"))?;
+    roko_core::roko_dir::create_dir_all(
+        &roko_fs::RokoLayout::for_project(&options.workdir).bench_dir(),
+    )?;
     let run_id = run_id();
     let dataset_label = options
         .dataset
@@ -346,16 +348,14 @@ pub async fn run_swe_bench(options: SweBenchOptions) -> Result<SweBenchReport> {
     let learning_enabled = options.record_learning && !control;
 
     let predictions = load_predictions(options.predictions.as_deref())?;
-    let run_root = options
-        .workdir
-        .join(".roko")
-        .join("bench")
+    let run_root = roko_fs::RokoLayout::for_project(&options.workdir)
+        .bench_dir()
         .join("workdirs")
         .join(&run_id);
     fs::create_dir_all(&run_root)?;
 
-    let learn_root = options.workdir.join(".roko").join("learn");
-    let canonical_episodes = options.workdir.join(".roko").join("episodes.jsonl");
+    let learn_root = roko_fs::RokoLayout::for_project(&options.workdir).learn_dir();
+    let canonical_episodes = roko_fs::RokoLayout::for_project(&options.workdir).episodes_path();
     let cfactor_before = if learning_enabled && canonical_episodes.exists() {
         refresh_cfactor_snapshot(&learn_root).await.ok()
     } else {
@@ -469,16 +469,12 @@ pub async fn run_swe_bench(options: SweBenchOptions) -> Result<SweBenchReport> {
         "scores.jsonl"
     };
     let report_path = options.report.clone().unwrap_or_else(|| {
-        options
-            .workdir
-            .join(".roko")
-            .join("bench")
+        roko_fs::RokoLayout::for_project(&options.workdir)
+            .bench_dir()
             .join(default_report)
     });
-    let run_path = options
-        .workdir
-        .join(".roko")
-        .join("bench")
+    let run_path = roko_fs::RokoLayout::for_project(&options.workdir)
+        .bench_dir()
         .join("runs")
         .join(format!("{run_id}.json"));
     let predictions_path = options.export_predictions.clone();
@@ -550,9 +546,8 @@ fn load_jsonl_instances(path: &Path) -> Result<Vec<SweBenchInstance>> {
 }
 
 fn create_builtin_smoke_dataset(workdir: &Path) -> Result<Vec<SweBenchInstance>> {
-    let root = workdir
-        .join(".roko")
-        .join("bench")
+    let root = roko_fs::RokoLayout::for_project(&workdir)
+        .bench_dir()
         .join("fixtures")
         .join("swe-smoke");
     fs::create_dir_all(&root)?;

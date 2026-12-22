@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf};
 
 use roko_core::task::TaskTier;
 
+use crate::graph_execution::fast_lane::fast_mode_on;
+use crate::plan_rules::{self as rules, PlanRule};
 use crate::task_parser::{ReadFile, TaskDef, TasksFile};
 
 /// Conservative absolute limits for ordinary plans. These are safety bounds,
@@ -150,7 +152,7 @@ impl PlanExecutionPolicy {
     #[must_use]
     pub fn generated_for_environment(max_tasks: usize) -> Self {
         let policy = Self::generated(effective_generated_task_limit(max_tasks));
-        if env_flag_enabled("ROKO_FAST_MODE") {
+        if fast_mode_on() {
             Self {
                 max_verify_steps_per_task: FAST_MAX_VERIFY_STEPS,
                 require_one_verify: true,
@@ -178,7 +180,7 @@ impl PlanExecutionPolicy {
     /// the rest of prompt assembly and plan loading.
     #[must_use]
     pub fn for_environment() -> Self {
-        if env_flag_enabled("ROKO_FAST_MODE") {
+        if fast_mode_on() {
             Self::fast()
         } else {
             Self::normal()
@@ -189,7 +191,7 @@ impl PlanExecutionPolicy {
 /// Effective generator ceiling for the current execution lane.
 #[must_use]
 pub fn effective_generated_task_limit(max_tasks: usize) -> usize {
-    if env_flag_enabled("ROKO_FAST_MODE") {
+    if fast_mode_on() {
         max_tasks.min(FAST_MAX_TASKS)
     } else {
         max_tasks
@@ -321,7 +323,7 @@ pub fn validate_tier_sizes(
                 );
             Some(PlanPolicyViolation::task(
                 task,
-                "PLAN_TIER_SIZE",
+                &rules::PLAN_TIER_SIZE,
                 format!(
                     "{tier} task is over its tier's size limits: {}; {hint}",
                     over.join(", ")
@@ -332,54 +334,42 @@ pub fn validate_tier_sizes(
 }
 
 /// One actionable contract failure. These failures are deterministic and do
-/// not require an agent call to diagnose.
+/// not require an agent call to diagnose. Whether the plan may still run with
+/// it is its rule's [`PlanRule::blocks_run`]: tasks that could run together
+/// but write overlapping files (`PLAN_CONCURRENT_OVERLAP`) run safely one
+/// after the other, so that finding is for the plan's author, not a reason to
+/// refuse the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanPolicyViolation {
     pub task_id: Option<String>,
-    pub code: &'static str,
+    pub rule: &'static PlanRule,
     pub message: String,
 }
 
 impl PlanPolicyViolation {
-    fn plan(code: &'static str, message: impl Into<String>) -> Self {
+    fn plan(rule: &'static PlanRule, message: impl Into<String>) -> Self {
         Self {
             task_id: None,
-            code,
+            rule,
             message: message.into(),
         }
     }
 
-    fn task(task: &TaskDef, code: &'static str, message: impl Into<String>) -> Self {
+    fn task(task: &TaskDef, rule: &'static PlanRule, message: impl Into<String>) -> Self {
         Self {
             task_id: Some(task.id.clone()),
-            code,
+            rule,
             message: message.into(),
         }
     }
-
-    /// Whether the plan may still run with this finding; see
-    /// [`is_advisory_code`].
-    #[must_use]
-    pub fn is_advisory(&self) -> bool {
-        is_advisory_code(self.code)
-    }
-}
-
-/// Whether a finding with this code leaves the plan runnable. Tasks that
-/// could run together but write overlapping files (`PLAN_CONCURRENT_OVERLAP`)
-/// run safely one after the other, so that finding is for the plan's author,
-/// not a reason to refuse the run.
-#[must_use]
-pub fn is_advisory_code(code: &str) -> bool {
-    code == "PLAN_CONCURRENT_OVERLAP"
 }
 
 impl fmt::Display for PlanPolicyViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(task_id) = &self.task_id {
-            write!(f, "{} [{task_id}]: {}", self.code, self.message)
+            write!(f, "{} [{task_id}]: {}", self.rule, self.message)
         } else {
-            write!(f, "{}: {}", self.code, self.message)
+            write!(f, "{}: {}", self.rule, self.message)
         }
     }
 }
@@ -393,7 +383,7 @@ pub fn validate_plan_budgets(
     let mut issues = Vec::new();
     if tasks.tasks.len() > policy.max_tasks {
         issues.push(PlanPolicyViolation::plan(
-            "PLAN_BUDGET_TASKS",
+            &rules::PLAN_BUDGET_TASKS,
             format!(
                 "plan has {} tasks; this lane permits at most {} cohesive tasks",
                 tasks.tasks.len(),
@@ -405,7 +395,7 @@ pub fn validate_plan_budgets(
         && tasks.meta.total as usize != tasks.tasks.len()
     {
         issues.push(PlanPolicyViolation::plan(
-            "PLAN_BUDGET_TOTAL",
+            &rules::PLAN_BUDGET_TOTAL,
             format!(
                 "meta.total is {} but the plan defines {} tasks",
                 tasks.meta.total,
@@ -415,7 +405,7 @@ pub fn validate_plan_budgets(
     }
     if tasks.meta.max_parallel == Some(0) {
         issues.push(PlanPolicyViolation::plan(
-            "PLAN_BUDGET_PARALLEL",
+            &rules::PLAN_BUDGET_PARALLEL,
             "meta.max_parallel must be at least 1",
         ));
     }
@@ -423,7 +413,7 @@ pub fn validate_plan_budgets(
         && max_parallel as usize > tasks.tasks.len().max(1)
     {
         issues.push(PlanPolicyViolation::plan(
-            "PLAN_BUDGET_PARALLEL",
+            &rules::PLAN_BUDGET_PARALLEL,
             format!(
                 "meta.max_parallel is {max_parallel} but only {} tasks exist",
                 tasks.tasks.len()
@@ -437,7 +427,7 @@ pub fn validate_plan_budgets(
         check_count(
             &mut issues,
             task,
-            "PLAN_BUDGET_FILES",
+            &rules::PLAN_BUDGET_FILES,
             "files",
             task.files.len(),
             policy.max_files_per_task,
@@ -448,7 +438,7 @@ pub fn validate_plan_budgets(
         check_count(
             &mut issues,
             task,
-            "PLAN_BUDGET_READ_FILES",
+            &rules::PLAN_BUDGET_READ_FILES,
             "context.read_files",
             task.context.as_ref().map_or(0, |context| {
                 context
@@ -462,7 +452,7 @@ pub fn validate_plan_budgets(
         check_count(
             &mut issues,
             task,
-            "PLAN_BUDGET_VERIFY",
+            &rules::PLAN_BUDGET_VERIFY,
             "verify steps",
             task.verify.len(),
             policy.max_verify_steps_per_task,
@@ -470,7 +460,7 @@ pub fn validate_plan_budgets(
         if policy.require_one_verify && task.verify.len() != 1 {
             issues.push(PlanPolicyViolation::task(
                 task,
-                "PLAN_VERIFY_OWNER",
+                &rules::PLAN_VERIFY_OWNER,
                 format!(
                     "the bounded lane requires exactly one runner-owned focused verify step; found {}",
                     task.verify.len()
@@ -479,7 +469,7 @@ pub fn validate_plan_budgets(
         } else if task.verify.len() < policy.min_verify_steps_per_task {
             issues.push(PlanPolicyViolation::task(
                 task,
-                "PLAN_VERIFY_OWNER",
+                &rules::PLAN_VERIFY_OWNER,
                 format!(
                     "every task needs at least {} runner-owned verify step(s), one per acceptance \
                      criterion; found {}",
@@ -493,7 +483,7 @@ pub fn validate_plan_budgets(
             check_count(
                 &mut issues,
                 task,
-                "PLAN_BUDGET_SYMBOLS",
+                &rules::PLAN_BUDGET_SYMBOLS,
                 "context.symbols",
                 context.symbols.len(),
                 policy.max_symbols_per_task,
@@ -501,7 +491,7 @@ pub fn validate_plan_budgets(
             check_count(
                 &mut issues,
                 task,
-                "PLAN_BUDGET_ANTI_PATTERNS",
+                &rules::PLAN_BUDGET_ANTI_PATTERNS,
                 "context.anti_patterns",
                 context.anti_patterns.len(),
                 policy.max_anti_patterns_per_task,
@@ -509,7 +499,7 @@ pub fn validate_plan_budgets(
             check_count(
                 &mut issues,
                 task,
-                "PLAN_BUDGET_PRIOR_FAILURES",
+                &rules::PLAN_BUDGET_PRIOR_FAILURES,
                 "context.prior_failures",
                 context.prior_failures.len(),
                 policy.max_prior_failures_per_task,
@@ -527,7 +517,7 @@ pub fn validate_plan_budgets(
             if context_bytes > policy.max_declared_context_bytes {
                 issues.push(PlanPolicyViolation::task(
                     task,
-                    "PLAN_BUDGET_CONTEXT",
+                    &rules::PLAN_BUDGET_CONTEXT,
                     format!(
                         "declared context metadata is {context_bytes} bytes; limit is {}",
                         policy.max_declared_context_bytes
@@ -540,7 +530,7 @@ pub fn validate_plan_budgets(
             if let Err(reason) = validate_repo_relative_path(file) {
                 issues.push(PlanPolicyViolation::task(
                     task,
-                    "PLAN_OUTPUT_PATH",
+                    &rules::PLAN_OUTPUT_PATH,
                     format!("unsafe output path `{file}`: {reason}"),
                 ));
             }
@@ -558,7 +548,7 @@ pub fn validate_plan_budgets(
         for (command, owners) in verify_owners {
             if !command.is_empty() && owners.len() > 1 {
                 issues.push(PlanPolicyViolation::plan(
-                    "PLAN_VERIFY_DUPLICATE",
+                    &rules::PLAN_VERIFY_DUPLICATE,
                     format!(
                         "tasks {} repeat the same verification `{command}`; assign one observable outcome and one owner",
                         owners.join(", ")
@@ -600,7 +590,7 @@ pub fn validate_plan_budgets(
                 .collect::<BTreeSet<_>>();
             if serial_owners.len() > max_owners {
                 issues.push(PlanPolicyViolation::plan(
-                    "PLAN_FRAGMENTED_OWNERSHIP",
+                    &rules::PLAN_FRAGMENTED_OWNERSHIP,
                     format!(
                         "`{file}` is split across {} serial tasks ({}); merge shared-context edits into at most {max_owners} cohesive owners",
                         serial_owners.len(),
@@ -657,7 +647,7 @@ fn concurrent_overlaps(tasks: &TasksFile) -> Vec<PlanPolicyViolation> {
                 format!("write the overlapping paths `{first_path}` and `{second_path}`")
             };
             issues.push(PlanPolicyViolation::plan(
-                "PLAN_CONCURRENT_OVERLAP",
+                &rules::PLAN_CONCURRENT_OVERLAP,
                 format!(
                     "tasks {first_id} and {second_id} can run at the same time and {paths}; \
                      make one depend on the other, or give them disjoint files"
@@ -697,7 +687,7 @@ pub fn task_with_unknown_writes(tasks: &TasksFile) -> Option<&TaskDef> {
 fn check_count(
     issues: &mut Vec<PlanPolicyViolation>,
     task: &TaskDef,
-    code: &'static str,
+    rule: &'static PlanRule,
     label: &str,
     count: usize,
     limit: usize,
@@ -705,7 +695,7 @@ fn check_count(
     if count > limit {
         issues.push(PlanPolicyViolation::task(
             task,
-            code,
+            rule,
             format!("{label} has {count} entries; limit is {limit}"),
         ));
     }
@@ -834,7 +824,7 @@ pub fn validate_plan_context(
         Ok(root) => root,
         Err(error) => {
             issues.push(PlanPolicyViolation::plan(
-                "PLAN_CONTEXT_ROOT",
+                &rules::PLAN_CONTEXT_ROOT,
                 format!(
                     "cannot resolve workspace root {}: {error}",
                     workspace_root.display()
@@ -861,7 +851,7 @@ pub fn validate_plan_context(
                 Err(reason) => {
                     issues.push(PlanPolicyViolation::task(
                         task,
-                        "PLAN_CONTEXT_PATH",
+                        &rules::PLAN_CONTEXT_PATH,
                         format!("unsafe read_files path `{}`: {reason}", read_file.path),
                     ));
                     continue;
@@ -872,7 +862,7 @@ pub fn validate_plan_context(
                 if !dependency_outputs.contains(&read_file.path) {
                     issues.push(PlanPolicyViolation::task(
                         task,
-                        "PLAN_CONTEXT_MISSING",
+                        &rules::PLAN_CONTEXT_MISSING,
                         format!(
                             "declared context file `{}` does not exist and no dependency produces it",
                             read_file.path
@@ -886,13 +876,13 @@ pub fn validate_plan_context(
                     Ok(content) => readable_contents.push((read_file.path.as_str(), content)),
                     Err(error) => issues.push(PlanPolicyViolation::task(
                         task,
-                        "PLAN_CONTEXT_READ",
+                        &rules::PLAN_CONTEXT_READ,
                         format!("cannot read `{}` as UTF-8 text: {error}", read_file.path),
                     )),
                 },
                 Err(reason) => issues.push(PlanPolicyViolation::task(
                     task,
-                    "PLAN_CONTEXT_FILE_TYPE",
+                    &rules::PLAN_CONTEXT_FILE_TYPE,
                     format!("invalid context file `{}`: {reason}", read_file.path),
                 )),
             }
@@ -913,7 +903,7 @@ pub fn validate_plan_context(
                         if reversed || (outside && !changed_earlier) {
                             issues.push(PlanPolicyViolation::task(
                                 task,
-                                "PLAN_CONTEXT_RANGE",
+                                &rules::PLAN_CONTEXT_RANGE,
                                 format!(
                                     "line range `{range}` is outside `{}` ({} lines)",
                                     read_file.path, line_count
@@ -924,7 +914,7 @@ pub fn validate_plan_context(
                         {
                             issues.push(PlanPolicyViolation::task(
                                 task,
-                                "PLAN_CONTEXT_RANGE_BUDGET",
+                                &rules::PLAN_CONTEXT_RANGE_BUDGET,
                                 format!(
                                     "line range `{range}` spans more than {} lines",
                                     policy.max_range_lines
@@ -934,7 +924,7 @@ pub fn validate_plan_context(
                     }
                     Err(reason) => issues.push(PlanPolicyViolation::task(
                         task,
-                        "PLAN_CONTEXT_RANGE",
+                        &rules::PLAN_CONTEXT_RANGE,
                         format!("invalid line range `{range}`: {reason}"),
                     )),
                 }
@@ -956,7 +946,7 @@ pub fn validate_plan_context(
             {
                 issues.push(PlanPolicyViolation::task(
                     task,
-                    "PLAN_CONTEXT_SYMBOL",
+                    &rules::PLAN_CONTEXT_SYMBOL,
                     format!(
                         "explicit symbol anchor `{anchor}` was not found in any declared read_files entry"
                     ),
@@ -967,7 +957,7 @@ pub fn validate_plan_context(
 
     if !plan_dir.join("tasks.toml").is_file() {
         issues.push(PlanPolicyViolation::plan(
-            "PLAN_ARTIFACT_MISSING",
+            &rules::PLAN_ARTIFACT_MISSING,
             format!("{} is missing tasks.toml", plan_dir.display()),
         ));
     }
@@ -1814,15 +1804,6 @@ fn lines_not_in(from: usize, to: usize, ranges: &[(usize, usize)]) -> Vec<(usize
     parts
 }
 
-fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1931,11 +1912,15 @@ mod tests {
             &plan_dir,
             PlanExecutionPolicy::normal(),
         );
-        assert!(issues.iter().any(|issue| issue.code == "PLAN_CONTEXT_PATH"));
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.code == "PLAN_CONTEXT_SYMBOL")
+                .any(|issue| issue.rule == &rules::PLAN_CONTEXT_PATH)
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.rule == &rules::PLAN_CONTEXT_SYMBOL)
         );
     }
 
@@ -2133,7 +2118,7 @@ mod tests {
         let range_issues = |plan: &TasksFile| {
             validate_plan_context(plan, root.path(), &plan_dir, PlanExecutionPolicy::normal())
                 .into_iter()
-                .filter(|issue| issue.code == "PLAN_CONTEXT_RANGE")
+                .filter(|issue| issue.rule == &rules::PLAN_CONTEXT_RANGE)
                 .map(|issue| issue.message)
                 .collect::<Vec<_>>()
         };
@@ -2425,7 +2410,7 @@ mod tests {
             validate_tier_sizes(&tasks(task.clone()), policy)
                 .into_iter()
                 .map(|issue| {
-                    assert_eq!(issue.code, "PLAN_TIER_SIZE");
+                    assert_eq!(issue.rule, &rules::PLAN_TIER_SIZE);
                     assert_eq!(issue.task_id.as_deref(), Some("T1"));
                     issue.message
                 })
@@ -2501,12 +2486,12 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.code == "PLAN_VERIFY_DUPLICATE")
+                .any(|issue| issue.rule == &rules::PLAN_VERIFY_DUPLICATE)
         );
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.code == "PLAN_FRAGMENTED_OWNERSHIP")
+                .any(|issue| issue.rule == &rules::PLAN_FRAGMENTED_OWNERSHIP)
         );
     }
 
@@ -2557,13 +2542,16 @@ mod tests {
         unchecked.verify.clear();
         let issues = validate_plan_budgets(&tasks(unchecked), generated);
         assert!(
-            issues.iter().any(|issue| issue.code == "PLAN_VERIFY_OWNER"),
+            issues
+                .iter()
+                .any(|issue| issue.rule == &rules::PLAN_VERIFY_OWNER),
             "{issues:?}"
         );
 
         let fast = validate_plan_budgets(&plan, PlanExecutionPolicy::fast());
         assert!(
-            fast.iter().any(|issue| issue.code == "PLAN_VERIFY_OWNER"),
+            fast.iter()
+                .any(|issue| issue.rule == &rules::PLAN_VERIFY_OWNER),
             "{fast:?}"
         );
     }
@@ -2698,7 +2686,7 @@ mod tests {
     fn flags_concurrent_overlap(plan: &TasksFile) -> bool {
         validate_plan_budgets(plan, PlanExecutionPolicy::normal())
             .iter()
-            .any(|issue| issue.code == "PLAN_CONCURRENT_OVERLAP")
+            .any(|issue| issue.rule == &rules::PLAN_CONCURRENT_OVERLAP)
     }
 
     /// gap-a8d786: tasks that neither depends on can run at the same time.
@@ -2710,13 +2698,13 @@ mod tests {
         let issues = validate_plan_budgets(&plan, PlanExecutionPolicy::normal());
         let overlaps = issues
             .iter()
-            .filter(|issue| issue.code == "PLAN_CONCURRENT_OVERLAP")
+            .filter(|issue| issue.rule == &rules::PLAN_CONCURRENT_OVERLAP)
             .collect::<Vec<_>>();
         assert_eq!(overlaps.len(), 1, "{issues:?}");
         let message = &overlaps[0].message;
         assert!(message.contains("T1 and T2"), "{message}");
         assert!(message.contains("`src/lib.rs`"), "{message}");
-        assert!(overlaps[0].is_advisory());
+        assert!(!overlaps[0].rule.blocks_run);
 
         // A directory covers the files below it, as in the Graph engine.
         plan.tasks[1].files = vec!["src".into()];

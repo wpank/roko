@@ -29,14 +29,11 @@
 
 pub mod error;
 
-pub mod agents_md;
 pub mod attention;
 pub mod auction;
 pub mod budget;
 pub mod budget_predictor;
-pub mod compaction;
 pub mod context_assembler;
-pub mod context_mesh;
 pub mod conventions;
 pub mod cost_attribution;
 #[cfg(feature = "cross-cut-functors")]
@@ -45,7 +42,6 @@ pub mod cross_cut;
 pub mod daimon_functor;
 #[cfg(feature = "cross-cut-functors")]
 pub mod dreams_functor;
-pub mod enrichment;
 pub mod foraging;
 pub mod gate_feedback;
 #[cfg(feature = "cross-cut-functors")]
@@ -62,7 +58,6 @@ pub mod strategy;
 pub mod system_prompt_builder;
 pub mod token_counter;
 
-pub use agents_md::AgentsMd;
 pub use attention::{
     ModelAttentionCurves, PositionAttentionModel, dynamic_placement, placement_adjusted_score,
 };
@@ -77,9 +72,7 @@ pub use budget::{
     adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
 };
 pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
-pub use compaction::{ChatMessage, CompactionPolicy, compact_history};
 pub use context_assembler::{ContextAssembler, ContextChunk, ContextSource, PadState, TaskInput};
-pub use context_mesh::{ContextMesh, SharedContextEntry};
 pub use conventions::{ProjectConventions, detect_conventions};
 pub use cost_attribution::{CostAttribution, SectionCost};
 #[cfg(feature = "cross-cut-functors")]
@@ -119,7 +112,5 @@ pub use role_prompts::{
 pub use safety_functor::SafetyFunctor;
 pub use scorer::{ActiveInferenceScorer, GoalDirectedHeuristicScorer, SectionScorer};
 pub use strategy::CompositionStrategy;
-pub use system_prompt_builder::{
-    FILE_CONTEXT_HEADING, SystemPromptBuilder, section_heading_for_name,
-};
+pub use system_prompt_builder::{FILE_CONTEXT_HEADING, SystemPromptBuilder};
 pub use token_counter::TokenCounter;

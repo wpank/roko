@@ -6,21 +6,23 @@
 
 ## Top-Level Flags
 
-Every subcommand inherits these global flags:
+Every subcommand inherits these global flags, before or after it:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--workdir` | `PathBuf` | `--repo`, else cwd | The workspace, used as given; wins over `--repo` |
 | `--repo` | `PathBuf` | cwd | Workspace root |
-| `--model` | `String` | config | Override default model |
-| `--role` | `AgentRole` | config | Override agent role |
-| `--effort` | `Effort` | `medium` | Reasoning effort: low/medium/high/max |
-| `--headless` | `bool` | `false` | Non-interactive mode |
+| `--config` | `PathBuf` | `./roko.toml` | The config file of every load in the process |
+| `--model` | `String` | config | Override the model; aliases `--force-model`, `--force-backend` |
 | `--json` | `bool` | `false` | JSON output format |
 | `--quiet` | `bool` | `false` | Suppress non-essential output |
-| `--log-format` | `String` | `pretty` | Tracing format: pretty/compact/json |
-| `--resume` | `bool` | `false` | Resume last plan execution |
-| `--no-replan` | `bool` | `false` | Disable automatic gate-failure replanning |
-| `--force-backend` | `String` | - | Override provider selection |
+| `-v`, `--verbose` | `bool` | `false` | Tracing to stderr as well as `.roko/roko.log` |
+| `--log-format` | `text\|json` | `text` | Tracing format |
+| `--color` | `auto\|always\|never` | `auto` | ANSI colour for every command's output |
+| `--timing` | `bool` | `false` | Print the elapsed time |
+| `--no-serve` | `bool` | `false` | Do not start the HTTP control plane in the background |
+
+`roko run` and `roko research` also take `--role` and `--effort` (research takes `--resume <session>` too).
 
 Positional `[prompt]` enables one-shot mode without a subcommand.
 
@@ -31,6 +33,7 @@ Positional `[prompt]` enables one-shot mode without a subcommand.
 ```
 roko init                        Create .roko/ directory and roko.toml
 roko setup                       Interactive setup wizard
+  --global                       Write the global config instead (agent CLI, budget, gates)
 roko run "<prompt>"              Size the prompt: one checked task, or a plan first
   --plan                         Always write a plan first; ask before running it
   --dry-run                      With --plan: write the plan and stop
@@ -47,7 +50,8 @@ roko resume [run-id]             Resume plan from last checkpoint
 roko think "<question>"          Research without executing
 roko note "<text>"               Capture quick note (no LLM)
   --tags <tags>                  Comma-separated tags
-roko chat                        Interactive chat REPL
+roko                             Interactive chat (no subcommand, on a terminal)
+roko "<prompt>"                  One chat turn; prints the reply
 roko vision-loop <file>          Iterative vision-guided UI refinement
 roko history [id]                List or show past sessions
 roko cache status|prune          Cache lifecycle
@@ -66,7 +70,7 @@ roko plan create                 Create plan interactively
 roko plan run <dir>              Execute via Graph engine
   --resume-plan                  Resume from checkpoint
 roko plan generate <prompt>      Write plans/<slug>/ from a prompt; runs nothing
-  --from-backlog <ids>           One plan per tmp/backlog spec
+  --from-file <spec>             From a written spec instead
 roko plan regenerate <dir>       Regenerate plan tasks
 roko plan index                  Rebuild plans/INDEX.md
 roko plan pause <dir>            Pause running plan
@@ -76,8 +80,7 @@ roko plan retry <dir>            Retry failed tasks
 roko plan status <dir>           Show execution status
 roko plan queue show|validate|init  Queue manifest operations
 roko plan validate <dir>         Lint tasks.toml without executing
-
-roko backlog list|audit|mark-done  Backlog spec management
+roko plan audit                  tasks.toml statuses against the Graph runs on record
 ```
 
 ### Agents
@@ -150,20 +153,18 @@ roko job match                         Find matching jobs
 ### Configuration
 
 ```
-roko config init|show|path|edit|set    Core config management
-roko config doctor                     Config health check
-roko config validate|migrate           Schema validation, migration
-roko config set-secret|check-secrets   Secret management
+roko config show|path|edit|set         Core config management
+roko config validate [--quick]         Config health check (--quick: offline)
+roko config migrate                    Legacy config migration
 roko config export                     Export as env vars
 roko config env                        List recognized env vars
 roko config providers list|health|test  Provider inspection
-roko config providers available|discover|add|catalog|validate
+roko config providers available|discover|add|catalog
 roko config models list|route          Model inspection
 roko config subscriptions list|add|remove
 roko config events                     Configured event sources
-roko config experiments                Model A/B experiments
 roko config plugins list|install|remove|audit|publish
-roko config secrets set|get|list|rotate
+roko config secrets set|get|list|rotate|check  Provider keys (~/.roko/.env); --project: .roko/secrets.toml
 roko config mcp list|test|add          MCP server configuration
 roko config preset gates|routing|budget|model  Apply presets
   --dry-run                            Preview only

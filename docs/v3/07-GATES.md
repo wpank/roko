@@ -5,45 +5,48 @@
 > checkers. They return **Verdicts**, not Results. A gate failure is
 > knowledge, not an error.
 
-> **Implementation status (corrected 2026-09-29 at `7c556bc0a`):** 19 concrete
-> gate implementations ship in `crates/roko-gate/src/`, together with the 7-rung
-> pipeline, adaptive EMA thresholds, ratchet, artifact store, agent feedback filter,
-> forensic replay, verdict publisher, SPC detectors (CUSUM/EWMA/BOCPD), PELT offline
-> analysis, Hotelling T-squared multi-gate detection, gate composition wrappers
-> (Parallel/Voting/Fallback), the production gate service and the graph cell. Plan runs
-> use little of this. A Graph plan task runs only its authored `verify` commands, each
-> through `ShellGate`, sequentially and fail-fast
-> (`GraphTaskDispatcher::settle_task_verification` in
-> `crates/roko-cli/src/graph_task_dispatch.rs`); a task with no `verify` steps settles as
-> `Unverified`. `run_gate_once` (`crates/roko-cli/src/runner/gate_dispatch.rs`) is reached
-> only from tests, through `spawn_gate`, and nothing outside `roko-gate` constructs
-> `GatePipelineCell`. Graph runs do update each rung's pass-rate EMA after every task, and
-> the EMA sets the retry budget of tasks that don't author `max_retries`
-> (`crates/roko-cli/src/graph_task_dispatch/retry_budget.rs`). Process reward models,
-> continuous progress scoring, and the full evaluation lifecycle remain target design.
+> **Implementation status (corrected 2026-12-15):** `crates/roko-gate/src/` holds the
+> gates, the 7-rung ladder, adaptive EMA thresholds, the artifact store, the agent
+> feedback filter, the verdict publisher, gate composition modes
+> (Sequential/Parallel/Voting/Fallback) and the production gate service; the SPC
+> detectors (CUSUM/EWMA/BOCPD), PELT offline analysis and Hotelling T-squared multi-gate
+> detection are parked behind the `spc` feature. Which caller runs which gate is mapped in
+> [roko-gate's README](../../crates/roko-gate/README.md) and its crate doc. Plan runs use
+> little of this. A Graph plan task runs its authored `verify` steps, then the workspace
+> `[[gates.rungs]]` its work-domain pack selects, each through `ShellGate`, sequentially
+> and fail-fast, and pack rungs of other kinds (`schema`, `judge`, `citations`) once those
+> pass (`GraphTaskDispatcher::run_verify_steps` in
+> `crates/roko-cli/src/graph_task_dispatch/verification.rs`); a task with no `verify`
+> steps settles as `Unverified`. The 7-rung ladder (`ProductionGateService`) runs only
+> under `roko plan run --rich-topology` (off by default) and for `roko audit` re-runs.
+> `run_gate_once` (`crates/roko-cli/src/runner/gate_dispatch.rs`) is reached only from
+> tests. Graph runs do update each rung's pass-rate EMA after every task, and the EMA sets
+> the retry budget of tasks that don't author `max_retries`
+> (`crates/roko-cli/src/graph_task_dispatch/retry_budget.rs`), and `process_reward` ends a
+> try whose steps keep failing early. Continuous progress scoring and the full evaluation
+> lifecycle remain target design.
 
 ### Implementation sources
 
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
 | Gate trait (Verify protocol) | `crates/roko-core/src/traits.rs` | `verify(&self, signal: &Signal, ctx: &Context) -> Verdict` |
-| 19 gate implementations | `crates/roko-gate/src/` | All 19 concrete gates plus 3 composition wrappers |
+| Gate implementations | `crates/roko-gate/src/` | The concrete gates; [roko-gate's README](../../crates/roko-gate/README.md) says which caller runs which |
 | 7-rung selector | `crates/roko-gate/src/rung_selector.rs` | `Rung` enum (0-6), `PlanComplexity`, `select_rungs()` |
 | Rung dispatch | `crates/roko-gate/src/rung_dispatch.rs` | `run_rung()`, `run_canonical_rung()`, `GatePipelineBuilder` |
 | Gate pipeline | `crates/roko-gate/src/gate_pipeline.rs` | `GatePipeline`, `ComposedGatePipeline`, `GateComposition` |
 | Adaptive thresholds | `crates/roko-gate/src/adaptive_threshold.rs` | EMA update, retry budget, skip advisory, persistence |
-| Ratchet | `crates/roko-gate/src/ratchet.rs` | `GateRatchet`, monotonic pass tracking |
 | Artifact store | `crates/roko-gate/src/artifact_store.rs` | BLAKE3 content-addressed, append-only |
 | Agent feedback | `crates/roko-gate/src/feedback.rs` | `feedback_for_agent()`, severity classification |
-| Forensic replay | `crates/roko-gate/src/forensic.rs` | `ForensicReplayBuilder`, `CausalChain`, `TurnRecord` |
-| SPC detectors | `crates/roko-gate/src/spc.rs` | `CusumDetector`, `EwmaControlChart`, `BocpdDetector` |
-| Hotelling T-squared | `crates/roko-gate/src/hotelling.rs` | `HotellingDetector`, `JointAnomalyResult` |
-| PELT offline | `crates/roko-gate/src/pelt.rs` | Offline change-point detection |
+| SPC detectors (`spc` feature) | `crates/roko-gate/src/spc.rs` | `CusumDetector`, `EwmaControlChart`, `BocpdDetector` |
+| Hotelling T-squared (`spc` feature) | `crates/roko-gate/src/hotelling.rs` | `HotellingDetector`, `JointAnomalyResult` |
+| PELT offline (`spc` feature) | `crates/roko-gate/src/pelt.rs` | Offline change-point detection |
 | Process rewards | `crates/roko-gate/src/process_reward.rs` | `ProcessRewardModel`, `StepVerdict`, `TurnSnapshot` |
 | Verdict publisher | `crates/roko-gate/src/verdict_publisher.rs` | `VerdictPublisher` |
 | Production service | `crates/roko-gate/src/production_service.rs` | `ProductionGateService`, `ProductionGateRunner` |
-| Graph cell | `crates/roko-gate/src/graph_cell.rs` | `GatePipelineCell` (#250) |
-| Runner gate dispatch | `crates/roko-cli/src/runner/gate_dispatch.rs` | `GateTaskContext`, rung inputs, verify-step wiring |
+| Plan-task verification | `crates/roko-cli/src/graph_task_dispatch/verification.rs` | `run_verify_steps`: authored verify steps, `[[gates.rungs]]`, pack rungs |
+| Plan-gate cell | `crates/roko-graph/src/cells/plan_gate.rs` | `PlanGateCell`, the rich topology's `plan.gate` node |
+| Runner gate dispatch | `crates/roko-cli/src/runner/gate_dispatch.rs` | `run_gate_once`, kept for its tests until gap-c42c8e |
 
 ---
 
@@ -78,7 +81,7 @@ never handles two failure paths; there is only one: the verdict.
 - A gate with malformed input returns `Verdict::fail("signal body is not a GatePayload: ...")`
 - A gate whose test suite has 3 failures returns `Verdict::fail("test foo::bar ... FAILED; ...")`
 
-All four are verdicts. The pipeline, ratchet, adaptive thresholds, and feedback
+All four are verdicts. The pipeline, adaptive thresholds, and feedback
 systems never pattern-match on `Result::Err`.
 
 ### 1.2 The Verdict Type
@@ -134,11 +137,15 @@ Every gate implementation must satisfy four invariants:
 
 ---
 
-## 2. The 19 Gate Implementations
+## 2. The Gate Implementations
 
-Roko ships 19 concrete gate implementations. They divide into rung-dispatched
-gates (13 gates across 7 rungs) and standalone gates (6 gates invoked outside
-the rung pipeline).
+The concrete gates divide into the rung-dispatched gates of the 7-rung ladder
+and standalone gates invoked outside it. Different callers run different
+gates: a Graph plan task runs its authored `verify` steps and the workspace
+`[[gates.rungs]]` as `ShellGate`s, while the ladder below runs only under
+`roko plan run --rich-topology` and for `roko audit` re-runs.
+[roko-gate's README](../../crates/roko-gate/README.md) and its crate doc
+(`crates/roko-gate/src/lib.rs`) keep that map, caller by caller.
 
 ### 2.1 Rung-Dispatched Gates (7 Rungs)
 
@@ -217,34 +224,27 @@ graph LR
   style C fill:#d62828,color:#fff
 ```
 
-### 2.2 Standalone Gates (6 Gates)
+### 2.2 Standalone Gates
 
 | Gate | Module | Purpose |
 |------|--------|---------|
+| `ShellGate` | `shell.rs` | One shell command, passing on exit 0: every authored verify step and `[[gates.rungs]]` command of a plan task |
 | `DiffGate` | `diff_gate.rs` | Rejects vacuous implementations (todo!, Ok(())) |
-| `CodeExecutionGate` | `code_exec.rs` | Sandboxed code execution |
-| `ShellGate` | `shell.rs` | Arbitrary shell command verification |
-| `BenchmarkRegressionGate` | `benchmark_gate.rs` | Criterion benchmark regression detection |
-| `FormatCheckGate` | `format_check_gate.rs` | Code formatting (`cargo fmt --check`) |
-| `SecurityScanGate` | `security_scan_gate.rs` | Security scanning |
+| `BenchmarkRegressionGate` | `benchmark_gate.rs` | Benchmark regression against `.roko/bench/baselines/<name>.json`; a `bench` verify step's output goes through it |
 
-### 2.3 Composition Wrappers
+### 2.3 Composition Modes
 
-Three composition wrappers allow combining gates:
+`ComposedGatePipeline` (`gate_pipeline.rs`) runs its gates under one
+`GateComposition` mode:
 
-| Wrapper | Behavior |
-|---------|----------|
-| `ParallelGate` | Run multiple gates concurrently, collect all verdicts |
-| `VotingGate` | Majority-vote across inner gates |
-| `FallbackGate` | Try gates in order, use first non-error verdict |
+| Mode | Behavior |
+|------|----------|
+| `Sequential` | Run gates in order, stop at the first failure (the default) |
+| `Parallel` | Run the given gates concurrently, collect all verdicts |
+| `Voting` | Pass when more than a threshold fraction of the gates pass |
+| `Fallback` | Try the first gate set; if it fails, try the fallback set |
 
-### 2.4 Ad-Hoc Generated Checks
-
-`GateGenerator` / `GeneratedCheck` produce dynamically generated verification
-checks at runtime, enabling the system to create task-specific verification
-on the fly.
-
-### 2.5 Gate Details
+### 2.4 Gate Details
 
 **CompileGate (Rung 0).** Wraps `ShellGate` with build-system awareness.
 Reads `BuildSystem` from the `GatePayload` and runs the appropriate check
@@ -411,8 +411,6 @@ sequenceDiagram
     participant Pipeline as Gate Pipeline
     participant Gate as Gate (Verify)
     participant Threshold as Adaptive Thresholds
-    participant Ratchet as Ratchet
-    participant Replan as Replan / Feedback
 
     Agent->>Runner: Task output (code changes)
     Runner->>Selector: select_rungs(complexity, caps, prior_failures)
@@ -426,14 +424,11 @@ sequenceDiagram
     end
 
     alt All verdicts pass
-        Runner->>Ratchet: record_pass(plan_id, highest_rung)
         Runner->>Threshold: update(rung, passed=true) for each rung
         Runner-->>Agent: Success -- proceed to next task
     else Any verdict fails
         Runner->>Threshold: update(rung, passed=false) for each rung
-        Runner->>Replan: build_gate_failure_plan_revision()
-        Note over Replan: Escalate complexity<br/>Adjust retry budget<br/>Inject failure feedback
-        Replan-->>Runner: Revised plan or retry
+        Note over Runner: Escalate complexity<br/>Adjust retry budget<br/>Put the failure in the retry feedback
         Runner-->>Agent: Retry with enriched prompt
     end
 ```
@@ -669,9 +664,11 @@ threshold ~ 18.48), a multi-gate anomaly is flagged with per-gate attribution.
 
 The `gate_dispatch.rs` module in `roko-cli/src/runner/` connected gate
 infrastructure to the Runner-v2 plan execution event loop, which was deleted on
-2026-09-06 (`6b5da8616`). Graph runs use two of its helpers: `attempt_auto_fix`,
-the compile auto-fix after a failed verify, and `acquire_compile_ownership`, which
-serializes cargo verify commands. Only tests reach `spawn_gate` and `run_gate_once`;
+2026-09-06 (`6b5da8616`). Graph runs use its `attempt_auto_fix`, the compile
+auto-fix after a failed verify. The per-repository compile lock that serializes
+cargo verify commands, `acquire_compile_ownership`, lives in roko-gate
+(`compile_lock.rs`), where an editor session's (ACP) check phase takes it too
+(gap-4eece8). Only tests reach `spawn_gate` and `run_gate_once`;
 a Graph task runs its authored `verify` commands instead (see the status note at the
 top of this chapter).
 
@@ -709,9 +706,10 @@ Sub-modules:
 - `gate_adapter` -- `RunnerProductionGateAdapter` and artifact store
 
 The production gate service (`ProductionGateService`) provides the trait
-interface that the Runner-v2 event loop used and that the Graph engine's
-`GatePipelineCell` (#250) calls. Nothing outside `roko-gate` constructs
-`GatePipelineCell`, so plan runs never reach it.
+interface (`ProductionGateRunner`) that the Runner-v2 event loop used. On the
+Graph path roko-cli's `RunnerProductionGateAdapter` runs it as the
+`SharedGateEvaluator` that roko-graph's `PlanGateCell`, the rich topology's
+`plan.gate` node, calls; a default run never reaches it.
 
 ---
 
@@ -746,6 +744,10 @@ Content-addressed storage is consistent across the system: `ArtifactStore`,
 ---
 
 ## 7. Ratcheting Mechanism
+
+> **Not implemented.** roko has no `GateRatchet`: its module, which nothing
+> called, was deleted with the other unused gate modules (find-c9245c). This
+> section is the design.
 
 The `GateRatchet` prevents verification regression. Once a plan passes rung N,
 it should never regress to rung N-1.
@@ -1091,6 +1093,10 @@ transfer +35-44pp.
 
 ## 14. Forensic AI and Causal Replay
 
+> **Not implemented.** roko has no forensic replay (`ForensicReplayBuilder`,
+> `CausalChain`): its module, which nothing called, was deleted with the other
+> unused gate modules (find-c9245c). This section is the design.
+
 Forensic replay reconstructs, step by step, exactly what an agent did, why
 it did it, and what verification outcomes resulted -- with cryptographic proof
 (BLAKE3 content addressing) that the reconstruction is accurate.
@@ -1125,7 +1131,6 @@ use it:
 | Composer | Injects recent verdicts into agent prompts: the agent sees its own failures |
 | Dreams | Replays verdict patterns during consolidation: the system learns which gate patterns predict task failure |
 | Adaptive thresholds | Updates per-rung EMA: retry budgets and skip advisories adjust |
-| Ratchet | Tracks highest rung passed: prevents regression |
 
 The verdict is not metadata about the pipeline. It is a data point in the
 agent's cognitive process.
@@ -1139,7 +1144,6 @@ flowchart TB
     VP --> Composer["SystemPromptBuilder<br/>Injects recent failures<br/>into agent context"]
     VP --> Dreams["Dream Consolidation<br/>Replays verdict patterns<br/>during offline cycles"]
     VP --> Threshold["Adaptive Thresholds<br/>EMA update per rung<br/>Retry budget + skip"]
-    VP --> Ratchet["GateRatchet<br/>Records highest pass<br/>Blocks regression"]
 
     Scorer --> Learning["Learning<br/>Subsystem"]
     Router --> Learning
@@ -1147,7 +1151,6 @@ flowchart TB
 
     Composer --> Agent["Next Agent<br/>Turn"]
     Dreams --> Knowledge["Durable<br/>Knowledge"]
-    Ratchet --> Pipeline["Next Pipeline<br/>Execution"]
 
     style VP fill:#264653,color:#fff
     style Scorer fill:#2a9d8f,color:#fff
@@ -1155,11 +1158,9 @@ flowchart TB
     style Composer fill:#e9c46a,color:#000
     style Dreams fill:#e76f51,color:#fff
     style Threshold fill:#2a9d8f,color:#fff
-    style Ratchet fill:#f4a261,color:#000
     style Learning fill:#606c38,color:#fff
     style Agent fill:#457b9d,color:#fff
     style Knowledge fill:#457b9d,color:#fff
-    style Pipeline fill:#457b9d,color:#fff
 ```
 
 ---
@@ -1173,8 +1174,8 @@ generator is strong.** The Variance Inequality shows that an oracle verifier
 generation noise.
 
 Compilers and test suites are oracle verifiers for their respective
-properties -- zero false positive rate. This is why Roko invests in 19 gates
-and 7 rungs rather than relying solely on better prompts: **the returns to
+properties -- zero false positive rate. This is why Roko invests in gates
+and a 7-rung ladder rather than relying solely on better prompts: **the returns to
 stronger verification compound, while the returns to stronger generation
 plateau.**
 
@@ -1215,20 +1216,21 @@ cargo run -p roko-cli -- plan run plans/<dir>
 
 ## Depth files
 
-| # | File | Scope |
-|---|------|-------|
-| 01 | `depth/07-gates/01-gate-trait.md` | Verify protocol, Verdict type, contract invariants |
-| 02 | `depth/07-gates/02-gate-implementations.md` | All 19 gates: structure, construction, error summarization |
-| 03 | `depth/07-gates/03-rung-pipeline.md` | 7-rung selector, complexity mapping, escalation, capabilities |
-| 04 | `depth/07-gates/04-gate-pipeline.md` | GatePipeline, ComposedGatePipeline, short-circuit behavior |
-| 05 | `depth/07-gates/05-artifact-store.md` | BLAKE3 content-addressed store, deduplication, forensic chain |
-| 06 | `depth/07-gates/06-ratcheting.md` | GateRatchet, monotonic progress, thrashing prevention |
-| 07 | `depth/07-gates/07-adaptive-thresholds.md` | EMA, retry budget, skip advisory, SPC extensions |
-| 08 | `depth/07-gates/08-process-reward-models.md` | Promise/Progress, self-supervised PRM, reward shaping |
-| 09 | `depth/07-gates/09-agent-feedback.md` | Feedback filter, severity classification, token economy |
-| 10 | `depth/07-gates/10-evaluation-lifecycle.md` | 14 loops, 5 speed tiers, composition |
-| 11 | `depth/07-gates/11-autonomous-eval-generation.md` | Test generation pipeline, red-green validation |
-| 12 | `depth/07-gates/12-evoskills.md` | Self-evolving skill library, adversarial verification |
-| 13 | `depth/07-gates/13-forensic-replay.md` | Causal chain, content-addressed audit, regulatory compliance |
-| 14 | `depth/07-gates/14-verdicts-as-signals.md` | Verdict-to-Signal transformation, downstream consumers |
-| 15 | `depth/07-gates/15-continuous-progress-scores.md` | TD+GAE estimation, partial-success replanning, AgentPRM |
+| File | Scope |
+|------|-------|
+| [Gate Trait](depth/07-gates/gate-trait.md) | Verify protocol, Verdict type, contract invariants |
+| [Gate Implementations](depth/07-gates/gate-implementations.md) | The gates: structure, construction, error summarization |
+| [7-Rung Selector](depth/07-gates/7-rung-selector.md) | 7-rung selector, complexity mapping, escalation, capabilities |
+| [Gate Dispatch Wiring](depth/07-gates/gate-dispatch-wiring.md) | Which caller runs which gates |
+| [Gate Pipeline](depth/07-gates/gate-pipeline.md) | GatePipeline, ComposedGatePipeline and its composition modes, short-circuit behavior |
+| [Artifact Store](depth/07-gates/artifact-store.md) | BLAKE3 content-addressed store, deduplication |
+| [Adaptive Thresholds](depth/07-gates/adaptive-thresholds-ema.md) | EMA, retry budget, skip advisory, SPC extensions |
+| [Process Reward Models](depth/07-gates/process-reward-models.md) | Promise/Progress, self-supervised PRM, reward shaping |
+| [Agent Feedback from Gates](depth/07-gates/agent-feedback-from-gates.md) | Feedback filter, severity classification, token economy |
+| [Evaluation Lifecycle](depth/07-gates/evaluation-lifecycle.md) | 14 loops, 5 speed tiers, composition |
+| [Autonomous Eval Generation](depth/07-gates/autonomous-eval-generation.md) | The generated-test and property-test rungs, and the test generation design |
+| [EvoSkills](depth/07-gates/evoskills.md) | Self-evolving skill library, adversarial verification |
+| [Verdicts as Signals](depth/07-gates/verdicts-as-signals.md) | Verdict-to-Signal transformation, downstream consumers |
+
+The ratchet (section 7) and forensic replay (section 14) are designs roko does not implement,
+so they have no depth page.

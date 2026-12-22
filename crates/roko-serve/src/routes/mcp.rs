@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use super::middleware::{AuthContext, is_scope_sufficient};
 use crate::error::ApiError;
 use crate::runtime::{EffectDecisionInput, PromptPlanOptions, RunOrigin};
-use crate::state::{AppState, OperationStatus, RunState};
+use crate::state::{AppState, RunState};
 use roko_core::TaskDomain;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -953,37 +953,39 @@ async fn run_or_operation(state: &Arc<AppState>, id: &str) -> Result<Value, ApiE
 /// finished one whose handle is gone is read from the kept record of
 /// finished operations (bug-a0f01e).
 async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
-    let held = state.operations.read().await.get(id).map(|operation| {
-        let elapsed_secs = matches!(operation.status, OperationStatus::Running)
-            .then(|| operation.started.elapsed().as_secs());
+    let held = state.runs.read().await.operation(id).map(|operation| {
+        let run_state = operation.state();
+        let elapsed_secs =
+            (!run_state.is_terminal()).then(|| operation.started.elapsed().as_secs());
         (
             operation.kind.clone(),
+            run_state,
             operation.status.clone(),
             elapsed_secs,
             crate::operations::latest_progress(operation),
         )
     });
-    let (kind, status, elapsed_secs, progress) = match held {
+    let (kind, run_state, status, elapsed_secs, progress) = match held {
         Some(held) => held,
         None => {
             let finished = crate::operations::finished_operation(state, id)?;
-            (finished.kind, finished.status, None, finished.progress)
+            let run_state = finished.status.state;
+            (
+                finished.kind,
+                run_state,
+                finished.status,
+                None,
+                finished.progress,
+            )
         }
     };
-    let (run_state, result, error) = match &status {
-        OperationStatus::Running => (RunState::Running, None, None),
-        OperationStatus::Completed { result } => (RunState::Succeeded, result.as_deref(), None),
-        OperationStatus::Failed { error } => (RunState::Failed, None, Some(error.as_str())),
-        OperationStatus::Cancelled => (RunState::Cancelled, None, None),
-    };
-    let result = result.and_then(|result| serde_json::from_str::<Value>(result).ok());
     let mut summary = json!({
         "run_id": id,
         "kind": kind,
         "state": run_state.as_str(),
         "active": !run_state.is_terminal(),
-        "result": result,
-        "error": error,
+        "result": status.result.filter(|_| run_state == RunState::Succeeded),
+        "error": status.error.filter(|_| run_state == RunState::Failed),
     });
     if let Some(elapsed_secs) = elapsed_secs {
         summary["elapsed_secs"] = json!(elapsed_secs);
@@ -1857,7 +1859,7 @@ mod tests {
         let (_, body) = post_mcp(&open, &cancel, &[]).await;
         let cancelled = &body["result"]["structuredContent"];
         assert_eq!(cancelled["state"], "cancelled", "{body}");
-        assert!(state.plan_queue.lock().expect("lock the queue").is_empty());
+        assert_eq!(state.queued_runs().await, 0);
         runtime.gate.add_permits(1);
     }
 
@@ -2422,7 +2424,7 @@ mod tests {
         let status = call(7, "run_status", json!({ "run_id": third_id }));
         let (_, body) = post_mcp(&open, &status, &[]).await;
         assert_eq!(structured(&body)["state"], "cancelled", "{body}");
-        assert_eq!(state.queued_runs(), 2);
+        assert_eq!(state.queued_runs().await, 2);
 
         // The first run ends: the oldest queued run, the second prompt, starts
         // under the id it was handed; the plan run starts after it.
@@ -2444,7 +2446,7 @@ mod tests {
 
         // A run outside the server holds the workspace: refused before any id.
         tokio::time::timeout(Duration::from_secs(5), async {
-            while state.live_plan_runs().await > 0 || state.queued_runs() > 0 {
+            while state.live_plan_runs().await > 0 || state.queued_runs().await > 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -2492,8 +2494,7 @@ mod tests {
             let (_, body) = post_mcp(&open, &call(id, name, arguments), &[]).await;
             assert!(body["error"]["message"].is_string(), "{body}");
         }
-        assert!(state.active_runs.read().await.is_empty());
-        assert!(state.active_plans.read().await.is_empty());
+        assert!(state.runs.read().await.is_empty());
         assert!(runtime.prompts.lock().expect("lock prompt runs").is_empty());
 
         let prompt = json!({ "prompt": "fix the parser", "max_usd": 2.5 });
@@ -2578,8 +2579,7 @@ mod tests {
                 .unwrap_or_default();
             assert!(reason.contains("[agent.data_llm]"), "{body}");
         }
-        assert!(state.active_runs.read().await.is_empty());
-        assert!(state.active_plans.read().await.is_empty());
+        assert!(state.runs.read().await.is_empty());
 
         // A data model roko calls over an API, with its key set.
         config.agent.data_llm = Some(roko_core::config::DataLlmConfig {
@@ -2619,7 +2619,7 @@ mod tests {
             .unwrap_or_default();
         assert!(text.contains("(api-model)"), "{text}");
         assert!(text.contains("cost_input_per_m"), "{text}");
-        assert!(state.active_plans.read().await.is_empty());
+        assert_eq!(state.runs.read().await.plans().count(), 0);
 
         add_tool_loop_model(&mut config);
         state.store_roko_config(config);
@@ -2671,8 +2671,7 @@ mod tests {
             assert!(!text.to_lowercase().contains("not found"), "{text}");
             assert!(!text.to_lowercase().starts_with("no "), "{text}");
         }
-        assert!(state.active_runs.read().await.is_empty());
-        assert!(state.active_plans.read().await.is_empty());
+        assert!(state.runs.read().await.is_empty());
 
         // Without the boundary as well, both blockers apply, the boundary
         // first and in the words older hosts match.
@@ -2881,7 +2880,7 @@ mod tests {
         )
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while state.operations.read().await.contains_key("op-1") {
+            while state.runs.read().await.operation("op-1").is_some() {
                 state.gc_completed_handles().await;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3071,11 +3070,11 @@ mod tests {
         runtime.gate.add_permits(1);
         tokio::time::timeout(Duration::from_secs(5), async {
             while state
-                .active_plans
+                .runs
                 .read()
                 .await
-                .values()
-                .any(crate::state::PlanHandle::is_live)
+                .plans()
+                .any(|(_, plan)| plan.is_live())
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3131,11 +3130,11 @@ mod tests {
         runtime.gate.add_permits(1);
         tokio::time::timeout(Duration::from_secs(5), async {
             while state
-                .active_plans
+                .runs
                 .read()
                 .await
-                .values()
-                .any(crate::state::PlanHandle::is_live)
+                .plans()
+                .any(|(_, plan)| plan.is_live())
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3147,5 +3146,194 @@ mod tests {
             Some(at),
             "once the run has ended"
         );
+    }
+
+    /// Holds every kind of run until it is cancelled: a plan write's planner
+    /// never answers (the write's cancel drops it), and a prompt run or a plan
+    /// run waits for its cancel token.
+    #[derive(Default)]
+    struct HeldUntilCancelled {
+        /// The ids the prompt runs ran under, in the order they started.
+        prompts: std::sync::Mutex<Vec<String>>,
+        /// The ids the plan runs ran under, in the order they started.
+        plans: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl HeldUntilCancelled {
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().expect("lock prompt runs").clone()
+        }
+
+        fn plans(&self) -> Vec<String> {
+            self.plans.lock().expect("lock plan runs").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::runtime::CliRuntime for HeldUntilCancelled {
+        async fn generate_plan_reporting(
+            &self,
+            _workdir: &std::path::Path,
+            _slug: &str,
+            _prompt: &str,
+            _for_chat_host: bool,
+            _options: crate::runtime::PlanGenerationOptions,
+            _progress: crate::runtime::ProgressReporter,
+        ) -> anyhow::Result<crate::runtime::PlanGenerationResult> {
+            std::future::pending().await
+        }
+
+        async fn run_once(
+            &self,
+            _workdir: &std::path::Path,
+            _prompt: &str,
+        ) -> anyhow::Result<crate::runtime::RunResult> {
+            anyhow::bail!("HeldUntilCancelled answers nothing")
+        }
+
+        async fn load_plan_summary(
+            &self,
+            workdir: &std::path::Path,
+            plan_id: &str,
+        ) -> anyhow::Result<Option<crate::plan_types::PlanSummaryDto>> {
+            crate::runtime::CliRuntime::load_plan_summary(&HeldPlans::new(), workdir, plan_id).await
+        }
+
+        async fn run_prompt_plan(
+            &self,
+            _workdir: &std::path::Path,
+            _prompt: &str,
+            options: PromptPlanOptions,
+        ) -> anyhow::Result<crate::runtime::PromptPlanResult> {
+            let run_id = options.run_id.clone().unwrap_or_default();
+            self.prompts
+                .lock()
+                .expect("lock prompt runs")
+                .push(run_id.clone());
+            if let Some(cancel) = &options.cancel {
+                cancel.cancelled().await;
+            }
+            Ok(crate::runtime::PromptPlanResult {
+                run_id,
+                verdict: RunState::Cancelled,
+                success: false,
+                output_text: None,
+                cost_usd: None,
+            })
+        }
+
+        async fn run_plan_with_options(
+            &self,
+            _workdir: &std::path::Path,
+            _plan_target: &std::path::Path,
+            options: crate::runtime::PlanRunOptions,
+        ) -> anyhow::Result<crate::runtime::PlanExecutionResult> {
+            self.plans
+                .lock()
+                .expect("lock plan runs")
+                .push(options.run_id.clone().unwrap_or_default());
+            if let Some(cancel) = &options.cancel {
+                cancel.cancelled().await;
+            }
+            Ok(crate::runtime::PlanExecutionResult {
+                success: false,
+                output_text: None,
+                gate_results: Vec::new(),
+            })
+        }
+
+        fn session_status(&self, workdir: std::path::PathBuf) -> crate::runtime::SessionStatusInfo {
+            crate::runtime::SessionStatusInfo {
+                session_id: None,
+                workdir,
+                daemon_running: false,
+                signal_count: None,
+                episode_count: None,
+                last_episode_passed: None,
+            }
+        }
+
+        fn dashboard_scaffold(&self, _workdir: &std::path::Path) -> crate::runtime::DashboardInfo {
+            crate::runtime::DashboardInfo {
+                rendered: String::new(),
+            }
+        }
+    }
+
+    /// gap-52efa3: `run_cancel` stops every kind of run serve holds, by the id
+    /// its start answered: a plan write, a queued prompt run, a queued plan
+    /// run, a running plan run and a running prompt run. Each cancel answers
+    /// `cancelled`, `run_status` then says `cancelled`, and nothing is left
+    /// queued.
+    #[tokio::test]
+    async fn run_cancel_stops_every_kind_of_run() {
+        let runtime = Arc::new(HeldUntilCancelled::default());
+        let (_dir, state, open) = state_and_router(runtime.clone(), open_config());
+        let start = |id: u64, tool: &'static str, arguments: Value| {
+            let open = open.clone();
+            async move {
+                let (_, body) = post_mcp(&open, &call(id, tool, arguments), &[]).await;
+                let answer = body["result"]["structuredContent"].clone();
+                let run_id = answer["run_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{tool} answers a run id: {body}"))
+                    .to_string();
+                (run_id, answer["state"].clone())
+            }
+        };
+
+        let (write, _) = start(1, "plan_generate", json!({ "prompt": "Add a flag." })).await;
+        let (plan, plan_state) =
+            start(2, "plan_run", json!({ "plan_id": "alpha", "max_usd": 1.0 })).await;
+        assert_eq!(plan_state, "running");
+        eventually("the plan run starts", || runtime.plans().len() == 1).await;
+        let prompt = json!({ "prompt": "add a report", "max_usd": 1.0 });
+        let (queued_prompt, queued_state) = start(3, "run_prompt", prompt.clone()).await;
+        assert_eq!(queued_state, "queued");
+        let (queued_plan, queued_state) =
+            start(4, "plan_run", json!({ "plan_id": "beta", "max_usd": 1.0 })).await;
+        assert_eq!(queued_state, "queued");
+
+        let cancelled = |id: u64, run_id: String| {
+            let open = open.clone();
+            async move {
+                let cancel = call(id, "run_cancel", json!({ "run_id": run_id }));
+                let (_, body) = post_mcp(&open, &cancel, &[]).await;
+                assert_eq!(body["result"]["isError"], false, "{run_id}: {body}");
+                let answer = &body["result"]["structuredContent"];
+                assert_eq!(answer["state"], "cancelled", "{run_id}: {body}");
+                assert_eq!(answer["run_id"], run_id.as_str(), "{body}");
+                let status = call(id + 1, "run_status", json!({ "run_id": run_id }));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let (_, body) = post_mcp(&open, &status, &[]).await;
+                        if body["result"]["structuredContent"]["state"] == "cancelled" {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("run_status says {run_id} was cancelled"));
+            }
+        };
+        cancelled(10, queued_prompt).await;
+        cancelled(20, queued_plan).await;
+        cancelled(30, write).await;
+        cancelled(40, plan).await;
+        assert_eq!(state.queued_runs().await, 0);
+        assert_eq!(
+            runtime.plans().len(),
+            1,
+            "a cancelled queued plan never runs"
+        );
+
+        // The workspace is free again: a prompt run starts at once, and stops
+        // while it runs.
+        let (running_prompt, running_state) = start(50, "run_prompt", prompt).await;
+        assert_eq!(running_state, "running");
+        eventually("the prompt run starts", || runtime.prompts().len() == 1).await;
+        assert_eq!(runtime.prompts(), [running_prompt.clone()]);
+        cancelled(60, running_prompt).await;
     }
 }

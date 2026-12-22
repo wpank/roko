@@ -48,15 +48,15 @@ The demo environment's orchestrator. It deploys the Solidity contracts in `contr
 Alloy, applies a scenario's fixtures (forge scripts, JSON-RPC calls to mirage-rs, Rust handlers), runs the scenario's
 scripted agents and checks post-run invariants. Its subcommands are `up` (alias `run`), `deploy`, `seed`, `verify`,
 `benchmark`, `tournament`, `autonomous`, `tui`, `register-agent` and `list`. It reads `manifest.toml`, `wallets.toml`,
-`scenarios/` and `prompts/` from `--demo-dir`, and writes `deployments.json` to `--runtime-dir` (default
-`demo/.runtime`). The demo tree is `demo/demo-old/`, so pass `--demo-dir demo/demo-old`: the default, `demo`, holds
-no manifest. That manifest's `contracts_dir = "../contracts"` resolves against the demo tree, so from
-`demo/demo-old/` it names `demo/contracts`, not `contracts/`; `list` works as it is, and `deploy` and `up` need
-`contracts_dir` pointed at `../../contracts` first. `demo/demo-old/README.md` describes the environment; the crate
-has no README of its own.
+`scenarios/` and `prompts/` from `--demo-dir` (default `demo/demo-old`, the demo tree, read from the repository root),
+and writes `deployments.json` to `--runtime-dir` (default `demo/.runtime`). The manifest's
+`contracts_dir = "../contracts"` resolves against the demo tree, so from `demo/demo-old/` it names `demo/contracts`,
+not `contracts/` (the Docker image copies the tree to `/app/demo`, beside `/app/contracts`); `list` works as it is,
+and `deploy` and `up` need `contracts_dir` pointed at `../../contracts` first. `demo/demo-old/README.md` describes
+the environment; the crate has no README of its own.
 
 ```bash
-cargo run --manifest-path chain/Cargo.toml --target-dir target -p roko-demo -- --demo-dir demo/demo-old list
+cargo run --manifest-path chain/Cargo.toml --target-dir target -p roko-demo -- list
 ```
 
 ### mirage-rs (`apps/mirage-rs`)

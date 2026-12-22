@@ -118,12 +118,10 @@ class FixtureRepo(unittest.TestCase):
         (cls.root / "work" / "items").mkdir(parents=True)
         (cls.root / "work" / "items" / "gap-aaaaaa-x.md").write_text("+++\nid = \"gap-aaaaaa\"\n+++\n")
         cls.git("add", "-A")
-        cls.git("commit", "-q", "-m", "initial")
+        cls.sha = cls.commit("initial")
         cls.git("checkout", "-q", "-b", "side")
-        cls.git("commit", "-q", "--allow-empty", "-m", "not merged")
-        cls.side = cls.git("rev-parse", "--short=9", "HEAD").strip()
+        cls.side = cls.commit("not merged", "--allow-empty")
         cls.git("checkout", "-q", "main")
-        cls.sha = cls.git("rev-parse", "--short=9", "HEAD").strip()
         cls.n = 0
 
     @classmethod
@@ -135,6 +133,22 @@ class FixtureRepo(unittest.TestCase):
         cmd = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false",
                "-c", "core.hooksPath=/dev/null", *args]
         return subprocess.run(cmd, cwd=cls.root, check=True, capture_output=True, text=True).stdout
+
+    @classmethod
+    def commit(cls, message: str, *args: str) -> str:
+        """Commit and return HEAD's 9-hex short sha, re-made with a numbered message until it has letters and digits.
+
+        The tests cite `sha` and `side` in code spans that must read as commits, and paperlint takes a span for a commit
+        only when it mixes letters and digits (`COMMIT_SPAN`: `1234567` is a number). A random 9-hex sha is all digits
+        about 1 time in 70, and then `side` draws no finding off HEAD and `sha` passes in HEAD's history unchecked
+        (bug-acfa17).
+        """
+        for n in range(20):
+            cls.git("commit", "-q", *args, *(["--amend"] if n else []), "-m", f"{message} ({n})" if n else message)
+            sha = cls.git("rev-parse", "--short=9", "HEAD").strip()
+            if paperlint.COMMIT_SPAN.match(sha):
+                return sha
+        raise AssertionError(f"20 tries left HEAD's short sha {sha}, which paperlint doesn't read as a commit")
 
     def paper(self, readme: str = README) -> Path:
         """A fresh whitepaper-style directory: README (outline and conventions), bibliography and a figure."""

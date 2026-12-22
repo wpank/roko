@@ -20,7 +20,6 @@ mod chain;
 ))]
 mod chain_disabled;
 pub(crate) mod config;
-mod connectors;
 #[cfg(feature = "chain")]
 mod defi;
 mod deployments;
@@ -29,11 +28,9 @@ mod effects;
 mod event_ingest;
 mod extensions;
 pub(crate) mod feeds;
-mod gateway;
 #[cfg(feature = "groups")]
 mod groups;
 mod heartbeats;
-mod integrations;
 mod jobs;
 mod learning;
 #[cfg(feature = "chain")]
@@ -46,30 +43,24 @@ mod neuro;
 mod plans;
 mod providers;
 mod rbac_middleware;
-mod recipes;
 #[cfg(feature = "chain")]
 pub(crate) mod registries;
-mod research;
 pub(crate) mod route_guard;
 mod run;
 mod run_result;
 mod runs;
 mod safety;
-mod secrets;
 pub mod shared_runs;
 pub(crate) mod showcase;
 pub(crate) mod sse;
 mod status;
 mod subscriptions;
 mod team;
-mod templates;
 mod triggers;
-mod vision_loop;
 mod webhooks;
 mod ws;
 
 mod auth_session;
-mod cache;
 mod doctor;
 mod history;
 #[cfg(any(feature = "chain", feature = "relay"))]
@@ -319,7 +310,7 @@ pub fn build_router(
     // These are checked per-caller (key = API key hash or client IP) and bound
     // specific route groups independently of the global backstop.
     let terminal_create_limiter = build_per_route_keyed_limiter(2, 3);
-    let infer_limiter = build_per_route_keyed_limiter(30, 10);
+    let run_limiter = build_per_route_keyed_limiter(30, 10);
     let agent_reg_limiter = build_per_route_keyed_limiter(5, 5);
 
     // Replay the durable arena event outbox before accepting new mutations.
@@ -346,15 +337,17 @@ pub fn build_router(
         .merge(heartbeats::routes())
         .merge(plans::routes())
         .merge(run::routes().layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&infer_limiter),
+            run_limiter,
             keyed_rate_limit_middleware,
         )))
         .merge(runs::routes())
-        .merge(research::routes())
         .merge(subscriptions::routes())
-        .merge(templates::routes())
         .merge(aggregator::routes())
         .merge(chain_family_routes())
+        // No client calls `/api/meta/agents*`, and it stays (Will, 2026-12-17,
+        // find-b54aa9): it is the meta-agent half of the parked arena feature.
+        // Activation consumes the R03 evidence the `chain` build's arena
+        // routes produce, and fails closed in a build without them.
         .merge(meta::routes())
         .merge(agents::routes().layer(axum::middleware::from_fn_with_state(
             agent_reg_limiter,
@@ -364,29 +357,21 @@ pub fn build_router(
         .merge(config::routes())
         .merge(deployments::routes())
         .merge(diagnosis::routes())
-        .merge(integrations::routes())
         .merge(neuro::routes())
         .merge(event_ingest::routes())
         .merge(extensions::routes())
-        .merge(
-            gateway::routes().layer(axum::middleware::from_fn_with_state(
-                infer_limiter,
-                keyed_rate_limit_middleware,
-            )),
-        )
         .merge(chain::routes())
-        .merge(connectors::routes())
         .merge(feeds::routes())
-        .merge(recipes::routes())
         .merge(group_routes())
         .merge(auth::routes())
-        .merge(secrets::routes())
-        .merge(vision_loop::routes())
+        // No client calls `/api/team*`, and it stays (Will, 2026-12-17,
+        // find-b54aa9): it is the only writer of the team membership file
+        // that `require_route_permission` reads to give a JWT caller its
+        // workspace role (`team::role_for_member`); without it every JWT
+        // caller would be a Viewer.
         .merge(team::routes())
         .merge(team::join_routes())
-        .merge(triggers::routes())
         .merge(history::routes())
-        .merge(cache::routes())
         .merge(doctor::routes())
         .merge(safety::routes())
         .merge(effects::routes())

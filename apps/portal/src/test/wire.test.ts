@@ -8,9 +8,15 @@
  *   into on the server: GET /api/statehub/snapshot's `state`) are written from roko's own types by roko-core's
  *   tests/portal_wire.rs, which fails when roko's shapes no longer match them; `ROKO_UPDATE_PORTAL_WIRE=1 cargo test
  *   -p roko-core --test portal_wire` rewrites them.
- * - plan-tasks.json (GET /api/plans/{id}/tasks) and plan-detail.json (GET /api/plans/{id}) are copied from roko-serve's
- *   PlanTasksDto, PlanTaskDto and PlanTaskVerifyDto, PlanSummaryDto and CheckpointRun, as routes/plans/reads.rs
- *   (`plan_tasks`, `get_plan`) builds the replies: a field the route leaves out when empty is left out here too.
+ * - plan-tasks.json (GET /api/plans/{id}/tasks) and plan-detail.json (GET /api/plans/{id}) are the replies those
+ *   routes send for the same plan and run, written by roko-serve's routes/plans/tests.rs
+ *   (`the_portal_s_golden_plan_replies_match_what_serve_sends`), which fails when the replies no longer match them;
+ *   `ROKO_UPDATE_PORTAL_WIRE=1 cargo test -p roko-serve --lib the_portal_s_golden_plan_replies_match_what_serve_sends`
+ *   rewrites them.
+ *
+ * - resume-events.jsonl and resume-spent.jsonl, from the same roko-core test, hold a record for SPENT: a run that stops
+ *   and resumes, a fresh run after it, and that run's plan run again before it ends; after each event, the hub's
+ *   snapshot's plans (which hold SPENT's parts) and the run's SPENT as roko counts it (`run_spent_usd`).
  *
  * Folded with the portal's own code, the run must read what roko counted, live and after a reload, so a wire change
  * that breaks the portal fails here rather than on someone's screen.
@@ -27,6 +33,7 @@ import type {
   WirePlanTasks,
 } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
+import { runSpentUsd } from '@/lib/runReadings';
 import { applyEvent, fromSnapshot, initialRunState } from '@/lib/runState';
 import type { RunState } from '@/lib/runState';
 import { setStore, stubFetch } from '@/test/dom';
@@ -35,10 +42,12 @@ import { renderPlanPage } from '@/test/plan';
 // Node's paths, not `new URL(…)`: under jsdom the global URL is jsdom's.
 const WIRE = join(dirname(fileURLToPath(import.meta.url)), 'wire');
 const read = (name: string) => readFileSync(join(WIRE, name), 'utf8');
-const FRAMES: WireDashboardFrame[] = read('run-events.jsonl')
-  .split('\n')
-  .filter((line) => line.trim() !== '')
-  .map((line) => JSON.parse(line) as WireDashboardFrame);
+const jsonLines = <T>(name: string): T[] =>
+  read(name)
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as T);
+const FRAMES = jsonLines<WireDashboardFrame>('run-events.jsonl');
 const SNAPSHOT = JSON.parse(read('dashboard-snapshot.json')) as WireDashboardSnapshot;
 const TASKS = JSON.parse(read('plan-tasks.json')) as WirePlanTasks;
 const DETAIL = JSON.parse(read('plan-detail.json')) as WirePlanDetail;
@@ -113,5 +122,54 @@ describe('the run card reads what roko counted', () => {
   it('after a reload, from the snapshot alone', async () => {
     await renderRun(fromSnapshot(SNAPSHOT));
     expect(readings()).toEqual(COUNTED);
+  });
+});
+
+describe('SPENT around a resume (bug-1b238f)', () => {
+  /** What the hub's snapshot held after each event of the resume record: its plans, and the run's SPENT. */
+  interface HubSpent {
+    plans: WireDashboardSnapshot['plans'];
+    run_spent_usd: number;
+  }
+  const RESUME = jsonLines<WireDashboardFrame>('resume-events.jsonl');
+  const HUB = jsonLines<HubSpent>('resume-spent.jsonl');
+  const PLAN = 'greeting';
+  const counted = HUB.map((hub) => hub.run_spent_usd);
+
+  /** The page reloaded after event `i`: the snapshot's plans, which hold SPENT's parts. */
+  const reloadedAfter = (i: number): RunState =>
+    fromSnapshot({
+      plans: HUB[i]!.plans,
+      tasks: {},
+      agents: {},
+      gates: [],
+      errors: [],
+      stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
+    });
+
+  /** SPENT after each of `frames`, folded onto `run` as the store folds them. */
+  const spentAlong = (run: RunState, frames: readonly WireDashboardFrame[]): number[] =>
+    frames.map((frame) => {
+      run = applyEvent(run, frame, frame.ts_millis ?? 0);
+      return runSpentUsd(run, PLAN);
+    });
+
+  it('is one plan, with what the hub held after each of its events', () => {
+    expect(HUB).toHaveLength(RESUME.length);
+    expect(new Set(RESUME.flatMap((frame) => ('plan_id' in frame ? [frame.plan_id] : [])))).toEqual(new Set([PLAN]));
+    // The stopped process's spend, carried; the plan run again within the fresh run.
+    expect(counted).toContain(0.375);
+    expect(counted.at(-1)).toBe(0.375);
+  });
+
+  it("SPENT matches the server's after a resume, live and after a reload, at every event", () => {
+    // Live, an event at a time.
+    expect(spentAlong(initialRunState(), RESUME)).toEqual(counted);
+    // A reload after each event, then the rest of the record live.
+    for (let i = 0; i < RESUME.length; i += 1) {
+      const reloaded = reloadedAfter(i);
+      const seen = [runSpentUsd(reloaded, PLAN), ...spentAlong(reloaded, RESUME.slice(i + 1))];
+      expect(seen, `reloaded after event ${i + 1} (${RESUME[i]!.type})`).toEqual(counted.slice(i));
+    }
   });
 });

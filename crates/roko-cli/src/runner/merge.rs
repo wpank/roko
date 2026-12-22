@@ -3,12 +3,7 @@
 //! (`orchestrator::worktree`): a `git` command that ignores the variables
 //! pointing git at another repository, its output, and a merge computed in
 //! the object database with `git merge-tree`, which never touches a
-//! checkout, an index or a ref.
-//!
-//! This module used to hold `PlanMerger`, Runner v2's merge wrapper around
-//! its merge queue. Plans deliver through `GitDeliveryBackend` instead:
-//! `PlanMerger` was deleted with its last test callers (gap-3505fb), and the
-//! queue itself with the orchestrator snapshot that recorded it (9205).
+//! checkout, an index or a ref. Plans deliver through `GitDeliveryBackend`.
 
 /// A `git` command run in `workdir`. It drops the variables that point git
 /// at another repository, checkout or index, which git sets for hooks.

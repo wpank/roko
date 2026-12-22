@@ -21,7 +21,8 @@ use thiserror::Error;
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
-use crate::bridge_events::cost::acp_role_for_mode;
+use crate::background::BackgroundWork;
+use crate::mode::AcpMode;
 use crate::types::{
     ClientCapabilities, CommandInput, ConfigOption, ConfigOptionType, ConfigOptionValue,
     McpServerConfig, ModeInfo, ModesInfo, ResolvedToolCapabilities, SESSION_NOT_FOUND,
@@ -150,8 +151,8 @@ pub enum TurnRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigState {
-    /// Active agent interaction mode.
-    pub agent_mode: String,
+    /// Active agent interaction mode. A persisted session keeps its id.
+    pub agent_mode: AcpMode,
     /// Selected provider key (maps to `[providers.*]` in roko.toml).
     #[serde(default = "default_provider")]
     pub provider: String,
@@ -177,7 +178,7 @@ pub struct SessionConfigState {
 impl Default for SessionConfigState {
     fn default() -> Self {
         Self {
-            agent_mode: "code".to_owned(),
+            agent_mode: AcpMode::default(),
             provider: String::new(),
             model: String::new(),
             model_selection_explicit: false,
@@ -294,7 +295,7 @@ impl SessionConfigState {
             .or_else(|| config.providers.keys().next().cloned())
             .unwrap_or_default();
         let state = Self {
-            agent_mode: "code".to_owned(),
+            agent_mode: AcpMode::default(),
             provider: default_provider,
             model: default_model,
             model_selection_explicit: false,
@@ -388,6 +389,11 @@ pub struct AcpSession {
     /// prompt must not read it too.
     #[serde(skip, default)]
     pub(crate) inbound_routed: bool,
+    /// Where the session's prompts put the work they start and do not wait
+    /// for: the server's, under a [`SessionManager`], so the server can wait
+    /// for it at shutdown.
+    #[serde(skip, default)]
+    pub(crate) background: BackgroundWork,
 }
 
 fn default_true() -> bool {
@@ -445,6 +451,7 @@ impl AcpSession {
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
             inbound_routed: false,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -499,6 +506,7 @@ impl AcpSession {
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
             inbound_routed: false,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -529,7 +537,7 @@ impl AcpSession {
     pub fn load_workspace_trust(
         workdir: &std::path::Path,
     ) -> HashSet<crate::types::PermissionAction> {
-        let path = workdir.join(".roko/trust/permissions.json");
+        let path = roko_core::layout::RokoLayout::for_project(workdir).trust_permissions_path();
         std::fs::read_to_string(&path)
             .ok()
             .and_then(|data| serde_json::from_str(&data).ok())
@@ -541,7 +549,7 @@ impl AcpSession {
         workdir: &std::path::Path,
         trust: &HashSet<crate::types::PermissionAction>,
     ) -> Result<(), String> {
-        let path = workdir.join(".roko/trust/permissions.json");
+        let path = roko_core::layout::RokoLayout::for_project(workdir).trust_permissions_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 format!(
@@ -583,7 +591,7 @@ impl AcpSession {
         // which tool types are active for this session without needing to
         // re-derive the server's intersection logic client-side.
         let perm = crate::bridge_events::cost::derive_acp_tool_capabilities(
-            &self.config_state.agent_mode,
+            self.config_state.agent_mode,
             &self.client_capabilities,
             !self.mcp_servers.is_empty(),
             &self.always_allowed,
@@ -597,7 +605,7 @@ impl AcpSession {
         };
         SessionNewResult {
             session_id: self.session_id.clone(),
-            modes: Some(default_modes(&self.config_state.agent_mode)),
+            modes: Some(available_modes(self.config_state.agent_mode)),
             config_options: options,
             warnings: self.warnings.clone(),
             budget_status: self.budget_status(),
@@ -660,13 +668,19 @@ impl AcpSession {
             return;
         }
         let health = Arc::new(ProviderHealthRegistry::load_or_new(
-            &workdir
-                .join(".roko")
-                .join("learn")
-                .join("provider-health.json"),
+            &roko_core::layout::RokoLayout::for_project(workdir).provider_health_path(),
         ));
         let limiter = build_provider_rate_limiter(roko_config, &health);
         self.attach_provider_runtime(health, limiter);
+    }
+
+    /// The work the session's prompts started and did not wait for: their
+    /// episodes' distillations and any dream. A caller that runs prompts
+    /// itself, outside the server, can wait for it with
+    /// [`BackgroundWork::finish`].
+    #[must_use]
+    pub fn background_work(&self) -> &BackgroundWork {
+        &self.background
     }
 
     /// Returns the currently exposed ACP config options.
@@ -744,17 +758,18 @@ impl AcpSession {
         &self.pinned_context
     }
 
-    /// Updates the current legacy mode identifier. Clears history on mode change.
-    pub fn set_mode(&mut self, mode_id: String) {
-        if self.config_state.agent_mode != mode_id {
+    /// Switches the session to `mode`. A change of mode clears the
+    /// conversation history.
+    pub fn set_mode(&mut self, mode: AcpMode) {
+        if self.config_state.agent_mode != mode {
             self.conversation_history.clear();
         }
-        self.config_state.agent_mode = mode_id;
+        self.config_state.agent_mode = mode;
     }
 
     /// The session's system prompt, built like every roko system prompt
     /// through `RoleSystemPromptSpec`, for the editor surface: the editor
-    /// identity of the role of the session's mode ([`acp_role_for_mode`]), the
+    /// identity of the role of the session's mode ([`AcpMode::role`]), the
     /// project conventions (`conventions`, else the cached ones), the working
     /// directory and session line as the domain layer, and the pinned files as
     /// the declared-files layer.
@@ -782,12 +797,9 @@ impl AcpSession {
             task_context = task_context.with_file_context(pinned);
         }
 
-        let mut spec = RoleSystemPromptSpec::new(
-            acp_role_for_mode(&self.config_state.agent_mode),
-            task_context,
-            "",
-        )
-        .with_surface(PromptSurface::Editor);
+        let mut spec =
+            RoleSystemPromptSpec::new(self.config_state.agent_mode.role(), task_context, "")
+                .with_surface(PromptSurface::Editor);
         let conventions = conventions
             .filter(|value| !value.trim().is_empty())
             .or_else(|| {
@@ -801,41 +813,42 @@ impl AcpSession {
         spec.build()
     }
 
-    /// Pushes a user turn onto conversation history, then trims.
-    pub fn push_user_turn(&mut self, content: String) {
+    /// Records an answered prompt in the conversation history: the prompt as
+    /// a user turn and its answer as an assistant turn, then trims.
+    ///
+    /// The history takes a prompt only with its answer, once it is answered,
+    /// so the messages built for a prompt ([`Self::build_messages_array`])
+    /// carry the earlier turns and then the prompt once (bug-33a513), and a
+    /// prompt that was refused, failed or got no answer leaves no turn.
+    pub fn push_exchange(&mut self, prompt: String, answer: String) {
         self.conversation_history.push(ConversationTurn {
             role: TurnRole::User,
-            content,
+            content: prompt,
         });
-        self.trim_history();
-    }
-
-    /// Pushes an assistant turn onto conversation history, then trims.
-    pub fn push_assistant_turn(&mut self, content: String) {
         self.conversation_history.push(ConversationTurn {
             role: TurnRole::Assistant,
-            content,
+            content: answer,
         });
         self.trim_history();
     }
 
-    /// Trims conversation history to stay within turn count and character limits (FIFO).
+    /// Trims conversation history to stay within turn count and character
+    /// limits, oldest first, leaving a user turn at the front: an answer
+    /// whose prompt was trimmed goes with it.
     fn trim_history(&mut self) {
-        // Trim by count first.
-        while self.conversation_history.len() > MAX_HISTORY_TURNS {
+        let total_chars =
+            |history: &[ConversationTurn]| history.iter().map(|t| t.content.len()).sum::<usize>();
+        while self.conversation_history.len() > MAX_HISTORY_TURNS
+            || total_chars(&self.conversation_history) > MAX_HISTORY_CHARS
+        {
             self.conversation_history.remove(0);
-        }
-        // Then trim by total character count.
-        loop {
-            let total_chars: usize = self
+            while self
                 .conversation_history
-                .iter()
-                .map(|t| t.content.len())
-                .sum();
-            if total_chars <= MAX_HISTORY_CHARS || self.conversation_history.is_empty() {
-                break;
+                .first()
+                .is_some_and(|turn| turn.role == TurnRole::Assistant)
+            {
+                self.conversation_history.remove(0);
             }
-            self.conversation_history.remove(0);
         }
     }
 
@@ -866,24 +879,6 @@ impl AcpSession {
             "content": current_prompt
         }));
         messages
-    }
-
-    /// Builds an XML-tagged history context string for CLI-based providers.
-    #[must_use]
-    pub fn build_history_context_for_cli(&self) -> String {
-        if self.conversation_history.is_empty() {
-            return String::new();
-        }
-        let mut ctx = String::from("<conversation_history>\n");
-        for turn in &self.conversation_history {
-            let tag = match turn.role {
-                TurnRole::User => "user",
-                TurnRole::Assistant => "assistant",
-            };
-            ctx.push_str(&format!("<{tag}>\n{}\n</{tag}>\n", turn.content));
-        }
-        ctx.push_str("</conversation_history>\n\n");
-        ctx
     }
 
     /// Applies a config option update and refreshes the options list.
@@ -1204,6 +1199,9 @@ pub struct SessionManager {
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
     /// Canonical configured RPM/TPM pool shared by ACP sessions.
     pub provider_rate_limiter: Arc<ProviderRateLimiter>,
+    /// The work every held session's prompts started and did not wait for,
+    /// which the server waits for at shutdown.
+    pub background: BackgroundWork,
 }
 
 impl SessionManager {
@@ -1211,10 +1209,7 @@ impl SessionManager {
     #[must_use]
     pub fn new(workdir: PathBuf, roko_config: roko_core::config::schema::RokoConfig) -> Self {
         let provider_health_registry = Arc::new(ProviderHealthRegistry::load_or_new(
-            &workdir
-                .join(".roko")
-                .join("learn")
-                .join("provider-health.json"),
+            &roko_core::layout::RokoLayout::for_project(&workdir).provider_health_path(),
         ));
         let provider_rate_limiter =
             build_provider_rate_limiter(&roko_config, &provider_health_registry);
@@ -1228,6 +1223,7 @@ impl SessionManager {
             startup_warnings: Vec::new(),
             provider_health_registry,
             provider_rate_limiter,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -1287,6 +1283,7 @@ impl SessionManager {
         session.cached_conventions = AcpSession::load_conventions(&self.workdir);
         session.always_allowed = AcpSession::load_workspace_trust(&self.workdir);
         session.mcp_config_path = self.resolve_mcp_config_path();
+        session.background = self.background.clone();
         let result = session.new_result();
         self.sessions.insert(session.session_id.clone(), session);
         result
@@ -1411,7 +1408,8 @@ impl SessionManager {
         let Some(session) = self.sessions.get(session_id) else {
             return;
         };
-        let sessions_dir = self.workdir.join(".roko").join("sessions");
+        let sessions_dir =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).chat_sessions_dir();
         if let Err(e) = std::fs::create_dir_all(&sessions_dir) {
             tracing::warn!(error = %e, "failed to create sessions directory");
             return;
@@ -1431,13 +1429,19 @@ impl SessionManager {
 
     /// Attempts to load a session from disk.
     fn load_from_disk(&self, session_id: &str) -> Option<AcpSession> {
-        let path = self
-            .workdir
-            .join(".roko")
-            .join("sessions")
+        let path = roko_core::layout::RokoLayout::for_project(&self.workdir)
+            .chat_sessions_dir()
             .join(format!("{session_id}.json"));
         let data = std::fs::read_to_string(&path).ok()?;
-        let mut session: AcpSession = serde_json::from_str(&data).ok()?;
+        // A session that does not parse, one with a mode no editor can name
+        // included, is not loaded.
+        let mut session: AcpSession = match serde_json::from_str(&data) {
+            Ok(session) => session,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "persisted ACP session is unreadable");
+                return None;
+            }
+        };
         session.revalidate_config_state(&self.roko_config);
         session.attach_provider_runtime(
             Arc::clone(&self.provider_health_registry),
@@ -1445,12 +1449,14 @@ impl SessionManager {
         );
         session.cached_conventions = AcpSession::load_conventions(&self.workdir);
         session.always_allowed = AcpSession::load_workspace_trust(&self.workdir);
+        session.background = self.background.clone();
         Some(session)
     }
 
     /// Lists session IDs discovered on disk (not already in memory).
     fn discover_persisted_sessions(&self) -> Vec<AcpSession> {
-        let sessions_dir = self.workdir.join(".roko").join("sessions");
+        let sessions_dir =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).chat_sessions_dir();
         let entries = match std::fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
             Err(_) => return Vec::new(),
@@ -1498,7 +1504,8 @@ impl SessionManager {
 
     /// Removes persisted sessions older than `max_age`.
     pub fn gc_old_sessions(&self, max_age: chrono::Duration) {
-        let sessions_dir = self.workdir.join(".roko").join("sessions");
+        let sessions_dir =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).chat_sessions_dir();
         let entries = match std::fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
             Err(_) => return,
@@ -1795,12 +1802,12 @@ pub fn resolve_bare_mode(config_override: Option<bool>, workdir: &Path) -> bool 
     }
     // Auto-detect from workspace state:
     // A roko workspace has `.roko/` with state content, or `roko.toml` at root.
-    let roko_dir = workdir.join(".roko");
-    let has_roko_dir = roko_dir.is_dir()
-        && (roko_dir.join("state").is_dir()
-            || roko_dir.join("signals.jsonl").exists()
-            || roko_dir.join("engrams.jsonl").exists() // legacy name
-            || roko_dir.join("episodes.jsonl").exists());
+    let layout = roko_core::layout::RokoLayout::for_project(workdir);
+    let has_roko_dir = layout.root().is_dir()
+        && (layout.state_dir().is_dir()
+            || layout.signals_path().exists()
+            || layout.engrams_path().exists() // legacy name
+            || layout.episodes_path().exists());
     let has_config = workdir.join("roko.toml").is_file();
 
     // Full mode if this looks like a roko workspace, bare mode otherwise.
@@ -2081,26 +2088,18 @@ pub fn build_slash_commands(bare_mode: bool) -> Vec<SlashCommand> {
     }
 }
 
-fn default_modes(current_mode_id: &str) -> ModesInfo {
+/// The modes `session/new` offers, with `current` selected.
+fn available_modes(current: AcpMode) -> ModesInfo {
     ModesInfo {
-        current_mode_id: current_mode_id.to_owned(),
-        available_modes: vec![
-            ModeInfo {
-                id: "code".to_owned(),
-                name: "Code".to_owned(),
-                description: "Implement and edit code directly.".to_owned(),
-            },
-            ModeInfo {
-                id: "plan".to_owned(),
-                name: "Plan".to_owned(),
-                description: "Focus on planning before execution.".to_owned(),
-            },
-            ModeInfo {
-                id: "research".to_owned(),
-                name: "Research".to_owned(),
-                description: "Gather context and analyze options.".to_owned(),
-            },
-        ],
+        current_mode_id: current.id().to_owned(),
+        available_modes: AcpMode::ALL
+            .into_iter()
+            .map(|mode| ModeInfo {
+                id: mode.id().to_owned(),
+                name: mode.name().to_owned(),
+                description: mode.description().to_owned(),
+            })
+            .collect(),
     }
 }
 
@@ -2668,8 +2667,7 @@ context_window = 8192
     #[test]
     fn conversation_history_push_and_trim() {
         let mut session = AcpSession::new(session_params("history"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("hi there".into());
+        session.push_exchange("hello".into(), "hi there".into());
         assert_eq!(session.conversation_history.len(), 2);
         assert_eq!(session.conversation_history[0].role, TurnRole::User);
         assert_eq!(session.conversation_history[1].role, TurnRole::Assistant);
@@ -2679,17 +2677,26 @@ context_window = 8192
     fn conversation_history_trims_by_count() {
         let mut session = AcpSession::new(session_params("trim"));
         for i in 0..50 {
-            session.push_user_turn(format!("msg {i}"));
+            session.push_exchange(format!("msg {i}"), format!("answer {i}"));
         }
         assert!(session.conversation_history.len() <= MAX_HISTORY_TURNS);
+        assert_eq!(session.conversation_history[0].role, TurnRole::User);
+        assert_eq!(
+            session
+                .conversation_history
+                .last()
+                .map(|turn| &turn.content),
+            Some(&"answer 49".to_string())
+        );
     }
 
+    /// Trimming by size keeps a user turn at the front: an answer whose
+    /// prompt was trimmed goes with it.
     #[test]
     fn conversation_history_trims_by_chars() {
         let mut session = AcpSession::new(session_params("trim-chars"));
-        // Push a few large messages.
         for _ in 0..5 {
-            session.push_user_turn("x".repeat(20_000));
+            session.push_exchange("x".repeat(20_000), "ok".into());
         }
         let total: usize = session
             .conversation_history
@@ -2697,16 +2704,17 @@ context_window = 8192
             .map(|t| t.content.len())
             .sum();
         assert!(total <= MAX_HISTORY_CHARS);
+        assert_eq!(session.conversation_history[0].role, TurnRole::User);
+        assert_eq!(session.conversation_history.len() % 2, 0);
     }
 
     #[test]
     fn mode_change_clears_history() {
         let mut session = AcpSession::new(session_params("mode"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("hi".into());
+        session.push_exchange("hello".into(), "hi".into());
         assert_eq!(session.conversation_history.len(), 2);
 
-        session.set_mode("plan".into());
+        session.set_mode(AcpMode::Plan);
         assert!(session.conversation_history.is_empty());
     }
 
@@ -2720,12 +2728,12 @@ context_window = 8192
         assert!(code_prompt.contains("expert code implementer"));
 
         let mut plan_session = session.clone();
-        plan_session.set_mode("plan".into());
+        plan_session.set_mode(AcpMode::Plan);
         let plan_prompt = plan_session.build_system_prompt(workdir, None);
         assert!(plan_prompt.contains("software architect and strategist"));
 
         let mut research_session = session;
-        research_session.set_mode("research".into());
+        research_session.set_mode(AcpMode::Research);
         let research_prompt = research_session.build_system_prompt(workdir, None);
         assert!(research_prompt.contains("technical researcher"));
 
@@ -2836,8 +2844,7 @@ context_window = 8192
     #[test]
     fn build_messages_array_includes_history() {
         let mut session = AcpSession::new(session_params("messages"));
-        session.push_user_turn("first".into());
-        session.push_assistant_turn("response".into());
+        session.push_exchange("first".into(), "response".into());
 
         let messages = session.build_messages_array("system text", "current prompt");
         // system + 2 history turns + current user
@@ -2848,24 +2855,6 @@ context_window = 8192
         assert_eq!(messages[2]["role"], "assistant");
         assert_eq!(messages[3]["role"], "user");
         assert_eq!(messages[3]["content"], "current prompt");
-    }
-
-    #[test]
-    fn build_history_context_for_cli_formats_xml() {
-        let mut session = AcpSession::new(session_params("cli-ctx"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("world".into());
-
-        let ctx = session.build_history_context_for_cli();
-        assert!(ctx.contains("<conversation_history>"));
-        assert!(ctx.contains("<user>\nhello\n</user>"));
-        assert!(ctx.contains("<assistant>\nworld\n</assistant>"));
-    }
-
-    #[test]
-    fn empty_history_produces_empty_cli_context() {
-        let session = AcpSession::new(session_params("empty"));
-        assert!(session.build_history_context_for_cli().is_empty());
     }
 
     #[test]
@@ -2880,8 +2869,7 @@ context_window = 8192
         // Add some history.
         {
             let session = manager.get_session_mut(&session_id).unwrap();
-            session.push_user_turn("hello".into());
-            session.push_assistant_turn("hi there".into());
+            session.push_exchange("hello".into(), "hi there".into());
         }
 
         manager.persist_session(&session_id);

@@ -190,8 +190,8 @@ Code intelligence spans two layers:
 ## Current Implementation Status
 
 The `roko-index` crate ships 6 modules (parser, symbol, graph, hdc,
-workspace, sqlite) at ~5,822 lines with 88 tests. Three language providers
-ship (Rust at 1,387 lines, TypeScript at 939, Go at 672) totaling 104 tests.
+workspace, sqlite). Three language providers ship: Rust (with a feature-gated
+tree-sitter backend), TypeScript and Go.
 The `roko-mcp-code` MCP server implements all 10 planned tools (2,330 lines,
 16 tests). SQLite persistence is feature-gated and enabled by `roko-cli`.
 CLI commands (`roko index build/rebuild/search/stats`) are wired.

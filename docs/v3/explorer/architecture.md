@@ -51,12 +51,11 @@ graph TB
         CHAIN["roko-chain<br/><i>Registry, marketplace,<br/>arena, DeFi state machines</i>"]
     end
 
-    subgraph T7["Tier 7: MCP, Plugin, Gateway"]
+    subgraph T7["Tier 7: MCP, Plugin"]
         direction LR
         MCPGH["roko-mcp-github<br/><i>GitHub plan PRs, CI</i>"]
         MCPSTDIO["roko-mcp-stdio<br/><i>JSON-RPC transport</i>"]
         PLUGIN["roko-plugin<br/><i>Signed deps, WASM hooks,<br/>strict admission</i>"]
-        GATEWAY["roko-gateway<br/><i>9-stage inference pipeline,<br/>caching, cost, backpressure</i>"]
     end
 
     subgraph T6["Tier 6: Code Intelligence"]
@@ -87,9 +86,9 @@ graph TB
     subgraph T3["Tier 3: Agent and Composition"]
         direction LR
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
-        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
-        GATE["roko-gate<br/><i>19 gates, 7 rungs,<br/>adaptive thresholds</i>"]
-        CONDUCTOR["roko-conductor<br/><i>12 watchers,<br/>circuit breaker</i>"]
+        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>role identities</i>"]
+        GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
+        CONDUCTOR["roko-conductor<br/><i>attempt watchers,<br/>circuit breaker</i>"]
     end
 
     subgraph T2["Tier 2: Execution Engine"]
@@ -147,7 +146,6 @@ graph TB
     LANGGO --> IDX
 
     PLUGIN --> CORE
-    GATEWAY --> CORE
     MCPGH --> MCPSTDIO
 
     CHAIN --> CORE
@@ -192,7 +190,6 @@ graph TB
     click LANGTS "/depth/34-code-intel/language-providers" "TypeScript language provider"
     click LANGGO "/depth/34-code-intel/language-providers" "Go language provider"
     click PLUGIN "/depth/19-tools/plugin-sdk" "Plugin SDK"
-    click GATEWAY "/20-GATEWAY" "Inference gateway"
     click MCPGH "/depth/19-tools/mcp-github" "GitHub MCP"
     click MCPSTDIO "/depth/19-tools/mcp-architecture" "MCP stdio transport"
     click CHAIN "/23-PAYMENTS-ECONOMY" "Chain and economy"
@@ -235,9 +232,9 @@ LLM dispatch, prompt assembly, and verification.
 | Crate | Primary responsibility | Key types |
 |-------|----------------------|-----------|
 | [roko-agent](/05-AGENT) | 12 LLM provider backends, tool loop, MCP, safety layer | `AgentDispatcher`, `SafetyLayer` |
-| [roko-compose](/06-COMPOSITION) | 9-layer prompt builder, 11 role templates, enrichment | `SystemPromptBuilder`, `RoleSystemPromptSpec` |
+| [roko-compose](/06-COMPOSITION) | 9-layer prompt builder, role identities, budget-fitted composition | `SystemPromptBuilder`, `RoleSystemPromptSpec` |
 | [roko-gate](/07-GATES) | 19 gate types, 7-rung pipeline, adaptive thresholds | `GatePipeline`, `AdaptiveThresholds` |
-| [roko-conductor](/30-CONDUCTOR) | 12 watchers, circuit breaker, diagnosis engine | `Conductor`, `CircuitBreaker` |
+| [roko-conductor](/30-CONDUCTOR) | Watchers that supervise a Graph run's attempts (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat), circuit breaker, diagnosis engine | `Conductor`, `CircuitBreaker` |
 
 ### Tier 4: Learning and Memory {#tier-4}
 
@@ -258,7 +255,7 @@ User-facing and integration surfaces.
 |-------|----------------------|-------|
 | [roko-cli](/28-CLI) | Main binary, 85+ commands, plan runner, TUI dashboard | 10 TUI tabs (F1-F10) |
 | [roko-serve](/26-HTTP-API) | HTTP control plane on :6677 | REST routes + SSE + WS |
-| [roko-acp](/27-ACP) | Editor integration protocol (Cursor, etc.) | 180 tests |
+| [roko-acp](/27-ACP) | Editor integration protocol (Cursor, etc.) | JSON-RPC over stdio |
 | [roko-agent-server](/depth/26-http/04-sidecar-api) | Per-agent HTTP sidecar | 14 routes |
 
 ### Tier 6-9: Ecosystem {#tier-6-9}

@@ -19,7 +19,7 @@ impl GraphTaskDispatcher {
         plan_id: &str,
         task_id: &str,
         attempt: u32,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
     ) {
         let Some(tui) = &self.tui_bridge else {
             return;
@@ -35,7 +35,7 @@ fn reasoning_cuts(
     plan_id: &str,
     task_id: &str,
     attempt: u32,
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    dispatch: &crate::dispatch::AgentResultDispatch,
 ) -> Vec<roko_core::DashboardEvent> {
     let turns: Vec<&serde_json::Value> = dispatch
         .result
@@ -157,8 +157,8 @@ mod tests {
         let output = Signal::builder(Kind::AgentOutput)
             .body(Body::text("done"))
             .build();
-        let dispatch = crate::dispatch_v2::AgentResultDispatch {
-            target: crate::dispatch_v2::ProviderDispatchSpec {
+        let dispatch = crate::dispatch::AgentResultDispatch {
+            target: crate::dispatch::ProviderDispatchSpec {
                 model_key: "glm-4-7".to_string(),
                 model_slug: "glm-4.7".to_string(),
                 provider_id: "zai".to_string(),
@@ -169,7 +169,7 @@ mod tests {
                     ..ModelProfile::default()
                 }),
                 provider_config: None,
-                runtime: crate::dispatch_v2::ProviderRuntime::AgentResultBridge {
+                runtime: crate::dispatch::ProviderRuntime::AgentResultBridge {
                     provider_kind: ProviderKind::OpenAiCompat,
                 },
             },

@@ -131,7 +131,7 @@ fn load_subscription_by_id(workdir: &Path, id: &str) -> Result<roko_serve::dispa
 }
 
 fn subscription_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("subscriptions")
+    roko_fs::RokoLayout::for_project(&workdir).subscriptions_dir()
 }
 
 fn subscription_path(workdir: &Path, id: &str) -> PathBuf {

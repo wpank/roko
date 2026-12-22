@@ -18,6 +18,7 @@ use tower::ServiceExt;
 
 use crate::deploy::create_backend;
 use crate::routes::build_router;
+use crate::run_table::Run;
 use crate::runtime::{
     CliRuntime, DashboardInfo, NoOpRuntime, PlanExecutionResult, RunResult, SessionStatusInfo,
 };
@@ -176,6 +177,24 @@ impl CliRuntime for RecordingRuntime {
             plan_checks: Vec::new(),
             workspace_rungs: true,
             workspace_rung_names: Vec::new(),
+        }))
+    }
+
+    /// A run that takes every control command: `("control", workdir,
+    /// command)`.
+    async fn send_run_control(
+        &self,
+        workdir: &std::path::Path,
+        command: crate::runtime::RunControl,
+    ) -> anyhow::Result<Option<crate::runtime::RunControlReply>> {
+        self.calls.lock().expect("lock calls").push(RecordedCall {
+            kind: "control",
+            workdir: workdir.to_path_buf(),
+            arg: command.label().to_string(),
+        });
+        Ok(Some(crate::runtime::RunControlReply {
+            accepted: true,
+            message: format!("{} taken", command.label()),
         }))
     }
 
@@ -373,7 +392,9 @@ fn test_state() -> (tempfile::TempDir, Arc<AppState>) {
     (dir, state)
 }
 
-fn test_state_with_runtime(runtime: Arc<dyn CliRuntime>) -> (tempfile::TempDir, Arc<AppState>) {
+pub(super) fn test_state_with_runtime(
+    runtime: Arc<dyn CliRuntime>,
+) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempdir().expect("tempdir");
     let workdir = dir.path().to_path_buf();
     let deploy_backend =
@@ -1040,10 +1061,12 @@ async fn generate_plan_from_prompt_calls_the_runtime_with_the_prompt() {
         .and_then(Value::as_str)
         .expect("plan_id in response");
     assert!(!plan_id.is_empty(), "plan_id must not be empty");
+    let op_id = body["id"].as_str().expect("the operation's id");
 
     tokio::time::timeout(std::time::Duration::from_secs(1), notify.notified())
         .await
         .expect("runtime should be called");
+    wait_for_operation_task(&state, op_id).await;
 
     let calls = calls.lock().expect("lock calls");
     assert_eq!(calls.len(), 1);
@@ -1346,8 +1369,8 @@ async fn generate_plan_that_writes_no_plan_fails_its_operation() {
 
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Some(op) = state.operations.read().await.get(&op_id)
-                && !matches!(op.status, OperationStatus::Running)
+            if let Some(op) = state.runs.read().await.operation(&op_id)
+                && op.status.state.is_terminal()
             {
                 return op.status.clone();
             }
@@ -1356,13 +1379,16 @@ async fn generate_plan_that_writes_no_plan_fails_its_operation() {
     })
     .await
     .expect("the operation finishes");
-    match status {
-        OperationStatus::Failed { error } => assert!(
-            error.contains("finished without writing plan"),
-            "unexpected error: {error}"
-        ),
-        other => panic!("a generation that wrote no plan must fail, got {other:?}"),
-    }
+    assert_eq!(
+        status.state,
+        crate::state::RunState::Failed,
+        "a generation that wrote no plan must fail, got {status:?}"
+    );
+    let error = status.error.unwrap_or_default();
+    assert!(
+        error.contains("finished without writing plan"),
+        "unexpected error: {error}"
+    );
 
     let lifecycle: Vec<String> = state
         .state_hub
@@ -1797,10 +1823,10 @@ async fn plan_completions_of_single_plan_run(fail_before_start: bool) -> Vec<boo
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let finished = state
-                .active_plans
+                .runs
                 .read()
                 .await
-                .get("hello")
+                .plan("hello")
                 .is_none_or(|run| run.handle.is_finished());
             if finished {
                 break;
@@ -1889,10 +1915,10 @@ async fn plan_run_completion_reaches_ws_with_its_run_id() {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let finished = state
-                    .active_plans
+                    .runs
                     .read()
                     .await
-                    .get("hello")
+                    .plan("hello")
                     .is_none_or(|run| run.handle.is_finished());
                 if finished {
                     break;
@@ -1904,10 +1930,10 @@ async fn plan_run_completion_reaches_ws_with_its_run_id() {
         .expect("the run task should finish");
 
         let recorded = state
-            .active_plans
+            .runs
             .read()
             .await
-            .get("hello")
+            .plan("hello")
             .map(|run| run.status.state)
             .expect("the run's handle");
         let mut ends = Vec::new();
@@ -2084,6 +2110,27 @@ async fn ended_plan_status(state: &Arc<AppState>, id: &str) -> Value {
     })
     .await
     .expect("the run ends")
+}
+
+/// Wait, at most five seconds, until operation `op_id`'s task has ended. A plan
+/// generation records how it ended (`.roko/state/operations.jsonl`) and
+/// publishes its last events after its runtime call returns; a test that ends
+/// first drops its temporary workspace under them, and the writes recreate it
+/// in `TMPDIR` (bug-6f70e8).
+async fn wait_for_operation_task(state: &AppState, op_id: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state
+            .runs
+            .read()
+            .await
+            .operation(op_id)
+            .is_some_and(|op| !op.handle.is_finished())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the operation's task ends");
 }
 
 /// Wait, at most five seconds, until `done` holds.
@@ -2391,9 +2438,11 @@ async fn resume_plan_runs_the_plan_directory() {
 }
 
 /// 1208 (decision 1206: pause holds): `POST /api/plans/{id}/pause` sends
-/// the run's plan-set driver a pause through its control file and leaves the
-/// run going, uncancelled; `POST /api/plans/{id}/resume` sends the held run a
-/// resume instead of starting the plan again.
+/// the run's plan-set driver a pause through its control socket and leaves
+/// the run going, uncancelled; `POST /api/plans/{id}/resume` sends the held
+/// run a resume instead of starting the plan again. A pause, a resume and a
+/// pause sent one after the other reach the run in that order, each answered
+/// (find-9e63e0: the control file could lose one).
 #[tokio::test]
 async fn rest_pause_holds_the_run_without_cancelling() {
     use crate::state::PlanHandle;
@@ -2410,48 +2459,39 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         id: "run-1".to_string(),
         plan_dir: state.workdir.join("plans").join("held-plan"),
         members: vec!["held-plan".to_string()],
-        status: crate::state::PlanRunStatus::running(),
+        status: crate::state::RunStatus::running(),
         handle,
         cancel: cancel.clone(),
         max_usd: None,
         started_at: chrono::Utc::now(),
     };
     state
-        .active_plans
+        .runs
         .write()
         .await
-        .insert("held-plan".to_string(), plan_handle);
+        .insert("held-plan".to_string(), Run::Plan(plan_handle));
 
-    // The run's plan-set driver takes each command written to its control
-    // file, as `forward_control_file` does.
-    let control = roko_fs::RokoLayout::for_project(&state.workdir)
-        .state_dir()
-        .join("control.json");
-    let (taken_tx, mut taken) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let driver = tokio::spawn(async move {
-        loop {
-            if let Ok(text) = tokio::fs::read_to_string(&control).await {
-                let _ = tokio::fs::remove_file(&control).await;
-                let command: Value = serde_json::from_str(&text).expect("a control command");
-                let action = command["command"].as_str().unwrap_or_default();
-                if taken_tx.send(action.to_string()).is_err() {
-                    break;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    });
+    // The commands the run took, in the order it took them.
+    let controls = || {
+        calls
+            .lock()
+            .expect("lock calls")
+            .iter()
+            .filter(|call| call.kind == "control")
+            .map(|call| call.arg.clone())
+            .collect::<Vec<_>>()
+    };
 
     let paused = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
         .await
         .expect("pause the run");
     assert_eq!(paused.0["paused"], true);
     assert_eq!(paused.0["run_id"], "run-1");
-    assert_eq!(taken.recv().await.as_deref(), Some("pause"));
+    assert_eq!(controls(), ["pause"]);
     assert!(!cancel.is_cancelled(), "pause cancelled the run");
     {
-        let active = state.active_plans.read().await;
-        let run = active.get("held-plan").expect("the run is still active");
+        let table = state.runs.read().await;
+        let run = table.plan("held-plan").expect("the run is still active");
         assert!(!run.handle.is_finished(), "pause stopped the run");
     }
 
@@ -2459,13 +2499,20 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         .await
         .expect("resume the run");
     assert_eq!(resumed.status(), axum::http::StatusCode::OK);
-    assert_eq!(taken.recv().await.as_deref(), Some("resume"));
     assert!(!cancel.is_cancelled(), "resume cancelled the run");
+    let paused_again = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
+        .await
+        .expect("pause the run again");
+    assert_eq!(paused_again.0["paused"], true);
+    assert_eq!(controls(), ["pause", "resume", "pause"]);
     assert!(
-        calls.lock().expect("lock calls").is_empty(),
+        calls
+            .lock()
+            .expect("lock calls")
+            .iter()
+            .all(|call| call.kind == "control"),
         "resuming a held run must not start the plan again"
     );
-    driver.abort();
 }
 
 /// `GET /api/plans/{id}/costs` and `GET /api/plans/{id}/gates` return 200
@@ -3032,17 +3079,17 @@ async fn put_plan_source_returns_409_when_run_is_active() {
         id: "run-1".to_string(),
         plan_dir: state.workdir.join("plans").join("active-plan"),
         members: vec!["active-plan".to_string()],
-        status: crate::state::PlanRunStatus::running(),
+        status: crate::state::RunStatus::running(),
         handle,
         cancel,
         max_usd: None,
         started_at: chrono::Utc::now(),
     };
     state
-        .active_plans
+        .runs
         .write()
         .await
-        .insert("active-plan".to_string(), plan_handle);
+        .insert("active-plan".to_string(), Run::Plan(plan_handle));
 
     let body = axum::body::Bytes::from(r#"{"toml":"[meta]\ntitle=\"x\"\n"}"#);
     let result = put_plan_source(State(state), Path("active-plan".into()), body).await;
@@ -3340,7 +3387,7 @@ async fn a_chat_host_plan_is_generated_for_a_chat_host() {
         let (_dir, state) = test_state_with_runtime(runtime);
 
         let notified = notify.notified();
-        start_plan_generation(
+        let (op_id, _) = start_plan_generation(
             &state,
             "Build a widget library".into(),
             &origin,
@@ -3352,6 +3399,7 @@ async fn a_chat_host_plan_is_generated_for_a_chat_host() {
         tokio::time::timeout(std::time::Duration::from_secs(1), notified)
             .await
             .expect("runtime should be called");
+        wait_for_operation_task(&state, &op_id).await;
 
         let recorded: Vec<&str> = calls
             .lock()
@@ -3394,8 +3442,8 @@ async fn plan_generation_status_reports_its_cost() {
 
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Some(op) = state.operations.read().await.get(&op_id)
-                && !matches!(op.status, OperationStatus::Running)
+            if let Some(op) = state.runs.read().await.operation(&op_id)
+                && op.status.state.is_terminal()
             {
                 return op.status.clone();
             }
@@ -3404,13 +3452,12 @@ async fn plan_generation_status_reports_its_cost() {
     })
     .await
     .expect("the operation finishes");
-    let OperationStatus::Completed {
-        result: Some(result),
-    } = status
-    else {
-        panic!("the generation completes with a result, got {status:?}");
-    };
-    let result: Value = serde_json::from_str(&result).expect("result json");
+    assert_eq!(
+        status.state,
+        crate::state::RunState::Succeeded,
+        "the generation completes, got {status:?}"
+    );
+    let result = status.result.expect("the generation's result");
     assert_eq!(result["slug"], slug.as_str(), "{result}");
     assert_eq!(result["cost_usd"], 0.0125, "{result}");
 }
@@ -3601,7 +3648,7 @@ async fn plan_generation_status_outlives_its_handle() {
     )
     .await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while state.operations.read().await.contains_key(&op_id) {
+        while state.runs.read().await.operation(&op_id).is_some() {
             state.gc_completed_handles().await;
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -4122,4 +4169,239 @@ required = false
     let (status, body) = route_json(&state, "GET", "/api/plans/demo/tasks").await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["workspace_rung_names"], json!([]), "{body}");
+}
+
+// ── The portal's golden plan replies (gap-03c060) ────────────────────
+
+/// The portal's golden plan (`apps/portal/src/test/wire/`): `greeting`, two tasks and a two-step
+/// plan check, whose one run passed both tasks. roko-core's `tests/portal_wire.rs` writes that
+/// run's events and snapshot; this runtime gives the routes the plan's tasks, summary and
+/// checkpoint, so [`the_portal_s_golden_plan_replies_match_what_serve_sends`] can write the plan
+/// replies from what the routes send.
+struct GoldenPlanRuntime;
+
+impl GoldenPlanRuntime {
+    /// The run the plan's checkpoint records.
+    const RUN_ID: &'static str = "31e52490-4366-4ca8-9aa5-7e1e81b45fc1";
+}
+
+#[async_trait::async_trait]
+impl CliRuntime for GoldenPlanRuntime {
+    async fn run_once(
+        &self,
+        _workdir: &std::path::Path,
+        _prompt: &str,
+    ) -> anyhow::Result<RunResult> {
+        anyhow::bail!("the golden plan only answers reads")
+    }
+
+    async fn load_plan_summary(
+        &self,
+        _workdir: &std::path::Path,
+        plan_id: &str,
+    ) -> anyhow::Result<Option<crate::plan_types::PlanSummaryDto>> {
+        Ok(Some(crate::plan_types::PlanSummaryDto {
+            id: plan_id.to_string(),
+            title: "Say hello from the command line".to_string(),
+            task_count: 2,
+            tasks_done: 2,
+            tasks_failed: 0,
+            completed: true,
+            status: "completed".to_string(),
+            superseded_by: None,
+            fixture: false,
+            old_format: false,
+            last_error: None,
+            group: None,
+            estimated_minutes: Some(12),
+        }))
+    }
+
+    async fn load_plan_tasks(
+        &self,
+        _workdir: &std::path::Path,
+        plan_id: &str,
+    ) -> anyhow::Result<Option<crate::plan_types::PlanTasksDto>> {
+        use crate::plan_types::{PlanTaskDto, PlanTaskVerifyDto};
+
+        let step = |phase: &str, command: &str| PlanTaskVerifyDto {
+            phase: phase.to_string(),
+            command: command.to_string(),
+            fail_msg: None,
+            timeout_ms: None,
+        };
+        let tasks = vec![
+            PlanTaskDto {
+                id: "T1".to_string(),
+                title: "Write the greeting module".to_string(),
+                description: Some(
+                    "Write src/greeting.rs with a greet() that says hello.".to_string(),
+                ),
+                role: Some("implementer".to_string()),
+                tier: "focused".to_string(),
+                status: "pending".to_string(),
+                depends_on: Vec::new(),
+                files: vec!["src/greeting.rs".to_string()],
+                completed: false,
+                verify_phases: vec!["test".to_string()],
+                model_hint: None,
+                estimated_minutes: Some(5),
+                verify: vec![PlanTaskVerifyDto {
+                    fail_msg: Some("the greeting tests fail".to_string()),
+                    timeout_ms: Some(600_000),
+                    ..step("test", "cargo test -p greeting")
+                }],
+            },
+            PlanTaskDto {
+                id: "T2".to_string(),
+                title: "Add the command-line entry point".to_string(),
+                description: None,
+                role: None,
+                tier: "focused".to_string(),
+                status: "pending".to_string(),
+                depends_on: vec!["T1".to_string()],
+                files: vec!["src/main.rs".to_string()],
+                completed: false,
+                verify_phases: vec!["build".to_string()],
+                model_hint: None,
+                estimated_minutes: None,
+                verify: vec![step("build", "cargo build")],
+            },
+        ];
+        Ok(Some(crate::plan_types::PlanTasksDto {
+            plan_id: plan_id.to_string(),
+            task_count: tasks.len(),
+            tasks,
+            title: Some("Say hello from the command line".to_string()),
+            max_parallel: 2,
+            plan_checks: vec![
+                step("plan", "cargo build --workspace"),
+                step("plan", "cargo test --workspace"),
+            ],
+            workspace_rungs: false,
+            workspace_rung_names: Vec::new(),
+        }))
+    }
+
+    async fn checkpoint_run(
+        &self,
+        _workdir: &std::path::Path,
+        _plan_dir: &std::path::Path,
+    ) -> anyhow::Result<Option<crate::runtime::CheckpointRun>> {
+        Ok(Some(crate::runtime::CheckpointRun {
+            run_id: Self::RUN_ID.to_string(),
+            status: "succeeded".to_string(),
+            passed_tasks: vec!["T1".to_string(), "T2".to_string()],
+            tasks_left: Vec::new(),
+            resumable: false,
+            delivery_pending: false,
+            continues: false,
+            reason: None,
+            spent_usd: Some(0.875),
+        }))
+    }
+
+    fn session_status(&self, workdir: PathBuf) -> SessionStatusInfo {
+        SessionStatusInfo {
+            session_id: None,
+            workdir,
+            daemon_running: false,
+            signal_count: None,
+            episode_count: None,
+            last_episode_passed: None,
+        }
+    }
+
+    fn dashboard_scaffold(&self, _workdir: &std::path::Path) -> DashboardInfo {
+        DashboardInfo {
+            rendered: String::new(),
+        }
+    }
+}
+
+/// Rewrites the portal's golden files instead of comparing with them, as roko-core's
+/// `tests/portal_wire.rs` does.
+const UPDATE_PORTAL_WIRE: &str = "ROKO_UPDATE_PORTAL_WIRE";
+
+/// `value` with every object's keys sorted, so a golden file reads the same whichever map order
+/// a build of serde_json keeps.
+fn sorted_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted_keys(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted_keys).collect()),
+        other => other,
+    }
+}
+
+/// Compare `reply` with the portal's golden file `name`, or rewrite the file when
+/// [`UPDATE_PORTAL_WIRE`] is set.
+fn check_portal_golden(name: &str, reply: Value) {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/portal/src/test/wire");
+    let path = dir.join(name);
+    if std::env::var_os(UPDATE_PORTAL_WIRE).is_some() {
+        let mut document =
+            serde_json::to_string_pretty(&sorted_keys(reply)).expect("format the reply");
+        document.push('\n');
+        std::fs::write(&path, document).expect("write the golden file");
+        return;
+    }
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display())),
+    )
+    .expect("the golden file is JSON");
+    // Compared as JSON, not text: a map's key order is not part of the wire.
+    assert!(
+        golden == reply,
+        "{} no longer matches what roko serve sends:\n{}\nIf the change is deliberate, rewrite \
+         it with {UPDATE_PORTAL_WIRE}=1 cargo test -p roko-serve --lib \
+         the_portal_s_golden_plan_replies_match_what_serve_sends, then run the portal's tests \
+         (npx vitest run src/test/wire.test.ts in apps/portal); the portal may need the change \
+         too.",
+        path.display(),
+        serde_json::to_string_pretty(&reply).unwrap_or_default()
+    );
+}
+
+/// gap-03c060: the portal's golden plan replies are what `GET /api/plans/{id}/tasks` and
+/// `GET /api/plans/{id}` send for its golden run, written by this test
+/// (`ROKO_UPDATE_PORTAL_WIRE=1`) and compared with on every run, so a serve change to either
+/// reply fails here, naming the portal's file, instead of passing both CI jobs. The run's
+/// cap and the time serve accepted it come from its run handle, pinned here: the run started
+/// 500 ms before its first event (roko-core's `tests/portal_wire.rs`, `T0`).
+#[tokio::test]
+async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
+    let (_dir, state) = test_state_with_runtime(Arc::new(GoldenPlanRuntime));
+    let started_at =
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(1_779_999_999_500).expect("a time");
+    state.runs.write().await.insert(
+        "greeting".to_string(),
+        Run::Plan(PlanHandle {
+            id: GoldenPlanRuntime::RUN_ID.to_string(),
+            plan_dir: state.workdir.join("plans/greeting"),
+            members: vec!["greeting".to_string()],
+            status: crate::state::RunStatus::ended(crate::state::RunState::Succeeded, None),
+            handle: tokio::spawn(async {}),
+            cancel: CancelToken::new(),
+            max_usd: Some(3.0),
+            started_at,
+        }),
+    );
+
+    let (status, tasks) = route_json(&state, "GET", "/api/plans/greeting/tasks").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{tasks}");
+    check_portal_golden("plan-tasks.json", tasks);
+
+    let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+    check_portal_golden("plan-detail.json", detail);
 }

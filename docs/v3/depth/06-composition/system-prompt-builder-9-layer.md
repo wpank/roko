@@ -25,9 +25,9 @@ inference gateway to place KV-cache breakpoints for maximum prefix reuse.
 | 1 | Role Identity | System | `role_prompts.rs`, templates | Who the agent is, what it specializes in |
 | 2 | Conventions | System | CLAUDE.md / project config | Project patterns, style rules, safety constraints |
 | 3a | Domain Context | Session | Project knowledge, workspace map | Domain-specific knowledge for this project |
-| 3b | Assembled Context | Session | Knowledge store, enrichment | Task-relevant retrieved context |
+| 3b | Assembled Context | Session | Task TOML, plan brief, retry feedback, workspace map | The task's files, checks and surroundings |
 | 3c | Pheromone Signals | Session | Stigmergic signals | Active environmental signals guiding behavior |
-| 4 | Task Context | Task | Task TOML, brief | What the agent should do right now |
+| 4 | Task Context | Task | Plan id, task id and description | What the agent should do right now |
 | 4b | Gate Feedback | Dynamic | Prior verification failures | Structured retry digest from failed attempts |
 | 5 | Tool Instructions | System | Tool definitions, MCP config | Available tools and how to use them |
 | 6 | Relevant Techniques | Task | Playbook rules, learned skills, tool hints | Learned techniques to prefer for this task |
@@ -37,20 +37,26 @@ inference gateway to place KV-cache breakpoints for maximum prefix reuse.
 ### Layer 1: Role Identity
 
 The foundation layer. Defines the agent's role, expertise, and behavioral style.
-Each of the 11 role templates provides a distinct identity:
+`role_identity_for` (`crates/roko-compose/src/role_identity.rs`) gives each role its identity
+text; they open like this:
 
 ```
-Strategist:        "You are a technical strategist who decomposes complex tasks..."
-Implementer:       "You are a senior software engineer implementing changes..."
-Reviewer:          "You are a software architect reviewing implementation quality..."
-Scribe:            "You are a technical writer documenting implementations..."
-Conductor:         "You coordinate multi-agent plan execution..."
-Researcher:        "You conduct deep research on technical topics..."
-Refactorer:        "You restructure code without changing behavior..."
-IntegrationTester: "You validate that changes work across system boundaries..."
-QuickReviewer:     "You are a fast-turnaround code reviewer..."
-TaskImplementer:   "You implement a specific, well-defined task..."
+Strategist:        "You are the Strategist. Your job is to analyze the plan and produce a brief..."
+Implementer:       "You are the Implementer. Your job is to write production-quality code..."
+Architect:         "You are the Architect. Review the implementation for code quality."
+Auditor:           "You are the Auditor. Verify the implementation matches the specification."
+QuickReviewer:     "You are the Quick Reviewer. Do a focused single-pass review..."
+Scribe:            "You are the Scribe. Write reference documentation for the implementation."
+Critic:            "You are the Critic. Review the Scribe's documentation for quality..."
+AutoFixer:         "You are the Quick-Fixer. Your ONLY job is to fix the specific issues..."
+IntegrationTester: "You are the Integration Tester. Plans have been merged and you must verify..."
+Refactorer:        "You are the Refactorer. Reshape existing code to improve structure..."
+Researcher:        "You are the Researcher. Gather evidence from the codebase, docs, and runtime..."
+Conductor:         "You are the Conductor. Coordinate execution across agents, phases, and retries..."
 ```
+
+Any other role gets a one-line identity naming its label. An editor session (`roko acp`) and a
+chat open with identities of their own (`PromptSurface`).
 
 Role identity is placed in the System cache tier because it is identical across
 all tasks for the same role. A 20-plan run with 40 Implementer spawns hits the
@@ -78,14 +84,26 @@ within a session:
 
 ### Layer 3b: Assembled Context
 
-Task-relevant retrieved context from the knowledge store and enrichment
-pipeline:
+The context assembled for the task, emitted as the `context_layer` section
+under a "Relevant Context" heading. On the plan path, roko-cli's prompt builder
+(`build_runner_context` in `crates/roko-cli/src/dispatch/prompt_builder.rs`)
+fills it with:
 
-- Knowledge entries matching the task description (via HDC similarity or keyword)
-- Episode summaries from similar past tasks
-- Enrichment artifacts (research memos, dependency manifests)
+- The task's files in scope, acceptance criteria, verify commands, allowed
+  tools and change impact, and the checkout's prebuilt build trees
+- On a retry, the failing check's feedback
+- The outputs of the tasks it depends on, and the plans running beside it
+- The workspace map and workspace context, the plan's `brief.md`
+  (`roko plan prepare`), its sibling tasks and the error patterns
 
-Separate from 3a because its content is task-specific while 3a is session-level.
+A role with no budget for that context (`context: 0` in `budget_for`) gets
+only its verify commands, the prebuilt build trees and the retry feedback
+(`minimal_runner_context`). The contents of the task's declared files follow
+in a section of their own (`file_context`), under the role's file budget; a
+role with no file budget keeps them at the end of Layer 3b. The knowledge
+entries, episodes and playbooks the plan path retrieves go into Layer 3 as
+domain notes. Both layers sit in the Session cache tier; `context_layer` is
+Critical and sorts ahead of the domain context, which is High.
 
 ### Layer 3c: Pheromone Signals
 
@@ -100,11 +118,10 @@ section within the Session cache tier.
 
 ### Layer 4: Task Context
 
-The specific task the agent should perform:
-
-- Task TOML (description, files to modify, acceptance criteria)
-- Task brief (What/Why/How summary from enrichment)
-- Iteration memory (what was tried before and why it failed)
+The specific task the agent should perform. On the plan path the layer holds
+the plan id and the task's id with its description (its title when it has
+none); the task's files, acceptance criteria and, on a retry, the failing
+check's feedback are in Layer 3b.
 
 ### Layer 4b: Gate Feedback
 
@@ -384,4 +401,4 @@ identity instructions for token-constrained contexts.
 - [lost-in-the-middle-u-shape.md](lost-in-the-middle-u-shape.md) -- Attention curve
 - [affect-modulated-retrieval.md](affect-modulated-retrieval.md) -- PAD modulation
 - `crates/roko-compose/src/system_prompt_builder.rs` -- Implementation source
-- `crates/roko-compose/src/templates/` -- Role template directory
+- `crates/roko-compose/src/role_identity.rs` -- Role identities

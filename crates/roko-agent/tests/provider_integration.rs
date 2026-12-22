@@ -367,9 +367,11 @@ async fn ollama_local_via_factory_uses_mock_server() {
     .to_string();
     let (base_url, captured, handle) = spawn_chat_server(response);
     let config = ollama_local_config(base_url);
+    let workspace = tempfile::tempdir().expect("tempdir");
     let options = AgentOptions {
         timeout_ms: Some(2_500),
         name: "ollama-local-agent".to_string(),
+        immune_root: Some(workspace.path().to_path_buf()),
         ..Default::default()
     };
 
@@ -420,9 +422,11 @@ mod live {
         }
 
         let config = zai_config("https://api.z.ai/api/paas/v4");
+        let workspace = tempfile::tempdir().expect("tempdir");
         let options = AgentOptions {
             timeout_ms: Some(120_000),
             name: "glm-zai-live".to_string(),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 

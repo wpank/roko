@@ -25,8 +25,8 @@ use roko_core::foundation::{
     TokenUsage,
 };
 use roko_core::tool::{
-    NoopAuditSink, NoopMetricsSink, NoopTraceSink, ToolContext, ToolDef, ToolHandler,
-    ToolPermission, VecToolRegistry,
+    CorrelationEnvelope, NoopAuditSink, NoopMetricsSink, NoopTraceSink, ToolContext, ToolDef,
+    ToolHandler, ToolPermission, VecToolRegistry,
 };
 use roko_learn::provider_health::ProviderHealthRegistry;
 use tokio::sync::mpsc;
@@ -41,8 +41,8 @@ use super::{
     context::model_input_messages_from_wire,
     emit_dispatch_failure, send_cognitive_event,
     tools::{
-        AcpBuiltinHandlerResolver, AcpBuiltinToolHandler, AcpMcpHandlerResolver,
-        AcpToolCancelToken, setup_session_mcp_tools, write_session_mcp_config,
+        AcpBuiltinToolHandler, AcpHandlerResolver, AcpToolCancelToken, setup_session_mcp_tools,
+        write_session_mcp_config,
     },
 };
 
@@ -68,8 +68,8 @@ pub(crate) async fn run_anthropic_cognitive_task(
     effort: &str,
     tools_enabled: bool,
     tool_capabilities: ToolPermission,
-    // Agent role used to load the AgentContract for builtin tool permission
-    // checks. Passed verbatim to run_anthropic_tool_loop.
+    // The session's contract role, whose contract the tool loop's dispatcher
+    // holds every tool call to. Passed verbatim to run_anthropic_tool_loop.
     role: &str,
     cancel_token: CancelToken,
     event_sender: mpsc::Sender<CognitiveEvent>,
@@ -144,9 +144,10 @@ pub(crate) async fn run_anthropic_cognitive_task(
 ///
 /// Uses the Anthropic Messages API tool format (`tool_use` / `tool_result` content
 /// blocks) and the shared [`ToolLoop`] infrastructure. When the model emits
-/// `tool_use` blocks the loop executes them via [`execute_acp_builtin_tool`],
-/// appends `tool_result` blocks, and re-calls the model until it produces a
-/// text-only response (or hits the 25-iteration cap).
+/// `tool_use` blocks the loop runs them, the built-in ones through roko-std's
+/// handlers ([`AcpBuiltinToolHandler`]), appends `tool_result` blocks, and
+/// re-calls the model until it produces a text-only response (or hits the
+/// 25-iteration cap).
 ///
 /// Returns `Ok(Some(true))` if the loop handled the request, `Ok(Some(false))`
 /// if the caller should fall through to the plain streaming path, and `Ok(None)`
@@ -163,7 +164,8 @@ pub(crate) async fn run_anthropic_tool_loop(
     tools_enabled: bool,
     tool_capabilities: ToolPermission,
     allowed_tools: Option<Vec<String>>,
-    // Agent role for AgentContract tool permission checks in builtin handlers.
+    // The session's contract role: the dispatcher holds every tool call to its
+    // contract, and an MCP tool whose own name it forbids is refused.
     role: &str,
     provider_health: Arc<ProviderHealthRegistry>,
     rate_limiter: Arc<ProviderRateLimiter>,
@@ -221,18 +223,7 @@ pub(crate) async fn run_anthropic_tool_loop(
     let mut handlers: HashMap<String, Arc<dyn ToolHandler>> = HashMap::new();
     if tools_enabled {
         tools = filter_tools_by_ceiling(acp_builtin_tools(), &tool_capabilities);
-        for tool in &tools {
-            handlers.insert(
-                tool.name.clone(),
-                Arc::new(AcpBuiltinToolHandler {
-                    tool_name: tool.name.clone(),
-                    session_id: session_id.to_string(),
-                    workdir: workdir.to_path_buf(),
-                    event_sender: event_sender.clone(),
-                    role: role.to_string(),
-                }),
-            );
-        }
+        handlers.extend(builtin_handlers(&tools, session_id, workdir, &event_sender));
     }
 
     if !mcp_servers.is_empty() {
@@ -257,7 +248,7 @@ pub(crate) async fn run_anthropic_tool_loop(
     }
 
     let registry = Arc::new(VecToolRegistry::from_tools(tools.clone()));
-    let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpMcpHandlerResolver { handlers });
+    let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpHandlerResolver { handlers });
     let safety = acp_tool_safety(roko_config, role);
     let dispatcher = Arc::new(acp_tool_dispatcher(registry, resolver, safety));
 
@@ -283,19 +274,14 @@ pub(crate) async fn run_anthropic_tool_loop(
         event_sender.clone(),
     ));
 
-    let mut tool_context = ToolContext::new(
+    let tool_context = acp_tool_context(
         workdir,
-        Duration::from_millis(DEFAULT_ACP_REQUEST_MS),
+        session_id,
         tool_capabilities,
-        Arc::new(NoopAuditSink),
-        Arc::new(NoopTraceSink),
-        Arc::new(NoopMetricsSink),
-        Arc::new(AcpToolCancelToken(cancel_token.clone())),
-    )
-    .with_immune_root(workdir)
-    .with_taint_level(CamelTaintLevel::External)
-    .with_env_passthrough(roko_config.agent.env_passthrough.clone());
-    tool_context.allowed_tools = allowed_tools;
+        allowed_tools,
+        &roko_config.agent.env_passthrough,
+        &cancel_token,
+    );
 
     let output = tool_loop
         .run_messages_streaming(messages.to_vec(), &tools, &tool_context, chunk_sender)
@@ -650,7 +636,8 @@ pub(crate) async fn run_openai_compat_cognitive_task(
     effort: &str,
     tools_enabled: bool,
     tool_capabilities: ToolPermission,
-    // Agent role for AgentContract builtin tool permission checks.
+    // The session's contract role, whose contract the tool loops' dispatcher
+    // holds every tool call to.
     role: &str,
     cancel_token: CancelToken,
     event_sender: mpsc::Sender<CognitiveEvent>,
@@ -724,7 +711,6 @@ pub(crate) async fn run_openai_compat_cognitive_task(
             Arc::clone(&rate_limiter),
             tool_capabilities,
             None, // single-agent chat path: all tools allowed
-            role,
             tool_safety,
             data_llm,
             &roko_config.agent.env_passthrough,
@@ -800,7 +786,7 @@ pub(crate) fn config_with_session_effort(roko_config: &RokoConfig, effort: &str)
 }
 
 /// The safety layer for an ACP tool loop: the configured policies plus the
-/// `AgentContract` of the session's contract role (`acp_contract_role_for_mode`).
+/// `AgentContract` of the session's contract role (`AcpMode::contract_role`).
 /// A role without a bundled contract gets the deny-all restricted fallback.
 pub(crate) fn acp_tool_safety(roko_config: &RokoConfig, role: &str) -> SafetyLayer {
     SafetyLayer::from_config(roko_config).with_role(role)
@@ -835,6 +821,63 @@ pub(crate) fn acp_tool_dispatcher(
     safety: SafetyLayer,
 ) -> ToolDispatcher {
     ToolDispatcher::new(registry, resolver).with_safety(safety)
+}
+
+/// The handlers of the built-in `tools` of session `session_id`, by name:
+/// roko-std's, with the editor's approval and tool-call notifications around
+/// them ([`AcpBuiltinToolHandler`]).
+pub(crate) fn builtin_handlers(
+    tools: &[ToolDef],
+    session_id: &str,
+    workdir: &Path,
+    event_sender: &mpsc::Sender<CognitiveEvent>,
+) -> HashMap<String, Arc<dyn ToolHandler>> {
+    tools
+        .iter()
+        .map(|tool| {
+            let handler: Arc<dyn ToolHandler> = Arc::new(AcpBuiltinToolHandler::new(
+                tool.name.clone(),
+                session_id,
+                workdir,
+                event_sender.clone(),
+            ));
+            (tool.name.clone(), handler)
+        })
+        .collect()
+}
+
+/// The context of an ACP tool loop's calls: the session's workdir as the
+/// worktree and immune root, the session's tool capabilities and the call's
+/// tool list, the request timeout, tool output tainted as external,
+/// `env_passthrough` (`[agent] env_passthrough`) for `bash`, and the session
+/// as the agent whose id `bash` marks its commands with
+/// ([`roko_core::child_env::AGENT_ID_ENV`], gap-31e8a7).
+pub(crate) fn acp_tool_context(
+    workdir: &Path,
+    session_id: &str,
+    capabilities: ToolPermission,
+    allowed_tools: Option<Vec<String>>,
+    env_passthrough: &[String],
+    cancel_token: &CancelToken,
+) -> ToolContext {
+    let mut context = ToolContext::new(
+        workdir,
+        Duration::from_millis(DEFAULT_ACP_REQUEST_MS),
+        capabilities,
+        Arc::new(NoopAuditSink),
+        Arc::new(NoopTraceSink),
+        Arc::new(NoopMetricsSink),
+        Arc::new(AcpToolCancelToken(cancel_token.clone())),
+    )
+    .with_immune_root(workdir)
+    .with_taint_level(CamelTaintLevel::External)
+    .with_env_passthrough(env_passthrough.to_vec())
+    .with_correlation(CorrelationEnvelope {
+        agent_id: session_id.to_string(),
+        ..CorrelationEnvelope::empty()
+    });
+    context.allowed_tools = allowed_tools;
+    context
 }
 
 pub(crate) fn openai_compat_tool_loop_supported(provider_kind: ProviderKind) -> bool {
@@ -936,7 +979,7 @@ pub(crate) async fn run_openai_compat_mcp_tool_loop(
     )
     .map_err(|error| anyhow::anyhow!("create ACP MCP tool-loop backend: {error}"))?;
     let registry = Arc::new(VecToolRegistry::from_tools(mcp_state.tools.clone()));
-    let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpMcpHandlerResolver {
+    let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpHandlerResolver {
         handlers: mcp_state.handlers,
     });
     let dispatcher = Arc::new(acp_tool_dispatcher(registry, resolver, safety));
@@ -951,18 +994,14 @@ pub(crate) async fn run_openai_compat_mcp_tool_loop(
         chunk_receiver,
         event_sender.clone(),
     ));
-    let mut tool_context = ToolContext::new(
+    let tool_context = acp_tool_context(
         workdir,
-        Duration::from_millis(DEFAULT_ACP_REQUEST_MS),
+        session_id,
         tool_capabilities,
-        Arc::new(NoopAuditSink),
-        Arc::new(NoopTraceSink),
-        Arc::new(NoopMetricsSink),
-        Arc::new(AcpToolCancelToken(cancel_token.clone())),
-    )
-    .with_immune_root(workdir)
-    .with_taint_level(CamelTaintLevel::External);
-    tool_context.allowed_tools = allowed_tools;
+        allowed_tools,
+        &[],
+        &cancel_token,
+    );
 
     let output = tool_loop
         .run_messages_streaming(
@@ -1038,11 +1077,11 @@ pub(crate) async fn run_openai_compat_mcp_tool_loop(
 
 /// Builtin-tool loop for OpenAI-compatible providers.
 ///
-/// Mirrors [`run_openai_compat_mcp_tool_loop`] but wires the 8 ACP builtin tools
-/// (read_file, write_file, edit_file, glob, grep, bash, ls, web_fetch) through the
-/// same [`ToolLoop`] infrastructure. When the model emits `tool_use` blocks the loop
-/// executes them via [`execute_acp_builtin_tool`], appends the results, and re-calls
-/// the model until it produces a text-only response (or hits the 25-iteration cap).
+/// Mirrors [`run_openai_compat_mcp_tool_loop`] but wires the session's built-in
+/// tools ([`acp_builtin_tools`]) through the same [`ToolLoop`] infrastructure.
+/// When the model emits tool calls the loop runs them through roko-std's
+/// handlers ([`AcpBuiltinToolHandler`]), appends the results, and re-calls the
+/// model until it produces a text-only response (or hits the 25-iteration cap).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_openai_compat_builtin_tool_loop(
     session_id: &str,
@@ -1052,8 +1091,6 @@ pub(crate) async fn run_openai_compat_builtin_tool_loop(
     rate_limiter: Arc<ProviderRateLimiter>,
     tool_capabilities: ToolPermission,
     allowed_tools: Option<Vec<String>>,
-    // Agent role for AgentContract builtin tool permission checks.
-    role: &str,
     // Safety layer carrying the session role's contract (`acp_tool_safety`).
     safety: SafetyLayer,
     // The boundary tainted tool output goes through (`acp_data_llm`).
@@ -1088,19 +1125,7 @@ pub(crate) async fn run_openai_compat_builtin_tool_loop(
         return Ok(false);
     }
 
-    let mut handlers: HashMap<String, Arc<dyn ToolHandler>> = HashMap::new();
-    for tool in &tools {
-        handlers.insert(
-            tool.name.clone(),
-            Arc::new(AcpBuiltinToolHandler {
-                tool_name: tool.name.clone(),
-                session_id: session_id.to_string(),
-                workdir: workdir.to_path_buf(),
-                event_sender: event_sender.clone(),
-                role: role.to_string(),
-            }),
-        );
-    }
+    let handlers = builtin_handlers(&tools, session_id, workdir, &event_sender);
 
     let translator: Arc<dyn Translator> = if provider.kind == ProviderKind::CerebrasApi {
         Arc::new(StrictOpenAiTranslator)
@@ -1115,7 +1140,7 @@ pub(crate) async fn run_openai_compat_builtin_tool_loop(
     )
     .map_err(|error| anyhow::anyhow!("create ACP builtin tool-loop backend: {error}"))?;
     let registry = Arc::new(VecToolRegistry::from_tools(tools.clone()));
-    let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpBuiltinHandlerResolver { handlers });
+    let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpHandlerResolver { handlers });
     let dispatcher = Arc::new(acp_tool_dispatcher(registry, resolver, safety));
     let context_limit = usize::try_from(model.context_window).unwrap_or(usize::MAX);
     let tool_loop = ToolLoop::new(translator, dispatcher, backend)
@@ -1128,19 +1153,14 @@ pub(crate) async fn run_openai_compat_builtin_tool_loop(
         chunk_receiver,
         event_sender.clone(),
     ));
-    let mut tool_context = ToolContext::new(
+    let tool_context = acp_tool_context(
         workdir,
-        Duration::from_millis(DEFAULT_ACP_REQUEST_MS),
+        session_id,
         tool_capabilities,
-        Arc::new(NoopAuditSink),
-        Arc::new(NoopTraceSink),
-        Arc::new(NoopMetricsSink),
-        Arc::new(AcpToolCancelToken(cancel_token.clone())),
-    )
-    .with_immune_root(workdir)
-    .with_taint_level(CamelTaintLevel::External)
-    .with_env_passthrough(env_passthrough.to_vec());
-    tool_context.allowed_tools = allowed_tools;
+        allowed_tools,
+        env_passthrough,
+        &cancel_token,
+    );
 
     let output = tool_loop
         .run_messages_streaming(messages.to_vec(), &tools, &tool_context, chunk_sender)

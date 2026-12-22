@@ -152,7 +152,9 @@ pub struct KnowledgeStore {
     /// The run whose batch this store's ingests join, and whose
     /// uncommitted entries its retrieval sees (P21, 8137).
     commit_batch: Option<String>,
-    /// The rule a confirmation re-tiers an entry by (bug-fce0a7).
+    /// The one rule that promotes this store's entries (bug-fce0a7): on a
+    /// confirmation, a confidence change and a falsifier's immunity alike
+    /// (q-2f6253).
     promotion: PromotionRule,
 }
 
@@ -179,7 +181,7 @@ impl KnowledgeStore {
         }
     }
 
-    /// This store, re-tiering the entries it confirms by `rule`.
+    /// This store, promoting its entries by `rule`.
     ///
     /// A run passes its `[learning.knowledge]` ([`PromotionRule::from_config`]);
     /// a store left alone uses the configuration's defaults.
@@ -189,7 +191,7 @@ impl KnowledgeStore {
         self
     }
 
-    /// The rule this store's confirmations re-tier entries by.
+    /// The rule this store promotes its entries by.
     #[must_use]
     pub const fn promotion_rule(&self) -> PromotionRule {
         self.promotion
@@ -474,14 +476,17 @@ impl KnowledgeStore {
         Ok(())
     }
 
-    /// Check if an entry's confidence warrants tier promotion or demotion.
-    pub(crate) fn maybe_adjust_tier(entry: &mut KnowledgeEntry) {
+    /// Re-tier `entry` after its confidence changed.
+    ///
+    /// Promotion goes through `rule` alone: a confidence rise (usage, a
+    /// reinforced anti-pattern) can lift an entry over the rule's confidence
+    /// floor, but only the confirmations and contexts the rule counts move it,
+    /// one tier at a time (q-2f6253, Will's decision of 2026-12-15). Demotion
+    /// sits beside decay, which Will holds: confidence at 0.2 or below makes
+    /// the entry Transient, and at 0.05 or below its half-life one day.
+    pub(crate) fn maybe_adjust_tier(entry: &mut KnowledgeEntry, rule: &PromotionRule) {
         use crate::KnowledgeTier;
-        if entry.confidence >= 0.9
-            && entry.tier.multiplier() < KnowledgeTier::Consolidated.multiplier()
-        {
-            entry.tier = KnowledgeTier::Consolidated;
-        }
+        rule.apply(entry);
 
         if entry.confidence <= 0.2
             && entry.tier.multiplier() > KnowledgeTier::Transient.multiplier()

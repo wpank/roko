@@ -58,9 +58,8 @@ never handles two failure paths; there is only one: the verdict.
 
 ### 2.2 Consequences
 
-Every downstream consumer of gate output -- the pipeline, the ratchet, the
-adaptive threshold system, the feedback filter, the forensic replay builder --
-receives a `Verdict` and acts on it. None of them pattern-match on
+Every downstream consumer of gate output -- the pipeline, the adaptive
+threshold system, the feedback filter -- receives a `Verdict` and acts on it. None of them pattern-match on
 `Result::Err`. This eliminates an entire class of error-handling code:
 
 ```rust
@@ -137,16 +136,15 @@ consumers use it:
 
 - `feedback_for_agent()` parses it into structured `GateFeedback`
 - `ArtifactStore` hashes it for content-addressed storage
-- `ForensicReplayBuilder` stores it for causal chain reconstruction
 - The TUI renders it in the gate output panel
 
 ### 3.3 The `error_digest` Field
 
 Machine-parseable summary of the error. Used by:
 
-- The ratchet to detect identical regressions across attempts
+- The retry feedback, which `graph_task_dispatch/verification.rs` enriches with
+  the error's history (`roko_learn::error_enrichment`)
 - The experiment system to cluster failures by type
-- The replan engine to detect same-signature failure streaks
 
 ### 3.4 The `test_count` Field
 
@@ -215,8 +213,8 @@ Gates shell out to external tools: compilers, test runners, linters, static
 analyzers. These are I/O-bound operations measured in seconds to minutes.
 Making `verify()` async allows:
 
-1. Running multiple independent gates concurrently (the `ParallelGate`
-   wrapper)
+1. Running multiple independent gates concurrently (a `ComposedGatePipeline`
+   in `GateComposition::Parallel` mode)
 2. Applying timeouts via `tokio::time::timeout` without blocking the executor
 3. Composing with the rest of Roko's async runtime (agent dispatch, signal
    persistence, SSE delivery)
@@ -232,8 +230,10 @@ Gates are composed into pipelines (`GatePipeline`) that may be shared across
 tasks in the plan executor. The `Send + Sync` bounds ensure gates can be
 stored in `Vec<Box<dyn Gate>>` and passed between threads safely.
 
-This is a load-bearing requirement: the graph engine's `GatePipelineCell`
-(#250) holds gates across await points in a multi-threaded Tokio runtime.
+This is a load-bearing requirement: the production gate service, which the
+rich topology's `plan.gate` cell (`PlanGateCell`) reaches through roko-cli's
+`RunnerProductionGateAdapter`, holds gates across await points in a
+multi-threaded Tokio runtime.
 
 ---
 
@@ -243,16 +243,13 @@ This is a load-bearing requirement: the graph engine's `GatePipelineCell`
 fn name(&self) -> &str;
 ```
 
-Every verdict carries the name of the gate that produced it. Three purposes:
+Every verdict carries the name of the gate that produced it. Two purposes:
 
 1. **Traceability.** The agent (and operator) sees which gate failed:
    `compile:cargo` vs `test:cargo` vs `clippy:cargo` vs `diff` vs `symbol`.
    Different gates require different remediation.
 
-2. **Ratcheting.** `GateRatchet` tracks the highest rung passed per plan.
-   Gate names associate verdicts with rungs via `rung_for_gate_name()`.
-
-3. **Adaptive thresholds.** `AdaptiveThresholds` tracks per-rung pass rates.
+2. **Adaptive thresholds.** `AdaptiveThresholds` tracks per-rung pass rates.
    Gate names allow the threshold system to correlate verdicts with rungs for
    EMA updates.
 
@@ -302,7 +299,6 @@ Verdict flows to:
     -> Scorer (react: update scoring model)
     -> Router (react: update bandit arms)
     -> Composer (react: adjust prompt sections)
-    -> Ratchet (react: track highest rung passed)
     -> Adaptive thresholds (react: update per-rung EMA)
     -> Agent feedback (react: filter output for agent context)
     -> Telemetry (react: emit observable event)
@@ -323,8 +319,8 @@ generator is strong.** The Variance Inequality shows that an oracle verifier
 arbitrarily high generation noise.
 
 Compilers and test suites are oracle verifiers for their respective
-properties -- zero false positive rate. This is why Roko invests in 19 gates
-and 7 rungs rather than relying solely on better prompts: **the returns to
+properties -- zero false positive rate. This is why Roko invests in gates
+and a 7-rung ladder rather than relying solely on better prompts: **the returns to
 stronger verification compound, while the returns to stronger generation
 plateau.**
 

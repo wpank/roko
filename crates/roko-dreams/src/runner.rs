@@ -958,7 +958,8 @@ impl DreamRunner {
     ///
     /// Returns an error if the episode log cannot be read.
     pub fn heartbeat_report(&self) -> Result<DreamHeartbeatReport> {
-        let episodes_path = self.workdir.join(".roko").join("episodes.jsonl");
+        let episodes_path =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
         let episodes = block_on(EpisodeLogger::read_all_lossy(&episodes_path))
             .with_context(|| format!("read episode log from {}", episodes_path.display()))?;
         let latest_report = self.latest_report()?;
@@ -1092,7 +1093,7 @@ impl DreamRunner {
     }
 
     fn report_dir(&self) -> PathBuf {
-        self.workdir.join(".roko").join("dreams")
+        roko_core::layout::RokoLayout::for_project(&self.workdir).dreams_dir()
     }
 
     /// P3-21: Rotate dream reports, keeping at most `max` files.
@@ -1154,10 +1155,12 @@ impl DreamRunner {
     /// when called from within a tokio runtime (i.e. via `tokio::spawn` rather than
     /// `spawn_blocking` + `block_on`).
     pub async fn consolidate_async(&mut self) -> Result<DreamReport> {
-        let episodes_path = self.workdir.join(".roko").join("episodes.jsonl");
+        let episodes_path =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
         let episodes = Arc::new(EpisodeLogger::new(episodes_path.clone()));
         let knowledge = Arc::new(KnowledgeStore::for_workdir(&self.workdir));
-        let playbooks_root = self.workdir.join(".roko").join("learn").join("playbooks");
+        let playbooks_root =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).playbooks_dir();
         let playbooks = Arc::new(PlaybookStore::new(playbooks_root));
         let dispatcher = build_dream_review_dispatcher_with_model_caller(
             &self.workdir,
@@ -1345,7 +1348,8 @@ impl DreamEngine for DreamRunner {
             return None;
         }
 
-        let episodes_path = self.workdir.join(".roko").join("episodes.jsonl");
+        let episodes_path =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
         let episodes = block_on(EpisodeLogger::read_all_lossy(&episodes_path)).ok()?;
         let last_report = load_latest_dream_report(&self.report_dir()).ok().flatten();
         let now = Utc::now();

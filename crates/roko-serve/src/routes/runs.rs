@@ -260,7 +260,7 @@ async fn get_run_detail(
 ) -> Result<Json<Value>, ApiError> {
     ensure_observability_allowed(&state)?;
     validate_id(&run_id, "run id")?;
-    let active = state.active_runs.read().await.contains_key(&run_id);
+    let active = state.runs.read().await.prompt(&run_id).is_some();
     if run_state_in_memory(&state, &run_id).await.is_none() {
         settle_if_process_gone(&state, &run_id).await?;
     }
@@ -510,16 +510,14 @@ async fn summary_and_plans(
 /// one-shot or plan-run handle, or `queued` with its place in the run queue,
 /// which plan and prompt runs share (gap-9a8d66).
 async fn run_state_in_memory(state: &AppState, run_id: &str) -> Option<(RunState, Option<usize>)> {
-    if let Some(run) = state.active_runs.read().await.get(run_id) {
-        return Some((super::run::run_handle_state(run).0, None));
+    let table = state.runs.read().await;
+    if let Some(run) = table.prompt(run_id) {
+        return Some((run.state(), None));
     }
-    {
-        let plans = state.active_plans.read().await;
-        if let Some(plan) = plans.values().find(|plan| plan.id == run_id) {
-            return Some((plan.state(), None));
-        }
+    if let Some((_, plan)) = table.plans().find(|(_, plan)| plan.id == run_id) {
+        return Some((plan.state(), None));
     }
-    state
+    table
         .queue_position(run_id)
         .map(|position| (RunState::Queued, Some(position)))
 }
@@ -598,7 +596,7 @@ async fn run_events_sse(
 ) -> Result<Response, ApiError> {
     ensure_observability_allowed(&state)?;
     validate_id(&run_id, "run id")?;
-    let active = state.active_runs.read().await.contains_key(&run_id);
+    let active = state.runs.read().await.prompt(&run_id).is_some();
     let known = if active {
         true
     } else {
@@ -2926,8 +2924,13 @@ fn run_links(run_id: &str) -> Value {
     })
 }
 
+/// The evidence bundle `scripts/run_evidence.py` captured for `run_id`:
+/// `.roko/evidence/<run_id>/`, or the bundle there whose manifest names the
+/// run. A run's own record directory, `.roko/runs/<run_id>/`, holds its
+/// provenance manifest and attempts, and is never taken for a bundle
+/// (bug-5c16f2).
 fn find_bundle_dir(state: &AppState, run_id: &str) -> Option<PathBuf> {
-    let root = state.layout.root().join("runs");
+    let root = state.layout.evidence_dir();
     if !root.is_dir() {
         return None;
     }
@@ -5274,8 +5277,7 @@ mod tests {
         ended("p1", "pp", "failed");
         ended("w1", "pw", "passed");
         let record = |plan_id: &str, value: Value| {
-            let checkpoint = super::super::run_result::graph_plan_state_dir(&repo, plan_id)
-                .join("checkpoint.json");
+            let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path(plan_id);
             std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
             std::fs::write(
                 &checkpoint,
@@ -5525,8 +5527,7 @@ mod tests {
                 json!({"type":"run.completed","run_id":"w9","timestamp_ms":3,"outcome":"succeeded","duration_ms":10}),
             ],
         );
-        let checkpoint = super::super::run_result::graph_plan_state_dir(&repo, "greeting")
-            .join("checkpoint.json");
+        let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path("greeting");
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(
             &checkpoint,
@@ -5699,8 +5700,7 @@ mod tests {
                 json!({"type":"run.completed","run_id":"u1","timestamp_ms":3,"outcome":"failed","duration_ms":10}),
             ],
         );
-        let checkpoint =
-            super::super::run_result::graph_plan_state_dir(&repo, "pu").join("checkpoint.json");
+        let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path("pu");
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(
             &checkpoint,
@@ -6250,8 +6250,7 @@ mod tests {
         )
         .unwrap();
         write_rows(&index("r7"), &ended("r7", "p7"));
-        let checkpoint =
-            super::super::run_result::graph_plan_state_dir(&repo, "p7").join("checkpoint.json");
+        let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path("p7");
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(
             &checkpoint,
@@ -6577,5 +6576,47 @@ mod tests {
                 assert_eq!(page["events"].as_array().map(Vec::len), Some(2), "{page}");
             });
         assert_eq!(mode(&dir.path().join(".roko")), 0o700);
+    }
+
+    /// bug-5c16f2: a run's evidence bundle is `.roko/evidence/<run>`. The
+    /// run's own record directory, `.roko/runs/<run>`, holds its provenance
+    /// manifest and attempts, and is no bundle.
+    #[tokio::test]
+    async fn a_runs_bundle_is_its_evidence_directory_not_its_record_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let deploy_backend = Arc::from(
+            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let state = AppState::new(
+            dir.path().to_path_buf(),
+            Arc::new(crate::runtime::NoOpRuntime),
+            roko_core::config::schema::RokoConfig::default(),
+            deploy_backend,
+        )
+        .expect("AppState::new");
+        let records = state.layout.run_dir("r1");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("manifest.json"),
+            json!({"schema_version":"roko.run_manifest/1","run_id":"r1","kind":"plan_run"})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(records.join("attempts.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            find_bundle_dir(&state, "r1"),
+            None,
+            "a run's record directory is not its bundle"
+        );
+
+        let bundle = state.layout.evidence_dir().join("r1");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(
+            bundle.join("manifest.json"),
+            json!({"schema_version":2,"run_id":"r1"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(bundle.join("stdout.log"), "ok\n").unwrap();
+        assert_eq!(find_bundle_dir(&state, "r1"), Some(bundle));
     }
 }

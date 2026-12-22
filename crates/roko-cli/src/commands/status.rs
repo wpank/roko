@@ -6,8 +6,7 @@
 //! so a script, the portal or an agent sees by JSON what a person sees: the summary is
 //! [`roko_cli::status_view::WorkspaceStatus`] with its Next command, and the internals are
 //! [`StatusDetails`], collected once. Nothing in the JSON is computed for it alone, and nothing is
-//! spliced into it by hand. `--quick` (three lines of setup health) and `--surfaces` (the surface
-//! inventory) are separate modes.
+//! spliced into it by hand. `--quick` (three lines of setup health) is a separate mode.
 
 use crate::*;
 use roko_cli::status::{StatusDiagnostic, unpriced_calls_summary};
@@ -15,26 +14,38 @@ use roko_cli::status_view::{self, StatusReport};
 use roko_learn::efficiency::RoleCostProfile;
 use serde::Serialize;
 
-pub(crate) async fn cmd_status(
-    cli: &Cli,
-    quick: bool,
-    cfactor: bool,
-    surfaces: bool,
-    details: bool,
-) -> Result<i32> {
+/// `roko status`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct StatusArgs {
+    /// Print a compact 3-line health summary (provider, learning state, workspace).
+    #[arg(long, conflicts_with = "cfactor")]
+    pub(crate) quick: bool,
+    /// Compute and persist the latest C-Factor snapshot.
+    #[arg(long)]
+    pub(crate) cfactor: bool,
+    /// Print roko's internals too: signal counts, efficiency events by
+    /// role, prompt experiments, adaptive gate thresholds, and cost by
+    /// model and plan.
+    #[arg(long)]
+    pub(crate) details: bool,
+}
+
+pub(crate) async fn cmd_status(cli: &Cli, args: StatusArgs) -> Result<i32> {
+    let StatusArgs {
+        quick,
+        cfactor,
+        details,
+    } = args;
     let workdir = resolve_workdir(cli);
 
     // A shared lock: status reads beside other readers, and waits or fails while an
     // exclusive writer holds the workspace.
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
 
     if quick {
         return Ok(print_quick_status(&workdir));
-    }
-    if surfaces {
-        let inventory = roko_cli::surface_inventory::full_inventory();
-        roko_cli::surface_inventory::print_table(&inventory, cli.json);
-        return Ok(EXIT_SUCCESS);
     }
 
     let status = status_view::collect(&workdir).await;
@@ -72,7 +83,10 @@ fn print_quick_status(workdir: &Path) -> i32 {
         }
         other => format!("provider:   {}", other.label()),
     };
-    let learn_line = if workdir.join(".roko/learn/cascade-router.json").exists() {
+    let learn_line = if roko_fs::RokoLayout::for_project(workdir)
+        .cascade_router_path()
+        .exists()
+    {
         "learning:   active (cascade router data present)"
     } else {
         "learning:   no data yet"
@@ -195,6 +209,33 @@ impl StatusDetails {
     /// The lines `roko status --details` prints below the summary.
     fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
+        self.push_signal_counts(&mut out);
+        out.push(String::new());
+        out.push(format!("workspace: {} agent pid(s)", self.agent_pids));
+        out.push(String::new());
+        self.push_latest(&mut out);
+        if self.episodes > 0 {
+            out.push(format!("episodes: {}", self.episodes));
+        }
+        out.push(format!(
+            "gate verdicts: {} pass / {} fail",
+            self.gates.pass, self.gates.fail
+        ));
+        self.push_learning(&mut out);
+        self.push_costs(&mut out);
+        self.push_cfactor(&mut out);
+        for diagnostic in &self.diagnostics {
+            out.push(format!(
+                "warning: {}: {}",
+                diagnostic.source, diagnostic.message
+            ));
+        }
+        out
+    }
+
+    /// The signal log's counts by kind, or the efficiency events when the
+    /// substrate is empty.
+    fn push_signal_counts(&self, out: &mut Vec<String>) {
         let signals: usize = self.signal_counts.values().sum();
         if signals == 0 && self.efficiency_events > 0 {
             out.push(format!(
@@ -216,11 +257,10 @@ impl StatusDetails {
                 ));
             }
         }
+    }
 
-        out.push(String::new());
-        out.push(format!("workspace: {} agent pid(s)", self.agent_pids));
-
-        out.push(String::new());
+    /// The most recent run, or episode.
+    fn push_latest(&self, out: &mut Vec<String>) {
         let passed =
             |passed: Option<bool>| passed.map_or_else(|| "?".to_string(), |p| p.to_string());
         match &self.latest {
@@ -263,14 +303,11 @@ impl StatusDetails {
             }
             None => out.push("most recent episode: (none)".to_string()),
         }
-        if self.episodes > 0 {
-            out.push(format!("episodes: {}", self.episodes));
-        }
-        out.push(format!(
-            "gate verdicts: {} pass / {} fail",
-            self.gates.pass, self.gates.fail
-        ));
+    }
 
+    /// The efficiency events by role, the prompt experiments and the
+    /// adaptive gate thresholds, each when there are any.
+    fn push_learning(&self, out: &mut Vec<String>) {
         if self.efficiency_events > 0 {
             out.push(String::new());
             out.push(format!(
@@ -305,7 +342,10 @@ impl StatusDetails {
                 ));
             }
         }
+    }
 
+    /// The cost ledger's summary, when it has one.
+    fn push_costs(&self, out: &mut Vec<String>) {
         let costs = &self.costs;
         if costs.total_usd.is_some() || !costs.by_model.is_empty() || !costs.by_plan.is_empty() {
             out.push(String::new());
@@ -337,7 +377,10 @@ impl StatusDetails {
                 ));
             }
         }
+    }
 
+    /// The c-factor, when it was asked for.
+    fn push_cfactor(&self, out: &mut Vec<String>) {
         if let Some(CFactorDetails { snapshot, trend }) = &self.cfactor {
             out.push(String::new());
             out.push(format!(
@@ -366,21 +409,14 @@ impl StatusDetails {
                 ));
             }
         }
-
-        for diagnostic in &self.diagnostics {
-            out.push(format!(
-                "warning: {}: {}",
-                diagnostic.source, diagnostic.message
-            ));
-        }
-        out
     }
 }
 
 /// Read roko's internals once, for both views.
 async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDetails> {
-    let roko_dir = workdir.join(".roko");
-    let learn_dir = roko_dir.join("learn");
+    let layout = roko_fs::RokoLayout::for_project(workdir);
+    let roko_dir = layout.root().to_path_buf();
+    let learn_dir = layout.learn_dir();
     let substrate = FileSubstrate::open(&roko_dir)
         .await
         .map_err(|e| anyhow!("open substrate: {e}"))?;
@@ -439,39 +475,11 @@ async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDet
         }
     }
 
-    let latest = match (&latest_run, episodes.first(), &file_episodes) {
-        (Some(run), _, _) if run_is_latest => Some(Latest::Run {
-            run_id: run.run_id.clone(),
-            at_ms: run.timestamp_ms,
-            passed: run.passed,
-            tasks_total: run.total_tasks,
-            tasks_completed: run.tasks_completed,
-            tasks_failed: run.tasks_failed,
-        }),
-        (_, Some(episode), _) => {
-            let count = |tag: &str| {
-                Some(
-                    episode
-                        .tag(tag)
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(0),
-                )
-            };
-            Some(Latest::Episode {
-                id: Some(episode.id.to_string()),
-                passed: episode.tag("passed").map(|passed| passed == "true"),
-                gates_passed: count("gates_passed"),
-                gates_failed: count("gates_failed"),
-            })
-        }
-        (_, None, Some(file)) => Some(Latest::Episode {
-            id: file.id.clone(),
-            passed: file.passed,
-            gates_passed: None,
-            gates_failed: None,
-        }),
-        (_, None, None) => None,
-    };
+    let latest = latest_of(
+        latest_run.as_ref().filter(|_| run_is_latest),
+        episodes.first().copied(),
+        file_episodes.as_ref(),
+    );
     let episode_count = if episodes.is_empty() {
         file_episodes.as_ref().map_or(0, |status| status.count)
     } else {
@@ -491,39 +499,10 @@ async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDet
         concluded: experiment_store.concluded_count(),
     };
 
-    let mut thresholds = roko_gate::adaptive_threshold::AdaptiveThresholds::load_or_new(
-        &learn_dir.join("gate-thresholds.json"),
-    );
-    // `retries=` and `skip=` follow `[gates]`, as the budgets of plan runs do.
-    let gates_config = roko_core::config::loader::load_config_unified(workdir)
-        .map(|config| config.gates)
-        .unwrap_or_default();
-    thresholds.apply_gates_config(&gates_config);
-    let gate_thresholds = thresholds
-        .all_rungs()
-        .map(|(rung, stats)| RungThreshold {
-            rung: *rung,
-            pass_rate: stats.ema_pass_rate,
-            retries: thresholds.suggested_max_retries(*rung),
-            observations: stats.total_observations,
-            skip: thresholds.should_skip_rung(*rung),
-        })
-        .collect();
-
     let mut diagnostics = Vec::new();
     let costs = read_costs(&learn_dir, &mut diagnostics).await;
-
     let cfactor = if with_cfactor {
-        let snapshot = refresh_cfactor_snapshot(&learn_dir)
-            .await
-            .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
-        let history =
-            crate::commands::dashboard::load_cfactor_history(learn_dir.join("c-factor.jsonl"))
-                .await;
-        Some(CFactorDetails {
-            snapshot,
-            trend: cfactor_trend_arrow(&history, Duration::from_hours(168)),
-        })
+        Some(cfactor_details(&learn_dir).await?)
     } else {
         None
     };
@@ -537,10 +516,88 @@ async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDet
         episodes: episode_count,
         gates,
         experiments,
-        gate_thresholds,
+        gate_thresholds: gate_thresholds(workdir, &learn_dir),
         costs,
         cfactor,
         diagnostics,
+    })
+}
+
+/// What `roko status --details` reports as the most recent: the run, when
+/// it is newer than every episode; else the newest episode signal, else the
+/// episode file's last.
+fn latest_of(
+    run: Option<&LatestRun>,
+    episode: Option<&roko_core::Signal>,
+    file_episodes: Option<&FileEpisodeStatus>,
+) -> Option<Latest> {
+    match (run, episode, file_episodes) {
+        (Some(run), _, _) => Some(Latest::Run {
+            run_id: run.run_id.clone(),
+            at_ms: run.timestamp_ms,
+            passed: run.passed,
+            tasks_total: run.total_tasks,
+            tasks_completed: run.tasks_completed,
+            tasks_failed: run.tasks_failed,
+        }),
+        (None, Some(episode), _) => {
+            let count = |tag: &str| {
+                Some(
+                    episode
+                        .tag(tag)
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0),
+                )
+            };
+            Some(Latest::Episode {
+                id: Some(episode.id.to_string()),
+                passed: episode.tag("passed").map(|passed| passed == "true"),
+                gates_passed: count("gates_passed"),
+                gates_failed: count("gates_failed"),
+            })
+        }
+        (None, None, Some(file)) => Some(Latest::Episode {
+            id: file.id.clone(),
+            passed: file.passed,
+            gates_passed: None,
+            gates_failed: None,
+        }),
+        (None, None, None) => None,
+    }
+}
+
+/// The adaptive gate thresholds of each rung tracked; `retries=` and
+/// `skip=` follow `[gates]`, as the budgets of plan runs do.
+fn gate_thresholds(workdir: &Path, learn_dir: &Path) -> Vec<RungThreshold> {
+    let mut thresholds = roko_gate::adaptive_threshold::AdaptiveThresholds::load_or_new(
+        &learn_dir.join("gate-thresholds.json"),
+    );
+    let gates_config = roko_core::config::loader::load_config_unified(workdir)
+        .map(|config| config.gates)
+        .unwrap_or_default();
+    thresholds.apply_gates_config(&gates_config);
+    thresholds
+        .all_rungs()
+        .map(|(rung, stats)| RungThreshold {
+            rung: *rung,
+            pass_rate: stats.ema_pass_rate,
+            retries: thresholds.suggested_max_retries(*rung),
+            observations: stats.total_observations,
+            skip: thresholds.should_skip_rung(*rung),
+        })
+        .collect()
+}
+
+/// The c-factor, refreshed now, with its last week's trend.
+async fn cfactor_details(learn_dir: &Path) -> Result<CFactorDetails> {
+    let snapshot = refresh_cfactor_snapshot(learn_dir)
+        .await
+        .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
+    let history =
+        crate::commands::dashboard::load_cfactor_history(learn_dir.join("c-factor.jsonl")).await;
+    Ok(CFactorDetails {
+        snapshot,
+        trend: cfactor_trend_arrow(&history, Duration::from_hours(168)),
     })
 }
 
@@ -654,11 +711,11 @@ struct FileEpisodeStatus {
 }
 
 fn read_file_episode_status(workdir: &Path) -> Option<FileEpisodeStatus> {
-    let roko_dir = workdir.join(".roko");
+    let layout = roko_fs::RokoLayout::for_project(workdir);
     for path in [
-        roko_dir.join("episodes.jsonl"),
-        roko_dir.join("learn").join("episodes.jsonl"),
-        roko_dir.join("memory").join("episodes.jsonl"),
+        layout.episodes_path(),
+        layout.learn_dir().join("episodes.jsonl"),
+        layout.memory_dir().join("episodes.jsonl"),
     ] {
         let Ok(text) = std::fs::read_to_string(path) else {
             continue;
@@ -730,7 +787,9 @@ fn latest_episode_timestamp(
 /// Read `.roko/events.jsonl` in one pass: the newest `run.started`/`run.completed` line, and
 /// the gate verdicts of each run, so only the newest run's count is kept, not the file.
 fn read_latest_run(workdir: &Path) -> Option<LatestRun> {
-    let text = std::fs::read_to_string(workdir.join(".roko").join("events.jsonl")).ok()?;
+    let text =
+        std::fs::read_to_string(roko_fs::RokoLayout::for_project(workdir).events_jsonl_path())
+            .ok()?;
     let mut latest: Option<(u64, serde_json::Value)> = None;
     let mut gates_by_run: HashMap<Option<String>, (usize, usize)> = HashMap::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {

@@ -12,7 +12,7 @@ use chrono::DateTime;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
-use roko_mcp_github::GitHubClient;
+use roko_mcp_github::{GitHubClient, ReviewComment};
 use roko_mcp_stdio::{JsonRpcError, JsonRpcRequest, MCP_PROTOCOL_VERSION, serve_stdio};
 use serde::Deserialize;
 use serde_json::Value;
@@ -29,6 +29,7 @@ struct ToolsCallParams {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListPrsArguments {
     owner: String,
     repo: String,
@@ -43,6 +44,7 @@ struct ListPrsArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListIssuesArguments {
     owner: String,
     repo: String,
@@ -57,6 +59,7 @@ struct ListIssuesArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetPrArguments {
     owner: String,
     repo: String,
@@ -64,6 +67,7 @@ struct GetPrArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreatePrArguments {
     owner: String,
     repo: String,
@@ -76,6 +80,7 @@ struct CreatePrArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateIssueArguments {
     owner: String,
     repo: String,
@@ -88,6 +93,7 @@ struct CreateIssueArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetFileArguments {
     owner: String,
     repo: String,
@@ -97,6 +103,7 @@ struct GetFileArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SearchCodeArguments {
     query: String,
     owner: String,
@@ -106,6 +113,7 @@ struct SearchCodeArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommentIssueArguments {
     owner: String,
     repo: String,
@@ -114,6 +122,7 @@ struct CommentIssueArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CloseIssueArguments {
     owner: String,
     repo: String,
@@ -123,6 +132,7 @@ struct CloseIssueArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddLabelsArguments {
     owner: String,
     repo: String,
@@ -131,6 +141,7 @@ struct AddLabelsArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateLabelArguments {
     owner: String,
     repo: String,
@@ -141,6 +152,7 @@ struct CreateLabelArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListCommitsArguments {
     owner: String,
     repo: String,
@@ -157,6 +169,7 @@ struct ListCommitsArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateBranchArguments {
     owner: String,
     repo: String,
@@ -165,6 +178,7 @@ struct CreateBranchArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetBranchArguments {
     owner: String,
     repo: String,
@@ -172,6 +186,7 @@ struct GetBranchArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompareBranchesArguments {
     owner: String,
     repo: String,
@@ -180,6 +195,7 @@ struct CompareBranchesArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetActionsStatusArguments {
     owner: String,
     repo: String,
@@ -188,6 +204,7 @@ struct GetActionsStatusArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommentPrArguments {
     owner: String,
     repo: String,
@@ -196,19 +213,34 @@ struct CommentPrArguments {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReviewPrArguments {
     owner: String,
     repo: String,
     number: u64,
     body: String,
     event: GithubReviewEvent,
+    /// Inline comments, each on a line of a file in the pull request's diff.
+    #[serde(default)]
+    comments: Vec<ReviewCommentArguments>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewCommentArguments {
+    path: String,
+    line: u64,
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MergePrArguments {
     owner: String,
     repo: String,
     number: u64,
+    /// Optional, as the schema says: GitHub's own default, a merge commit.
+    #[serde(default)]
     merge_method: MergeMethod,
     #[serde(default)]
     commit_title: Option<String>,
@@ -238,9 +270,10 @@ enum GithubReviewEvent {
     Comment,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum MergeMethod {
+    #[default]
     Merge,
     Squash,
     Rebase,
@@ -558,6 +591,7 @@ fn handle_tools_list() -> Value {
                         "body": {"type": "string"},
                         "comments": {
                             "type": "array",
+                            "description": "Inline comments, each on a line of a file in the pull request's diff.",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -583,7 +617,7 @@ fn handle_tools_list() -> Value {
                         "owner": {"type": "string"},
                         "repo": {"type": "string"},
                         "number": {"type": "integer", "minimum": 1},
-                        "merge_method": {"type": "string", "enum": ["merge", "squash", "rebase"]},
+                        "merge_method": {"type": "string", "enum": ["merge", "squash", "rebase"], "description": "How to merge; merge (a merge commit) when left out."},
                         "commit_title": {"type": "string"}
                     },
                     "required": ["owner", "repo", "number"],
@@ -598,7 +632,7 @@ fn handle_tools_list() -> Value {
                     "properties": {
                         "owner": {"type": "string"},
                         "repo": {"type": "string"},
-                        "state": {"type": "string"},
+                        "state": {"type": "string", "enum": ["open", "closed", "all"]},
                         "labels": {
                             "type": "array",
                             "items": {"type": "string"}
@@ -791,7 +825,7 @@ fn handle_tools_list() -> Value {
             ),
             github_read_tool(
                 "github.get_actions_status",
-                "Get the combined GitHub Actions status for a ref.",
+                "Get a ref's CI state: its check runs (GitHub Actions) and commit statuses, folded into one state (failure, pending or success).",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -953,6 +987,15 @@ fn handle_review_pr(arguments: Value) -> Result<Value, JsonRpcError> {
         JsonRpcError::invalid_params(format!("invalid github.review_pr args: {err}"))
     })?;
     let client = reusable_github_client()?;
+    let comments = args
+        .comments
+        .into_iter()
+        .map(|comment| ReviewComment {
+            path: comment.path,
+            line: comment.line,
+            body: comment.body,
+        })
+        .collect::<Vec<_>>();
     let review: GithubPullRequestReview = serde_json::from_value(
         client
             .review_pr(
@@ -961,6 +1004,7 @@ fn handle_review_pr(arguments: Value) -> Result<Value, JsonRpcError> {
                 args.number,
                 &args.body,
                 args.event.as_str(),
+                &comments,
             )
             .map_err(github_api_error)?,
     )
@@ -1291,7 +1335,8 @@ fn handle_get_actions_status(arguments: Value) -> Result<Value, JsonRpcError> {
             "text": serde_json::json!({
                 "state": status["state"],
                 "total_count": status["total_count"],
-                "statuses": status["statuses"]
+                "statuses": status["statuses"],
+                "check_runs": status["check_runs"]
             }).to_string()
         }],
         "isError": false
@@ -2106,6 +2151,92 @@ mod tests {
         );
     }
 
+    /// Parses `arguments` as the handler of tool `name` does.
+    fn parse_tool_arguments(name: &str, arguments: Value) -> Result<(), serde_json::Error> {
+        fn parse<T: serde::de::DeserializeOwned>(
+            arguments: Value,
+        ) -> Result<(), serde_json::Error> {
+            serde_json::from_value::<T>(arguments).map(drop)
+        }
+        match name {
+            "github.list_prs" => parse::<ListPrsArguments>(arguments),
+            "github.get_pr" => parse::<GetPrArguments>(arguments),
+            "github.create_pr" => parse::<CreatePrArguments>(arguments),
+            "github.comment_pr" => parse::<CommentPrArguments>(arguments),
+            "github.review_pr" => parse::<ReviewPrArguments>(arguments),
+            "github.merge_pr" => parse::<MergePrArguments>(arguments),
+            "github.list_issues" => parse::<ListIssuesArguments>(arguments),
+            "github.create_issue" => parse::<CreateIssueArguments>(arguments),
+            "github.comment_issue" => parse::<CommentIssueArguments>(arguments),
+            "github.close_issue" => parse::<CloseIssueArguments>(arguments),
+            "github.add_labels" => parse::<AddLabelsArguments>(arguments),
+            "github.create_label" => parse::<CreateLabelArguments>(arguments),
+            "github.get_file" => parse::<GetFileArguments>(arguments),
+            "github.search_code" => parse::<SearchCodeArguments>(arguments),
+            "github.list_commits" => parse::<ListCommitsArguments>(arguments),
+            "github.create_branch" => parse::<CreateBranchArguments>(arguments),
+            "github.get_branch" => parse::<GetBranchArguments>(arguments),
+            "github.compare_branches" => parse::<CompareBranchesArguments>(arguments),
+            "github.get_actions_status" => parse::<GetActionsStatusArguments>(arguments),
+            other => panic!("no argument type for tool {other}"),
+        }
+    }
+
+    /// A value `schema` allows: its first `enum` value, a one-item array of
+    /// its `items`, or an object of its properties (the required ones only
+    /// when `required_only`).
+    fn sample(schema: &Value, required_only: bool) -> Value {
+        if let Some(first) = schema["enum"].as_array().and_then(|values| values.first()) {
+            return first.clone();
+        }
+        match schema["type"].as_str() {
+            Some("string") => json!("x"),
+            Some("integer") => json!(1),
+            Some("boolean") => json!(true),
+            Some("array") => json!([sample(&schema["items"], required_only)]),
+            Some("object") => {
+                let required = schema["required"].as_array().cloned().unwrap_or_default();
+                let properties = schema["properties"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                Value::Object(
+                    properties
+                        .iter()
+                        .filter(|(name, _)| !required_only || required.contains(&json!(name)))
+                        .map(|(name, property)| (name.clone(), sample(property, required_only)))
+                        .collect(),
+                )
+            }
+            other => panic!("no sample for a schema of type {other:?}: {schema}"),
+        }
+    }
+
+    /// bug-d8c742: each tool's handler takes what its schema offers and
+    /// nothing more: every property the schema lists, only the required
+    /// ones, and no property the schema does not list
+    /// (`additionalProperties: false`).
+    #[test]
+    fn tool_schemas_match_handler_arguments() {
+        let tools = handle_tools_list();
+        for tool in tools["tools"].as_array().expect("tools array") {
+            let name = tool["name"].as_str().expect("tool name");
+            let schema = &tool["inputSchema"];
+            if let Err(error) = parse_tool_arguments(name, sample(schema, false)) {
+                panic!("{name} refuses the properties its schema lists: {error}");
+            }
+            if let Err(error) = parse_tool_arguments(name, sample(schema, true)) {
+                panic!("{name} refuses its schema's required properties alone: {error}");
+            }
+            let mut extra = sample(schema, false);
+            extra["not_in_the_schema"] = json!(1);
+            assert!(
+                parse_tool_arguments(name, extra).is_err(),
+                "{name} takes a property its schema does not list"
+            );
+        }
+    }
+
     /// Every tool says what it does in the MCP spec's hints, so a client
     /// need not fall back to the spec's defaults (open world, destructive):
     /// each reaches GitHub, the reads change nothing, and only a merge and a
@@ -2858,6 +2989,7 @@ mod tests {
             number: 17,
             body: "Looks good to me.".to_string(),
             event: GithubReviewEvent::Approve,
+            comments: Vec::new(),
         };
 
         let review: GithubPullRequestReview = serde_json::from_value(
@@ -2868,6 +3000,7 @@ mod tests {
                     args.number,
                     &args.body,
                     args.event.as_str(),
+                    &[],
                 )
                 .expect("submit review"),
         )

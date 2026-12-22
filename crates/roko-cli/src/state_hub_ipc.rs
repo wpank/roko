@@ -52,6 +52,7 @@
 //! so under a deep checkout the server binds `hub.sock` in a short private
 //! directory instead, `/tmp/roko-<uid>/<workspace hash>/`, and writes that
 //! path to `.roko/runtime/hub.sock.path`, which clients read first (1224).
+//! That directory is removed with the last socket in it (bug-d5cddf).
 //!
 //! # Fallback
 //!
@@ -156,7 +157,9 @@ mod unix {
     /// When it is too long for a Unix socket, the server binds elsewhere and
     /// names the path in the pointer file `hub.sock.path` (1224).
     pub fn hub_socket_path(workdir: &Path) -> PathBuf {
-        workdir.join(".roko").join("runtime").join("hub.sock")
+        roko_fs::RokoLayout::for_project(&workdir)
+            .runtime_dir()
+            .join("hub.sock")
     }
 
     /// The longest path `bind` takes for a Unix socket: `sun_path` holds 108
@@ -201,8 +204,16 @@ mod unix {
         };
         // A socket an earlier run left behind.
         let _ = std::fs::remove_file(&path);
-        let listener =
-            UnixListener::bind(&path).with_context(|| format!("bind socket {}", path.display()))?;
+        let listener = match UnixListener::bind(&path) {
+            // Another process of this workspace removed the short directory
+            // as it stopped ([`remove_bound_socket`]): make it again.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && path != home => {
+                short_socket_dir(workdir)?;
+                UnixListener::bind(&path)
+            }
+            bound => bound,
+        }
+        .with_context(|| format!("bind socket {}", path.display()))?;
         // Owner-only. The token handshake is the check that holds while this
         // chmod has not happened yet, and on platforms that ignore
         // socket-file permissions.
@@ -215,6 +226,23 @@ mod unix {
             write_owner_only(&pointer, &path.to_string_lossy(), "socket pointer")?;
         }
         Ok((listener, path))
+    }
+
+    /// Remove the socket whose home is `home`, bound at `bound`
+    /// ([`bind_socket`]), and its pointer file; and, for one bound in a short
+    /// directory ([`short_socket_dir`]), that directory once it holds no other
+    /// socket of the workspace, so each deep workspace that ever ran leaves
+    /// no directory behind in `/tmp`. Best effort: what cannot be removed is
+    /// left.
+    pub(crate) fn remove_bound_socket(home: &Path, bound: &Path) {
+        let _ = std::fs::remove_file(bound);
+        let _ = std::fs::remove_file(socket_pointer_path(home));
+        if bound != home
+            && let Some(dir) = bound.parent()
+        {
+            // Fails, and leaves it, while another socket is bound there.
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 
     /// The directory for the sockets of `workdir` whose homes are too long:
@@ -263,7 +291,9 @@ mod unix {
     /// `.roko/runtime/hub.token` — the per-run token a client must present
     /// before the server sends it anything.
     pub fn hub_token_path(workdir: &Path) -> PathBuf {
-        workdir.join(".roko").join("runtime").join("hub.token")
+        roko_fs::RokoLayout::for_project(&workdir)
+            .runtime_dir()
+            .join("hub.token")
     }
 
     // ── Token ────────────────────────────────────────────────────────────────
@@ -384,7 +414,6 @@ mod unix {
         // long for a Unix socket, at the path its pointer file names.
         let (listener, bound_path) = bind_socket(workdir, &socket_path)
             .with_context(|| format!("bind hub socket {}", socket_path.display()))?;
-        let pointer_path = socket_pointer_path(&socket_path);
 
         tracing::debug!(path = %bound_path.display(), "StateHub IPC server bound");
 
@@ -416,8 +445,7 @@ mod unix {
             }
 
             // Clean up the socket, pointer and token files on exit.
-            let _ = tokio::fs::remove_file(&bound_path).await;
-            let _ = tokio::fs::remove_file(&pointer_path).await;
+            remove_bound_socket(&socket_path, &bound_path);
             let _ = tokio::fs::remove_file(&token_path).await;
         });
 
@@ -592,7 +620,7 @@ pub use unix::{hub_socket_path, hub_token_path, start_hub_ipc_server, try_connec
 pub(crate) use unix::{mint_hub_token, read_frame, tokens_match, write_frame, write_hub_token};
 // Sockets whose homes are too long for `sun_path` (1224).
 #[cfg(unix)]
-pub(crate) use unix::{bind_socket, bound_socket_path, socket_pointer_path};
+pub(crate) use unix::{bind_socket, bound_socket_path, remove_bound_socket, socket_pointer_path};
 
 /// On non-Unix targets there is no socket support; the client always returns
 /// `None` (file-polling fallback) and the server is a no-op.

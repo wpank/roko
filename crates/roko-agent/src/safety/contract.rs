@@ -154,10 +154,11 @@ pub struct AgentContract {
     pub recovery: Vec<RecoveryAction>,
     /// Optional explicit allowlist of tool names this role may invoke.
     ///
-    /// When `Some(_)`, the dispatcher enforces capability intersection: any
-    /// dispatch request whose tool is not in this list is rejected before
-    /// the handler runs. When `None`, the role is gated only by the
-    /// `ForbiddenTools` denylist in `governance`.
+    /// When `Some(_)`, the tool policy refuses any tool not in this list
+    /// before the handler runs. When `None`, the role's names are gated by
+    /// the `ForbiddenTools` denylist in `governance` alone, and a tool its
+    /// profile does not name by the capabilities the role grants
+    /// ([`super::EffectiveToolPolicy`]).
     #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
     /// Maximum trust-origin taint this role accepts at an action boundary.
@@ -230,19 +231,22 @@ impl AgentContract {
         }
     }
 
-    /// Build a hardened default contract for `role`.
-    ///
-    /// Like [`restricted`](Self::restricted), this applies meaningful
-    /// invariant and governance guardrails, but sets `allowed_tools = None`
-    /// so tool access is governed by the TOML role-tools whitelist (or is
-    /// unrestricted if no whitelist is configured). This is the appropriate
-    /// fallback for [`SafetyLayer::with_defaults`] where we want
-    /// defense-in-depth guardrails without outright denying every tool.
+    /// The bundled contract of `role`, or the [`restricted`](Self::restricted)
+    /// one, which allows no tool, when roko ships none for it
+    /// ([`ContractLoadMode::RestrictedFallback`]).
     #[must_use]
-    pub fn hardened_default(role: impl Into<String>) -> Self {
-        let mut contract = Self::restricted(role);
-        contract.allowed_tools = None;
-        contract
+    pub fn load_or_restricted(role: impl AsRef<str>) -> Self {
+        let role = role.as_ref();
+        Self::load_for_role(role).unwrap_or_else(|err| {
+            tracing::warn!(
+                %role,
+                %err,
+                "contract YAML missing for role; falling back to restricted \
+                 contract (deny-all tools, no network, max 4K tokens/turn, \
+                 max 10 tool calls, max 3 consecutive failures, max $0.50/turn)"
+            );
+            Self::restricted(role)
+        })
     }
 
     /// Load the bundled contract asset for `role`.
@@ -250,7 +254,10 @@ impl AgentContract {
     /// The loader reads the compile-time bundled
     /// `src/safety/contracts/<role>.yaml` asset. The files use a
     /// YAML-compatible JSON subset, so they can be parsed without adding a
-    /// new dependency.
+    /// new dependency. They hold the role's invariants, budgets, governance
+    /// and recovery; the tools the role may never run come from its roko-std
+    /// profile ([`roko_std::denied_tools_for_role`]), the one place they are
+    /// written, as a `ForbiddenTools` rule added here.
     pub fn load_for_role(role: impl AsRef<str>) -> Result<Self, ContractLoadError> {
         let role = role.as_ref().trim();
         validate_role(role)?;
@@ -285,6 +292,11 @@ impl AgentContract {
         }
 
         contract.role = role.to_owned();
+        if let Some(denied) = roko_std::denied_tools_for_role(role) {
+            contract.governance.push(GovernanceRule::ForbiddenTools(
+                denied.iter().map(|tool| (*tool).to_string()).collect(),
+            ));
+        }
 
         // Store in cache on success (write lock — only on first load per role).
         // Ignore lock poisoning (don't fail the load just because cache is broken).
@@ -306,22 +318,9 @@ impl AgentContract {
         role: impl AsRef<str>,
         mode: ContractLoadMode,
     ) -> Result<Self, ContractLoadError> {
-        let role_ref = role.as_ref();
-        match Self::load_for_role(role_ref) {
-            Ok(contract) => Ok(contract),
-            Err(err) => match mode {
-                ContractLoadMode::Strict => Err(err),
-                ContractLoadMode::RestrictedFallback => {
-                    tracing::warn!(
-                        role = %role_ref,
-                        %err,
-                        "contract YAML missing for role; falling back to restricted \
-                         contract (deny-all tools, no network, max 4K tokens/turn, \
-                         max 10 tool calls, max 3 consecutive failures, max $0.50/turn)"
-                    );
-                    Ok(Self::restricted(role_ref))
-                }
-            },
+        match mode {
+            ContractLoadMode::Strict => Self::load_for_role(role),
+            ContractLoadMode::RestrictedFallback => Ok(Self::load_or_restricted(role)),
         }
     }
 
@@ -481,7 +480,12 @@ impl AgentContract {
         self.allowed_tools.is_some() || !self.forbidden_tool_names().is_empty()
     }
 
-    /// Validate this contract against an inbound tool invocation.
+    /// Validate this contract's invariants and governance against an inbound
+    /// tool invocation.
+    ///
+    /// Which tools the role may call at all, its `allowed_tools` and
+    /// `ForbiddenTools`, is the tool policy's to check
+    /// ([`super::EffectiveToolPolicy`]), before this runs.
     pub fn check_pre_execution(
         &self,
         call: &ToolCall,
@@ -492,20 +496,6 @@ impl AgentContract {
         // enforced by SafetyLayer::check_pre_execution_with_def.
         if is_privileged_call(call) {
             self.check_taint_level(ctx.taint_level())?;
-        }
-
-        // Capability intersection — `allowed_tools` is the binding allowlist
-        // when set; reject before invariants/governance run so a denied tool
-        // never observes any contract side effects.
-        if !self.permits_tool(&call.name) {
-            return Err(ContractViolation::new(
-                &self.role,
-                "AllowedTools",
-                format!(
-                    "tool `{}` is not in the role's allowed_tools list",
-                    call.name
-                ),
-            ));
         }
         for invariant in &self.invariants {
             invariant.check(&self.role, call, ctx)?;
@@ -643,7 +633,9 @@ pub enum Invariant {
 pub enum GovernanceRule {
     /// Hard cap on tool calls in a single turn.
     MaxToolCallsPerTurn(u32),
-    /// Tool names that the role may never invoke.
+    /// Tool names that the role may never invoke. A bundled contract gets
+    /// its role's from roko-std's profile at load; the tool policy checks
+    /// them.
     ForbiddenTools(Vec<String>),
     /// Maximum spend per turn in USD.
     MaxCostPerTurn(f64),
@@ -768,15 +760,6 @@ impl GovernanceRule {
                     ));
                 }
             }
-            Self::ForbiddenTools(tools) => {
-                if tools.iter().any(|tool| tool == &call.name) {
-                    return Err(ContractViolation::new(
-                        role,
-                        "ForbiddenTools",
-                        format!("tool `{}` is forbidden for this contract", call.name),
-                    ));
-                }
-            }
             Self::MaxCostPerTurn(max) => {
                 if let Some(observed_cost_usd) = observed_cost_usd(ctx)
                     && observed_cost_usd > *max
@@ -803,7 +786,10 @@ impl GovernanceRule {
                     check_read_before_edit(role, required_tool, call, ctx)?;
                 }
             }
-            Self::OutboundEffects(_) => {}
+            // The tool policy checks the names a contract forbids, and the
+            // dispatcher applies the outbound policy once a call has passed
+            // every check.
+            Self::ForbiddenTools(_) | Self::OutboundEffects(_) => {}
         }
 
         Ok(())
@@ -1883,7 +1869,7 @@ mod tests {
     }
 
     #[test]
-    fn allowed_tools_blocks_disallowed_call_in_check_pre_execution() {
+    fn allowed_tools_blocks_disallowed_call_in_the_tool_policy() {
         let contract = AgentContract {
             role: "auditor".into(),
             invariants: Vec::new(),
@@ -1892,57 +1878,31 @@ mod tests {
             allowed_tools: Some(vec!["read_file".into(), "grep".into()]),
             max_taint_level: default_max_taint_level(),
         };
-        let ctx = ToolContext::new(
-            "/tmp/contract-tests",
-            Duration::from_secs(5),
-            ToolPermission {
-                read: true,
-                write: true,
-                exec: true,
-                git: true,
-                network: true,
-            },
-            Arc::new(NoopAuditSink),
-            Arc::new(NoopTraceSink),
-            Arc::new(NoopMetricsSink),
-            Arc::new(roko_core::tool::NeverCancel),
-        );
+        let ctx = ToolContext::testing("/tmp/contract-tests");
+        let policy = crate::safety::EffectiveToolPolicy::new(&contract, None, &ctx);
 
         // `write_file` is not in the allowlist — must be rejected.
-        let call = ToolCall::new("c1", "write_file", serde_json::json!({}));
-        let err = contract
-            .check_pre_execution(&call, &ctx)
-            .expect_err("write_file must be blocked");
-        assert_eq!(err.rule, "AllowedTools");
-        assert!(err.detail.contains("write_file"));
+        let err = policy
+            .check_name("write_file")
+            .expect_err("write_file must be blocked")
+            .to_string();
+        assert!(
+            err.contains("AllowedTools") && err.contains("write_file"),
+            "{err}"
+        );
 
         // `read_file` is in the allowlist — must pass.
-        let call = ToolCall::new("c2", "read_file", serde_json::json!({"path": "."}));
-        contract.check_pre_execution(&call, &ctx).unwrap();
+        policy.check_name("read_file").unwrap();
     }
 
     #[test]
     fn restricted_contract_denies_every_tool() {
         let contract = AgentContract::restricted("unknown");
-        let ctx = ToolContext::new(
-            "/tmp/contract-tests",
-            Duration::from_secs(5),
-            ToolPermission {
-                read: true,
-                write: true,
-                exec: true,
-                git: true,
-                network: true,
-            },
-            Arc::new(NoopAuditSink),
-            Arc::new(NoopTraceSink),
-            Arc::new(NoopMetricsSink),
-            Arc::new(roko_core::tool::NeverCancel),
-        );
-        for tool in ["read_file", "write_file", "grep", "bash"] {
-            let call = ToolCall::new("x", tool, serde_json::json!({}));
+        let ctx = ToolContext::testing("/tmp/contract-tests");
+        let policy = crate::safety::EffectiveToolPolicy::new(&contract, None, &ctx);
+        for tool in ["read_file", "write_file", "grep", "bash", "fs.read_file"] {
             assert!(
-                contract.check_pre_execution(&call, &ctx).is_err(),
+                policy.check_name(tool).is_err(),
                 "restricted contract should deny `{tool}`",
             );
         }
@@ -2497,14 +2457,23 @@ mod tests {
         }
     }
 
-    /// SAFE-11: a role is restricted alike whichever provider runs it. The
-    /// bundled contract (what `SafetyLayer` enforces for in-process tool
-    /// loops) forbids exactly the tools roko-std's role profile denies (what
-    /// the task parser, graph dispatch and the Claude CLI tool menu apply),
-    /// the implementer's web tools included (q-d5b61d).
+    /// SAFE-11, gap-5a09e2: a role is restricted alike whichever provider
+    /// runs it, because its restrictions are written once. A bundled YAML
+    /// names no tool the role may not run; the loaded contract (what the
+    /// tool policy enforces for in-process tool loops) forbids exactly the
+    /// tools roko-std's role profile denies (what the task parser, graph
+    /// dispatch and the Claude CLI tool menu apply), the implementer's web
+    /// tools included (q-d5b61d).
     #[test]
     fn role_contracts_forbid_what_role_profiles_deny() {
         for asset in BUNDLED_CONTRACTS {
+            let written: AgentContract =
+                serde_json::from_str(asset.source).expect("parse the bundled asset");
+            assert!(
+                written.forbidden_tool_names().is_empty(),
+                "{} names the tools its role may not run; roko-std's profile does",
+                asset.path
+            );
             let contract = AgentContract::load_for_role(asset.role).expect("bundled contract");
             let forbidden: std::collections::BTreeSet<String> =
                 contract.forbidden_tool_names().into_iter().collect();

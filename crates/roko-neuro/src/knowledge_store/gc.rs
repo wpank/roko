@@ -47,20 +47,30 @@ impl KnowledgeStore {
     /// Returns an error if the store cannot be read or rewritten.
     pub fn gc(&self, min_confidence: f64) -> Result<usize> {
         let _guard = self.lock_writes();
-        let threshold = min_confidence.max(0.0);
         let before = self.read_all()?;
         let before_len = before.len();
         let entries = before
             .into_iter()
-            .filter(|entry| {
-                entry.kind == KnowledgeKind::AntiKnowledge
-                    || effective_confidence(entry) >= threshold
-            })
+            .filter(|entry| survives_gc(entry, min_confidence))
             .collect::<Vec<_>>();
         let removed = before_len.saturating_sub(entries.len());
         self.rewrite_all(&entries)?;
         self.synchronize_temporal_entries(&entries);
         Ok(removed)
+    }
+
+    /// How many entries [`Self::gc`] with `min_confidence` would remove, by
+    /// the same rule, without removing any: `roko knowledge gc --dry-run`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store cannot be read.
+    pub fn gc_candidates(&self, min_confidence: f64) -> Result<usize> {
+        Ok(self
+            .read_all()?
+            .iter()
+            .filter(|entry| !survives_gc(entry, min_confidence))
+            .count())
     }
 
     /// Remove the entries named `entry_ids`, whatever their confidence, and
@@ -483,4 +493,12 @@ impl KnowledgeStore {
         }
         Ok(changed)
     }
+}
+
+/// Whether [`KnowledgeStore::gc`] at `min_confidence` keeps `entry`:
+/// anti-knowledge always stays, everything else while its effective
+/// confidence is at least the threshold (a negative one counts as 0).
+fn survives_gc(entry: &KnowledgeEntry, min_confidence: f64) -> bool {
+    entry.kind == KnowledgeKind::AntiKnowledge
+        || effective_confidence(entry) >= min_confidence.max(0.0)
 }

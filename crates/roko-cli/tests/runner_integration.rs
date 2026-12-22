@@ -183,8 +183,12 @@ fn allowed_tools_intersects_with_forbidden_tools_correctly() {
     assert!(contract.permits_tool("read_file"));
 }
 
+/// A contract's `allowed_tools` is the tool policy's to enforce
+/// (`EffectiveToolPolicy`, which `SafetyLayer::check_pre_execution` asks
+/// first); `AgentContract::check_pre_execution` checks invariants and
+/// governance only (gap-5a09e2).
 #[test]
-fn agent_contract_check_pre_execution_rejects_unknown_tool() {
+fn a_contract_allowlist_refuses_a_tool_it_does_not_name() {
     use roko_core::tool::handler::NoopAuditSink;
     use roko_core::tool::metrics::NoopMetricsSink;
     use roko_core::tool::trace::NoopTraceSink;
@@ -214,12 +218,20 @@ fn agent_contract_check_pre_execution_rejects_unknown_tool() {
         Arc::new(roko_core::tool::NeverCancel),
     );
 
-    let call = ToolCall::new("c1", "write_file", serde_json::json!({}));
-    let err = contract
-        .check_pre_execution(&call, &ctx)
-        .expect_err("write_file must be rejected");
-    assert_eq!(err.rule, "AllowedTools");
+    let layer = roko_agent::safety::SafetyLayer::with_defaults()
+        .with_role("auditor")
+        .with_contract(contract);
 
-    let call = ToolCall::new("c2", "read_file", serde_json::json!({"path": "/tmp"}));
-    contract.check_pre_execution(&call, &ctx).unwrap();
+    let call = ToolCall::new("c1", "write_file", serde_json::json!({}));
+    let err = layer
+        .check_pre_execution(&call, &ctx)
+        .expect_err("write_file is not on the contract's allowlist");
+    assert!(err.to_string().contains("write_file"), "{err}");
+
+    let call = ToolCall::new(
+        "c2",
+        "read_file",
+        serde_json::json!({"path": "/tmp/integration-tests/notes.txt"}),
+    );
+    layer.check_pre_execution(&call, &ctx).unwrap();
 }

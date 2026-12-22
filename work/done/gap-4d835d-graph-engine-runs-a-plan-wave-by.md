@@ -8,7 +8,7 @@ severity = "p1"
 goal = "core"
 subsystem = ["roko-graph/engine"]
 created = 2026-09-29
-updated = 2026-09-29
+updated = 2026-12-15
 last_verified = 2026-09-29
 last_verified_rev = "a36180342"
 source = "dogfood:tmp/dogfood/2026-09-28-portal-programme-continuation.md#10-05"
@@ -21,6 +21,11 @@ command = "! grep -q 'for wave in &waves' crates/roko-graph/src/engine.rs"
 
 [[verify]]
 command = "grep -q 'fn a_ready_node_does_not_wait_for_its_wave' crates/roko-graph/src/engine.rs && cargo test -p roko-graph --lib a_ready_node_does_not_wait_for_its_wave"
+superseded = "2026-12-15: e731ebc5f moved the Graph engine's tests from roko-graph/src/engine.rs to src/engine/tests.rs (find-9abfa0); the test is unchanged there"
+superseded_by = "e731ebc5f"
+
+[[verify]]
+command = "grep -q 'fn a_ready_node_does_not_wait_for_its_wave' crates/roko-graph/src/engine/tests.rs && cargo test -p roko-graph --lib a_ready_node_does_not_wait_for_its_wave"
 
 [closed]
 at = 2026-09-29

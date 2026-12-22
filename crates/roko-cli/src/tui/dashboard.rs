@@ -4,14 +4,13 @@
 //! best-effort learning snapshot on top so the health and trends pages
 //! can render real stats when the memory JSONL files are present.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use chrono::{Duration, Utc};
-use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -29,7 +28,7 @@ use roko_learn::prompt_experiment::ExperimentStore;
 #[cfg(test)]
 use roko_learn::skill_library::Skill;
 
-use super::cursors::{EpisodeCursor, EventLogCursor, SignalCursor};
+use super::cursors::{EpisodeCursor, SignalCursor};
 use super::display_utils::truncate as truncate_str;
 use super::pages::{PageId, PageScaffold, efficiency, operations};
 use super::state::{PlanPhase, TaskStatus};
@@ -74,7 +73,7 @@ pub(super) const KNOWLEDGE_FILE: &str = "knowledge.jsonl";
 pub(super) const KNOWLEDGE_CONFIRMATIONS_FILE: &str = "knowledge-confirmations.jsonl";
 
 pub(super) fn resolve_episodes_path(root: &Path) -> PathBuf {
-    let canonical = root.join(".roko").join(EPISODES_FILE);
+    let canonical = roko_fs::RokoLayout::for_project(root).episodes_path();
     if canonical.exists() {
         return canonical;
     }
@@ -292,21 +291,6 @@ pub struct DashboardSummary {
     pub widget_count: usize,
 }
 
-/// An entry in the orchestrator event log.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EventLogEntry {
-    /// Epoch milliseconds when the event occurred.
-    pub timestamp_ms: u64,
-    /// Event kind (e.g. "task_started", "gate_passed").
-    pub event_type: String,
-    /// Plan the event belongs to.
-    pub plan_id: String,
-    /// Task the event belongs to.
-    pub task_id: String,
-    /// Human-readable event description.
-    pub message: String,
-}
-
 /// Shared dashboard data loaded from `.roko/`.
 #[derive(Debug, Clone, Default)]
 pub struct DashboardData {
@@ -388,10 +372,6 @@ pub struct DashboardData {
     pub git_diff: String,
     /// Whether the cached git diff came from staged changes.
     pub git_diff_is_staged: bool,
-    /// Orchestrator event log from `.roko/state/events.json`.
-    pub event_log: Vec<EventLogEntry>,
-    /// Whole-file reload cursor over `.roko/state/events.json`.
-    event_log_cursor: EventLogCursor,
     /// Marketplace jobs from `.roko/jobs/`.
     pub marketplace_jobs: Vec<roko_core::MarketplaceJob>,
     /// Knowledge entries from `.roko/neuro/knowledge.jsonl` for the Inspect tab.
@@ -407,7 +387,7 @@ impl DashboardData {
     #[must_use]
     pub fn load_best_effort(root: impl AsRef<Path>) -> Self {
         let root = resolve_snapshot_root(root.as_ref());
-        let roko_dir = root.join(".roko");
+        let roko_dir = roko_fs::RokoLayout::for_project(&root).root().to_path_buf();
         let learn_dir = roko_dir.join("learn");
         let signals_path = roko_dir.join("signals.jsonl");
         let episodes_path = resolve_episodes_path(&root);
@@ -416,7 +396,6 @@ impl DashboardData {
         let gate_thresholds_path = learn_dir.join(GATE_THRESHOLDS_FILE);
         let cascade_router_path = learn_dir.join(CASCADE_ROUTER_FILE);
         let cfactor_path = learn_dir.join("c-factor.jsonl");
-        let events_path = roko_dir.join("state").join("events.json");
         let (budget, gates) = roko_core::config::loader::load_config_unified(&root)
             .map(|config| (config.budget, config.gates))
             .unwrap_or_default();
@@ -430,10 +409,6 @@ impl DashboardData {
         let mut episode_cursor = EpisodeCursor::new(&episodes_path);
         let _ = episode_cursor.tick();
         let episodes = episode_cursor.episodes().to_vec();
-
-        let mut event_log_cursor = EventLogCursor::new(&events_path);
-        let _ = event_log_cursor.tick();
-        let event_log = event_log_cursor.event_log().to_vec();
 
         let plans = load_plan_summaries(&root);
         let agents = load_runtime_agents(&root);
@@ -524,8 +499,6 @@ impl DashboardData {
             task_outputs,
             git_diff,
             git_diff_is_staged,
-            event_log,
-            event_log_cursor,
             marketplace_jobs: scan_marketplace_jobs(&roko_dir),
             knowledge_entries,
             efficiency_tailer,
@@ -553,7 +526,9 @@ impl DashboardData {
     /// (`roko dashboard`) where no orchestrator is attached.
     #[deprecated(note = "use push-based TuiDashboardModel instead; kept for standalone mode only")]
     pub fn tick(&mut self) -> Result<()> {
-        let roko_dir = self.root.join(".roko");
+        let roko_dir = roko_fs::RokoLayout::for_project(&self.root)
+            .root()
+            .to_path_buf();
         let efficiency_path = roko_dir.join("learn").join(EFFICIENCY_FILE);
         let experiments_path = roko_dir.join("learn").join(EXPERIMENTS_FILE);
         let gate_thresholds_path = roko_dir.join("learn").join(GATE_THRESHOLDS_FILE);
@@ -638,11 +613,6 @@ impl DashboardData {
         }
         if task_outputs_changed {
             self.task_outputs = self.task_output_cursors.snapshot();
-            generation_changed = true;
-        }
-
-        if self.event_log_cursor.tick()? {
-            self.event_log = self.event_log_cursor.event_log().to_vec();
             generation_changed = true;
         }
 
@@ -907,58 +877,11 @@ impl ExperimentSummary {
     }
 }
 
-/// Load orchestrator event log from `.roko/state/events.json`.
-pub(crate) fn load_event_log(events_path: &Path) -> Vec<EventLogEntry> {
-    let Some(value) = read_json_value(events_path) else {
-        return Vec::new();
-    };
-    let Some(entries) = value.as_array() else {
-        // Try as JSONL-style (one object = single event)
-        return parse_event_entry(&value).into_iter().collect();
-    };
-    entries.iter().filter_map(parse_event_entry).collect()
-}
-
-fn parse_event_entry(value: &Value) -> Option<EventLogEntry> {
-    Some(EventLogEntry {
-        timestamp_ms: value
-            .get("timestamp_ms")
-            .and_then(Value::as_u64)
-            .or_else(|| value.get("timestamp").and_then(Value::as_u64))
-            .unwrap_or_default(),
-        event_type: value
-            .get("event_type")
-            .or_else(|| value.get("type"))
-            .or_else(|| value.get("kind"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string(),
-        plan_id: value
-            .get("plan_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        task_id: value
-            .get("task_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        message: value
-            .get("message")
-            .or_else(|| value.get("detail"))
-            .or_else(|| value.get("description"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-    })
-}
-
 /// The plans under `plans/` (found recursively, as `roko plan list` finds
 /// them, so plans inside plan sets count), their task counts from
-/// `tasks.toml` and the task trackers, and the status of their Graph
-/// checkpoints (`tasks.toml` never records a Graph run's progress).
+/// `tasks.toml`, and the status of their Graph checkpoints (`tasks.toml`
+/// never records a Graph run's progress).
 fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
-    let trackers = load_task_trackers(root);
     let plan_dirs = crate::plan::plan_dirs_by_id(root);
 
     let mut summaries = Vec::new();
@@ -975,19 +898,10 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
                 title = tasks_file.meta.plan.clone();
             }
             task_count = tasks_file.tasks.len();
-
-            let tracker = trackers.get(id);
-            let completed: HashSet<String> = tracker
-                .map(|tracker| tracker.completed.iter().cloned().collect())
-                .unwrap_or_default();
-            let failed: HashSet<String> = tracker
-                .map(|tracker| tracker.failed.iter().cloned().collect())
-                .unwrap_or_default();
-
             for task in &tasks_file.tasks {
-                if completed.contains(&task.id) || is_task_done_status(&task.status) {
+                if is_task_done_status(&task.status) {
                     tasks_done += 1;
-                } else if failed.contains(&task.id) || is_task_failed_status(&task.status) {
+                } else if is_task_failed_status(&task.status) {
                     tasks_failed += 1;
                 }
             }
@@ -1035,7 +949,6 @@ fn build_plan_task_snapshots(
     active_tasks: &[TaskSummary],
     episodes: &[Episode],
 ) -> HashMap<String, PlanTaskListSnapshot> {
-    let trackers = load_task_trackers(root);
     let plan_dirs = crate::plan::plan_dirs_by_id(root);
     let active_by_key: HashMap<(String, String), &TaskSummary> = active_tasks
         .iter()
@@ -1092,17 +1005,10 @@ fn build_plan_task_snapshots(
             );
         }
 
-        let tracker = trackers.get(&plan.id);
-        let completed: HashSet<String> = tracker
-            .map(|tracker| tracker.completed.iter().cloned().collect())
-            .unwrap_or_default();
-        let failed: HashSet<String> = tracker
-            .map(|tracker| tracker.failed.iter().cloned().collect())
-            .unwrap_or_default();
         let current_task_id = current_task_by_plan
             .get(plan.id.as_str())
             .map(|task_id| (*task_id).to_string())
-            .or_else(|| current_task_id(&tasks_file, tracker, &completed, &failed));
+            .or_else(|| tasks_file.tasks.first().map(|task| task.id.clone()));
 
         snapshot.tasks = tasks_file
             .tasks
@@ -1113,11 +1019,7 @@ fn build_plan_task_snapshots(
                 let active_task = active_by_key
                     .get(&(plan.id.clone(), task.id.clone()))
                     .copied();
-                let status = if completed.contains(&task.id) {
-                    String::from("done")
-                } else if failed.contains(&task.id) {
-                    String::from("failed")
-                } else if let Some(active_task) = active_task {
+                let status = if let Some(active_task) = active_task {
                     active_task.status.clone()
                 } else if is_task_done_status(&task.status) {
                     String::from("done")
@@ -1126,14 +1028,7 @@ fn build_plan_task_snapshots(
                 } else if plan_succeeded {
                     String::from("done")
                 } else {
-                    task_phase_label(
-                        task,
-                        &snapshot.phase,
-                        current_task_id.as_deref(),
-                        tracker,
-                        &completed,
-                        &failed,
-                    )
+                    task_phase_label(task, &snapshot.phase, current_task_id.as_deref())
                 };
 
                 let acceptance_text = if task.acceptance.is_empty() {
@@ -1358,85 +1253,7 @@ fn load_gate_results(signal_gate_results: &[GateResultSummary]) -> Vec<GateResul
     gate_results
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct TaskTrackerSnapshot {
-    plan_id: String,
-    #[serde(default)]
-    completed: Vec<String>,
-    #[serde(default)]
-    failed: Vec<String>,
-    #[serde(default)]
-    current_group_index: usize,
-}
-
-fn load_task_trackers(root: &Path) -> HashMap<String, TaskTrackerSnapshot> {
-    let path = root.join(".roko").join("state").join("task-trackers.json");
-    let Some(value) = read_json_value(&path) else {
-        return HashMap::new();
-    };
-    let Some(entries) = value.as_array() else {
-        return HashMap::new();
-    };
-
-    let mut trackers = HashMap::new();
-    for entry in entries {
-        let Ok(record) = serde_json::from_value::<TaskTrackerSnapshot>(entry.clone()) else {
-            continue;
-        };
-        if !record.plan_id.trim().is_empty() {
-            trackers.insert(record.plan_id.clone(), record);
-        }
-    }
-    trackers
-}
-
-fn current_task_id(
-    tasks_file: &TasksFile,
-    tracker: Option<&TaskTrackerSnapshot>,
-    completed: &HashSet<String>,
-    failed: &HashSet<String>,
-) -> Option<String> {
-    let groups = tasks_file.parallel_groups();
-    if let Some(tracker) = tracker {
-        if let Some(group) = groups
-            .get(
-                tracker
-                    .current_group_index
-                    .min(groups.len().saturating_sub(1)),
-            )
-            .or_else(|| groups.last())
-        {
-            if let Some(task) = group
-                .iter()
-                .find(|task| !completed.contains(&task.id) && !failed.contains(&task.id))
-            {
-                return Some(task.id.clone());
-            }
-        }
-    }
-
-    tasks_file
-        .tasks
-        .iter()
-        .find(|task| !completed.contains(&task.id) && !failed.contains(&task.id))
-        .map(|task| task.id.clone())
-}
-
-fn task_phase_label(
-    task: &TaskDef,
-    plan_phase: &str,
-    current_task_id: Option<&str>,
-    tracker: Option<&TaskTrackerSnapshot>,
-    completed: &HashSet<String>,
-    failed: &HashSet<String>,
-) -> String {
-    let _ = tracker;
-    if completed.contains(&task.id) {
-        return String::from("Done");
-    }
-    if failed.contains(&task.id) {
-        return String::from("Failed");
-    }
+fn task_phase_label(task: &TaskDef, plan_phase: &str, current_task_id: Option<&str>) -> String {
     if current_task_id == Some(task.id.as_str()) {
         return match plan_phase.to_ascii_lowercase().as_str() {
             "implementing" => String::from("Implementing"),
@@ -1716,11 +1533,6 @@ pub(crate) fn signal_gate_result_from_value(value: &Value) -> Option<GateResultS
         .or_else(|| value.pointer("/body/plan_id").and_then(Value::as_str))
         .unwrap_or("unknown");
     GateResultSummary::from_signal(value, plan_id)
-}
-
-pub(crate) fn read_json_value(path: &Path) -> Option<Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
 }
 
 pub(crate) fn read_jsonl_values(path: &Path) -> Vec<Value> {
@@ -3320,25 +3132,14 @@ tier = "focused"
     }
 
     #[test]
-    fn dashboard_data_tick_updates_jsonl_cursors_and_event_log() {
+    fn dashboard_data_tick_updates_jsonl_cursors() {
         let tmpdir = tempdir().expect("tempdir");
         let root = tmpdir.path();
         let roko_dir = root.join(".roko");
-        let state_dir = roko_dir.join("state");
         let memory_dir = root.join(MEMORY_DIR);
-        fs::create_dir_all(&state_dir).expect("state dir");
+        fs::create_dir_all(&roko_dir).expect("roko dir");
         fs::create_dir_all(&memory_dir).expect("memory dir");
 
-        write_json(
-            &state_dir.join("events.json"),
-            &vec![serde_json::json!({
-                "timestamp_ms": 1_u64,
-                "event_type": "started",
-                "plan_id": "plan-a",
-                "task_id": "task-a",
-                "message": "boot"
-            })],
-        );
         write_jsonl(
             &roko_dir.join("signals.jsonl"),
             &[serde_json::json!({
@@ -3359,7 +3160,6 @@ tier = "focused"
         let mut data = DashboardData::load_best_effort(root);
         assert_eq!(data.recent_signals.len(), 1);
         assert_eq!(data.episodes().len(), 1);
-        assert_eq!(data.event_log.len(), 1);
 
         let appended_signal = serde_json::json!({
             "id": "sig-2",
@@ -3386,31 +3186,10 @@ tier = "focused"
 
         append_raw(&roko_dir.join("signals.jsonl"), "\n");
         append_raw(&memory_dir.join(EPISODES_FILE), "\n");
-        write_json(
-            &state_dir.join("events.json"),
-            &vec![
-                serde_json::json!({
-                    "timestamp_ms": 1_u64,
-                    "event_type": "started",
-                    "plan_id": "plan-a",
-                    "task_id": "task-a",
-                    "message": "boot"
-                }),
-                serde_json::json!({
-                    "timestamp_ms": 2_u64,
-                    "event_type": "finished",
-                    "plan_id": "plan-a",
-                    "task_id": "task-a",
-                    "message": "done"
-                }),
-            ],
-        );
 
         data.tick().expect("append tick should succeed");
         assert_eq!(data.recent_signals.len(), 2);
         assert_eq!(data.episodes().len(), 2);
-        assert_eq!(data.event_log.len(), 2);
-        assert_eq!(data.event_log[1].event_type, "finished");
     }
 
     #[test]

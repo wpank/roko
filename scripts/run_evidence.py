@@ -4,6 +4,10 @@
 This deliberately does not build or clean anything. It is the generic capture layer
 used by ``./dev.sh fast`` and may also be used directly via ``./dev.sh run-evidence``;
 safe GET probes and explicit screenshot/CLI hooks are opt-in.
+
+Bundles go to ``.roko/evidence/<run id>/``. A Graph plan run under the collector takes
+the same run id (``ROKO_EVIDENCE_RUN_ID``) and keeps its own records apart, in
+``.roko/runs/<run id>/``.
 """
 
 from __future__ import annotations
@@ -49,16 +53,20 @@ MAX_ENDPOINTS = 32
 DEFAULT_MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
 DEFAULT_MIN_FREE_PERCENT = 3.0
 OUTPUT_TRUNCATION_MARKER = b"\n[run-evidence output truncated at 16 MiB]\n"
-# The run ledgers are Runner-v2 surfaces; they are sliced when present and
-# recorded as absent otherwise. `.roko/events.jsonl` is written only by runs
-# that were given it as --log-file (bug-230de6).
-DEFAULT_APPEND_LOGS = (
-    ".roko/events.jsonl",
-    ".roko/state/run-ledger.jsonl",
-    ".roko/run-ledger.jsonl",
-)
-# A Graph plan run (the only plan engine) keeps each plan's checkpoint.json,
-# activities.jsonl and costs.json under state/graph/<plan>/.
+# The workspace event log, where every Graph run records its events with its
+# run id, whether or not it was given a --log-file (bug-230de6). --append-log
+# adds others.
+DEFAULT_APPEND_LOGS = (".roko/events.jsonl",)
+# Where bundles go, relative to --cwd: a directory of their own. A Graph run
+# under the collector takes the bundle's name as its run id and keeps its own
+# records in .roko/runs/<run id>/ (attempts.jsonl, its provenance
+# manifest.json), so a bundle there would be the run's record directory, and
+# the two manifests would collide (bug-5c16f2).
+DEFAULT_BUNDLE_ROOT = ".roko/evidence"
+# A Graph plan run (the only plan engine) keeps each plan's checkpoint.json and
+# activities.jsonl under state/graph/<plan>/. The plan's spend is in the
+# checkpoint's committed generation; a checkpoint older than schema v5 also has
+# a costs.json, which before schema v4 held the spend alone.
 GRAPH_STATE_DIR = ".roko/state/graph"
 # Append-only ledgers a Graph run writes. Their rows name plans and tasks but
 # not the run, so they are sliced by offset and by the plans the run touched.
@@ -101,7 +109,7 @@ DEFAULT_SAFE_GET_PATHS = (
     "/api/statehub/snapshot",
     "/api/plans",
     "/api/gates/summary",
-    "/api/providers/health",
+    "/api/providers",
     "/api/runs/{run_id}",
     "/api/runs/{run_id}/events",
     "/api/runs/{run_id}/gates",
@@ -110,32 +118,11 @@ DEFAULT_SAFE_GET_PATHS = (
     "/api/runs/{run_id}/artifacts",
     "/api/runs/{run_id}/screenshots",
 )
-RUN_START_NAMES = {
-    "run.start",
-    "run.started",
-    "run_start",
-    "run_started",
-    "runstart",
-    "runstarted",
-}
-RUN_TERMINAL_NAMES = {
-    "run.cancelled",
-    "run.canceled",
-    "run.complete",
-    "run.completed",
-    "run.failed",
-    "run.terminal",
-    "run_cancelled",
-    "run_canceled",
-    "run_complete",
-    "run_completed",
-    "run_failed",
-    "runcancelled",
-    "runcanceled",
-    "runcomplete",
-    "runcompleted",
-    "runfailed",
-}
+# The lifecycle lines a Graph run's --log-file brackets its events with
+# (graph_execution/event_log.rs): one `run.started`, one `run.completed`
+# whose `outcome` says how it ended.
+RUN_START_NAMES = {"run.started"}
+RUN_TERMINAL_NAMES = {"run.completed"}
 SAFE_ENV_VALUE_NAMES = {
     "CARGO_INCREMENTAL",
     "CARGO_TARGET_DIR",
@@ -144,7 +131,6 @@ SAFE_ENV_VALUE_NAMES = {
     "ROKO_EVIDENCE_BUNDLE",
     "ROKO_EVIDENCE_RUN_ID",
     "ROKO_EVIDENCE_ALLOW_LOW_DISK",
-    "ROKO_AGENT_SHARED_TARGET",
     "ROKO_FAST_MODE",
     "ROKO_FAST_PLAN_DEADLINE_SECS",
     "ROKO_GATE_MODE",
@@ -152,10 +138,12 @@ SAFE_ENV_VALUE_NAMES = {
     "ROKO_TASK_VERIFY_ONLY",
     "RUSTC_WRAPPER",
     "RUST_LOG",
-    "SKIP_FRONTEND_BUILD",
 }
+# A name that may hold a secret. `token` not followed by `s`, so a token count
+# (`input_tokens`, `cache_read_tokens`, the ledgers' whitelisted fields) is
+# kept while `token`, `access_token` and `GITHUB_TOKEN` are not.
 SECRET_NAME_RE = re.compile(
-    r"(?:api[_-]?key|auth|bearer|credential|password|private[_-]?key|secret|token)",
+    r"(?:api[_-]?key|auth|bearer|credential|password|private[_-]?key|secret|token(?!s))",
     re.IGNORECASE,
 )
 SECRET_FLAG_RE = re.compile(
@@ -328,6 +316,23 @@ def collect_named_values(value: Any, key_name: str) -> set[str]:
         for item in value:
             found.update(collect_named_values(item, key_name))
     return found
+
+
+def line_run_ids(value: Any) -> set[str]:
+    """The runs one log line belongs to: its own `run_id` and, for a line that wraps a hub event
+    (`dashboard.<kind>`), that event's own `run_id`.
+
+    A run ID deeper in a payload is data, not ownership: the run trend a Graph run publishes as it
+    ends names the workspace's earlier runs in its buckets. A line in a shape with neither field (an
+    older binary's) falls back to every `run_id` it holds."""
+    if isinstance(value, dict):
+        own = {str(value["run_id"])} if isinstance(value.get("run_id"), (str, int)) else set()
+        wrapped = value.get("event")
+        if isinstance(wrapped, dict) and isinstance(wrapped.get("run_id"), (str, int)):
+            own.add(str(wrapped["run_id"]))
+        if own:
+            return own
+    return collect_named_values(value, "run_id")
 
 
 def sha256_file(path: pathlib.Path) -> str | None:
@@ -909,7 +914,7 @@ def validate_events_jsonl(path: pathlib.Path) -> dict[str, Any]:
                     }
                     break
 
-                event_run_ids = collect_named_values(event, "run_id")
+                event_run_ids = line_run_ids(event)
                 if event_run_ids:
                     run_ids.update(event_run_ids)
                 else:
@@ -1331,7 +1336,7 @@ def filter_append_logs(
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         record["parse_errors"] += 1
                         continue
-                    if collect_named_values(value, "run_id").intersection(run_ids):
+                    if line_run_ids(value).intersection(run_ids):
                         redacted_value = redact_json(value)
                         encoded_size = len(json.dumps(redacted_value, separators=(",", ":")).encode("utf-8")) + 1
                         if selected_bytes + encoded_size > MAX_FILTERED_LOG_BYTES:
@@ -1479,6 +1484,17 @@ def slice_graph_activities(
     write_jsonl_records(artifact, selected)
     record["lines_selected"] = len(selected)
     return record
+
+
+def graph_plan_spend(manifest: dict[str, Any], plan_dir: pathlib.Path) -> int | float | None:
+    """A plan's recorded spend in micro-USD: the checkpoint's committed generation
+    (schema v4 and later), else the costs.json a v2 or v3 checkpoint keeps it in."""
+    committed = manifest.get("committed")
+    if isinstance(committed, dict) and isinstance(committed.get("spent_micro_usd"), (int, float)):
+        return committed["spent_micro_usd"]
+    costs = read_bounded_json(plan_dir / "costs.json")
+    spent = costs.get("spent_micro_usd") if isinstance(costs, dict) else None
+    return spent if isinstance(spent, (int, float)) else None
 
 
 def copy_graph_json(source: pathlib.Path, destination: pathlib.Path, bundle: pathlib.Path) -> dict[str, Any]:
@@ -1704,8 +1720,9 @@ def collect_graph_state(
     timeout: float,
 ) -> dict[str, Any]:
     """Collect the Graph state of every plan the command touched: its checkpoint
-    and cost ledger, its Activity records sliced to the checkpoint's run ID,
-    `roko diagnose` output, and the learning-ledger rows naming it."""
+    (and an older checkpoint's costs.json), its Activity records sliced to the
+    checkpoint's run ID, `roko diagnose` output, and the learning-ledger rows
+    naming it."""
     destination = bundle / "graph"
     destination.mkdir(mode=0o700, exist_ok=True)
     root = cwd / GRAPH_STATE_DIR
@@ -1752,8 +1769,7 @@ def collect_graph_state(
         activities["source"] = f"{state_dir}/activities.jsonl"
         activities["artifact"] = str((output / "activities.jsonl").relative_to(bundle))
         activities["sha256"] = sha256_file(output / "activities.jsonl")
-        costs_value = read_bounded_json(plan_dir / "costs.json")
-        spent = costs_value.get("spent_micro_usd") if isinstance(costs_value, dict) else None
+        spent = graph_plan_spend(manifest, plan_dir)
         verdicts: Any = manifest
         for key in ("extensions", "roko.gate.verdict@1", "value", "verdicts"):
             verdicts = verdicts.get(key) if isinstance(verdicts, dict) else None
@@ -2321,6 +2337,9 @@ def read_jsonl(path: pathlib.Path, limit: int = MAX_FILTERED_LOG_BYTES) -> tuple
 
 
 def event_metrics(events_path: pathlib.Path) -> dict[str, Any]:
+    """Metrics from a Graph run's --log-file: its `run.started` and `run.completed` lines and
+    the `dashboard.<kind>` lines between them, each wrapping a DashboardEvent
+    (crates/roko-cli/src/graph_execution/event_log.rs)."""
     events, parse_errors = read_jsonl(events_path)
     types: Counter[str] = Counter()
     runner_run_ids: set[str] = set()
@@ -2338,14 +2357,13 @@ def event_metrics(events_path: pathlib.Path) -> dict[str, Any]:
     terminal_cost_usd: float | None = None
     terminal_agent_calls: int | None = None
     prompt_estimated_tokens = 0
-    phase_totals: defaultdict[str, int] = defaultdict(int)
     graph_gates: list[dict[str, Any]] = []
     gate_started_ms: dict[str, int | float] = {}
     tasks_with_gate_result: set[str] = set()
     for event in events:
         event_type = normalized_event_type(event) or "missing"
         types[event_type] += 1
-        runner_run_ids.update(collect_named_values(event, "run_id"))
+        runner_run_ids.update(line_run_ids(event))
         plan_ids.update(value for value in collect_named_values(event, "plan_id") if value)
         if not isinstance(event, dict):
             continue
@@ -2357,36 +2375,6 @@ def event_metrics(events_path: pathlib.Path) -> dict[str, Any]:
             value = event.get(key)
             if isinstance(value, str) and value:
                 counter[value] += 1
-        if event_type == "agent.dispatch.started":
-            identity = "/".join(
-                str(event.get(key, "")) for key in ("plan_id", "task_id", "attempt")
-            )
-            dispatches[identity] += 1
-        if event_type == "gate.completed":
-            if event.get("passed") is True:
-                gate_passed += 1
-            else:
-                gate_failed += 1
-                if first_failure is None:
-                    first_failure = {"type": event_type, "timestamp": event.get("timestamp"), "failure_kind": event.get("failure_kind")}
-        if event_type == "retry.decision":
-            retries += 1
-        if event_type == "timeout.recorded":
-            timeouts += 1
-            if first_failure is None:
-                first_failure = {"type": event_type, "timestamp": event.get("timestamp"), "failure_kind": "timeout"}
-        if event_type == "prompt.assembled" and isinstance(event.get("estimated_tokens"), (int, float)):
-            prompt_estimated_tokens += int(event["estimated_tokens"])
-        if event_type == "task.attempt.completed":
-            phase_durations = event.get("phase_durations")
-            if isinstance(phase_durations, dict):
-                for name, duration in phase_durations.items():
-                    if isinstance(duration, (int, float)):
-                        phase_totals[str(name)] += int(duration)
-            outcome = str(event.get("outcome", "")).lower()
-            if first_failure is None and outcome not in PASSED_OUTCOMES:
-                first_failure = {"type": event_type, "timestamp": event.get("timestamp"), "failure_kind": event.get("failure_kind") or outcome}
-        # Graph runs log `dashboard.<kind>` lines that wrap a DashboardEvent.
         payload = event.get("event") if isinstance(event.get("event"), dict) else {}
         task_key = f"{payload.get('plan_id', '')}/{payload.get('task_id', '')}"
         if event_type == "dashboard.agent_spawned":
@@ -2395,6 +2383,11 @@ def event_metrics(events_path: pathlib.Path) -> dict[str, Any]:
                 value = payload.get(key)
                 if isinstance(value, str) and value:
                     counter[value] += 1
+        elif event_type == "dashboard.retry_feedback":
+            # One per retry: what a failed attempt leaves for the next one.
+            retries += 1
+        elif event_type == "dashboard.prompt_assembled" and isinstance(payload.get("estimated_tokens"), (int, float)):
+            prompt_estimated_tokens += int(payload["estimated_tokens"])
         elif event_type == "dashboard.gate_rung_started" and isinstance(event.get("ts_millis"), (int, float)):
             gate_started_ms[task_key] = event["ts_millis"]
         elif event_type == "dashboard.gate_result":
@@ -2466,7 +2459,6 @@ def event_metrics(events_path: pathlib.Path) -> dict[str, Any]:
         "prompt_estimated_tokens": prompt_estimated_tokens,
         "total_cost_usd": terminal_cost_usd,
         "terminal_agent_calls": terminal_agent_calls,
-        "phase_duration_ms": dict(sorted(phase_totals.items())),
         "graph_gates": graph_gates,
         "first_failure": first_failure,
     }
@@ -2551,7 +2543,6 @@ def build_metrics(
             "bundle_finalize": timings.get("bundle_finalize_duration_ms"),
             "total": timings.get("total_duration_ms"),
             "event_span": events.get("event_span_ms"),
-            "runner_phases": events.get("phase_duration_ms", {}),
         },
         "events": events,
         "status": statuses,
@@ -2657,7 +2648,7 @@ def build_debrief(
         "",
         f"- Command: `{markdown_value(metrics.get('latency_ms', {}).get('command'))} ms`",
         f"- Bundle finalization: `{markdown_value(metrics.get('latency_ms', {}).get('bundle_finalize'))} ms`",
-        f"- Runner phase totals: `{markdown_value(metrics.get('latency_ms', {}).get('runner_phases'))}`",
+        f"- Event span: `{markdown_value(metrics.get('latency_ms', {}).get('event_span'))} ms`",
         "",
         "## 3. First failure",
         "",
@@ -3046,9 +3037,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--bundle-root",
-        default=".roko/runs",
+        default=DEFAULT_BUNDLE_ROOT,
         metavar="DIR",
-        help="bundle parent directory, relative to --cwd (default: .roko/runs)",
+        help=f"bundle parent directory, relative to --cwd (default: {DEFAULT_BUNDLE_ROOT})",
     )
     parser.add_argument(
         "--cwd",
@@ -3936,7 +3927,7 @@ def feedback_cli(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description="Show the deterministic debrief for an evidence run.")
     parser.add_argument("selector", nargs="?", help="bundle path or run ID (default: latest)")
     parser.add_argument("--run-id", dest="run_id", help="run ID under --bundle-root")
-    parser.add_argument("--bundle-root", default=".roko/runs")
+    parser.add_argument("--bundle-root", default=DEFAULT_BUNDLE_ROOT)
     parser.add_argument("--json", action="store_true", help="print summary, metrics, and validation as JSON")
     args = parser.parse_args(argv)
     selector = args.run_id or args.selector
@@ -3976,7 +3967,7 @@ def percentile(values: Sequence[int | float], fraction: float) -> int | float | 
 def score_cli(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description="Aggregate metrics from completed evidence bundles.")
     parser.add_argument("selectors", nargs="*", help="bundle paths or run IDs (default: every bundle)")
-    parser.add_argument("--bundle-root", default=".roko/runs")
+    parser.add_argument("--bundle-root", default=DEFAULT_BUNDLE_ROOT)
     parser.add_argument("--output", metavar="PATH", help="also write the JSON scorecard here")
     args = parser.parse_args(argv)
     root = pathlib.Path(args.bundle_root).expanduser().resolve(strict=False)

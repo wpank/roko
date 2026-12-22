@@ -114,26 +114,6 @@ impl VariantStats {
             self.successes as f64 / self.trials as f64
         }
     }
-
-    /// Wilson 95% confidence interval for the empirical success rate.
-    #[allow(clippy::cast_precision_loss)]
-    fn confidence_interval_95(&self) -> (f64, f64) {
-        if self.trials == 0 {
-            return (0.0, 0.0);
-        }
-
-        let n = self.trials as f64;
-        let p = self.success_rate();
-        let z = 1.96_f64;
-        let z_sq = z * z;
-        let denom = 1.0 + z_sq / n;
-        let center = (p + z_sq / (2.0 * n)) / denom;
-        let margin = (z / denom) * ((p * (1.0 - p) / n + z_sq / (4.0 * n * n)).sqrt());
-        (
-            (center - margin).clamp(0.0, 1.0),
-            (center + margin).clamp(0.0, 1.0),
-        )
-    }
 }
 
 /// Per-variant metric tracker.
@@ -561,7 +541,8 @@ impl PromptExperiment {
             .iter()
             .find(|variant| variant.id == winner_id)?;
         let winner_stats = self.stats.get(winner_id)?;
-        let (ci_lower, ci_upper) = winner_stats.confidence_interval_95();
+        let (ci_lower, ci_upper) =
+            roko_core::stats::wilson_95(winner_stats.successes, winner_stats.trials);
 
         Some(ExperimentWinnerSummary {
             experiment_id: self.experiment_id.clone(),

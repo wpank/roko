@@ -33,7 +33,6 @@ pub use super::routing::*;
 pub use super::serve::*;
 pub use super::spec_quality::*;
 pub use super::subscriptions::*;
-pub use super::tools::*;
 pub use super::tui_cfg::*;
 
 /// Current schema version. Bump on incompatible changes.
@@ -171,8 +170,6 @@ pub struct RokoConfig {
     pub perplexity: PerplexityConfig,
     #[serde(default)]
     pub gemini: GeminiConfig,
-    #[serde(default)]
-    pub tools: ToolsConfig,
     #[serde(default)]
     pub chain: ChainConfig,
     #[serde(default)]
@@ -517,7 +514,6 @@ impl Default for RokoConfig {
             deploy: DeployConfig::default(),
             perplexity: PerplexityConfig::default(),
             gemini: GeminiConfig::default(),
-            tools: ToolsConfig::default(),
             chain: ChainConfig::default(),
             relay: RelayConfig::default(),
             feed_agents: FeedAgentsConfig::default(),
@@ -1929,27 +1925,22 @@ pub struct ConductorConfig {
     #[serde(default = "default_phase_timeout_secs")]
     pub phase_timeout_secs: u64,
 
-    // ── ContextWindowPressureWatcher tuning (P1-38) ──────────────────────
-    /// Fallback context window token budget for most models (default 200 000).
-    ///
-    /// Used by `ContextWindowPressureWatcher` when a model's window size is not
-    /// listed in `[models]` and the model slug does not contain "opus".
-    /// Set this to match the smallest context window in your model fleet.
+    // ── Removed context-window-pressure watcher (find-06bbc6) ────────────
+    // These three tuned a conductor watcher that no Graph run could feed. They
+    // still parse, so older roko.toml files load, and read nothing; `plan run`
+    // and `roko config validate` report a non-default value as inert.
+    /// Inert (find-06bbc6): the removed context-window-pressure watcher's
+    /// window for most models (default 200 000).
     #[serde(default = "default_context_window_small_tokens")]
     pub context_window_small_tokens: u64,
 
-    /// Context window token budget for Opus-family models (default 1 000 000).
-    ///
-    /// Used by `ContextWindowPressureWatcher` when a model slug contains "opus"
-    /// and no per-model override is configured.
+    /// Inert (find-06bbc6): the removed context-window-pressure watcher's
+    /// window for Opus-family models (default 1 000 000).
     #[serde(default = "default_context_window_opus_tokens")]
     pub context_window_opus_tokens: u64,
 
-    /// Number of recent `TokenUsage` signals inspected by the context-pressure
-    /// watcher (default 3).
-    ///
-    /// The watcher takes the maximum utilization ratio over this window so that
-    /// brief high-pressure spikes are not masked by subsequent low readings.
+    /// Inert (find-06bbc6): how many `TokenUsage` signals the removed
+    /// context-window-pressure watcher read (default 3).
     #[serde(default = "default_context_pressure_lookback")]
     pub context_pressure_lookback: usize,
 }
@@ -2017,35 +2008,48 @@ impl Default for ConductorConfig {
     }
 }
 
-/// Per-watcher threshold configuration.
+/// Per-watcher threshold configuration (`[conductor.watchers.*]`).
 ///
 /// Every field is optional. A missing field means the watcher uses its
-/// built-in default. Runner-v2 materializes these overrides when it constructs
-/// its live conductor, so this surface is not deprecated.
+/// built-in default. `Conductor::from_config` (roko-conductor) builds the
+/// watchers a Graph run's supervision evaluates from these thresholds.
+///
+/// `context_window_pressure`, `cost_overrun`, `review_loop`, `spec_drift`,
+/// `stuck_pattern`, `time_overrun` and `worktree_count` are inert: their
+/// watchers were removed because no Graph run brings the signals they read to
+/// an evaluation (find-06bbc6, find-a2f66a). They still parse, so older
+/// roko.toml files load, and `plan run` and `roko config doctor` report them
+/// as inert.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatcherThresholds {
     #[serde(default)]
     pub compile_fail_repeat: Option<CompileFailRepeatConfig>,
+    /// Inert (find-06bbc6): the removed context-window-pressure watcher.
     #[serde(default)]
     pub context_window_pressure: Option<ContextWindowPressureConfig>,
+    /// Inert (find-a2f66a): the removed cost-overrun watcher.
     #[serde(default)]
     pub cost_overrun: Option<CostOverrunConfig>,
     #[serde(default)]
     pub ghost_turn: Option<GhostTurnConfig>,
     #[serde(default)]
     pub iteration_loop: Option<IterationLoopConfig>,
+    /// Inert (find-06bbc6): the removed review-loop watcher.
     #[serde(default)]
     pub review_loop: Option<ReviewLoopConfig>,
+    /// Inert (find-06bbc6): the removed spec-drift watcher.
     #[serde(default)]
     pub spec_drift: Option<SpecDriftConfig>,
+    /// Inert (find-06bbc6): the removed stuck-pattern watcher.
     #[serde(default)]
     pub stuck_pattern: Option<StuckPatternConfig>,
     #[serde(default)]
     pub test_failure_budget: Option<TestFailureBudgetConfig>,
+    /// Inert (find-06bbc6): the removed time-overrun watcher.
     #[serde(default)]
     pub time_overrun: Option<TimeOverrunConfig>,
-    /// Worktree-count watcher threshold override.
+    /// Inert (find-a2f66a): the removed worktree-count watcher.
     #[serde(default)]
     pub worktree_count: Option<WorktreeCountConfig>,
 }
@@ -2078,6 +2082,8 @@ const fn default_context_pressure_critical() -> f64 {
     0.90
 }
 
+/// `[conductor.watchers.cost_overrun]`: the threshold of the removed
+/// cost-overrun watcher. It parses and does nothing (find-a2f66a).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostOverrunConfig {
@@ -2166,11 +2172,8 @@ const fn default_time_overrun_alert_ratio() -> f64 {
     0.80
 }
 
-/// Configuration for the worktree-count conductor watcher.
-///
-/// Controls the maximum number of live git worktrees before the conductor
-/// emits a `severity=warning` intervention. The metric is produced by the
-/// E47-T09 WorktreeManager adapter.
+/// `[conductor.watchers.worktree_count]`: the threshold of the removed
+/// worktree-count watcher. It parses and does nothing (find-a2f66a).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeCountConfig {
@@ -2238,16 +2241,27 @@ const fn default_agent_enabled() -> bool {
 
 // ---- utility functions ---------------------------------------------------
 
-/// Parse a boolean environment variable value.
+/// Whether an on/off environment switch set to `s` is on: `1`, `true`, `yes`
+/// or `on`, in any case, spaces around it ignored. Anything else, an empty
+/// value included, is off.
 ///
-/// Accepts `1/true/yes/on` (case-insensitive) as truthy.
-/// Everything else (including empty string) is falsy.
-/// This is the canonical boolean parser for all env var reads.
-pub(crate) fn parse_bool_env(s: &str) -> bool {
+/// This is roko's one parser for such switches: every crate reads a switch
+/// through it, or through [`env_flag`], so a variable means the same to
+/// every part of roko (find-4172b5). roko-serve's build script keeps a copy,
+/// because a build script cannot link this crate.
+#[must_use]
+pub fn parse_bool_env(s: &str) -> bool {
     matches!(
         s.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+/// Whether the environment switch `name` is on ([`parse_bool_env`]); unset
+/// is off.
+#[must_use]
+pub fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| parse_bool_env(&value))
 }
 
 fn interpolate_vars(value: &str, env_fn: &dyn Fn(&str) -> Option<String>) -> String {

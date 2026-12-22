@@ -196,14 +196,24 @@ impl ProviderHealth {
     /// success would clear `consecutive_failures` but leave the circuit
     /// permanently locked out.
     pub fn record_success(&mut self) {
-        self.total_requests = self.total_requests.saturating_add(1);
-        self.last_success_at = Some(unix_ms_now());
+        self.record_success_at(unix_ms_now());
+    }
+
+    /// [`Self::record_success`] for a success at `now_ms`.
+    fn record_success_at(&mut self, now_ms: i64) {
+        self.count_success(now_ms);
         self.consecutive_failures = 0;
         self.cooldown_until = None;
         if self.state == CircuitState::HalfOpen || self.state == CircuitState::Open {
             self.state = CircuitState::Closed;
         }
-        // Update rolling window.
+    }
+
+    /// Count a success at `at_ms` in the lifetime counts and the rolling
+    /// window, leaving the failure streak and the circuit as they are.
+    fn count_success(&mut self, at_ms: i64) {
+        self.total_requests = self.total_requests.saturating_add(1);
+        self.last_success_at = self.last_success_at.max(Some(at_ms));
         self.recent_outcomes.push_back(true);
         if self.recent_outcomes.len() > ROLLING_WINDOW {
             self.recent_outcomes.pop_front();
@@ -219,23 +229,8 @@ impl ProviderHealth {
     ///    providers that limp along with occasional successes (like openai at
     ///    12%) without ever hitting three failures in a row.
     pub fn record_failure(&mut self, error: ErrorClass, now_ms: i64) {
-        self.total_requests = self.total_requests.saturating_add(1);
+        self.count_failure(error, now_ms);
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        self.total_failures = self.total_failures.saturating_add(1);
-        self.last_failure_at = Some(now_ms);
-        self.failure_window.push_back(FailureRecord {
-            timestamp_ms: now_ms,
-            error_class: error,
-        });
-        if self.failure_window.len() > 20 {
-            self.failure_window.pop_front();
-        }
-
-        // Update rolling window.
-        self.recent_outcomes.push_back(false);
-        if self.recent_outcomes.len() > ROLLING_WINDOW {
-            self.recent_outcomes.pop_front();
-        }
 
         // Condition 0: billing/credit, usage-window and auth errors are
         // definitive — trip immediately on the first occurrence so routing
@@ -272,6 +267,77 @@ impl ProviderHealth {
                 self.cooldown_until
                     .map_or(until, |current| current.max(until)),
             );
+        }
+    }
+
+    /// Count a failure at `at_ms` in the lifetime counts, the failure window
+    /// (kept in time order) and the rolling window, leaving the failure
+    /// streak and the circuit as they are.
+    fn count_failure(&mut self, error: ErrorClass, at_ms: i64) {
+        self.total_requests = self.total_requests.saturating_add(1);
+        self.total_failures = self.total_failures.saturating_add(1);
+        self.last_failure_at = self.last_failure_at.max(Some(at_ms));
+        let position = self
+            .failure_window
+            .partition_point(|earlier| earlier.timestamp_ms <= at_ms);
+        self.failure_window.insert(
+            position,
+            FailureRecord {
+                timestamp_ms: at_ms,
+                error_class: error,
+            },
+        );
+        if self.failure_window.len() > 20 {
+            self.failure_window.pop_front();
+        }
+        self.recent_outcomes.push_back(false);
+        if self.recent_outcomes.len() > ROLLING_WINDOW {
+            self.recent_outcomes.pop_front();
+        }
+    }
+
+    /// Record `outcome` as the process that saw it does, in the order it saw
+    /// its outcomes: with the methods above.
+    fn record(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Success { at_ms } => self.record_success_at(at_ms),
+            Outcome::Failure { error, at_ms } => self.record_failure(error, at_ms),
+            Outcome::Exhaustion { at_ms, until_ms } => {
+                self.record_exhaustion(at_ms, until_ms);
+            }
+            Outcome::Cleared => self.clear(),
+            Outcome::Probed { at_ms } => {
+                self.is_available(at_ms);
+            }
+        }
+    }
+
+    /// Apply `outcome` as a save applies it to the persisted record, which
+    /// may hold outcomes another process recorded after it
+    /// ([`ProviderHealthRegistry::save`]).
+    ///
+    /// Every outcome counts. It moves the failure streak and the circuit only
+    /// when no later outcome of the other kind is on record: a failure that a
+    /// later success followed does not lengthen the streak, and a success
+    /// that a later failure followed does not close the circuit, so an
+    /// outcome saved late never undoes a newer trip (bug-cfe0be). Otherwise
+    /// it is [`Self::record`].
+    fn apply(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Success { at_ms } if self.last_failure_at.is_some_and(|at| at > at_ms) => {
+                self.count_success(at_ms);
+            }
+            Outcome::Failure { error, at_ms }
+                if self.last_success_at.is_some_and(|at| at > at_ms) =>
+            {
+                self.count_failure(error, at_ms);
+            }
+            Outcome::Exhaustion { at_ms, .. }
+                if self.last_success_at.is_some_and(|at| at > at_ms) =>
+            {
+                self.count_failure(ErrorClass::Exhausted, at_ms);
+            }
+            outcome => self.record(outcome),
         }
     }
 
@@ -485,12 +551,58 @@ struct ProviderHealthRegistrySnapshot {
     providers: HashMap<String, ProviderHealth>,
 }
 
+/// One outcome a registry recorded, which its next save applies to the
+/// health file ([`ProviderHealthRegistry::save`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Outcome {
+    /// A request succeeded at `at_ms`.
+    Success { at_ms: i64 },
+    /// A request failed with `error` at `at_ms`.
+    Failure { error: ErrorClass, at_ms: i64 },
+    /// A usage window ran out at `at_ms`; the provider is held until
+    /// `until_ms` ([`ProviderHealth::record_exhaustion`]).
+    Exhaustion { at_ms: i64, until_ms: i64 },
+    /// An operator cleared the circuit ([`ProviderHealth::clear`]).
+    Cleared,
+    /// A request found the cooldown over at `at_ms` and half-opened the
+    /// circuit ([`ProviderHealth::is_available`]).
+    Probed { at_ms: i64 },
+}
+
+/// The outcomes a registry keeps for its next save at most. A registry that
+/// never saves (one made with [`ProviderHealthRegistry::new`] for routing
+/// alone), or whose saves keep failing, keeps only the latest this many.
+const MAX_UNSAVED_OUTCOMES: usize = 4_096;
+
+/// Outcomes recorded and not saved yet, oldest first.
+type Unsaved = VecDeque<(String, Outcome)>;
+
 /// Thread-safe registry of provider health snapshots.
 ///
 /// The registry stores [`ProviderHealth`] values keyed by provider id and
 /// provides a disk-backed persistence layer for the runtime circuit breaker.
+///
+/// # Persistence
+///
+/// A registry loaded from a health file ([`Self::load_or_new`]) saves the
+/// outcomes it records to that file 100 ms after the last one, and when it
+/// is dropped; [`Self::save`] saves them at once. A save does not write the
+/// registry's records: under the file's cross-process lock it applies each
+/// outcome recorded since the previous save to the record on file, in the
+/// order they were recorded. An outcome always counts, and moves the failure
+/// streak and the circuit only when the file holds no later outcome of the
+/// other kind, so one saved late never undoes a newer trip. Processes that
+/// share a workspace, such as roko serve and a plan run, therefore add up
+/// each other's outcomes for a provider both use instead of replacing them
+/// (bug-c3c2dc), keep the providers only one of them saw (bug-cfe0be), and a
+/// registry that recorded nothing writes nothing. A running registry does not
+/// read back what other processes saved: its live records are what it loaded
+/// plus what it recorded.
 pub struct ProviderHealthRegistry {
     providers: Arc<Mutex<HashMap<String, ProviderHealth>>>,
+    /// What this registry recorded since its last save. Taken with the
+    /// `providers` lock held, so it is always in the order of the records.
+    unsaved: Arc<Mutex<Unsaved>>,
     save_lock: Arc<Mutex<()>>,
     save_tx: Option<Sender<PersistCommand>>,
     save_worker: Option<JoinHandle<()>>,
@@ -520,6 +632,7 @@ impl ProviderHealthRegistry {
     pub fn new() -> Self {
         Self {
             providers: Arc::new(Mutex::new(HashMap::new())),
+            unsaved: Arc::new(Mutex::new(VecDeque::new())),
             save_lock: Arc::new(Mutex::new(())),
             save_tx: None,
             save_worker: None,
@@ -555,18 +668,44 @@ impl ProviderHealthRegistry {
             .inc();
     }
 
+    /// Record `outcome` in the live record of `key`, a new one for a provider
+    /// not seen yet, and keep it for the next save. Returns the record before
+    /// and after.
+    fn record(&self, key: &str, outcome: Outcome) -> (ProviderHealth, ProviderHealth) {
+        let mut providers = self.providers.lock();
+        let health = providers
+            .entry(key.to_owned())
+            .or_insert_with(|| new_provider_health(key));
+        let before = health.clone();
+        health.record(outcome);
+        let after = health.clone();
+        self.keep_unsaved(key, outcome);
+        drop(providers);
+        (before, after)
+    }
+
+    /// Keep `outcome` of `key` for the next save. Called with the
+    /// `providers` lock held.
+    fn keep_unsaved(&self, key: &str, outcome: Outcome) {
+        let mut unsaved = self.unsaved.lock();
+        unsaved.push_back((key.to_owned(), outcome));
+        if unsaved.len() > MAX_UNSAVED_OUTCOMES {
+            unsaved.pop_front();
+        }
+    }
+
     /// Record a successful request for `provider_id`.
     ///
     /// The key is normalized (hyphens to underscores, lowercased) so that
     /// `"claude-cli"` and `"claude_cli"` map to the same circuit breaker.
     pub fn record_success(&self, provider_id: &str) {
         let key = normalize_provider_key(provider_id);
-        let mut providers = self.providers.lock();
-        let health = providers
-            .entry(key.clone())
-            .or_insert_with(|| new_provider_health(&key));
-        health.record_success();
-        drop(providers);
+        self.record(
+            &key,
+            Outcome::Success {
+                at_ms: unix_ms_now(),
+            },
+        );
         self.schedule_persist();
     }
 
@@ -579,40 +718,20 @@ impl ProviderHealthRegistry {
     /// of the provider out of routing (bug-80f0d0).
     pub fn record_failure(&self, provider_id: &str, error: ErrorClass) {
         let key = normalize_provider_key(provider_id);
-        if error == ErrorClass::Refused {
-            tracing::debug!(
-                provider = %key,
-                "a refused request is the request's fault or its model's; the provider's \
-                 health is unchanged"
-            );
+        if !note_failure(&key, error) {
             return;
         }
-        // P2-24: Provider health Prometheus-compatible metrics.
-        tracing::info!(
-            monotonic_counter.roko_provider_failures_total = 1_u64,
-            provider = %key,
-            error_class = ?error,
-            "provider failure recorded"
-        );
         self.count_failure(&key, error);
-        let mut providers = self.providers.lock();
-        let health = providers
-            .entry(key.clone())
-            .or_insert_with(|| new_provider_health(&key));
-        let was_open = health.state == CircuitState::Open;
-        health.record_failure(error, unix_ms_now());
-        // The breaker just took the provider out of routing: say so where an
-        // operator looks, rather than only in the health file (gap-4e35b0).
-        if !was_open && health.state == CircuitState::Open {
-            tracing::warn!(
-                provider = %key,
-                error_class = ?error,
-                consecutive_failures = health.consecutive_failures,
-                cooldown_until_ms = ?health.cooldown_until,
-                "provider circuit opened: routing skips this provider until its cooldown ends"
-            );
+        let (before, after) = self.record(
+            &key,
+            Outcome::Failure {
+                error,
+                at_ms: unix_ms_now(),
+            },
+        );
+        if before.state != CircuitState::Open {
+            warn_if_opened(&after, error);
         }
-        drop(providers);
         self.schedule_persist();
     }
 
@@ -626,13 +745,14 @@ impl ProviderHealthRegistry {
     /// ([`ProviderHealth::record_exhaustion`]).
     pub fn record_exhaustion(&self, provider_id: &str, until_ms: i64) {
         let key = normalize_provider_key(provider_id);
-        let mut providers = self.providers.lock();
-        let health = providers
-            .entry(key.clone())
-            .or_insert_with(|| new_provider_health(&key));
-        let recorded = health.record_exhaustion(unix_ms_now(), until_ms);
-        drop(providers);
-        if recorded {
+        let (before, after) = self.record(
+            &key,
+            Outcome::Exhaustion {
+                at_ms: unix_ms_now(),
+                until_ms,
+            },
+        );
+        if after.total_failures > before.total_failures {
             tracing::info!(
                 monotonic_counter.roko_provider_failures_total = 1_u64,
                 provider = %key,
@@ -661,6 +781,7 @@ impl ProviderHealthRegistry {
         let health = providers.get_mut(&key)?;
         let before = health.clone();
         health.clear();
+        self.keep_unsaved(&key, Outcome::Cleared);
         drop(providers);
         tracing::info!(provider = %key, "provider health cleared: its circuit is closed");
         self.schedule_persist();
@@ -674,18 +795,18 @@ impl ProviderHealthRegistry {
     pub fn is_available(&self, provider_id: &str) -> bool {
         let key = normalize_provider_key(provider_id);
         let mut providers = self.providers.lock();
-        let mut should_persist = false;
-        let available = match providers.get_mut(&key) {
-            Some(health) => {
-                let previous_state = health.state;
-                let available = health.is_available(unix_ms_now());
-                should_persist = previous_state != health.state;
-                available
-            }
-            None => true,
+        let Some(health) = providers.get_mut(&key) else {
+            return true;
         };
+        let now_ms = unix_ms_now();
+        let previous_state = health.state;
+        let available = health.is_available(now_ms);
+        let moved = previous_state != health.state;
+        if moved {
+            self.keep_unsaved(&key, Outcome::Probed { at_ms: now_ms });
+        }
         drop(providers);
-        if should_persist {
+        if moved {
             self.schedule_persist();
         }
         available
@@ -754,18 +875,17 @@ impl ProviderHealthRegistry {
             .unwrap_or_else(|| new_provider_health(&key))
     }
 
-    /// Persist the registry to `path` as JSON.
+    /// Save the outcomes recorded since the last save to the health file at
+    /// `path`, now (see "Persistence" above). A registry that recorded
+    /// nothing since writes nothing.
     ///
     /// # Errors
     ///
-    /// Returns an error if the registry snapshot cannot be serialized or if
-    /// any filesystem step needed to write it fails.
+    /// Returns an error if any filesystem step needed to write the file
+    /// fails; the outcomes are then kept for the next save.
     pub fn save(&self, path: &Path) -> Result<(), std::io::Error> {
-        let snapshot = ProviderHealthRegistrySnapshot {
-            providers: self.providers.lock().clone(),
-        };
         let _guard = self.save_lock.lock();
-        save_snapshot(path, &snapshot)
+        save_unsaved(path, &self.providers, &self.unsaved)
     }
 
     /// Load the registry from `path`, or return a new empty registry.
@@ -788,11 +908,17 @@ impl ProviderHealthRegistry {
 
     fn with_persistence(path: PathBuf, providers: HashMap<String, ProviderHealth>) -> Self {
         let providers = Arc::new(Mutex::new(providers));
+        let unsaved = Arc::new(Mutex::new(VecDeque::new()));
         let save_lock = Arc::new(Mutex::new(()));
-        let (save_tx, save_worker) =
-            spawn_save_worker(path, Arc::clone(&providers), Arc::clone(&save_lock));
+        let (save_tx, save_worker) = spawn_save_worker(
+            path,
+            Arc::clone(&providers),
+            Arc::clone(&unsaved),
+            Arc::clone(&save_lock),
+        );
         Self {
             providers,
+            unsaved,
             save_lock,
             save_tx: Some(save_tx),
             save_worker: Some(save_worker),
@@ -824,50 +950,119 @@ impl Drop for ProviderHealthRegistry {
     }
 }
 
+/// Log a failure of `key` as the provider-failure counter, unless the
+/// provider refused the request: a refusal is the request's fault or its
+/// model's, and is not recorded (bug-80f0d0). Returns whether to record it.
+fn note_failure(key: &str, error: ErrorClass) -> bool {
+    if error == ErrorClass::Refused {
+        tracing::debug!(
+            provider = %key,
+            "a refused request is the request's fault or its model's; the provider's \
+             health is unchanged"
+        );
+        return false;
+    }
+    // P2-24: Provider health Prometheus-compatible metrics.
+    tracing::info!(
+        monotonic_counter.roko_provider_failures_total = 1_u64,
+        provider = %key,
+        error_class = ?error,
+        "provider failure recorded"
+    );
+    true
+}
+
+/// Say so where an operator looks when a failure with `error` just took the
+/// provider of `health` out of routing, rather than only in the health file
+/// (gap-4e35b0).
+fn warn_if_opened(health: &ProviderHealth, error: ErrorClass) {
+    if health.state == CircuitState::Open {
+        tracing::warn!(
+            provider = %health.provider_id,
+            error_class = ?error,
+            consecutive_failures = health.consecutive_failures,
+            cooldown_until_ms = ?health.cooldown_until,
+            "provider circuit opened: routing skips this provider until its cooldown ends"
+        );
+    }
+}
+
+/// Record one outcome of `provider_id` in the health file at `path`, in one
+/// transaction under the file's cross-process lock: the way to record for a
+/// process that keeps no registry, such as agent exec, chat and a Graph
+/// task's dispatch (`model_call_feedback::record_provider_outcome_at`).
+/// Recorders that write one provider's outcomes at once each count
+/// (bug-c3c2dc). A failure is classed by `error`; a refused request is not
+/// recorded, as [`ProviderHealthRegistry::record_failure`] does not record
+/// it. A file that cannot be read as a snapshot is replaced.
+///
+/// # Errors
+///
+/// Returns an error if any filesystem step needed to write the file fails.
+pub fn record_outcome_in_file(
+    path: &Path,
+    provider_id: &str,
+    success: bool,
+    error: ErrorClass,
+) -> Result<(), std::io::Error> {
+    let key = normalize_provider_key(provider_id);
+    let at_ms = unix_ms_now();
+    let outcome = if success {
+        Outcome::Success { at_ms }
+    } else if note_failure(&key, error) {
+        Outcome::Failure { error, at_ms }
+    } else {
+        return Ok(());
+    };
+    let outcomes = VecDeque::from([(key.clone(), outcome)]);
+    let opened = write_outcomes(path, &outcomes, || {
+        let mut health = new_provider_health(&key);
+        health.record(outcome);
+        ProviderHealthRegistrySnapshot {
+            providers: HashMap::from([(key.clone(), health)]),
+        }
+    })?;
+    for health in &opened {
+        warn_if_opened(health, error);
+    }
+    Ok(())
+}
+
 fn spawn_save_worker(
     path: PathBuf,
     providers: Arc<Mutex<HashMap<String, ProviderHealth>>>,
+    unsaved: Arc<Mutex<Unsaved>>,
     save_lock: Arc<Mutex<()>>,
 ) -> (Sender<PersistCommand>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
+        let save = || {
+            let _guard = save_lock.lock();
+            if let Err(error) = save_unsaved(&path, &providers, &unsaved) {
+                tracing::debug!(
+                    path = %path.display(),
+                    %error,
+                    "provider health not saved; its outcomes wait for the next save"
+                );
+            }
+        };
         loop {
             match rx.recv() {
                 Ok(PersistCommand::Dirty) => loop {
                     match rx.recv_timeout(HEALTH_SAVE_DEBOUNCE) {
                         Ok(PersistCommand::Dirty) => continue,
-                        Ok(PersistCommand::FlushAndStop) => {
-                            let snapshot = ProviderHealthRegistrySnapshot {
-                                providers: providers.lock().clone(),
-                            };
-                            let _guard = save_lock.lock();
-                            let _ = save_snapshot(&path, &snapshot);
+                        Ok(PersistCommand::FlushAndStop) | Err(RecvTimeoutError::Disconnected) => {
+                            save();
                             return;
                         }
                         Err(RecvTimeoutError::Timeout) => {
-                            let snapshot = ProviderHealthRegistrySnapshot {
-                                providers: providers.lock().clone(),
-                            };
-                            let _guard = save_lock.lock();
-                            let _ = save_snapshot(&path, &snapshot);
+                            save();
                             break;
-                        }
-                        Err(RecvTimeoutError::Disconnected) => {
-                            let snapshot = ProviderHealthRegistrySnapshot {
-                                providers: providers.lock().clone(),
-                            };
-                            let _guard = save_lock.lock();
-                            let _ = save_snapshot(&path, &snapshot);
-                            return;
                         }
                     }
                 },
                 Ok(PersistCommand::FlushAndStop) => {
-                    let snapshot = ProviderHealthRegistrySnapshot {
-                        providers: providers.lock().clone(),
-                    };
-                    let _guard = save_lock.lock();
-                    let _ = save_snapshot(&path, &snapshot);
+                    save();
                     return;
                 }
                 Err(_) => return,
@@ -877,56 +1072,82 @@ fn spawn_save_worker(
     (tx, handle)
 }
 
-/// Persist `snapshot` to `path`, merged under the file's cross-process lock
-/// with what other processes saved there (bug-cfe0be): each provider keeps
-/// whichever record saw the most recent outcome, so two runs sharing a
-/// workspace no longer overwrite each other's circuit state. A file that
-/// cannot be read as a snapshot is replaced, as before.
-fn save_snapshot(
+/// Save what `unsaved` holds to the health file at `path` and forget it
+/// ([`write_outcomes`]); a file that cannot be read is replaced by the live
+/// records in `providers`. When the save fails, the outcomes stay for the
+/// next one, ahead of any recorded since. The caller holds the registry's
+/// save lock, so two saves never write the same outcomes.
+fn save_unsaved(
     path: &Path,
-    snapshot: &ProviderHealthRegistrySnapshot,
+    providers: &Mutex<HashMap<String, ProviderHealth>>,
+    unsaved: &Mutex<Unsaved>,
 ) -> Result<(), std::io::Error> {
-    let merged = roko_fs::with_locked_json_transaction(
+    let outcomes = std::mem::take(&mut *unsaved.lock());
+    if outcomes.is_empty() {
+        return Ok(());
+    }
+    let saved = write_outcomes(path, &outcomes, || ProviderHealthRegistrySnapshot {
+        providers: providers.lock().clone(),
+    });
+    if let Err(error) = saved {
+        let mut pending = unsaved.lock();
+        let recorded_since = std::mem::replace(&mut *pending, outcomes);
+        pending.extend(recorded_since);
+        while pending.len() > MAX_UNSAVED_OUTCOMES {
+            pending.pop_front();
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Apply `outcomes`, in order, to the records in the health file at `path`,
+/// in one transaction under the file's cross-process lock
+/// ([`ProviderHealth::apply`]), and return the records whose circuit they
+/// opened. A clear or a probe of a provider the file does not track changes
+/// nothing. A file that cannot be read as a snapshot is replaced by
+/// `fallback()`, with a warning, rather than failing every later save.
+fn write_outcomes(
+    path: &Path,
+    outcomes: &Unsaved,
+    fallback: impl FnOnce() -> ProviderHealthRegistrySnapshot,
+) -> Result<Vec<ProviderHealth>, std::io::Error> {
+    let written = roko_fs::with_locked_json_transaction(
         path,
         |persisted: &mut ProviderHealthRegistrySnapshot| {
-            merge_snapshot(persisted, snapshot);
-            Ok::<(), std::io::Error>(())
+            let mut providers = normalize_snapshot_keys(std::mem::take(&mut persisted.providers));
+            let mut opened = Vec::new();
+            for (key, outcome) in outcomes {
+                let health = match outcome {
+                    Outcome::Cleared | Outcome::Probed { .. } => match providers.get_mut(key) {
+                        Some(health) => health,
+                        None => continue,
+                    },
+                    _ => providers
+                        .entry(key.clone())
+                        .or_insert_with(|| new_provider_health(key)),
+                };
+                let was_open = health.state == CircuitState::Open;
+                health.apply(*outcome);
+                if !was_open && health.state == CircuitState::Open {
+                    opened.push(health.clone());
+                }
+            }
+            persisted.providers = providers;
+            Ok::<_, std::io::Error>(opened)
         },
     );
-    match merged {
+    match written {
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             tracing::warn!(
                 path = %path.display(),
                 %error,
                 "replacing an unreadable provider health file"
             );
-            roko_fs::atomic_write_json(path, snapshot)
+            roko_fs::atomic_write_json(path, &fallback()).map(|()| Vec::new())
         }
         result => result,
     }
-}
-
-/// Merge `ours` into `persisted`: per provider, the record whose latest
-/// outcome is newer wins, and ours on a tie.
-fn merge_snapshot(
-    persisted: &mut ProviderHealthRegistrySnapshot,
-    ours: &ProviderHealthRegistrySnapshot,
-) {
-    let mut providers = normalize_snapshot_keys(std::mem::take(&mut persisted.providers));
-    for (key, health) in &ours.providers {
-        let theirs_is_newer = providers
-            .get(key)
-            .is_some_and(|theirs| last_outcome_at(theirs) > last_outcome_at(health));
-        if !theirs_is_newer {
-            providers.insert(key.clone(), health.clone());
-        }
-    }
-    persisted.providers = providers;
-}
-
-/// When `health` last saw an outcome, a success or a failure.
-fn last_outcome_at(health: &ProviderHealth) -> Option<i64> {
-    health.last_failure_at.max(health.last_success_at)
 }
 
 /// Re-key a loaded snapshot so that every provider ID uses the canonical
@@ -1864,47 +2085,89 @@ mod tests {
     }
 
     /// bug-cfe0be: two registries saving one health file, as two roko
-    /// processes sharing a workspace do, merge rather than overwrite each
-    /// other: each keeps the providers only it saw, and a provider both saw
-    /// keeps the record with the latest outcome, whichever saved last.
+    /// processes sharing a workspace do, add up rather than overwrite each
+    /// other: each keeps the providers only it saw, a provider both saw
+    /// counts both outcomes, and the earlier success, saved last, does not
+    /// close the circuit the later failure opened.
     #[test]
     fn concurrent_registries_merge_on_save() {
         let tmp = TempDir::new().expect("create tempdir");
         let path = tmp.path().join("provider-health.json");
-        let record = |provider: &str, failed_at: Option<i64>, succeeded_at: Option<i64>| {
-            let mut health = new_provider_health(provider);
-            health.last_failure_at = failed_at;
-            health.last_success_at = succeeded_at;
-            if failed_at.is_some() {
-                health.state = CircuitState::Open;
-            }
-            health
+        let failure = |at_ms| Outcome::Failure {
+            error: ErrorClass::Billing,
+            at_ms,
         };
 
         let first = ProviderHealthRegistry::new();
-        {
-            let mut providers = first.providers.lock();
-            providers.insert("alpha".to_owned(), record("alpha", Some(1_000), None));
-            providers.insert("shared".to_owned(), record("shared", None, Some(1_000)));
-        }
+        first.record("alpha", failure(1_000));
+        first.record("shared", Outcome::Success { at_ms: 1_000 });
         let second = ProviderHealthRegistry::new();
-        {
-            let mut providers = second.providers.lock();
-            providers.insert("beta".to_owned(), record("beta", None, Some(2_000)));
-            providers.insert("shared".to_owned(), record("shared", Some(3_000), None));
-        }
+        second.record("beta", Outcome::Success { at_ms: 2_000 });
+        second.record("shared", failure(3_000));
         second.save(&path).expect("the second process saves");
         first.save(&path).expect("the first process saves after it");
 
         let merged = ProviderHealthRegistry::load_or_new(&path);
         assert_eq!(merged.get("alpha").state, CircuitState::Open);
         assert_eq!(merged.get("beta").last_success_at, Some(2_000));
+        let shared = merged.get("shared");
+        assert_eq!(shared.total_requests, 2, "both outcomes count");
+        assert_eq!(shared.last_success_at, Some(1_000));
+        assert_eq!(shared.last_failure_at, Some(3_000));
         assert_eq!(
-            merged.get("shared").last_failure_at,
-            Some(3_000),
-            "the later outcome wins although it was saved first"
+            shared.state,
+            CircuitState::Open,
+            "the later failure holds although it was saved first"
         );
-        assert_eq!(merged.get("shared").state, CircuitState::Open);
+    }
+
+    /// bug-c3c2dc: two processes that load the health file, each record one
+    /// failure of the same provider and save, add up: neither save replaces
+    /// the other's, so the failure streak reaches three and trips the
+    /// circuit.
+    #[test]
+    fn two_processes_recording_one_provider_lose_no_outcome() {
+        let tmp = TempDir::new().expect("create tempdir");
+        let path = tmp.path().join("provider-health.json");
+        {
+            let earlier = ProviderHealthRegistry::load_or_new(&path);
+            for _ in 0..4 {
+                earlier.record_success("provider-x");
+            }
+            earlier.record_failure("provider-x", ErrorClass::Timeout);
+            earlier.save(&path).expect("save the earlier outcomes");
+        }
+        let loaded = ProviderHealthRegistry::load_or_new(&path).get("provider_x");
+        assert_eq!((loaded.total_requests, loaded.consecutive_failures), (5, 1));
+
+        let first = ProviderHealthRegistry::load_or_new(&path);
+        let second = ProviderHealthRegistry::load_or_new(&path);
+        first.record_failure("provider-x", ErrorClass::Timeout);
+        second.record_failure("provider-x", ErrorClass::Timeout);
+        first.save(&path).expect("the first process saves");
+        second.save(&path).expect("the second process saves");
+        drop((first, second));
+
+        let saved = ProviderHealthRegistry::load_or_new(&path).get("provider_x");
+        assert_eq!(saved.total_requests, 7, "{saved:?}");
+        assert_eq!(saved.total_failures, 3, "{saved:?}");
+        assert_eq!(saved.consecutive_failures, 3, "{saved:?}");
+        assert_eq!(saved.state, CircuitState::Open, "{saved:?}");
+    }
+
+    /// A registry that recorded nothing writes nothing, when it saves or is
+    /// dropped: a workspace whose providers' health was only read keeps no
+    /// health file or lock it did not have (bug-6f70e8).
+    #[test]
+    fn a_registry_that_recorded_nothing_writes_nothing() {
+        let tmp = TempDir::new().expect("create tempdir");
+        let path = tmp.path().join(".roko/learn/provider-health.json");
+        let registry = ProviderHealthRegistry::load_or_new(&path);
+        assert!(registry.is_available("alpha"));
+        assert!(registry.clear("alpha").is_none());
+        registry.save(&path).expect("nothing to save");
+        drop(registry);
+        assert!(!tmp.path().join(".roko").exists());
     }
 
     /// A health file that does not parse is replaced on save instead of
@@ -2912,7 +3175,7 @@ mod tests {
     // ─── Shared rate limit pooling (Arc identity) — E48-T05 ──────────────────
     //
     // Tests verifying that routing (CascadeRouter health filter) and outcome
-    // recording (AgentDispatcherV2) share the *same* Arc<ProviderHealthRegistry>
+    // recording (ProviderDispatcher) share the *same* Arc<ProviderHealthRegistry>
     // so outcomes recorded by dispatch are immediately visible to the next
     // routing decision.
     //

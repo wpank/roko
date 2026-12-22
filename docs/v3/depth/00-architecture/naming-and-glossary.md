@@ -64,7 +64,8 @@ end. Formerly `Golem`.
 code has `Attestation`, `ChainAttestation`, and sign/verify support.
 
 **Authorization** `[built]` -- The safety layer authorizes actions through
-`SafetyLayer::check_pre_execution()`, `AgentContract`, and `AgentWarrant`.
+the role's tool policy (`EffectiveToolPolicy`), `SafetyLayer::check_pre_execution()`, and
+`AgentContract`.
 
 ## B
 
@@ -131,7 +132,8 @@ and verdicts.
 ## G
 
 **Gate** -- See `Verify` trait. Connects Roko to external reality: compile, run tests,
-simulate transactions, validate schemas. 19 gates in 7-rung pipeline.
+simulate transactions, validate schemas. [roko-gate's README](../../../../crates/roko-gate/README.md)
+says which gates run where.
 
 **GateVerdict** -- Signal kind produced by a Verify implementation; includes pass/fail,
 reason, and evidence.

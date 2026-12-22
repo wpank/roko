@@ -4,8 +4,7 @@
     { "MaxTokensPerTurn": 16000 }
   ],
   "governance": [
-    { "MaxToolCallsPerTurn": 12 },
-    { "ForbiddenTools": ["edit_file", "write_file", "multi_edit", "apply_patch", "notebook_edit", "bash", "run_tests"] }
+    { "MaxToolCallsPerTurn": 12 }
   ],
   "recovery": [
     { "trigger": "contract_violation", "action": "Alert" }

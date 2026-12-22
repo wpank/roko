@@ -1,8 +1,9 @@
-//! RunnerProductionGateAdapter — bridges Runner-v2 gate parameters to the
-//! shared [`ProductionGateRunner`] service.
+//! RunnerProductionGateAdapter — turns a plan run's gate parameters into a
+//! request to the shared [`ProductionGateRunner`] service, and its verdict
+//! back into the runner's [`GateCompletion`].
 //!
-//! Extracted from `gate_dispatch.rs` to keep the adapter layer separate from
-//! the inline gate execution pipeline.
+//! It is kept apart from `gate_dispatch.rs`, which holds the inline gate
+//! execution pipeline.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,21 +23,21 @@ use super::types::{GateCompletion, GateEffectRef, GateVerdictSummary, RunnerFail
 // RunnerProductionGateAdapter (#275)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Adapter that converts Runner-v2 gate parameters into a
+/// Adapter that converts a plan run's gate parameters into a
 /// [`ProductionGateRequest`], calls the injected
 /// [`ProductionGateRunner`], and converts the
 /// [`ProductionGateVerdictV1`] back into a [`GateCompletion`].
 ///
-/// This is the single point of conversion between the Runner-v2 types
-/// (which own event-loop integration, attempt ownership, and TUI events)
-/// and the shared production gate service (which owns rung selection,
-/// execution, and verdict normalization).
+/// This is the single point of conversion between the runner's gate types
+/// (the gate effect, the CLI's verify steps, [`GateCompletion`]) and the
+/// shared production gate service (which owns rung selection, execution,
+/// and verdict normalization).
 ///
 /// ## Call sites
 ///
-/// The rich-topology path of `plan run` gates through it (`verify_rung`);
-/// [`Self::run`] converts one Runner-v2 rung request. The Runner-v2 spawn
-/// helpers that called it are gone (7129).
+/// The rich-topology path of `plan run` gates through it, as the Graph
+/// engine's `CellContext.resources.gates` (`verify_rung`); [`Self::run`]
+/// converts one rung request.
 pub struct RunnerProductionGateAdapter {
     /// The injected shared gate service.
     service: Arc<dyn roko_gate::production_service::ProductionGateRunner>,
@@ -88,7 +89,7 @@ impl RunnerProductionGateAdapter {
         self
     }
 
-    /// Convert Runner-v2 parameters into a `ProductionGateRequest`.
+    /// Convert a gate request's parameters into a `ProductionGateRequest`.
     pub(crate) fn build_request(
         effect: &GateEffectRef,
         plan_id: &str,
@@ -231,7 +232,7 @@ impl RunnerProductionGateAdapter {
     }
 
     /// Run the production gate pipeline through the shared service and return
-    /// a `GateCompletion` compatible with the Runner-v2 event loop.
+    /// its verdict as a `GateCompletion`.
     ///
     /// It stands in for the inline execution of `run_gate_once`.
     pub async fn run(
@@ -335,8 +336,7 @@ impl GeneratedArtifactStore for FsGeneratedArtifactStore {
 // SharedGateEvaluator implementation (#275)
 //
 // Makes RunnerProductionGateAdapter consumable from the Graph side as
-// `CellContext.resources.gates`. Both Runner-v2 and Graph can now use
-// the exact same adapter instance to evaluate gate rungs.
+// `CellContext.resources.gates`, the evaluator of a plan-gate cell's rungs.
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[async_trait::async_trait]

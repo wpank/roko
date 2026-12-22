@@ -5,8 +5,7 @@ use roko_learn::episode_logger::Episode;
 use serde_json::Value;
 
 use super::dashboard::{
-    EventLogEntry, GateResultSummary, GateSignalSummary, SignalSummary, load_event_log,
-    signal_gate_result_from_value,
+    GateResultSummary, GateSignalSummary, SignalSummary, signal_gate_result_from_value,
 };
 use super::jsonl_cursor::JsonlCursor;
 
@@ -119,34 +118,6 @@ impl EpisodeCursor {
 
     pub fn episodes(&self) -> &[Episode] {
         &self.episodes
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct EventLogCursor {
-    path: PathBuf,
-    event_log: Vec<EventLogEntry>,
-}
-
-impl EventLogCursor {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            event_log: Vec::new(),
-        }
-    }
-
-    pub fn tick(&mut self) -> io::Result<bool> {
-        let next = load_event_log(&self.path);
-        if next == self.event_log {
-            return Ok(false);
-        }
-        self.event_log = next;
-        Ok(true)
-    }
-
-    pub fn event_log(&self) -> &[EventLogEntry] {
-        &self.event_log
     }
 }
 

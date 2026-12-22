@@ -24,10 +24,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use roko_agent::SafetyLayer;
 use roko_agent::dispatcher::{HandlerResolver, ToolDispatcher};
 use roko_agent::safety::authz::AuthorizationEvidence;
+use roko_agent::safety::contract::AgentContract;
 use roko_agent::safety::effects::EffectHold;
-use roko_agent::{SafetyLayer, ToolPermissionPolicy};
 use roko_core::config::schema::{GateRungConfig, RokoConfig, RungKind};
 use roko_core::tool::{
     CorrelationEnvelope, NeverCancel, NoopAuditSink, NoopMetricsSink, NoopTraceSink, ToolCall,
@@ -524,10 +525,12 @@ impl McpEffectApplier {
             .ok_or_else(|| format!("no MCP server of the workspace offers `{}`", hold.tool))?;
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(tools));
         let none: Arc<dyn HandlerResolver> = Arc::new(|_: &str| None::<Arc<dyn ToolHandler>>);
-        let safety = SafetyLayer::from_config(&self.config).with_tool_permission_policy(
-            ToolPermissionPolicy::AllowExplicit,
-            vec![hold.tool.clone()],
-        );
+        // The replay may run the held tool and nothing else, under the
+        // restricted contract's guardrails.
+        let safety = SafetyLayer::from_config(&self.config).with_contract(AgentContract {
+            allowed_tools: Some(vec![hold.tool.clone()]),
+            ..AgentContract::restricted("default")
+        });
         let dispatcher = ToolDispatcher::new(registry, runtime.resolver(none)).with_safety(safety);
         let ctx = ToolContext::new(
             &self.workdir,

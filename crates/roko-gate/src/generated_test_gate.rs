@@ -30,7 +30,7 @@
 //!   verdict.
 //!
 //! Mori reference: no direct analog — Rung 3 is new in Roko. The output
-//! parsing mirrors [`crate::test_gate::parse_test_counts`].
+//! parsing mirrors [`crate::tool_output::test_counts::parse_test_counts`].
 
 use crate::payload::{BuildSystem, GatePayload, TestSelector};
 use async_trait::async_trait;
@@ -363,7 +363,8 @@ impl Verify for GeneratedTestGate {
         let stderr = crate::output_text::output_text(&output.stderr);
         let combined = format!("{stdout}\n{stderr}");
         let counts =
-            crate::test_gate::parse_test_counts(&combined, self.build_system).unwrap_or_default();
+            crate::tool_output::test_counts::parse_test_counts(&combined, self.build_system)
+                .unwrap_or_default();
 
         let mut verdict = if output.status.success() {
             Verdict::pass(&self.name)

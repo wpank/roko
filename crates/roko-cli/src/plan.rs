@@ -411,24 +411,15 @@ pub fn summarize_discovered_plans(workdir: &Path) -> Result<Vec<PlanSummary>, Di
 /// stopped, because its process died, reads `interrupted`, and a run that
 /// stopped part way counts the tasks it passed (bug-693bb3).
 pub fn overlay_graph_checkpoint_status(workdir: &Path, summaries: &mut [PlanSummary]) {
-    let graph_root = workdir.join(".roko/state/graph");
-    if !graph_root.is_dir() {
+    if !roko_fs::RokoLayout::for_project(workdir)
+        .graph_root()
+        .is_dir()
+    {
         return;
     }
     for summary in summaries.iter_mut() {
-        // Replicate the plan-id sanitisation from graph_checkpoint.rs.
-        let safe_id: String = summary
-            .id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let manifest_path = graph_root.join(&safe_id).join("checkpoint.json");
+        let manifest_path =
+            crate::graph_checkpoint::GraphCheckpointPaths::for_plan(workdir, &summary.id).manifest;
         if !manifest_path.is_file() {
             continue;
         }

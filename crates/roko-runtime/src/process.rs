@@ -46,10 +46,7 @@ const DEFAULT_GRACE_PERIOD: Duration = Duration::from_secs(5);
 /// Default location for durable process-session state under a workspace.
 #[must_use]
 pub fn default_process_session_ledger_path(workdir: &Path) -> PathBuf {
-    workdir
-        .join(".roko")
-        .join("state")
-        .join("process-sessions.json")
+    roko_core::layout::RokoLayout::for_project(workdir).process_sessions_path()
 }
 
 /// Monotonically increasing process identifier, unique within a single runtime.

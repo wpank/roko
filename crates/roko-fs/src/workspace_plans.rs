@@ -7,8 +7,9 @@
 //! call it, so a new plan is written where plan listing looks for it.
 //!
 //! `.roko/plans/` also exists in workspaces that have never held a plan: an
-//! older `roko init` created it, and the enrichment pipeline keeps per-plan
-//! artifacts there. Only a plan inside it makes it the plans directory.
+//! older `roko init` created it, and roko-cli's startup still makes it
+//! (`RokoLayout::create_startup_dirs`). Only a plan inside it makes it the
+//! plans directory.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ const NON_PLAN_MARKDOWN: &[&str] = &["index.md", "readme.md", "context.md"];
 /// The legacy plans directory, `<workdir>/.roko/plans`.
 #[must_use]
 pub fn legacy_plans_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("plans")
+    crate::RokoLayout::for_project(workdir).plans_dir()
 }
 
 /// Resolve the directory that holds a workspace's plans and receives new ones.

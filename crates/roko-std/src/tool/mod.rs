@@ -14,9 +14,6 @@
 //!
 //! - **Zero-lock reads after init**: the slice is materialized once via
 //!   [`std::sync::LazyLock`]; every subsequent read is lock-free.
-//! - **Per-role filtering**: [`StaticToolRegistry::for_role`] delegates
-//!   to the shared `role_allowlist` helper so hosted backends (Claude)
-//!   and raw backends (Ollama) see the same tool set.
 //! - **Compile-time guarantees**: the built-ins are a fixed set;
 //!   a runtime test asserts name uniqueness so we cannot accidentally
 //!   ship a duplicate.

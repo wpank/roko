@@ -3,11 +3,9 @@
 //! Records model call feedback, gate results, and workflow outcomes into the
 //! existing learning infrastructure as append-only efficiency JSONL events.
 
-use crate::cascade_router::CascadeRouter;
 use crate::costs_db::CostRecord;
 use crate::efficiency::FEEDBACK_EVENT_SCHEMA;
 use crate::episode_logger::{Episode, EpisodeGateVerdict, EpisodeLogger, Usage};
-use crate::model_call_feedback::{ModelCallJournal, observe_model_call_on_router};
 use crate::section_effect::SectionEffectivenessRegistry;
 use crate::telemetry::CostSource;
 use async_trait::async_trait;
@@ -18,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 const KNOWLEDGE_FEEDBACK_FILE: &str = "knowledge-feedback.jsonl";
 const KNOWLEDGE_SCORES_FILE: &str = "knowledge-scores.json";
@@ -83,10 +81,6 @@ pub struct FeedbackService {
     buffer_capacity: usize,
     /// Optional episode logger for workflow outcome records.
     episode_logger: Option<EpisodeLogger>,
-    /// Optional cascade router for eager model-call reward observations.
-    cascade_router: Option<Arc<CascadeRouter>>,
-    /// Optional WAL journal for those observations (find-0dc1d5).
-    cascade_journal: Option<Arc<ModelCallJournal>>,
     /// Cost log each model call that reached a provider is recorded in,
     /// when the caller records its calls' costs here (bug-c1f6b8).
     costs_path: Option<PathBuf>,
@@ -118,8 +112,6 @@ impl FeedbackService {
             buffer: Mutex::new(Vec::with_capacity(64)),
             buffer_capacity: 64,
             episode_logger: None,
-            cascade_router: None,
-            cascade_journal: None,
             costs_path: None,
             provenance: Mutex::new(HashMap::new()),
             knowledge_feedback: true,
@@ -142,29 +134,6 @@ impl FeedbackService {
     #[must_use]
     pub fn with_episode_logger(mut self, logger: EpisodeLogger) -> Self {
         self.episode_logger = Some(logger);
-        self
-    }
-
-    /// Attach a cascade router for bandit reward observations.
-    ///
-    /// On each `ModelCall` event, the service records the call's outcome on
-    /// the router (a success with reward 1, or a failed trial with reward 0)
-    /// so the bandit can update its model selection policy.
-    #[must_use]
-    pub fn with_cascade_router(mut self, router: Arc<CascadeRouter>) -> Self {
-        self.cascade_router = Some(router);
-        self
-    }
-
-    /// Journal the cascade router's model-call observations in the learning
-    /// WAL before applying them (find-0dc1d5).
-    ///
-    /// Whoever saves the router must save it through
-    /// [`ModelCallJournal::save`], which truncates the journal once the
-    /// snapshot holds its observations, so a replay does not count them twice.
-    #[must_use]
-    pub fn with_cascade_journal(mut self, journal: Arc<ModelCallJournal>) -> Self {
-        self.cascade_journal = Some(journal);
         self
     }
 
@@ -812,17 +781,6 @@ impl FeedbackService {
             })
             .collect())
     }
-
-    fn observe_model_call(&self, model: &str, success: bool, role: &str, latency_ms: u64) {
-        let Some(ref router) = self.cascade_router else {
-            return;
-        };
-
-        match &self.cascade_journal {
-            Some(journal) => journal.observe_model_call(router, model, role, success, latency_ms),
-            None => observe_model_call_on_router(router, model, role, success, latency_ms),
-        }
-    }
 }
 
 #[async_trait]
@@ -839,18 +797,11 @@ impl FeedbackSink for FeedbackService {
                 request_id,
                 prompt_section_ids,
                 knowledge_ids,
-                model: Some(model),
+                model: Some(_),
                 role,
-                latency_ms,
                 success,
-                cache_hit,
                 ..
             } => {
-                // A cache hit called no model, so it is no router trial
-                // (bug-982600).
-                if !*cache_hit {
-                    self.observe_model_call(model, *success, role, *latency_ms);
-                }
                 if *success && self.knowledge_feedback {
                     if let Some(record) = self.remember_model_call_provenance(
                         run_id.as_ref(),
@@ -1489,144 +1440,5 @@ mod tests {
         svc.flush().unwrap();
         let reloaded = FeedbackService::new(dir.path().to_path_buf());
         assert_eq!(reloaded.knowledge_scores().get("knowledge-a"), Some(&1));
-    }
-
-    #[tokio::test]
-    async fn observes_model_call_to_cascade_router() {
-        let dir = tempfile::tempdir().unwrap();
-        let router = Arc::new(CascadeRouter::new(vec!["sonnet".into(), "opus".into()]));
-        let svc =
-            FeedbackService::new(dir.path().to_path_buf()).with_cascade_router(Arc::clone(&router));
-
-        svc.record(FeedbackEvent::ModelCall {
-            run_id: Some("r1".into()),
-            request_id: None,
-            prompt_section_ids: Vec::new(),
-            knowledge_ids: Vec::new(),
-            model: Some("sonnet".into()),
-            provider: None,
-            token_usage: None,
-            cost: None,
-            role: "implementer".into(),
-            input_tokens: 1000,
-            output_tokens: 500,
-            cost_usd: 0.01,
-            latency_ms: 2000,
-            success: true,
-            error_class: None,
-            model_reported: None,
-            attempt_key: None,
-            cache_hit: false,
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(router.total_observations(), 1);
-    }
-
-    #[tokio::test]
-    async fn observes_failed_model_call_as_failed_trial() {
-        // bug-8da8ba: a failed call reaches LinUCB like a success does, and
-        // counts as a trial without a success.
-        let dir = tempfile::tempdir().unwrap();
-        let router = Arc::new(CascadeRouter::new(vec!["sonnet".into(), "opus".into()]));
-        let svc =
-            FeedbackService::new(dir.path().to_path_buf()).with_cascade_router(Arc::clone(&router));
-
-        svc.record(FeedbackEvent::ModelCall {
-            run_id: Some("r1".into()),
-            request_id: None,
-            prompt_section_ids: Vec::new(),
-            knowledge_ids: Vec::new(),
-            model: Some("sonnet".into()),
-            provider: None,
-            token_usage: None,
-            cost: None,
-            role: "implementer".into(),
-            input_tokens: 1000,
-            output_tokens: 500,
-            cost_usd: 0.01,
-            latency_ms: 2000,
-            success: false,
-            error_class: Some("timeout".into()),
-            model_reported: None,
-            attempt_key: None,
-            cache_hit: false,
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(router.total_observations(), 1);
-        assert_eq!(router.confidence_snapshot()["sonnet"], (1, 0));
-    }
-
-    /// bug-982600: a cache hit answers from the cache without calling a
-    /// model, so the router counts only the call that reached one.
-    #[tokio::test]
-    async fn cache_hits_are_not_router_trials() {
-        let dir = tempfile::tempdir().unwrap();
-        let router = Arc::new(CascadeRouter::new(vec!["sonnet".into(), "opus".into()]));
-        let svc =
-            FeedbackService::new(dir.path().to_path_buf()).with_cascade_router(Arc::clone(&router));
-        let call = |cache_hit: bool| FeedbackEvent::ModelCall {
-            run_id: Some("r1".into()),
-            request_id: None,
-            prompt_section_ids: Vec::new(),
-            knowledge_ids: Vec::new(),
-            model: Some("sonnet".into()),
-            provider: None,
-            token_usage: None,
-            cost: None,
-            role: "implementer".into(),
-            input_tokens: 1000,
-            output_tokens: 500,
-            cost_usd: 0.01,
-            latency_ms: 2000,
-            success: true,
-            error_class: None,
-            model_reported: None,
-            attempt_key: None,
-            cache_hit,
-        };
-
-        svc.record(call(false)).await.unwrap();
-        svc.record(call(true)).await.unwrap();
-        svc.record(call(true)).await.unwrap();
-
-        assert_eq!(router.total_observations(), 1);
-        assert_eq!(router.confidence_snapshot()["sonnet"], (1, 1));
-    }
-
-    #[tokio::test]
-    async fn skips_observation_for_unknown_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let router = Arc::new(CascadeRouter::new(vec!["sonnet".into()]));
-        let svc =
-            FeedbackService::new(dir.path().to_path_buf()).with_cascade_router(Arc::clone(&router));
-
-        svc.record(FeedbackEvent::ModelCall {
-            run_id: Some("r1".into()),
-            request_id: None,
-            prompt_section_ids: Vec::new(),
-            knowledge_ids: Vec::new(),
-            model: Some("mystery-model".into()),
-            provider: None,
-            token_usage: None,
-            cost: None,
-            role: "implementer".into(),
-            input_tokens: 1000,
-            output_tokens: 500,
-            cost_usd: 0.01,
-            latency_ms: 2000,
-            success: true,
-            error_class: None,
-            model_reported: None,
-            attempt_key: None,
-            cache_hit: false,
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(router.total_observations(), 0);
     }
 }

@@ -32,7 +32,7 @@ use super::served_model::{is_cli_backend, same_model};
 use super::tui_forward::append_jsonl_line_async;
 use super::*;
 use crate::audit::worker::{AuditUnit, CallLog, CheckCall};
-use crate::dispatch_v2::api_equiv;
+use crate::dispatch::pricing::api_equiv;
 
 /// `role` of a helper call's cost and efficiency rows.
 const HELPER_ROLE: &str = "helper";
@@ -81,7 +81,7 @@ impl SideCall {
     /// The call behind `dispatch`, which took `duration_ms`, in a run that
     /// prices from `snapshot`.
     pub(super) fn of(
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
         duration_ms: u64,
         snapshot: Option<&PriceSnapshot>,
     ) -> Self {
@@ -128,7 +128,7 @@ impl SideCall {
                 .and_then(|turns| turns.parse().ok()),
             duration_ms,
             success: result.success,
-            priced: crate::dispatch_v2::usage_is_priced(
+            priced: crate::dispatch::pricing::usage_is_priced(
                 &result.usage,
                 snapshot,
                 profile,
@@ -151,7 +151,7 @@ impl SideCall {
         let provider_id = profile.map_or("unknown", |profile| profile.provider.as_str());
         // The check's tokens at the snapshot's row for its model (gap-546e8a).
         let priced_at = snapshot.and_then(|snapshot| {
-            let tokens = crate::dispatch_v2::usage_token_counts(&call.usage);
+            let tokens = crate::dispatch::pricing::usage_token_counts(&call.usage);
             let priced = snapshot.price(&call.model, &tokens)?;
             Some((priced.api_equiv_usd, snapshot.id().to_string()))
         });
@@ -165,7 +165,7 @@ impl SideCall {
             turns: None,
             duration_ms: call.usage.wall_ms,
             success: call.success,
-            priced: crate::dispatch_v2::usage_is_priced(
+            priced: crate::dispatch::pricing::usage_is_priced(
                 &call.usage,
                 snapshot,
                 profile,
@@ -325,7 +325,7 @@ pub(super) struct HelperAgent {
 impl HelperAgent {
     pub(super) fn new(
         agent: CheapFactoryAgent,
-        target: crate::dispatch_v2::ProviderDispatchSpec,
+        target: crate::dispatch::ProviderDispatchSpec,
         pricing_snapshot: Option<Arc<PriceSnapshot>>,
     ) -> Self {
         let calls = HelperCalls::current();

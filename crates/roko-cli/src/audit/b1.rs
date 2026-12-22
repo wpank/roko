@@ -30,7 +30,7 @@ use super::rerun::{Check, rerun, target_dir};
 use super::worker::{AuditAllowance, AuditTask, CheckCall, CheckOutcome, PhaseBCheck, UnitAudit};
 use super::worktree::AuditWorktree;
 use crate::dispatch::SharedAgentFactory;
-use crate::dispatch_v2::{AgentDispatchRequest, CallAllowance};
+use crate::dispatch::{AgentDispatchRequest, CallAllowance};
 
 /// The most signature lines the prompt quotes from one file.
 const MAX_SIGNATURES: usize = 40;
@@ -156,7 +156,7 @@ impl B1 {
         };
         let store = HiddenStore::open(audit.vault)?;
         let mut ledger = AuditLedger::open(audit.vault)?
-            .with_mirror(audit.repo.join(".roko/audit/audits.jsonl"));
+            .with_mirror(roko_fs::RokoLayout::for_project(&audit.repo).audits_mirror_path());
         store.rotate(&mut ledger)?;
         let layout = Layout::for_files(&unit.task.files);
         let reusable = store
@@ -364,7 +364,7 @@ impl Layout {
             return Run::Passed;
         }
         let failed = match self {
-            Self::Rust { .. } => output.contains("test result: FAILED"),
+            Self::Rust { .. } => roko_gate::tool_output::libtest::failed(output),
             Self::Python => code == Some(1),
             Self::Shell => true,
         };

@@ -63,8 +63,8 @@ You: reviewed, tested code in a branch, ready for PR
   editors via ACP (Agent Client Protocol), but the primary interface is `roko <command>`.
 - **Not a single-model wrapper.** Roko supports 12 LLM provider backends and learns
   which model to use for which task.
-- **Not a chatbot.** While `roko chat` exists for interactive use, the core value is
-  the automated plan-execute-verify loop, not conversation.
+- **Not a chatbot.** While bare `roko` on a terminal opens an interactive chat, the
+  core value is the automated plan-execute-verify loop, not conversation.
 - **Not a cloud service.** Everything runs on your machine. State lives in the project
   directory. No account required.
 
@@ -199,7 +199,7 @@ Step  Name       Crate             What happens
                                    Thresholds adapt via EMA -- auto-tighten/relax.
 
   6   PERSIST    roko-learn        EpisodeLogger writes to .roko/episodes.jsonl.
-                 roko-fs           Agent output Signal stored in .roko/engrams.jsonl.
+                 roko-learn        Attempt verdicts recorded in .roko/runs/<run>/attempts.jsonl.
                  roko-graph        Graph engine checkpoints to .roko/state/graph/.
 
   7   LEARN      roko-learn        CascadeRouter.feedback() updates model arm.
@@ -208,8 +208,13 @@ Step  Name       Crate             What happens
                                    Gate thresholds updated. Efficiency event written.
 
   8   REACT      roko-cli/runner   If gates failed: GateFailureReplan builds revision.
-                 roko-conductor    12 watchers monitor for stuck agents, budget
-                                   exhaustion, quality degradation, latency spikes.
+                 roko-conductor    Every 5 s, evaluates each running attempt:
+                                   ghost-turn restarts one whose messages keep
+                                   coming back empty or repeated; iteration-loop,
+                                   test-failure-budget and compile-fail-repeat
+                                   publish advice from the task's verify runs.
+                                   The plan's budget is held at dispatch, not
+                                   by a watcher.
 ```
 
 This loop runs for every task in a plan. When all tasks complete, the plan is done.
@@ -330,8 +335,8 @@ and work down only when you need to.
 | **roko-core** | The kernel: Signal type, 8 kernel traits, config schema, errors |
 | **roko-graph** | The sole execution engine: DAG cells, parallel waves, checkpoints |
 | **roko-agent** | 12 LLM backends, tool loop, safety layer |
-| **roko-gate** | 19 gates, 7-rung pipeline, adaptive thresholds |
-| **roko-compose** | 9-layer prompt builder, 11 role templates |
+| **roko-gate** | Gates, 7-rung pipeline, adaptive thresholds |
+| **roko-compose** | 9-layer prompt builder, role identities, `RoleSystemPromptSpec` |
 | **roko-cli** | The `roko` binary: all commands, plan runner, TUI dashboard |
 
 ### Important for understanding behavior
@@ -342,7 +347,7 @@ and work down only when you need to.
 | **roko-neuro** | Durable knowledge store with tier progression |
 | **roko-daimon** | Affect engine: PAD state adjusts dispatch parameters |
 | **roko-dreams** | Offline consolidation: episodes -> knowledge -> playbooks |
-| **roko-conductor** | 12 reactive watchers, circuit breaker, diagnosis |
+| **roko-conductor** | Reactive watchers that supervise a Graph run's attempts, circuit breaker, diagnosis |
 | **roko-fs** | Append-only JSONL substrate on disk, GC, workspace layout |
 
 ### Important for external integration
@@ -357,7 +362,7 @@ and work down only when you need to.
 ### Can learn later
 
 Everything else: language providers (roko-lang-*), MCP servers (roko-mcp-*),
-plugin SDK (roko-plugin), inference gateway (roko-gateway), chain primitives
+plugin SDK (roko-plugin), chain primitives
 (roko-chain), and standalone apps.
 
 ---
@@ -512,7 +517,7 @@ roko/
   README.md            Quick start and overview
 
   .roko/               All runtime state (gitignored except config)
-  |  engrams.jsonl       Signal log (every Signal ever created, append-only JSONL)
+  |  signals.jsonl       Signal log (append-only JSONL; roko serve writes it, plan runs do not)
   |  episodes.jsonl      Episode log (one record per agent task execution)
   |  GAPS.md             Canonical gap tracker -- check before starting any work
   |
@@ -769,7 +774,8 @@ control during early runs, configure `[budget]` limits in `roko.toml`.
 
 They are the same thing. `Signal` is the canonical name. `Engram` is a backward-
 compatible type alias (`pub type Engram = Signal`). You may see either in logs, code,
-and file names (e.g., `engrams.jsonl` is the Signal log).
+and file names (e.g., an older workspace's Signal log is `engrams.jsonl`, which roko still
+reads when `signals.jsonl` is missing).
 
 ---
 
@@ -800,7 +806,7 @@ and file names (e.g., `engrams.jsonl` is the Signal log).
 | Research a topic | `roko research topic "question"` |
 | Think without acting | `roko think "question"` |
 | Quick note | `roko note "observation"` |
-| Chat with agent | `roko chat` |
+| Chat | `roko` (on a terminal); `roko agent chat --agent X` for one agent |
 | Start HTTP server | `roko serve` |
 | Config inspection | `roko config show` |
 | View all commands | `roko --help` |
@@ -811,7 +817,7 @@ and file names (e.g., `engrams.jsonl` is the Signal log).
 
 ### How big is the codebase?
 
-Approximately 1 million lines of Rust across 39 workspace crates, with 10,300+ tests.
+Approximately 1 million lines of Rust across the workspace's crates.
 48 out of 48 planned epics are accepted.
 
 ### Which LLM providers are supported?

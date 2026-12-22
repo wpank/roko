@@ -48,7 +48,7 @@ preservation across self-modification cycles).
 | `roko-serve` | L4 Application | 800+ | +774 | canonical routes (counts in `tools/http_route_inventory.snapshot.json`) tested |
 | `roko-graph` | L1 Engine | 600+ | New | Sole execution engine |
 | `roko-learn` | Cross-cut | 600+ | +499 | Experiments, playbooks, bandits |
-| `roko-gate` | L3 Harness | 500+ | +300 | 19 gates, 7-rung pipeline |
+| `roko-gate` | L3 Harness | 500+ | +300 | Gates, 7-rung pipeline |
 | `roko-cli` | L4 Application | 500+ | +462 | TUI parity, plan commands |
 | `roko-conductor` | L1 Framework | 350+ | +220 | 12 watchers, circuit breaker |
 | `roko-daimon` | Cross-cut | 300+ | +300 | E23 10/10, GoalTree, energy |
@@ -80,7 +80,7 @@ preservation across self-modification cycles).
 | Integration tests | Partial (9 crates) | 25+ crates have `tests/` |
 | Property-based tests | Declared, unused | proptest used in core, gate, primitives |
 | Benchmarks | Missing entirely | Partial (HDC ops, gate pipeline) |
-| Fuzzing | Missing entirely | Partial (config parser) |
+| Fuzzing | Missing entirely | cargo-fuzz targets for the config, JSONL, gate-request and test-output parsers (`fuzz/`), run by hand, not in CI |
 | Mutation testing | Missing entirely | Not yet |
 | Observability contract tests | Missing entirely | E33 lens executor tests, StateHub tests |
 | Mocks | Partial | Comprehensive (`MockAgent`, `MockProvider`, wiremock) |
@@ -154,12 +154,11 @@ Each crate's tests verify:
 
 | Module | What to test | Tests |
 |---|---|---|
-| 19 gate implementations | Each gate: valid input, invalid input, timeout, verdict | 200+ |
-| `gate_pipeline.rs` | Short-circuit, full execution, verdict aggregation, rung dispatch | 50+ |
-| `ratchet.rs` | Monotonicity, per-plan isolation, rung 0 edge, full pass sequence | 30+ |
+| Gate implementations | Each gate: valid input, invalid input, timeout, verdict | 200+ |
+| `gate_pipeline.rs` | Short-circuit, full execution, verdict aggregation, composition modes | 50+ |
 | `adaptive_threshold.rs` | EMA update, retry suggestion, skip advisory, persistence | 40+ |
 | Rung oracles (4-6) | build_rung_execution_inputs, enriched inputs | 30+ |
-| Property-based | GateRatchet monotonicity, threshold boundedness | 20+ |
+| Property-based | Threshold boundedness, verdict aggregation | 20+ |
 | Integration | Real `cargo build` against tempdir fixtures | 30+ |
 
 ### 4.5 roko-serve (L4 Application) -- 800+ tests
@@ -200,7 +199,6 @@ Each crate's tests verify:
 
 | Crate | Property | State machine |
 |---|---|---|
-| `roko-gate` | GateRatchet monotonicity | Operations: `record_pass(plan, rung)`. Invariant: `highest_pass` never decreases |
 | `roko-gate` | AdaptiveThresholds EMA bounded | Invariant: `ema_pass_rate in [0, 1]` always |
 | `roko-learn` | Episode log append-only | Invariant: `len()` monotonically increases |
 | `roko-learn` | Bandit arm explores all arms | After N > K*10 selections, every arm selected |

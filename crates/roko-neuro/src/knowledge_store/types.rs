@@ -117,7 +117,9 @@ pub struct AntiKnowledgeConflict {
 pub enum FalsifierOutcome {
     /// The predicate survived another observation but is not yet immunized.
     Survived,
-    /// The predicate survived enough observations to earn durable standing.
+    /// The predicate survived enough observations to earn durable standing:
+    /// a confidence of at least 0.9. Its tier still moves only by
+    /// [`crate::PromotionRule`] (q-2f6253).
     Immunized,
     /// An observation violated the predicate and reduced its credibility.
     Discredited,

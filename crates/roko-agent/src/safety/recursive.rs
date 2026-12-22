@@ -1,7 +1,8 @@
 //! Non-widening delegation and mandatory recursive-safety validation.
 //!
 //! Meta-agents may only receive authority that is contained by both their
-//! parent's grant and their own role. Every activation and role morph is
+//! parent's grant and their own role (what the role may do,
+//! [`role_permissions`]). Every activation and role morph is
 //! evaluated by the canonical five-head Graph from `roko-graph`.
 
 use std::collections::BTreeSet;
@@ -14,6 +15,7 @@ use roko_graph::cells::CorrigibilityPipelineGraph;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::tool_policy::role_permissions;
 use crate::lifecycle::{
     MAX_META_AGENT_DEPTH, MAX_META_AGENT_FANOUT, MAX_META_AGENT_LINEAGE_COST_USD,
     MAX_META_AGENT_RETRIES,
@@ -133,7 +135,7 @@ pub fn validate_delegation_structure(
     if !tools_are_subset(child.tools, parent.tools) {
         return Err(RecursiveSafetyError::ToolWidening("parent"));
     }
-    if !tools_are_subset(child.tools, child_role.tool_permissions()) {
+    if !tools_are_subset(child.tools, role_permissions(child_role)) {
         return Err(RecursiveSafetyError::ToolWidening("role"));
     }
     validate_named_subset(&parent.data_scopes, &child.data_scopes)
@@ -262,7 +264,7 @@ mod tests {
 
     fn grant() -> MetaAgentGrant {
         MetaAgentGrant {
-            tools: AgentRole::Implementer.tool_permissions(),
+            tools: role_permissions(AgentRole::Implementer),
             data_scopes: BTreeSet::from(["workspace".to_string()]),
             network_hosts: BTreeSet::new(),
             max_cost_usd: 10.0,

@@ -1,13 +1,20 @@
-//! `roko setup` — interactive workspace bootstrap wizard.
+//! `roko setup`: roko's one onboarding command.
 //!
-//! Three paths:
+//! It sets up the workspace, or with `--global` the user's global config:
 //!
 //! - Interactive (default): step-by-step with prompts.
 //! - `--yes`: non-interactive, use first available provider.
 //! - `--quick`: detect everything, write config, print summary — no prompts.
+//! - `--global`: the global-config wizard ([`setup_global`]): pick the agent
+//!   CLI, token budget and gates and write `~/.roko/config.toml`; its flags
+//!   answer the questions. `roko config init` (and `config wizard`), the
+//!   wizard's old spelling, runs it too, as a hidden alias that says so
+//!   (find-026cb8).
 //!
-//! Both create `~/.roko/.env`, the file roko loads API keys from before any
-//! command runs, when it is missing: `roko init` writes only the workspace.
+//! The workspace paths create `~/.roko/.env`, the file roko loads API keys
+//! from before any command runs, when it is missing. `roko init`, which they
+//! run, writes only the workspace, and stays the plain initializer that
+//! scripts and the Hermes plugin call.
 //!
 //! Steps (interactive/yes paths):
 //! 1. Detect available providers via `detect_auth_from_env()`
@@ -17,35 +24,154 @@
 //! 5. Run `roko doctor` to verify
 //! 6. Print "next steps" message
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::{Cli, resolve_workdir};
+use roko_cli::WizardInputs;
 use roko_cli::auth_detect::{AuthMethod, detect_auth_from_env, version_probe};
 use roko_cli::doctor::{CredentialProbe, DoctorOptions, run_doctor};
 use roko_core::child_env::CredentialScrub;
 use roko_core::provider_catalog::{ProviderAvailability, catalog, check_provider_availability};
 
-use super::util::cmd_init;
+use super::init_cmd::cmd_init;
 
 // ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
 
-/// Run the setup wizard.
+/// `roko setup`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct SetupArgs {
+    /// Non-interactive mode: skip prompts, use first available provider.
+    /// With --global: write the config without asking to confirm.
+    #[arg(long)]
+    pub(crate) yes: bool,
+    /// Auto-detect all available providers, write config, print summary — no prompts.
+    #[arg(long, conflicts_with = "global")]
+    pub(crate) quick: bool,
+    /// Write the global config (`~/.roko/config.toml`) instead of setting up
+    /// the workspace: pick the agent CLI, the token budget and the default
+    /// gates. The flags marked "With --global" answer its questions, and the
+    /// global `--model` names the model to write.
+    #[arg(long)]
+    pub(crate) global: bool,
+    /// With --global: the agent command, which skips the picker of the LLM
+    /// CLIs found on PATH.
+    #[arg(long, requires = "global")]
+    pub(crate) agent: Option<String>,
+    /// With --global: the token budget for prompt composition (asked when
+    /// not given; 8000 with --non-interactive).
+    #[arg(long, requires = "global")]
+    pub(crate) budget: Option<usize>,
+    /// With --global: write the default cargo compile and clippy gates.
+    #[arg(long, requires = "global")]
+    pub(crate) enable_gates: bool,
+    /// With --global: write this file instead of the global config path.
+    #[arg(long, requires = "global", value_name = "FILE")]
+    pub(crate) path: Option<PathBuf>,
+    /// With --global: ask nothing; needs --agent and takes the defaults for
+    /// the rest.
+    #[arg(long, requires = "global")]
+    pub(crate) non_interactive: bool,
+}
+
+/// The answers of the global-config wizard, from `roko setup --global`'s
+/// flags or from those of `roko config init`, its hidden old spelling.
+#[derive(Debug, Default)]
+pub(crate) struct GlobalSetup {
+    /// Write without asking to confirm.
+    pub(crate) yes: bool,
+    /// The agent command, which skips the picker.
+    pub(crate) agent: Option<String>,
+    /// The model to write as `agent.default_model` (and, for `ollama`, the
+    /// model its args run).
+    pub(crate) model: Option<String>,
+    /// The token budget for prompt composition.
+    pub(crate) budget: Option<usize>,
+    /// A role text, which no config key stores any more: the wizard says so.
+    pub(crate) role: Option<String>,
+    /// Write the default cargo gates.
+    pub(crate) enable_gates: bool,
+    /// The file to write instead of the global config path.
+    pub(crate) path: Option<PathBuf>,
+    /// Ask nothing: needs `agent`, and takes the defaults for the rest.
+    pub(crate) non_interactive: bool,
+}
+
+/// Run `roko setup`: the global-config wizard with `--global`, else the
+/// workspace setup in the workspace the global `--workdir`/`--repo` names.
 ///
 /// - `yes` — skip interactive prompts, accept all defaults.
 /// - `quick` — detect every available provider, write all of them to
 ///   `roko.toml`, print a summary, skip doctor and prompts entirely.
-pub(crate) async fn cmd_setup(cli: &Cli, yes: bool, quick: bool) -> Result<i32> {
+pub(crate) async fn cmd_setup(cli: &Cli, args: SetupArgs) -> Result<i32> {
+    if args.global {
+        setup_global(GlobalSetup {
+            yes: args.yes,
+            agent: args.agent,
+            model: cli.model.clone(),
+            budget: args.budget,
+            role: None,
+            enable_gates: args.enable_gates,
+            path: args.path,
+            non_interactive: args.non_interactive,
+        })?;
+        return Ok(0);
+    }
+
     let workdir = resolve_workdir(cli);
 
-    if quick {
+    if args.quick {
         return cmd_setup_quick(&workdir).await;
     }
 
-    cmd_setup_interactive(cli, &workdir, yes).await
+    cmd_setup_interactive(cli, &workdir, args.yes).await
+}
+
+// ---------------------------------------------------------------------------
+// --global path
+// ---------------------------------------------------------------------------
+
+/// `roko setup --global`: the global-config wizard
+/// ([`roko_cli::run_init_wizard`]), with `setup` as its answers; a question
+/// with no answer is asked. `non_interactive` needs `agent` and takes the
+/// defaults for the rest: a token budget of 8000 and no gates.
+pub(crate) fn setup_global(setup: GlobalSetup) -> Result<()> {
+    let GlobalSetup {
+        yes,
+        agent,
+        model,
+        budget,
+        role,
+        enable_gates,
+        path,
+        non_interactive,
+    } = setup;
+    let mut inputs = WizardInputs {
+        agent_args: match (agent.as_deref(), &model) {
+            (Some("ollama"), Some(model)) => Some(vec!["run".into(), model.clone()]),
+            _ => None,
+        },
+        agent_command: agent,
+        token_budget: budget,
+        model,
+        role,
+        enable_gates: enable_gates.then_some(true),
+        yes,
+    };
+    if non_interactive {
+        if inputs.agent_command.is_none() {
+            return Err(anyhow!("--non-interactive requires --agent"));
+        }
+        inputs.token_budget.get_or_insert(8000);
+        inputs.enable_gates.get_or_insert(false);
+        inputs.yes = true;
+        inputs.agent_args.get_or_insert_with(Vec::new);
+    }
+    roko_cli::run_init_wizard(path, &inputs)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -90,7 +216,7 @@ async fn cmd_setup_quick(workdir: &std::path::Path) -> Result<i32> {
     // ── Step 3: Init + write config ─────────────────────────────────────
     println!("\n[3/4] Initializing workspace...");
     if roko_cli::init::needs_init(workdir) {
-        cmd_init(Some(workdir.to_path_buf()), false, None, None, false).await?;
+        cmd_init(workdir.to_path_buf(), false, None, None, false).await?;
         println!("  Created .roko/ and roko.toml");
     } else {
         println!("  roko.toml already exists, skipping init.");
@@ -187,7 +313,7 @@ async fn cmd_setup_interactive(cli: &Cli, workdir: &std::path::Path, yes: bool) 
     // ── Step 3: Init if needed ──────────────────────────────────────────
     if roko_cli::init::needs_init(workdir) {
         println!("\n[3/5] Initializing workspace...");
-        cmd_init(Some(workdir.to_path_buf()), false, None, None, false).await?;
+        cmd_init(workdir.to_path_buf(), false, None, None, false).await?;
         println!("  Created .roko/ and roko.toml");
     } else {
         println!("\n[3/5] Workspace already initialized (roko.toml exists)");
@@ -420,31 +546,15 @@ fn print_provider_instructions() {
     println!("  After setting a key, re-run: roko setup --quick");
 }
 
-/// What `roko setup` writes to a new `~/.roko/.env`: only comments, so it
-/// sets no key until the person fills one in.
-const GLOBAL_ENV_TEMPLATE: &str = "\
-# API keys roko loads before every command (then a workspace's .roko/.env).
-# Uncomment a line and paste the key after `=`. Never put a key in roko.toml.
-# `roko init` gives the models of each provider whose key is set rungs on the
-# model ladder.
-# OPENAI_API_KEY=
-# ANTHROPIC_API_KEY=
-# OPENROUTER_API_KEY=
-# CEREBRAS_API_KEY=
-# ZAI_API_KEY=
-# MOONSHOT_API_KEY=
-# GEMINI_API_KEY=
-# PERPLEXITY_API_KEY=
-";
-
 /// Create `~/.roko/.env` when it is missing and say so. Every note about API
 /// keys points at that file, and `roko init` writes only the workspace, so
-/// the machine's setup is what creates it. A failure is only reported.
+/// the machine's setup is what creates it (from
+/// [`roko_cli::secrets::USER_ENV_TEMPLATE`]). A failure is only reported.
 fn create_global_env() {
     let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) else {
         return;
     };
-    match ensure_global_env(Path::new(&home)) {
+    match roko_cli::secrets::ensure_user_env_file(Path::new(&home)) {
         Ok(Some(path)) => println!(
             "  Created {} for your API keys; it sets none yet",
             path.display()
@@ -452,30 +562,6 @@ fn create_global_env() {
         Ok(None) => {}
         Err(err) => println!("  note: could not create ~/.roko/.env: {err:#}"),
     }
-}
-
-/// Write [`GLOBAL_ENV_TEMPLATE`] to `home`'s `.roko/.env`, readable only by
-/// its owner, unless the file exists. Returns its path when it was created.
-fn ensure_global_env(home: &Path) -> Result<Option<PathBuf>> {
-    let dir = home.join(".roko");
-    let path = dir.join(".env");
-    if path.exists() {
-        return Ok(None);
-    }
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(GLOBAL_ENV_TEMPLATE.as_bytes())
-        .with_context(|| format!("write {}", path.display()))?;
-    Ok(Some(path))
 }
 
 // ---------------------------------------------------------------------------
@@ -541,17 +627,6 @@ fn key_variable_by_prefix(key: &str) -> Option<&'static str> {
     .map(|(_, name)| name)
 }
 
-/// `key` as setup may show it: its last four characters, when it is long
-/// enough that they give nothing away.
-fn masked_key(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    if chars.len() < 12 {
-        return "…".to_string();
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("…{tail}")
-}
-
 /// [`prompt_for_api_key`] over `input` and `out`, keeping the key in
 /// `home`'s `.roko/.env`. `terminal` reads the key without echo from the
 /// real terminal instead of `input`. Returns the auth the key gives and, when
@@ -595,7 +670,7 @@ fn prompt_for_api_key_with(
             writeln!(
                 out,
                 "  Which provider is this key ({}) for?",
-                masked_key(&key)
+                roko_cli::secrets::masked(&key)
             )?;
             for (index, (name, provider, _)) in KEY_PROVIDERS.iter().enumerate() {
                 writeln!(out, "    {}. {provider} ({name})", index + 1)?;
@@ -627,11 +702,11 @@ fn prompt_for_api_key_with(
         )?;
         return Ok((AuthMethod::NeedsSetup, None));
     };
-    let path = store_api_key(home, name, &key)?;
+    let path = roko_cli::secrets::store_provider_key(home, name, &key)?;
     writeln!(
         out,
         "  Saved {name} ({}) in {}, which every roko command loads.",
-        masked_key(&key),
+        roko_cli::secrets::masked(&key),
         path.display()
     )?;
     let auth = if name == "ANTHROPIC_API_KEY" {
@@ -653,62 +728,6 @@ fn prompt_for_api_key_with(
     Ok((auth, Some((name, key))))
 }
 
-/// Set `name=key` in `home`'s `.roko/.env` and keep the file readable only
-/// by its owner. The line that sets `name`, or the template's commented
-/// `# name=`, is replaced; every other line stays. Returns the file's path.
-fn store_api_key(home: &Path, name: &str, key: &str) -> Result<PathBuf> {
-    ensure_global_env(home)?;
-    let path = home.join(".roko").join(".env");
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let assignment = format!("{name}=");
-    let mut replaced = false;
-    let mut lines: Vec<String> = text
-        .lines()
-        .map(|line| {
-            let bare = line.trim_start().trim_start_matches('#').trim_start();
-            let bare = bare.strip_prefix("export ").unwrap_or(bare);
-            if !replaced && bare.starts_with(&assignment) {
-                replaced = true;
-                format!("{name}={key}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if !replaced {
-        lines.push(format!("{name}={key}"));
-    }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    write_owner_only(&path, text.as_bytes())?;
-    Ok(path)
-}
-
-/// Replace `path` with `bytes` through a file created readable only by its
-/// owner, so a key is never readable by others, not even for a moment.
-fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path
-        .file_name()
-        .map_or_else(Default::default, |name| name.to_string_lossy());
-    let staged = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&staged);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&staged)
-        .with_context(|| format!("create {}", staged.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .with_context(|| format!("write {}", staged.display()))?;
-    std::fs::rename(&staged, path).with_context(|| format!("replace {}", path.display()))
-}
-
 /// Pick a sensible default model based on detected auth.
 fn default_model_for_auth(auth: &AuthMethod) -> &'static str {
     match auth {
@@ -723,33 +742,6 @@ fn default_model_for_auth(auth: &AuthMethod) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `roko setup` creates `~/.roko/.env` once, owner-only and setting no
-    /// key, and never touches an existing one.
-    #[test]
-    fn setup_creates_the_global_env_file_once() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let path = ensure_global_env(home.path())
-            .expect("create")
-            .expect("a new file");
-        assert_eq!(path, home.path().join(".roko/.env"));
-        let text = std::fs::read_to_string(&path).expect("read");
-        assert!(
-            text.lines().all(|line| line.starts_with('#')),
-            "the template sets a variable: {text}"
-        );
-        assert!(text.contains("# OPENAI_API_KEY="));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-
-        std::fs::write(&path, "KEPT=1\n").expect("write");
-        assert_eq!(ensure_global_env(home.path()).expect("existing"), None);
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "KEPT=1\n");
-    }
 
     /// bug-d32a50: a key typed into `roko setup` is never printed back, only
     /// its last four characters, and is kept in `~/.roko/.env`, owner-only,

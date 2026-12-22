@@ -148,7 +148,7 @@ fn session(config: &RokoConfig, explicit: bool) -> AcpSession {
         },
         config,
     );
-    session.config_state.agent_mode = "code".to_string();
+    session.config_state.agent_mode = roko_acp::AcpMode::Code;
     session.config_state.model = "primary".to_string();
     session.config_state.workflow = "none".to_string();
     session.config_state.model_selection_explicit = explicit;
@@ -240,15 +240,13 @@ async fn an_explicitly_chosen_model_does_not_fail_over() {
     assert_eq!(calls(dir, "backup-claude"), 0);
 }
 
-/// bug-7e8dae: a prompt whose only provider refuses it after launch, here
-/// with its session limit, leaves its experiment receipt abandoned, as Graph
-/// dispatch leaves a provider error's. An outage says nothing about the
-/// variant, so no trial counts against it.
+/// find-c4e0f8: a prompt launched on its provider, which refuses it with its
+/// session limit, leaves the experiment store as it found it. An ACP prompt
+/// is a capture: it draws no arm of a running experiment, and its outcome
+/// settles no trial.
 #[tokio::test]
-async fn acp_abandons_a_post_launch_provider_refusal() {
-    use roko_learn::prompt_experiment::{
-        ExperimentStore, PromptAssignmentState, PromptAttemptKey, PromptExperiment, PromptVariant,
-    };
+async fn a_launched_prompt_leaves_the_experiment_store_unchanged() {
+    use roko_learn::prompt_experiment::{ExperimentStore, PromptExperiment, PromptVariant};
 
     let (workspace, config) = workspace();
     let dir = workspace.path();
@@ -267,18 +265,16 @@ async fn acp_abandons_a_post_launch_provider_refusal() {
         }],
     ));
     store.save(&experiments).expect("save experiments");
+    let seeded = std::fs::read(&experiments).expect("read the seeded store");
     // The editor chose the model, so no other provider takes the prompt.
     let mut session = session(&config, true);
-    let key = PromptAttemptKey::new(&session.session_id, "acp", "code", 1);
 
     let sent = prompt(dir, &config, &mut session).await;
 
     assert!(sent.contains("session limit"), "{sent}");
-    let store = ExperimentStore::load_or_new(&experiments);
-    let Some([receipt]) = store.assignments_for_attempt(&key) else {
-        panic!("no single receipt for {key:?}");
-    };
-    assert_eq!(receipt.state, PromptAssignmentState::Abandoned);
-    let stats = &store.get("refusal-exp").expect("experiment").stats["v1"];
-    assert_eq!(stats.trials, 0, "a provider outage counts no trial");
+    assert_eq!(
+        std::fs::read(&experiments).expect("read the store"),
+        seeded,
+        "an ACP prompt wrote the experiment store"
+    );
 }

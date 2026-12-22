@@ -11,7 +11,7 @@ mod modals;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -38,9 +38,8 @@ use ratatui::widgets::Paragraph;
 
 use roko_runtime::process::ProcessSupervisor;
 use sysinfo::{Disks, Networks, Pid, ProcessStatus, ProcessesToUpdate, System};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::watch;
 
-use super::approval_ipc::ApprovalRequest;
 use super::dashboard::{DashboardData, Theme};
 use super::effects_config::EffectsConfig;
 use super::event::{
@@ -58,7 +57,6 @@ use super::state::{PendingApproval, PlanEntry, TaskRowStatus, TuiState};
 use super::tabs::Tab;
 use super::verdicts::VerdictsAggregator;
 use super::views::{self, ViewState};
-use super::ws_client::AgentStreamClient;
 
 /// Why the TUI closed (bug-a362b8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,10 +125,6 @@ pub struct App {
     git_watch: Option<GitWatchHandle>,
     /// Optional live process supervisor used for per-agent process sampling.
     process_supervisor: Option<Arc<ProcessSupervisor>>,
-    /// Optional approval request receiver from the orchestrator.
-    pub approval_rx: Option<mpsc::Receiver<ApprovalRequest>>,
-    /// Pending response channel for the active approval modal.
-    pending_approval_response: Option<oneshot::Sender<bool>>,
     /// The hub the TUI shows, its one source of run state: an in-process
     /// one fed by `event_log` for a standalone dashboard, the caller's for a
     /// connected TUI.
@@ -159,12 +153,6 @@ pub struct App {
     last_seen_gate_count: usize,
     /// Plan phase states already seen (plan_id -> phase) for completion toasts.
     last_seen_plan_phases: HashMap<String, String>,
-    /// Live websocket consumers for the Agents tab.
-    agent_stream_clients: HashMap<String, AgentStreamClient>,
-    /// Base URL for the `roko-serve` websocket event bus.
-    agent_stream_server_url: String,
-    /// Optional bearer token for authenticated websocket handshakes.
-    agent_stream_auth_token: Option<String>,
     /// Configured redraw/poll cadence. Connected sessions no longer force a
     /// hard-coded 60/20 FPS loop while idle.
     refresh_rate: Duration,
@@ -196,12 +184,11 @@ pub struct App {
     git_bg_generation: u64,
     /// Highest generation that has been applied to the TUI state.
     git_applied_generation: u64,
-    /// P1-40: Broadcast sender for SurfaceEvent commands produced by TUI actions.
-    ///
-    /// TUI actions (approve, reject, pause, cancel, etc.) emit SurfaceEvent
-    /// objects through this channel so external consumers (serve, runner) can
-    /// translate them into execution effects.
-    surface_event_tx: tokio::sync::broadcast::Sender<roko_core::runtime_event::SurfaceEvent>,
+    /// The tasks a Graph run holds for review that the last snapshot shows
+    /// waiting, as `<plan>/<task>`, each with whether this TUI already sent
+    /// its decision. A decided task is not offered again while it waits for
+    /// the run to take the decision.
+    held_tasks: BTreeMap<String, bool>,
 }
 
 /// Bundle of git data collected by the watcher-driven git refresh path.
@@ -606,16 +593,18 @@ extern "C" fn terminal_signal_handler(signal: libc::c_int) {
     }
 }
 
+/// The TUI's own log, `.roko/logs/tui.log`: outside what the dashboard's
+/// `.roko/` watcher follows, so a line it logs never wakes it (bug-868081).
 fn tui_log_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("tui.log")
+    roko_fs::RokoLayout::for_project(workdir).tui_log()
 }
 
 fn tui_log_dispatch(workdir: &Path) -> Result<tracing::Dispatch> {
-    let roko_dir = workdir.join(".roko");
-    roko_core::roko_dir::create_dir_all(&roko_dir)
-        .with_context(|| format!("create TUI log directory {}", roko_dir.display()))?;
-
     let log_path = tui_log_path(workdir);
+    let log_dir = log_path.parent().unwrap_or(workdir);
+    roko_core::roko_dir::create_dir_all(log_dir)
+        .with_context(|| format!("create TUI log directory {}", log_dir.display()))?;
+
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -820,24 +809,6 @@ fn push_bounded_history<T>(history: &mut VecDeque<T>, value: T, max_len: usize) 
         history.pop_front();
     }
     history.push_back(value);
-}
-
-fn resolve_agent_stream_server_url() -> String {
-    std::env::var("ROKO_SERVE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var("ROKO_SERVER_URL")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| roko_cli::DEFAULT_SERVE_URL.to_string())
-}
-
-fn resolve_agent_stream_auth_token() -> Option<String> {
-    std::env::var("ROKO_SERVER_AUTH_TOKEN")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
 }
 
 /// The tab that shows `page`, a page of the text view that
@@ -1109,8 +1080,6 @@ impl App {
             theme: Theme::from_env(),
             git_watch: None,
             process_supervisor: None,
-            approval_rx: None,
-            pending_approval_response: None,
             state_hub,
             shutdown_rx: None,
             exit_on_plan_completion: false,
@@ -1122,9 +1091,6 @@ impl App {
             last_snapshot_error_marker,
             last_seen_gate_count,
             last_seen_plan_phases,
-            agent_stream_clients: HashMap::new(),
-            agent_stream_server_url: resolve_agent_stream_server_url(),
-            agent_stream_auth_token: resolve_agent_stream_auth_token(),
             refresh_rate,
             terminal_size,
             pending_refresh: false,
@@ -1137,7 +1103,7 @@ impl App {
             git_bg_rx: None,
             git_bg_generation: 0,
             git_applied_generation: 0,
-            surface_event_tx: tokio::sync::broadcast::channel(64).0,
+            held_tasks: BTreeMap::new(),
         };
         app.fx_config = EffectsConfig::load_from_root(&app.workdir);
         // The verdicts aggregator opens when `main_loop` starts.
@@ -1363,23 +1329,6 @@ impl App {
     /// Install a live process supervisor used for per-agent process metrics.
     pub fn set_process_supervisor(&mut self, supervisor: Arc<ProcessSupervisor>) {
         self.process_supervisor = Some(supervisor);
-    }
-
-    /// Subscribe to the SurfaceEvent broadcast channel (P1-40).
-    ///
-    /// Returns a receiver that yields every `SurfaceEvent` produced by TUI
-    /// actions (approve, reject, pause, cancel, etc.).
-    pub fn subscribe_surface_events(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<roko_core::runtime_event::SurfaceEvent> {
-        self.surface_event_tx.subscribe()
-    }
-
-    /// Emit a `SurfaceEvent` from a TUI action (P1-40).
-    ///
-    /// Best-effort: drops the event silently if no receivers are subscribed.
-    fn emit_surface_event(&self, event: roko_core::runtime_event::SurfaceEvent) {
-        let _ = self.surface_event_tx.send(event);
     }
 
     fn enter_terminal(&self) -> Result<TuiTerminal> {

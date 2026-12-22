@@ -456,58 +456,6 @@ fn app_new_standalone_follows_the_event_log() {
 }
 
 #[test]
-fn approval_request_opens_modal_and_resolves_response() {
-    use super::super::approval_ipc::ApprovalChannel;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    let dir = tempdir().unwrap();
-    let mut app = App::new(dir.path());
-    let channel = ApprovalChannel::new(1);
-    let ApprovalChannel { tx, rx } = channel;
-    let (response_tx, response_rx) = oneshot::channel();
-
-    app.approval_rx = Some(rx);
-    tx.try_send(ApprovalRequest {
-        role: "reviewer".to_string(),
-        command: "echo hello".to_string(),
-        approval_id: "approval-42".to_string(),
-        response_tx,
-    })
-    .unwrap();
-
-    app.drain_approval_requests();
-
-    assert!(matches!(
-        app.tui_state.active_modal,
-        Some(ModalState::Approval { ref role, ref command })
-            if role == "reviewer" && command == "echo hello"
-    ));
-    assert_eq!(
-        app.tui_state.pending_approval.as_ref().map(|pending| (
-            pending.agent_id.as_str(),
-            pending.description.as_str(),
-            pending.command.as_str(),
-        )),
-        Some(("reviewer", "approval-42", "echo hello"))
-    );
-    assert_eq!(app.tui_state.input_mode, InputMode::Confirm);
-
-    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let approved = rt.block_on(async move { response_rx.await.unwrap() });
-
-    assert!(approved);
-    assert!(app.tui_state.active_modal.is_none());
-    assert!(app.pending_approval_response.is_none());
-    assert!(app.tui_state.pending_approval.is_none());
-    assert_eq!(app.tui_state.input_mode, InputMode::Normal);
-}
-
-#[test]
 fn dashboard_snapshot_updates_preserve_navigation_state() {
     let dir = tempdir().unwrap();
     let mut app = App::new(dir.path());
@@ -2084,8 +2032,7 @@ fn tui_offers_a_held_task_for_approval() {
         .pending_approval
         .as_ref()
         .expect("the held task is offered");
-    assert!(offered.held_task);
-    assert_eq!(offered.approval_id.as_deref(), Some("p1/T1"));
+    assert_eq!(offered.approval_id, "p1/T1");
     assert!(matches!(
         app.tui_state.active_modal,
         Some(ModalState::Approval { .. })
@@ -2107,6 +2054,190 @@ fn tui_offers_a_held_task_for_approval() {
     bridge.task_phase_changed("p1", "T1", "awaiting_approval", "graph-executing");
     app.drain_snapshot_channel();
     assert!(app.tui_state.pending_approval.is_none());
+}
+
+/// bug-3587b3: a line an agent streams reaches the Agents tab once, from the
+/// hub: the TUI opens no stream of its own to a roko serve, which repeated
+/// every line the hub carries.
+#[tokio::test]
+async fn agents_tab_records_hub_output_once() {
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    let hub = crate::state_hub::shared_state_hub();
+    let mut app = App::new_connected(dir.path(), &hub);
+    let bridge = TuiBridge::new(hub.sender());
+    bridge.agent_spawned("a", "p", "t", 1, "impl", "sonnet", "claude_cli");
+    bridge.agent_text_delta("a", "p", "t", 0, "first");
+    app.drain_background_channels();
+    app.dispatch_action(TuiAction::SwitchTab(Tab::Agents));
+    let before = app.tui_state.agent_output_history.records_for("a").len();
+
+    bridge.agent_text_delta("a", "p", "t", 0, "hello");
+    for _ in 0..20 {
+        app.drain_background_channels();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let records = app.tui_state.agent_output_history.records_for("a");
+    assert_eq!(records.len(), before + 1, "{records:?}");
+}
+
+/// bug-e462e5: an agent's first output line reaches the TUI twice, in the
+/// hub's snapshot (its task's output ring, which the snapshot is given
+/// before the event goes out) and as its `AgentOutput` event; the Agents tab
+/// records it once.
+#[tokio::test]
+async fn first_agent_output_line_is_recorded_once() {
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    let hub = crate::state_hub::shared_state_hub();
+    let mut app = App::new_connected(dir.path(), &hub);
+    let bridge = TuiBridge::new(hub.sender());
+    bridge.agent_spawned("a", "p", "t", 1, "impl", "sonnet", "claude_cli");
+    app.drain_background_channels();
+
+    bridge.agent_text_delta("a", "p", "t", 0, "hello");
+    app.drain_background_channels();
+    let records = app.tui_state.agent_output_history.records_for("a");
+    let hello = records
+        .iter()
+        .filter(|record| record.text.contains("hello"))
+        .count();
+    assert_eq!(hello, 1, "{records:?}");
+
+    // The lines after it come once too, by whichever path brings them.
+    bridge.agent_text_delta("a", "p", "t", 0, "world");
+    app.drain_background_channels();
+    bridge.agent_text_delta("a", "p", "t", 0, "again");
+    app.drain_background_channels();
+    let texts: Vec<&str> = app
+        .tui_state
+        .agent_output_history
+        .records_for("a")
+        .iter()
+        .map(|record| record.text.as_str())
+        .collect();
+    for word in ["hello", "world", "again"] {
+        let seen = texts.iter().filter(|text| text.contains(word)).count();
+        assert_eq!(seen, 1, "{word}: {texts:?}");
+    }
+}
+
+/// bug-3587b3: the Agents tab's topology fetch asks the workspace's own roko
+/// serve, as its `serve.json` names it, never whatever answers on the
+/// default port; with none running in the workspace it says so.
+#[test]
+fn topology_fetch_asks_the_workspaces_own_serve() {
+    use super::super::state::AgentTopologyStatus;
+
+    let dir = tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".roko")).expect("workspace");
+    let mut app = App::new(dir.path());
+    app.dispatch_action(TuiAction::SwitchTab(Tab::Agents));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.agent_topology_in_flight && Instant::now() < deadline {
+        app.drain_agent_topology_fetch();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.tui_state.agent_topology_status,
+        AgentTopologyStatus::Error("no roko serve runs in this workspace".to_string())
+    );
+}
+
+/// bug-04e175: `A` approves every task the run holds for review, not just
+/// the one its prompt offers, each with its own Approve. A task already
+/// decided is not offered again while the run has yet to take the decision.
+#[test]
+fn approve_all_decides_every_held_task() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    use crate::execution_control::{
+        CommandAckReceiver, ExecutionCommandKind, ExecutionCommandSender,
+    };
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".roko")).expect("workspace");
+    let hub = crate::state_hub::shared_state_hub();
+    let (sender, mut cmd_rx, _ack_tx, ack_rx) = ExecutionCommandSender::channel("test-run");
+    let mut app = App::new_connected(dir.path(), &hub)
+        .with_execution_command_sender(sender, CommandAckReceiver::new(ack_rx));
+    let bridge = TuiBridge::new(hub.sender());
+
+    bridge.plan_started("p1", 2);
+    for task in ["T1", "T2"] {
+        bridge.task_started("p1", task, "Add the feature", "graph-executing");
+        bridge.task_phase_changed("p1", task, "graph-executing", "awaiting_approval");
+    }
+    app.drain_snapshot_channel();
+    assert!(matches!(
+        app.tui_state.active_modal,
+        Some(ModalState::Approval { .. })
+    ));
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+    let mut approved = Vec::new();
+    while let Ok(sent) = cmd_rx.try_recv() {
+        match sent.kind {
+            ExecutionCommandKind::Approve { approval_id } => approved.push(approval_id),
+            other => panic!("unexpected command {other:?}"),
+        }
+    }
+    assert_eq!(approved, ["p1/T1", "p1/T2"]);
+    assert!(app.tui_state.active_modal.is_none());
+
+    // The run takes T1's decision first: T2, decided too, is not offered.
+    bridge.task_phase_changed("p1", "T1", "awaiting_approval", "graph-executing");
+    app.drain_snapshot_channel();
+    assert!(app.tui_state.pending_approval.is_none());
+    assert!(app.tui_state.active_modal.is_none());
+    assert!(cmd_rx.try_recv().is_err(), "no decision is sent twice");
+}
+
+/// bug-04e175: a TUI with no run attached (a dashboard beside the run)
+/// records each held task's approval in the review log the held attempts
+/// poll, as `roko plan review` does, rather than sending the person there.
+#[test]
+fn approve_all_records_each_decision_without_a_run() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    let layout = roko_fs::RokoLayout::for_project(dir.path());
+    for task in ["T1", "T2"] {
+        let hold = layout.review_hold("p1", task);
+        std::fs::create_dir_all(hold.parent().expect("hold dir")).expect("holds");
+        let attempt_key = format!("run-1/p1/{task}/1");
+        let hold_json = serde_json::json!({ "attempt_key": attempt_key });
+        std::fs::write(&hold, hold_json.to_string()).expect("hold");
+    }
+    let hub = crate::state_hub::shared_state_hub();
+    let mut app = App::new_connected(dir.path(), &hub);
+    let bridge = TuiBridge::new(hub.sender());
+    bridge.plan_started("p1", 2);
+    for task in ["T1", "T2"] {
+        bridge.task_started("p1", task, "Add the feature", "graph-executing");
+        bridge.task_phase_changed("p1", task, "graph-executing", "awaiting_approval");
+    }
+    app.drain_snapshot_channel();
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+    let log = std::fs::read_to_string(layout.reviews_log()).expect("review log");
+    let decisions: Vec<(String, String, String)> = log
+        .lines()
+        .map(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).expect("entry");
+            let field = |name: &str| entry[name].as_str().unwrap_or_default().to_string();
+            (field("task_id"), field("attempt_key"), field("decision"))
+        })
+        .collect();
+    let expected = [("T1", "run-1/p1/T1/1"), ("T2", "run-1/p1/T2/1")]
+        .map(|(task, key)| (task.to_string(), key.to_string(), "approved".to_string()));
+    assert_eq!(decisions, expected);
+    assert!(app.tui_state.active_modal.is_none());
 }
 
 /// The lines of `.roko/events.jsonl` for `events`, one JSON object each.

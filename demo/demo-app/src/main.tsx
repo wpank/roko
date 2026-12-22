@@ -4,15 +4,9 @@ import { BrowserRouter, Navigate, Routes, Route } from 'react-router';
 import ErrorBoundary from './components/ErrorBoundary';
 import AppShell from './components/AppShell';
 import './styles/rosedust.css';
-import './styles/typography.css';
-import './styles/animations.css';
-import './styles/motion.css';
-import './styles/interactions.css';
 import './styles/loading.css';
-import './styles/ambient.css';
 import './styles/scrollbar.css';
 import './styles/focus.css';
-import './styles/gradient-borders.css';
 
 // The showcase (S10 §4.2), R1: replay-only views of one recorded bundle.
 const Overview = lazy(() => import('./pages/showcase/Overview'));

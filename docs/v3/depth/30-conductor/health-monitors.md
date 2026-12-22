@@ -2,6 +2,9 @@
 
 > Depth file for [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 7.
 > Source: `crates/roko-conductor/src/health.rs`
+>
+> **Status:** `roko-conductor` exports the health monitor, but nothing outside the
+> crate calls it: no plan run builds a `SystemSnapshot` or takes these checks.
 
 ---
 
@@ -80,11 +83,11 @@ Compares `active_agents` against `expected_agents`.
 | `active_agents == 0` and `expected_agents > 0` | Critical |
 
 In a batch run with 5 parallel plans, the expected count is 5. If only 3 agents are
-active, 2 plans are stalled. This detects the shortfall before the stalled plans'
-timeout watchers fire.
+active, 2 plans are stalled. The check reports the shortfall from the counts alone.
 
-**Self-healing trigger**: When Degraded, the orchestrator can proactively respawn
-missing agents rather than waiting for affected plans' time-overrun watchers.
+**Self-healing trigger**: No plan run acts on a Degraded status (see the status
+note above). On a Graph run the stall watchdog is what cancels an attempt whose
+agent has gone silent (`task_stall_secs`).
 
 ### 3.3 Spec Drift
 
@@ -98,9 +101,8 @@ specification has changed or the implementation has drifted.
 | Hashes match (or no spec tracking) | Healthy |
 | Hashes differ | Degraded |
 
-System-level spec drift is distinct from the spec-drift watcher (which monitors
-individual task file scope). The health monitor checks the entire system
-specification.
+The Conductor has no watcher of a task's file scope. This check compares hashes of
+the whole system specification.
 
 ### 3.4 Coverage Trend
 

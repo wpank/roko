@@ -25,8 +25,8 @@ where it starts: the plan runner in `crates/roko-cli/src/graph_execution/plan_ru
   graph's declared capabilities against the workspace grant, each cell's capability needs, the graph's structure
   and the budget; `start` runs the graph on a `GraphEngine` with `default_registry` and returns an
   `AuthoredGraphReport`. `drive_controller` runs the two in order.
-- Callers: `crates/roko-cli/src/doctor.rs`, `crates/roko-cli/src/config_cmd.rs` and
-  `crates/roko-cli/src/chat_inline/commands.rs` call `DiagnosticService::run`. `graph_run_preflight` in
+- Callers: `crates/roko-cli/src/doctor.rs` and `crates/roko-cli/src/chat_inline/commands/git.rs`
+  (`/doctor`) call `DiagnosticService::run`. `graph_run_preflight` in
   `crates/roko-cli/src/commands/graph.rs` runs the controller's `preflight` for `roko graph run`, which then builds
   and runs the engine itself.
 

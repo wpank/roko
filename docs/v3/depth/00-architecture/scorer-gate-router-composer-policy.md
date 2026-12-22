@@ -135,17 +135,20 @@ durable.
 - `SafetyGate` -- watches `safety.approval.requested` for sequencing violations
 - `LivenessGate` -- watches `agent.msg.chunk` timing and trips on silence
 
-**Key implementors** (19 gates in 7-rung pipeline):
+**Key implementors**: the gates in `roko-gate`. A plan task runs its authored verify
+steps and the workspace `[[gates.rungs]]` as `ShellGate`s; the 7-rung ladder below runs
+only under `--rich-topology` and audit re-runs
+([roko-gate's README](../../../../crates/roko-gate/README.md) says which caller runs which gate):
 
 | Rung | Gates | Purpose |
 |---|---|---|
-| 0 | Compile | Does it build? |
-| 1 | Format, Clippy | Does it meet style standards? |
-| 2 | Test (unit) | Do unit tests pass? |
-| 3 | Test (integration) | Do integration tests pass? |
-| 4 | Diff, Schema | Is the diff reasonable? Does it match the schema? |
-| 5 | LlmJudge | Does an LLM reviewer approve? |
-| 6 | Simulation | Does the simulated execution succeed? |
+| 0 Compile | `CompileGate` | Does it build? |
+| 1 Lint | `ClippyGate` | Does it pass the linter? |
+| 2 Test | `TestGate` | Do the tests pass? |
+| 3 Symbol | `SymbolGate` | Do the required symbols exist, with the right kind and visibility? |
+| 4 GeneratedTest | `GeneratedTestGate`, `VerifyChainGate` | Do generated tests pass? |
+| 5 PropertyTest | `PropertyTestGate`, `FactCheckGate` | Do property tests and fact checks pass? |
+| 6 Integration | `IntegrationGate`, `LlmJudgeGate` | Does the integration suite pass? Does a model judge approve? |
 
 Adaptive gate thresholds (EMA-based) are persisted in `.roko/learn/gate-thresholds.json`
 and updated based on observed pass rates.
@@ -237,7 +240,7 @@ pub trait Compose: Cell + Send + Sync {
 - The result remains a Signal because composed artifacts are durable records
 
 **Key implementors**:
-- `SystemPromptBuilder` -- 9-layer prompt assembly with 11 role templates
+- `SystemPromptBuilder` -- 9-layer prompt assembly, opened by each role's identity (`role_identity.rs`)
 - `ContextComposer` -- assembles context from Store retrieval and Bus traffic
 - `PlanComposer` -- assembles plans from task descriptions
 - `TelemetryRollupComposer` -- consolidates transport Pulses into summary Signals

@@ -313,7 +313,7 @@ Gamma-speed interactive turns, below 10% on Theta/Delta batch work.
 
 | File | Growth rate | Target max | Rotation |
 |---|---|---|---|
-| `engrams.jsonl` | ~1 KB/Signal | 100 MB | Demurrage/decay prune |
+| `signals.jsonl` | ~1 KB/Signal | 100 MB | Demurrage/decay prune |
 | `episodes.jsonl` | ~2 KB/episode | 50 MB | Retain `episode_retention_days` |
 | `efficiency.jsonl` | ~500 B/event | 20 MB | Monthly rotation |
 | `cascade-router.json` | Rewritten | < 1 MB | Single file |

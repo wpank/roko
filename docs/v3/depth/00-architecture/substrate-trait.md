@@ -189,7 +189,9 @@ and periodic compaction via `prune()`. Computes or preserves each Signal's HDC f
 at `put()` time so `query_similar()` can be answered directly against stored records.
 
 Located in `crates/roko-fs/src/file_substrate.rs`. This is the default Store for all
-Roko agents. Signal data is stored in `.roko/engrams.jsonl`.
+Roko agents. Signal data is stored in `.roko/signals.jsonl`; when that is missing,
+an older workspace's `.roko/engrams.jsonl` is read instead. `roko serve` writes the log;
+plan runs do not.
 
 ### 4.3 ArchiveColdSubstrate (roko-fs)
 

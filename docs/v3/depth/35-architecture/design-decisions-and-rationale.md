@@ -12,7 +12,7 @@
 
 1. [Everything is a Signal](#1-everything-is-a-signal)
 2. [Graph Engine as Sole Executor](#2-graph-engine-as-sole-executor)
-3. [Nineteen Gates in a Seven-Rung Pipeline](#3-nineteen-gates-in-a-seven-rung-pipeline)
+3. [Gates in a Seven-Rung Pipeline](#3-gates-in-a-seven-rung-pipeline)
 4. [Cascade Model Routing](#4-cascade-model-routing)
 5. [Affect-Aware Dispatch (Daimon)](#5-affect-aware-dispatch-daimon)
 6. [JSONL-Based Durable State](#6-jsonl-based-durable-state)
@@ -161,9 +161,9 @@ The convergence to one engine was a hard-won lesson. Here is the timeline:
 
 ---
 
-## 3. Nineteen Gates in a Seven-Rung Pipeline
+## 3. Gates in a Seven-Rung Pipeline
 
-**Decision**: Agent output is verified by up to 19 gate types organized into 7
+**Decision**: Agent output is verified by gates, the costlier ones organized into 7
 rungs. Rungs execute in order of increasing cost; failure at any rung can halt the
 pipeline. Gate thresholds adapt automatically using exponential moving averages.
 
@@ -181,7 +181,7 @@ waste:
 - **Rung 6 (Integration + LLM Judge)** is expensive (minutes + API cost) but catches
   subtle semantic issues that cheaper gates miss.
 
-**The 19 gates**:
+**The gates** ([roko-gate's README](../../../../crates/roko-gate/README.md) says which caller runs which):
 
 | Gate | Rung | What it checks |
 |------|------|---------------|
@@ -196,11 +196,8 @@ waste:
 | IntegrationGate | 6 | Do full integration scenarios pass? |
 | LlmJudgeGate | 6 | Does an LLM evaluator rate the code as good? |
 | DiffGate | -- | Post-task diff analysis (standalone) |
-| CodeExecutionGate | -- | Sandboxed code execution (standalone) |
-| ShellGate | -- | Arbitrary shell command verification (standalone) |
+| ShellGate | -- | One shell command: every plan task's verify steps and `[[gates.rungs]]` (standalone) |
 | BenchmarkRegressionGate | -- | Performance regression check (standalone) |
-| FormatCheckGate | -- | Code formatting (cargo fmt) check (standalone) |
-| SecurityScanGate | -- | Security vulnerability scanning (standalone) |
 
 **Why adaptive thresholds**: Fixed thresholds create a dilemma. Set them too high
 and you reject too much (wasting money on retries of slightly imperfect code). Set
@@ -225,7 +222,9 @@ to the natural pass rate of the system:
 - The full 7-rung pipeline is slow (minutes per task). For quick iterations, lower
   rungs can be selected via `[gates] max_rung = 2` in config.
 - Adaptive thresholds can drift if the input distribution shifts (e.g., suddenly doing
-  much harder tasks). The conductor's 12 watchers monitor for threshold degradation.
+  much harder tasks). The per-rung drift detectors (CUSUM, EWMA chart, BOCPD) are parked
+  behind roko-gate's `spc` feature, and the conductor's watchers read an attempt's
+  turns and a task's verify runs, not the thresholds.
 - LlmJudgeGate (Rung 6) adds LLM API cost on top of the agent's cost. This is
   acceptable because it catches issues that syntactic gates cannot, but it means
   full-rung verification costs ~1.5x a single agent call.
@@ -561,9 +560,9 @@ the mapping influenced real design choices about how to decompose agent capabili
 | Procedural memory | PlaybookStore (when/then patterns) | roko-learn |
 | Decision-making | CascadeRouter + DaimonState | roko-learn + roko-daimon |
 | Action | AgentDispatcher (12 LLM backends) | roko-agent |
-| Perception | Conductor observers (12 watchers) | roko-conductor |
+| Perception | Conductor watchers over a Graph run's attempts | roko-conductor |
 | Learning | Online (feedback) + Offline (dreams) | roko-learn + roko-dreams |
-| Grounding | GatePipeline (19 gates verify against reality) | roko-gate |
+| Grounding | Gates verify against reality | roko-gate |
 
 **Why CoALA?** Because it provides a principled decomposition of agent capabilities
 that prevented ad-hoc feature accumulation. Without a cognitive architecture, agent
@@ -584,9 +583,11 @@ action. This produced several concrete design improvements:
    of agent behavior. This justified building roko-daimon as a dedicated crate
    rather than burying temperature adjustment inside the dispatch loop.
 
-4. **Perception as distinct from action.** The conductor's 12 watchers are passive
-   observers that detect anomalies, separate from the agents that take action. This
-   separation prevents the system from acting on incomplete information.
+4. **Perception as distinct from action.** The conductor's watchers are pure: they read
+   a stream of signals and return intervention signals, with no side effects. roko-cli's
+   supervision acts on the conductor's decision (a restart cancels the attempt), apart
+   from the agents that do the work. This separation prevents the system from acting
+   on incomplete information.
 
 5. **Grounding through verification.** CoALA emphasizes that agent decisions must be
    grounded in reality. The gate pipeline is the grounding mechanism: it connects LLM
@@ -597,9 +598,9 @@ action. This produced several concrete design improvements:
 - `crates/roko-learn/` (episodic + procedural memory, model routing decisions)
 - `crates/roko-daimon/` (affect engine with PAD vectors and somatic markers)
 - `crates/roko-dreams/` (offline learning with 7-phase consolidation cycle)
-- `crates/roko-conductor/` (perception: 12 watchers with circuit breaker)
+- `crates/roko-conductor/` (perception: watchers and a circuit breaker)
 - `crates/roko-agent/` (action: 12 LLM backends with tool loop)
-- `crates/roko-gate/` (grounding: 19 gates verify against reality)
+- `crates/roko-gate/` (grounding: gates verify against reality)
 
 ---
 
@@ -641,9 +642,8 @@ agent is called. This provides three benefits:
 
 **Where implemented**: `crates/roko-compose/src/system_prompt_builder.rs`
 (SystemPromptBuilder with `build()`, `with_role()`, `with_task()`, etc.),
-`crates/roko-compose/src/templates/` (11 role templates: implementer.rs, reviewer.rs,
-researcher.rs, refactorer.rs, strategist.rs, conductor.rs, integration.rs, scribe.rs,
-quick.rs, task_impl.rs, common.rs).
+`crates/roko-compose/src/role_identity.rs` (each role's identity text, `role_identity_for`) and
+`crates/roko-compose/src/role_prompts.rs` (`RoleSystemPromptSpec`, which builds every system prompt).
 
 ---
 
@@ -879,7 +879,7 @@ interface.
 |---|----------|---------------|-----------|
 | 1 | Everything is a Signal | Uniform operations across all domains | signal.rs, kind.rs |
 | 2 | Graph sole executor | One engine, one checkpoint format, one bug surface | engine.rs, topo.rs |
-| 3 | 19 gates / 7 rungs | LLM output is unreliable; cheap gates first | gate_pipeline.rs |
+| 3 | Gates in 7 rungs | LLM output is unreliable; cheap gates first | gate_pipeline.rs |
 | 4 | Cascade routing | Cold-start-safe model selection with learning | cascade_router.rs |
 | 5 | Affect dispatch | Adapt to failure patterns, avoid blind retries | lib.rs (daimon) |
 | 6 | JSONL state | Human-readable, no server, append-only, portable | file_substrate.rs |

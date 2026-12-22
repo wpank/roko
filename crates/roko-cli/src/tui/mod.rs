@@ -22,20 +22,21 @@
 //!   subscription.
 //! - **Learning files** the hub does not carry: each snapshot apply tails
 //!   `.roko/learn/` (efficiency events, experiments) and reads the immune
-//!   incidents; a standalone dashboard's `r` also loads [`DashboardData`] for
-//!   the rest (c-factor, episodes, the signal log's conductor alerts and gate
-//!   verdict rows, budget config) through `TuiState::apply_learning_files`.
+//!   controls in force when their ledgers change; a standalone dashboard's
+//!   `r` also loads [`DashboardData`] for the rest (c-factor, episodes, the
+//!   signal log's conductor alerts and gate verdict rows, budget config)
+//!   through `TuiState::apply_learning_files`.
 //!   Never run state.
 //! - **Side channels**, decoration, never run state: the sys-metrics
 //!   sampler, the git watcher, the gate verdict aggregator over the signal
-//!   log, the agent-topology fetch and the Agents tab's websocket streams
-//!   from roko serve. None of them may write plans, tasks, agents, gates or
-//!   spend into `TuiState`.
+//!   log, and the agent-topology fetch from the workspace's own roko serve.
+//!   None of them may write plans, tasks, agents, gates or spend into
+//!   `TuiState`. An agent's output reaches the Agents tab from the hub alone,
+//!   as `AgentOutput` events (bug-3587b3).
 #![deny(unused_imports)]
 
 pub mod ansi;
 pub mod app;
-pub mod approval_ipc;
 pub mod atmosphere;
 pub mod config_meta;
 mod cursors;
@@ -70,10 +71,8 @@ pub mod util;
 pub mod verdicts;
 pub mod views;
 pub mod widgets;
-pub mod ws_client;
 
 pub use app::{App, TuiExit};
-pub use approval_ipc::{ApprovalChannel, ApprovalRequest};
 pub use atmosphere::Atmosphere;
 pub use dashboard::{DashboardData, DashboardScaffold, DashboardSummary};
 pub use effects_config::EffectsConfig;

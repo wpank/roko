@@ -82,9 +82,20 @@ use persistence::append_jsonl_record;
 
 type EpisodeCompletionHook = Arc<dyn Fn(Episode) + Send + Sync>;
 
+/// Where a recorder whose learning root is `learn_root` keeps its affect
+/// state: a project's `.roko/daimon/affect.json`, beside its `.roko/learn`,
+/// or `daimon/affect.json` inside any other root
+/// ([`LearningPaths::under`]), so that a recorder opened on a directory of
+/// its own writes nothing outside it (bug-d5cddf).
 fn affect_state_path(learn_root: &Path) -> PathBuf {
-    let root = learn_root.parent().unwrap_or(learn_root);
-    root.join("daimon").join("affect.json")
+    let roko_dir = learn_root
+        .parent()
+        .filter(|parent| {
+            learn_root.file_name() == Some(std::ffi::OsStr::new("learn"))
+                && parent.file_name() == Some(std::ffi::OsStr::new(".roko"))
+        })
+        .unwrap_or(learn_root);
+    roko_dir.join("daimon").join("affect.json")
 }
 
 // ── LearningRuntime ───────────────────────────────────────────────────

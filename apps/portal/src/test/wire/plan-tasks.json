@@ -1,8 +1,14 @@
 {
   "max_parallel": 2,
   "plan_checks": [
-    { "command": "cargo build --workspace", "phase": "plan" },
-    { "command": "cargo test --workspace", "phase": "plan" }
+    {
+      "command": "cargo build --workspace",
+      "phase": "plan"
+    },
+    {
+      "command": "cargo test --workspace",
+      "phase": "plan"
+    }
   ],
   "plan_id": "greeting",
   "task_count": 2,
@@ -12,7 +18,9 @@
       "depends_on": [],
       "description": "Write src/greeting.rs with a greet() that says hello.",
       "estimated_minutes": 5,
-      "files": ["src/greeting.rs"],
+      "files": [
+        "src/greeting.rs"
+      ],
       "id": "T1",
       "role": "implementer",
       "status": "pending",
@@ -26,20 +34,34 @@
           "timeout_ms": 600000
         }
       ],
-      "verify_phases": ["test"]
+      "verify_phases": [
+        "test"
+      ]
     },
     {
       "completed": false,
-      "depends_on": ["T1"],
-      "files": ["src/main.rs"],
+      "depends_on": [
+        "T1"
+      ],
+      "files": [
+        "src/main.rs"
+      ],
       "id": "T2",
       "status": "pending",
       "tier": "focused",
       "title": "Add the command-line entry point",
-      "verify": [{ "command": "cargo build", "phase": "build" }],
-      "verify_phases": ["build"]
+      "verify": [
+        {
+          "command": "cargo build",
+          "phase": "build"
+        }
+      ],
+      "verify_phases": [
+        "build"
+      ]
     }
   ],
   "title": "Say hello from the command line",
+  "workspace_rung_names": [],
   "workspace_rungs": false
 }

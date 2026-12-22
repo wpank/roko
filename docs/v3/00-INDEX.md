@@ -31,7 +31,7 @@ loops, and cognitive architecture. Roko aims to be that scaffold, composable and
 domain-agnostic. Today it is code-first (PARTIAL at `7c556bc0a`): its one domain-neutral
 verifier is a shell command (custom `[[gates.rungs]]` and per-task `verify` steps), while
 the default gate ladder runs `cargo build`, `cargo clippy` and `cargo test`
-(`GatesConfig::effective_rungs`), the role templates are code roles, and isolation and
+(`GatesConfig::effective_rungs`), the role identities are code roles, and isolation and
 integration assume git. Empirical evidence supports the scaffold thesis:
 
 - **SWE-bench Verified** (Jimenez et al. 2024): The same Claude Sonnet 3.5 achieves 30-65%
@@ -322,7 +322,7 @@ flowchart LR
 | **Score** | Score | Rate each candidate along 5 dimensions (confidence, novelty, utility, reputation, salience) | `roko-std`, `roko-learn` |
 | **Route** | Route | Select the best candidate/model/path using EFE-balanced routing (epistemic + pragmatic - cost) | `roko-std`, `roko-learn` (CascadeRouter) |
 | **Compose** | Compose | Assemble context under token/cost budget via VCG auction with section effect tracking | `roko-compose` |
-| **Act** | Connect | Dispatch to the selected provider (LLM API call, tool execution, subprocess) | `roko-agent`, `roko-gateway` |
+| **Act** | Connect | Dispatch to the selected provider (LLM API call, tool execution, subprocess) | `roko-agent` |
 | **Verify** | Verify | Validate the output through the gate pipeline: compile, test, clippy, diff, safety checks | `roko-gate` |
 | **Write** | Store | Persist the verified Signal to the durable Store; update lineage DAG | `roko-fs`, `roko-core` |
 | **React** | React | Watch the newly written Signal via Bus; trigger downstream effects (learning, replanning, alerts) | `roko-conductor`, `roko-learn` |
@@ -413,9 +413,9 @@ Concrete implementations of the 9 protocol traits.
 | Crate | Path | What | Status |
 |---|---|---|---|
 | `roko-std` | `crates/roko-std/` | 35 default tool definitions (16 executable local + 19 GitHub MCP); 52 with typed optional-chain placeholders | Stable |
-| `roko-gate` | `crates/roko-gate/` | 19 gates, 7-rung pipeline, adaptive thresholds | Partial: plan runs use `ShellGate` for authored verify commands; the rung pipeline runs only in tests; the SPC ensemble is parked (`spc`) |
+| `roko-gate` | `crates/roko-gate/` | Gates, the 7-rung pipeline, adaptive thresholds; its README says which gates run where | Partial: plan runs use `ShellGate` for authored verify commands and `[[gates.rungs]]`; the rung ladder runs only under `--rich-topology` and audit re-runs; the SPC ensemble is parked (`spc`) |
 | `roko-fs` | `crates/roko-fs/` | FileSubstrate (JSONL), GC, layout | Stable |
-| `roko-compose` | `crates/roko-compose/` | Prompt assembly, 11 role templates, 9-layer SystemPromptBuilder, enrichment | Wired; the cross-cut functors are parked (`cross-cut-functors`) |
+| `roko-compose` | `crates/roko-compose/` | Prompt assembly: 9-layer SystemPromptBuilder, role identities, `RoleSystemPromptSpec`, budget-fitted composition | Wired; the cross-cut functors are parked (`cross-cut-functors`) |
 
 ### Agent layer
 
@@ -425,7 +425,7 @@ Agent backends, dispatch, safety, and provider integrations.
 |---|---|---|---|
 | `roko-agent` | `crates/roko-agent/` | 12 LLM provider kinds, pools, MCP, tool loop, safety | Wired |
 | `roko-agent-server` | `crates/roko-agent-server/` | Per-agent HTTP sidecar: /message, /stream, /predictions, /research, /tasks | Wired |
-| `roko-acp` | `crates/roko-acp/` | ACP (Agent Client Protocol) server for Cursor/external agent integration; 180 tests | Wired |
+| `roko-acp` | `crates/roko-acp/` | ACP (Agent Client Protocol) server for Cursor/external agent integration | Wired |
 
 ### Execution and orchestration layer
 
@@ -435,7 +435,7 @@ Plan execution, graph engine, and runtime service composition.
 |---|---|---|---|
 | `roko-graph` | `crates/roko-graph/` | Sole execution engine: DAG cells, topology, cost state, parallel ready queue, immune Graph | Wired |
 | `roko-execution` | `crates/roko-execution/` | Diagnostic service (`roko doctor`, preflight) and the authored-graph controller (`roko graph run`) | Wired |
-| `roko-conductor` | `crates/roko-conductor/` | 12 watchers, circuit breaker, diagnosis | Built, not wired: nothing evaluates it on plan runs |
+| `roko-conductor` | `crates/roko-conductor/` | Watchers (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat), circuit breaker, diagnosis | Partial: every 5 s a Graph run evaluates it over each running attempt; a ghost-turn restart cancels the attempt, and what the other watchers find in a task's verify runs is published as advice ([30](30-CONDUCTOR.md)); the diagnosis engine has no caller |
 
 ### Cognition layer
 
@@ -454,7 +454,6 @@ Gateway, plugins, connectivity, and configuration.
 
 | Crate | Path | What | Status |
 |---|---|---|---|
-| `roko-gateway` | `crates/roko-gateway/` | 9-stage inference pipeline: routing, caching, backpressure, cost accounting | Wired in `roko serve` only; plan runs don't use it |
 | `roko-plugin` | `crates/roko-plugin/` | Plugin manifests, WASM hook validation (no hook runtime), signed deps, semantic-version resolution | Wired |
 | `roko-chain` | `crates/roko-chain/` | Optional chain client/runtime primitives, local registry, marketplace, arena, DeFi state machines | Parked: not in a default `roko` build (`--features chain`); local state machines tested, chain transport/indexing remain Phase 2+ |
 
@@ -501,79 +500,57 @@ Standalone MCP servers used by agents via `--mcp-config`.
 
 ### Dependency flow
 
-Dependencies flow strictly downward through the layers:
+Each crate declares a layer in its manifest (`[package.metadata.roko] layer`), and a crate depends
+only on crates of its own layer or a lower one: CI's Layer Check job
+(`cargo run -p roko-layer-check`, `crates/roko-layer-check/`) fails on an edge to a higher layer.
 
 ```
-                    +-----------------+
-                    |  roko-primitives |
-                    |  roko-runtime    |
-                    +---------+-------+
-                              |
-                    +---------v-------+
-                    |    roko-core     |  <-- kernel: Signal, Cell, 8 traits
-                    +---------+-------+
-                              |
-          +-------------------+-------------------+
-          |                   |                   |
-+---------v----+   +----------v-----+   +---------v------+
-|   roko-std   |   |    roko-fs     |   |   roko-gate    |
-|  roko-compose|   |                |   |  roko-plugin   |
-+---------+----+   +----------+-----+   +---------+------+
-          |                   |                   |
-          +-------------------+-------------------+
-                              |
-          +-------------------+-------------------+
-          |                   |                   |
-+---------v-----+  +----------v------+  +---------v-------+
-|  roko-agent   |  |   roko-graph    |  |  roko-gateway   |
-|  roko-learn   |  |  roko-execution |  |  roko-conductor |
-|  roko-neuro   |  |                 |  |                 |
-|  roko-daimon  |  |                 |  |                 |
-|  roko-dreams  |  |                 |  |                 |
-+-------+-------+  +--------+--------+  +--------+--------+
-        |                    |                    |
-        +--------------------+--------------------+
-                             |
-              +--------------v--------------+
-              |    roko-cli (main binary)   |
-              |    roko-serve (HTTP API)    |
-              |    roko-acp (editor ACP)    |
-              |    roko-agent-server        |
-              +-----------------------------+
+Layer 4   roko-cli, roko-serve, roko-acp, roko-agent-server
+Layer 3   roko-gate, roko-conductor, roko-execution
+Layer 2   roko-agent, roko-compose, roko-learn, roko-neuro, roko-dreams, roko-daimon,
+          roko-graph, roko-fs, roko-std, roko-plugin, roko-index, roko-lang-*,
+          roko-mcp-*, roko-chain
+Layer 1   roko-core, roko-runtime
+Layer 0   roko-primitives
 ```
 
-Cross-cutting concerns (`roko-neuro`, `roko-daimon`, `roko-dreams`) are injected via trait
-objects, never via direct imports of higher layers.
+Inside layer 2 the crates depend on one another: roko-learn on roko-agent, roko-neuro on
+roko-learn, roko-dreams on roko-neuro, and roko-compose on all four cognition crates. roko-cli,
+roko-serve and roko-compose use roko-neuro, roko-daimon and roko-dreams directly, not through
+trait objects.
+
+The graph below has an arrow from each crate to a crate that depends on it, read from the
+manifests' normal dependencies (roko-cli's on roko-acp is its default `acp` feature); an edge
+that a longer path implies is left out.
 
 ```mermaid
 graph TD
-    subgraph "Tier 1: Kernel"
+    subgraph "Layers 0-1: Kernel"
         primitives[roko-primitives]
-        runtime[roko-runtime]
         core[roko-core]
+        runtime[roko-runtime]
     end
 
-    subgraph "Tier 2: Protocol Implementations"
+    subgraph "Layer 2: Libraries"
         std[roko-std]
         fs[roko-fs]
-        gate[roko-gate]
-        compose[roko-compose]
         plugin[roko-plugin]
-    end
-
-    subgraph "Tier 3: Agent + Execution + Cognition"
         agent[roko-agent]
         graph_[roko-graph]
-        gateway[roko-gateway]
+        compose[roko-compose]
         learn[roko-learn]
-        execution[roko-execution]
-        conductor[roko-conductor]
         neuro[roko-neuro]
         daimon[roko-daimon]
         dreams[roko-dreams]
     end
 
-    subgraph "Tier 4: User-Facing Surfaces"
+    subgraph "Layer 3: Checks and Control"
+        gate[roko-gate]
+        conductor[roko-conductor]
+        execution[roko-execution]
+    end
+
+    subgraph "Layer 4: Surfaces"
         cli[roko-cli]
         serve[roko-serve]
         acp[roko-acp]
@@ -581,39 +558,35 @@ graph TD
     end
 
     primitives --> core
-    runtime --> core
-
-    core --> std
+    core --> runtime
     core --> fs
-    core --> gate
-    core --> compose
+    core --> graph_
     core --> plugin
-
+    core --> daimon
+    fs --> std
     std --> agent
-    std --> learn
-    fs --> agent
-    fs --> graph_
-    gate --> graph_
-    gate --> conductor
-    compose --> agent
-    plugin --> gateway
-
-    agent --> cli
-    agent --> serve
-    agent --> acp
-    agent --> agent_server
-    graph_ --> cli
-    graph_ --> serve
-    execution --> cli
-    execution --> serve
-    execution --> acp
-    gateway --> serve
-    learn --> cli
-    learn --> serve
+    graph_ --> agent
+    agent --> learn
+    daimon --> learn
+    learn --> neuro
+    neuro --> dreams
+    dreams --> compose
+    learn --> gate
+    learn --> conductor
+    graph_ --> execution
+    compose --> acp
+    gate --> acp
+    runtime --> acp
+    neuro --> agent_server
+    agent_server --> serve
+    compose --> serve
+    gate --> serve
+    plugin --> serve
+    runtime --> serve
+    serve --> cli
+    acp --> cli
     conductor --> cli
-    neuro -.->|trait object| cli
-    daimon -.->|trait object| cli
-    dreams -.->|trait object| cli
+    execution --> cli
 
     style primitives fill:#dbeafe,stroke:#3b82f6
     style runtime fill:#dbeafe,stroke:#3b82f6
@@ -797,7 +770,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Agent cognitive autonomy (E23 manifest 10/10) | **Partial** | Corrected 2026-09-29: lifecycle type-state, behavioral vitality and CorticalState are built; affect reaches routing only, and EFE routing has no caller (11-AFFECT) |
 | Advanced learning (E25 manifest 10/10) | **Partial** | Corrected 2026-09-29: HDC consolidation, hindsight, c-factor governance and playbook enrichment are built; 2 of the 8 feedback loops close on plan runs (08-LEARNING section 11) |
 | Advanced memory (E24 10/10) | **Complete** | Demurrage, falsifiers, HDC lookup, temporal query, distillation, dreams |
-| Inference gateway (E26 12/12) | **Complete, `roko serve` only** | 9-stage pipeline, caching, backpressure, cost accounting, key rotation. Corrected 2026-09-29: plan runs don't use it (20-GATEWAY) |
+| Inference gateway (E26 12/12) | **Deleted** | A 9-stage pipeline (caching, backpressure, cost accounting, key rotation) that no run used; the roko-gateway crate was deleted (find-a84e5a), and 20-GATEWAY keeps its design |
 | Feeds and recipes (E27 10/10) | **Complete** | Cell-composed feeds, discovery, Bus bridging, recipe DAG evaluation |
 | Agent groups (E28 8/8) | **Complete** | Membership, permissions, coordination, knowledge flows, privacy filtering |
 | Triggers (E31 8/8) | **Complete** | 7 sources, IANA/DST cron, EVM ABI/finality/reorg, CA-verified mTLS |
@@ -830,8 +803,10 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
    authorization, risk) remain Phase 2+.
 2. **Fresh dogfood proof** -- First run (2026-08-13) exposed 4 blockers; all have regression
    fixes. A clean live full self-hosting rerun is required for sign-off.
-3. **ACP/serve experiment injection** -- Runner prompt experiments are durable; ACP/serve
-   still inject context rather than using the runner receipt protocol.
+3. **Serve experiment injection** -- Graph task attempts draw and settle prompt-experiment
+   arms through durable, attempt-scoped treatments; serve's template dispatch still swaps a
+   variant into a template's prompt without reserving or settling a trial. An ACP prompt
+   draws no arm.
 4. **Product residuals** -- Provider-owned internals, trace Signals, adaptive immune
    memory, external ledger authentication, full named-surface TUI rendering, and several
    native runtime sources remain.
@@ -855,8 +830,8 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | # | Document | What It Defines | Status |
 |---|---|---|---|
 | **[05](05-AGENT.md)** | Agent Runtime | 12 provider kinds. Dual-process EFE routing. 3 cognitive timescales. Vitality and type-state lifecycle. CorticalState. Somatic markers. | WIRED |
-| **[06](06-COMPOSITION.md)** | Composition | Prompt assembly. 11 role templates. 9-layer SystemPromptBuilder. VCG attention auction. Section effect tracking. Token budget management. | WIRED |
-| **[07](07-GATES.md)** | Gates and Verification | 19 gates. 7-rung pipeline. Adaptive EMA thresholds. Conjunctive hard + Pareto soft. Evidence typing. Gate dispatch wiring. | PARTIAL (plan tasks run their authored verify commands) |
+| **[06](06-COMPOSITION.md)** | Composition | Prompt assembly. Role identities and `RoleSystemPromptSpec`. 9-layer SystemPromptBuilder. VCG attention auction. Section effect tracking. Token budget management. | WIRED |
+| **[07](07-GATES.md)** | Gates and Verification | The gates. 7-rung pipeline. Adaptive EMA thresholds. Conjunctive hard + Pareto soft. Evidence typing. Gate dispatch wiring. | PARTIAL (plan tasks run their authored verify commands) |
 | **[08](08-LEARNING.md)** | Learning Loops | 4 learning loops. Autocatalytic compounding (hypothesis). Playbooks. Episodes. CascadeRouter. A/B experiments. Adaptive thresholds. HDC clustering. | PARTIAL (E25 manifest 10/10) |
 | **[09](09-MEMORY.md)** | Memory and Knowledge | Neuro store. Demurrage economics. HDC algebra. 6 knowledge types. 4 validation tiers. Temporal knowledge graph. Distillation. | COMPLETE (E24 10/10) |
 | **[10](10-DREAMS.md)** | Dreams and Consolidation | 3-phase cycle (NREM/REM/integration). Scheduling triggers. Journals. Hypnagogia engine. Sleep-time compute. | WIRED |
@@ -874,7 +849,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | **[17](17-GROUPS.md)** | Groups | Persisted invitations/membership. 4 coordination modes. Knowledge/pheromone/message/event flows. Privacy filtering. | COMPLETE (E28 8/8) |
 | **[18](18-CONNECTIVITY.md)** | Connectivity and Relay | 5-method relay contract. HTTP JSON adapter. Bounded envelope delivery. Atomic cursor restore. Fail-closed reconciliation. | SCOPED COMPLETE (E29+R01/R02) |
 | **[19](19-TOOLS-PLUGINS.md)** | Tools and Plugins | 35+ shipped tool definitions. Plugin manifests. Signed dep graphs. 23-hook WASM validation (no hook runtime). Strict admission. Verified relay/install. | PARTIAL (E32 manifest 8/8) |
-| **[20](20-GATEWAY.md)** | Inference Gateway | 9-stage Pipeline. Routing/fallback. Exact + semantic caches. Tool/output/thinking controls. 3-level backpressure. Key rotation. | COMPLETE (E26 12/12); `roko serve` only |
+| **[20](20-GATEWAY.md)** | Inference Gateway | 9-stage Pipeline. Routing/fallback. Exact + semantic caches. Tool/output/thinking controls. 3-level backpressure. Key rotation. | DELETED (E26 12/12): no run went through it; the chapter keeps its design |
 
 ### Configuration and surfaces
 
@@ -891,7 +866,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 |---|---|---|---|
 | **[25](25-TUI.md)** | Interactive TUI | ratatui dashboard. 10 tabs (F1-F10). StateHub bridge. File/git watchers. ROSEDUST design language. Spectre creature visualization. Collective display. Sonification. A2UI generative interfaces. Onboarding flow. Accessibility. | WIRED |
 | **[26](26-HTTP-API.md)** | HTTP Control Plane | REST routes (counts in `tools/http_route_inventory.snapshot.json`). SSE. WebSocket. OpenAPI. REST conventions. | WIRED |
-| **[27](27-ACP.md)** | Agent Client Protocol | ACP server for Cursor/editor integration. Mutation consent. Experiments. Budget enforcement. 180 tests. | WIRED (E17 8/8) |
+| **[27](27-ACP.md)** | Agent Client Protocol | ACP server for Cursor/editor integration. Mutation consent. Budget enforcement. | WIRED (E17 8/8) |
 | **[28](28-CLI.md)** | CLI Reference | All subcommands: run, plan, agent, research, knowledge, learn, config, serve, dashboard, etc. | WIRED |
 
 ### Cognitive architecture deep-dives
@@ -899,7 +874,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | # | Document | What It Defines | Status |
 |---|---|---|---|
 | **[29](29-HEARTBEAT.md)** | Universal Cognitive Loop | CoALA-inspired decision cycle. 3 cognitive speeds (T0/T1/T2). Gamma/theta/delta loops. Adaptive clock. VCG attention auction. | WIRED |
-| **[30](30-CONDUCTOR.md)** | Conductor | 12 watchers. Circuit breaker. Graduated interventions. Diagnosis engine. OODA cybernetic loop. Yerkes-Dodson pressure. | BUILT-UNWIRED |
+| **[30](30-CONDUCTOR.md)** | Conductor | Watchers (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat). Circuit breaker. Graduated interventions. Diagnosis engine. OODA cybernetic loop. Yerkes-Dodson pressure. | PARTIAL (supervises each Graph run's attempts; `Nudge` and `ForceAdvance` are not carried out) |
 | **[31](31-SELF-HOSTING.md)** | Self-Hosting | Plan-first CLI loop (prompt -> plan -> review -> run). FAST self-development. RSI taxonomy (arXiv:2607.07663). Bounded self-refinement. Gate-failure replan (built, not wired). GRASP admission. Autocatalytic compounding. DGM/ADAS. AI4AI-Bench. Triple-loop learning. Dogfood evidence. | WIRED |
 
 ### Deployment and meta
@@ -939,7 +914,7 @@ depth/
   03-graph/            (~7 files: DAG topology, parallel waves, cost state, immune graph, ...)
   04-execution/        (~15 files: plan-to-graph, runtime services, worktree, merge queue, ...)
   05-agent/            (~18 files: provider adapters, MCP, tool loop, dual-process, safety, ...)
-  06-composition/      (~14 files: 9-layer builder, role templates, enrichment, VCG, ...)
+  06-composition/      (~13 files: 9-layer builder, role identities, VCG, foraging, ...)
   07-gates/            (~15 files: 19 gate impls, 7-rung selector, adaptive thresholds, ...)
   08-learning/         (~21 files: episodes, playbooks, bandits, cascade router, ...)
   09-memory/           (~17 files: 6 knowledge types, 4 tiers, HDC operations, decay, ...)

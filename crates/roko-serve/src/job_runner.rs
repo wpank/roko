@@ -332,7 +332,7 @@ async fn execute_research_job(
         .unwrap_or_else(|| "research completed".to_string());
 
     // Save research output to `.roko/research/{job_id}.md`.
-    let research_dir = state.workdir.join(".roko").join("research");
+    let research_dir = roko_fs::RokoLayout::for_project(&state.workdir).research_dir();
     tokio::fs::create_dir_all(&research_dir).await?;
     let output_path = research_dir.join(format!("{}.md", job.id));
     tokio::fs::write(&output_path, &summary).await?;
@@ -355,11 +355,8 @@ async fn execute_coding_job(
     state: &AppState,
     job: &MarketplaceJob,
 ) -> anyhow::Result<JobExecutionOutcome> {
-    let artifact_dir = state
-        .workdir
-        .join(".roko")
-        .join("jobs")
-        .join("artifacts")
+    let artifact_dir = roko_fs::RokoLayout::for_project(&state.workdir)
+        .job_artifacts_dir()
         .join(&job.id);
     tokio::fs::create_dir_all(&artifact_dir).await?;
 
@@ -583,7 +580,7 @@ async fn execute_chain_analysis_job(
 // ---------------------------------------------------------------------------
 
 fn jobs_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("jobs")
+    roko_fs::RokoLayout::for_project(workdir).jobs_dir()
 }
 
 fn job_path(workdir: &Path, id: &str) -> PathBuf {
@@ -732,9 +729,9 @@ fn resolve_plan_targets(root: &Path, plan_id: &str) -> Vec<PathBuf> {
             root.join(&raw),
             root.join("plans").join(plan_id),
             root.join("plans").join(format!("{plan_id}.md")),
-            root.join(".roko").join("plans").join(plan_id),
-            root.join(".roko")
-                .join("plans")
+            roko_fs::RokoLayout::for_project(root).plan_dir(plan_id),
+            roko_fs::RokoLayout::for_project(root)
+                .plans_dir()
                 .join(format!("{plan_id}.md")),
         ]
     };
@@ -939,9 +936,9 @@ fn plan_artifacts(root: &Path, plan_id: &str) -> Vec<serde_json::Value> {
     let candidates = [
         root.join("plans").join(plan_id),
         root.join("plans").join(format!("{plan_id}.md")),
-        root.join(".roko").join("plans").join(plan_id),
-        root.join(".roko")
-            .join("plans")
+        roko_fs::RokoLayout::for_project(root).plan_dir(plan_id),
+        roko_fs::RokoLayout::for_project(root)
+            .plans_dir()
             .join(format!("{plan_id}.md")),
     ];
     candidates

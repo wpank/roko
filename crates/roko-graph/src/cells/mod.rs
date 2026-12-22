@@ -48,7 +48,6 @@ pub use shell_exec::{ShellExecCell, ShellExecMode};
 pub use stubs::PassthroughCell;
 pub use task_context::{TaskContextCell, TaskContextConfig};
 pub use task_executor::{
-    AttemptReconciliation, GraphTaskEvent, LiveRetryBudget, PROGRESS_MESSAGE_MAX_BYTES,
-    RetryBackoff, RetryBudgetSource, TaskAttempt, TaskDispatchOutcome, TaskDispatchOutcomeKind,
-    TaskDispatchRequest, TaskDispatcher, TaskExecutionSpec, TaskExecutorCell, truncate_utf8,
+    GraphTaskEvent, LiveRetryBudget, RetryBackoff, RetryBudgetSource, TaskAttempt,
+    TaskDispatchOutcomeKind, TaskDispatcher, TaskExecutionSpec, TaskExecutorCell, truncate_utf8,
 };

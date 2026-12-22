@@ -73,8 +73,9 @@ use roko_learn::telemetry::{AttemptVerdictRecord, ScopeFinding, VerifyStepVerdic
 
 use super::diff_snapshot::AttemptDiff;
 use super::retry_feedback::RetryNotice;
-use super::sibling_settle::{declares, relative_to};
+use super::sibling_settle::declares;
 use super::*;
+use roko_gate::tool_output::relative_to;
 
 /// Prefix of the gate name, and so of the verdict's `failure_class.rung`,
 /// of an attempt the screen rejected: `pre_verify:<check>`.
@@ -221,7 +222,7 @@ impl GraphTaskDispatcher {
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
         workdir: &Path,
         attempt_key: &str,
         attempt_number: u32,
@@ -520,7 +521,7 @@ impl GraphTaskDispatcher {
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         role: &str,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
         diff: Option<&AttemptDiff>,
         notes: &mut Vec<String>,
     ) -> Option<Rejection> {
@@ -767,7 +768,7 @@ fn tree_path(path: &Path) -> String {
 fn output_red_flag(
     config: &RokoConfig,
     role: &str,
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    dispatch: &crate::dispatch::AgentResultDispatch,
 ) -> Option<Rejection> {
     let output_tokens = u64::from(dispatch.result.usage.output_tokens);
     if let Some(cap) = config.gates.max_output_tokens_for(role)
@@ -994,7 +995,7 @@ struct RefusedCall {
 /// The attempt's calls its tool policy refused, each once and in the order
 /// it made them, from the turns roko's tool loop traced (`agent.trace`). A
 /// CLI agent runs its own tools and traces no such turns.
-fn refused_calls(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> Vec<RefusedCall> {
+fn refused_calls(dispatch: &crate::dispatch::AgentResultDispatch) -> Vec<RefusedCall> {
     let mut refused: Vec<RefusedCall> = Vec::new();
     for signal in &dispatch.result.trace {
         if signal.kind.as_str() != "agent.trace" {
@@ -1029,7 +1030,7 @@ fn refused_calls(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> Vec<Refu
 /// reasoning and never acted (bug-872885). The tool loop asks such a reply
 /// again once, so the attempt ends on one only when the model did it twice
 /// in a row.
-fn output_limit_note(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> Option<String> {
+fn output_limit_note(dispatch: &crate::dispatch::AgentResultDispatch) -> Option<String> {
     let closing = dispatch.result.trace.iter().rev().find_map(|signal| {
         if signal.kind.as_str() != "agent.trace" {
             return None;

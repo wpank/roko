@@ -109,14 +109,14 @@ In words:
 |---|---|
 | What `roko run` does with an input | `crates/roko-cli/src/commands/run_cmd.rs` (module doc has the route table) |
 | How a plan is written | `crates/roko-cli/src/plan_generate/pipeline.rs` |
-| How a plan run is driven | `crates/roko-cli/src/graph_execution/plan_runner.rs` (`run_graph_plan_body`, `run_one_plan`) |
+| How a plan run is driven | `crates/roko-cli/src/graph_execution/plan_runner.rs` (`run_graph_plan_body` and its phase modules in `plan_runner/`, `run_one_plan`) |
 | How the engine schedules cells | `crates/roko-graph/src/engine.rs`, `crates/roko-graph/src/cells/task_executor.rs` |
 | What one try does | `crates/roko-cli/src/graph_task_dispatch.rs` (`impl TaskDispatcher for GraphTaskDispatcher`) |
 | How a task is checked | `crates/roko-cli/src/graph_task_dispatch/verification.rs` |
 | How an agent is built | `crates/roko-agent/src/provider/mod.rs` (`create_agent_for_model`) |
 | How tool calls are policed | `crates/roko-agent/src/dispatcher/mod.rs`, `crates/roko-agent/src/safety/` |
 | How work reaches a branch | `crates/roko-cli/src/graph_execution/batch.rs`, `delivery.rs`, `plan_verify.rs` |
-| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs`, `crates/roko-core/src/layout.rs` |
+| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs` (types; its child modules act on them), `crates/roko-core/src/layout.rs` |
 
 ## 2. The loop, hop by hop
 
@@ -142,10 +142,12 @@ its task ends `unverified`, which is never a success (bug-1410e8).
 
 **A plan.** Every path that writes a plan calls `plan_generate::generate_plan`
 (`crates/roko-cli/src/plan_generate/pipeline.rs`). That covers `roko run` when it plans, `roko plan generate` and
-`regenerate`, serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`), and
-`agent_exec.rs`. There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
-and templates live in `crates/roko-cli/src/plan_generate.rs`. After the model answers, the pipeline works through
-these steps:
+`regenerate`, and serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`).
+There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
+and templates live in `crates/roko-cli/src/plan_generate.rs`. `generate_plan` runs five phases, each a module beside
+`pipeline.rs`: `inputs` (what the planner reads), `planner_call` (the planner calls, under the spend cap),
+`draft_repairs` (a reply made a plan roko can run), `candidates` (asking again, and the plan kept) and `write` (the plan
+written and checked as written). After the model answers, the pipeline works through these steps:
 
 - It repairs the TOML (`task_parser::repair_toml`).
 - The `plan_generate/` submodules post-process the draft. Files the spec names become task ownership. Checks the spec
@@ -158,12 +160,15 @@ these steps:
 Deserialization goes through a shadow struct, `TaskDefSerde`, so aliases and defaults apply in one place.
 `TASK_KEYS`, `VERIFY_KEYS` and their siblings list every key, so a misspelt key gets a near-miss suggestion.
 
-**Validation is layered.** Each layer refuses what the next one cannot see:
+**Validation is layered.** Each layer refuses what the next one cannot see, and every layer reports its findings as
+rules of one table, `crates/roko-cli/src/plan_rules.rs` (id, severity, layer, whether it blocks a run; listed in
+`docs/v3/28-CLI.md`). The first three are one check, `roko plan validate`'s per-plan check, and `plan run`, serve's
+run, the editor's save and the plan loader (`runner/plan_loader.rs`) all refuse a plan on its findings that block a
+run (`PlanDiagnostics::blocking`) and on no other, so they agree on what stops a plan:
 
 - `task_parser`'s own schema and structure checks.
 - `roko plan validate` (`crates/roko-cli/src/plan_validate.rs`), the `PLAN_0NN` rules.
-- The execution policy (`crates/roko-cli/src/plan_policy.rs`), which the plan loader (`runner/plan_loader.rs`)
-  applies before a run.
+- The execution policy (`crates/roko-cli/src/plan_policy.rs`), budgets and declared context.
 - At `plan run`, the spec gate (`crates/roko-cli/src/spec_gate.rs`, decision 3201). It blocks a task when a verify
   step can never fail, when every step already passes on the base, or when its tests contradict themselves.
 - The red-on-base check (`crates/roko-cli/src/spec_red_on_base.rs`). It runs each implementer task's checks twice on a
@@ -194,20 +199,21 @@ branch and the run's records. A single plan's fresh checkpoint takes the same id
 never carry two unrelated ids (bug-c872f6, bug-ccc7c4). A resumed checkpoint keeps the run it recorded, and each plan
 of a multi-plan set gets a run of its own.
 
-**The run body.** `run_graph_plan_body` does these steps in order:
+**The run body.** `run_graph_plan_body` runs a host's parameters (`GraphPlanRunParams`, `run_params.rs`: one set of
+defaults, `GraphPlanRunParams::new`) through four phases, each a module of `plan_runner` that says what it owns:
 
-1. Load the plans: `runner::plan_loader::load_plans` takes one plan directory, or every plan below a plans directory
-   except `archive/`.
-2. Pin planner-written acceptance tests outside any worktree (`task_accept::pin_plans`).
-3. Resolve config, and arm the time limit or the FAST deadline (`fast_lane.rs`).
-4. Check free disk space (`disk_admission.rs`).
-5. Start the run view.
-6. Probe the model ladder's rungs (`dispatch/rung_probe.rs`).
-7. Run the plan-load spec gate.
-8. Build the agent factory and the learning sinks.
-9. Schedule the plan set (`plan_set.rs`). `depends_on_plan` orders the plans, and plans whose file footprints overlap
-   never run at the same time.
-10. Drive the plans, and close out: batch promotion, the guarded learning commit, run metrics, the summary.
+1. The setup (`plan_runner/run_setup.rs`). Load the plans: `runner::plan_loader::load_plans` takes one plan directory,
+   or every plan below a plans directory except `archive/`. Pin planner-written acceptance tests outside any worktree
+   (`task_accept::pin_plans`). Read FAST mode once (`fast_lane.rs`), resolve config, and arm the run's time limit,
+   `[timeouts] plan_total_secs` or a FAST run's deadline (`time_limit.rs`). Check free disk space
+   (`disk_admission.rs`). Start the run view. Probe the model ladder's rungs (`dispatch/rung_probe.rs`). Run the
+   plan-load spec gate, which can end the run before any dispatch.
+2. The services (`plan_runner/run_services.rs`): the agent factory, the learning sinks, the batch branch and
+   worktrees, the conductor and the task dispatcher, built once for every plan of the run.
+3. The plan-set driver (`plan_runner/plan_set_driver.rs`) schedules the plan set (`plan_set.rs`): `depends_on_plan`
+   orders the plans, and plans whose file footprints overlap never run at the same time. It routes the operator's
+   commands to the running plans.
+4. The close (`run_close::close_run`): batch promotion, the guarded learning commit, run metrics, the summary.
 
 **Each plan becomes a graph** (`run_one_plan`). By default `graph_checkpoint::convert_plan` calls
 `roko_graph::convert::plan_to_graph`. That makes one `task-executor` node per task, one edge per `depends_on`, and
@@ -222,8 +228,8 @@ parallelism bound. Cells pass `Signal`s to each other (`crates/roko-core/src/sig
 `task-executor` cell type with a factory that builds `TaskExecutorCell::live(config, dispatcher)`
 (`crates/roko-graph/src/cells/task_executor.rs`). It starts the engine with `start()`, so the host can watch the run
 and cancel it. Production starts refuse cells that are flagged as stubs (`allow_test_stubs` in `engine.rs`,
-`is_stub` in `registry.rs`). `default_registry()` holds the other cell types, which authored graphs can name
-(`roko graph run`, `crates/roko-execution/src/authored_graph.rs`).
+`is_stub` in `registry.rs`). `default_registry()` (`builtin_cells.rs`) holds the other cell types, which authored
+graphs can name (`roko graph run`, `crates/roko-execution/src/authored_graph.rs`).
 
 **The engine knows nothing about agents.** roko-graph depends only on roko-core. Live work comes in through the
 `TaskDispatcher` trait, which the CLI implements as `GraphTaskDispatcher`. A registry that was not given a dispatcher
@@ -238,7 +244,7 @@ provider error waits with backoff before its retry (`wait_before`); any other fa
 retries at once.
 
 **Checkpoints.** Before the engine starts, `prepare_graph_checkpoint_for_run`
-(`crates/roko-cli/src/graph_checkpoint.rs`) starts a fresh checkpoint or resumes the existing one. The engine's
+(`crates/roko-cli/src/graph_checkpoint/resume.rs`) starts a fresh checkpoint or resumes the existing one. The engine's
 `ActivityRecorder` appends each settled task's output to `activities.jsonl`. On resume, the `ActivityReplayer` uses
 the recorded outputs instead of running those tasks again. A task that has verify steps is replayed only from a record
 whose verdict passed. Section 2.7 describes the commit protocol.
@@ -285,7 +291,7 @@ Invariants to keep:
 
 - **The attempt opens before the prompt is assembled** (S01 §4.2). A crash then leaves an open line with no verdict.
   On resume that attempt is settled as `abandoned`, and its budget hold is charged as spent (`settle_abandoned_attempts`
-  and `settle_dead_holds` in `graph_checkpoint.rs`, bug-b7f6a8).
+  in `graph_checkpoint/abandoned.rs` and `settle_dead_holds` in `graph_checkpoint/cost.rs`, bug-b7f6a8).
 - **A successful call settles only after verification**, so learners see the verified outcome, not the provider's
   claim. Learners read only the verdict's learning label.
 - **Attempt ordinals are durable.** A resumed run continues from the highest ordinal in `attempts.jsonl`, so no
@@ -324,8 +330,10 @@ builds the expensive parts once per run and hands them to every dispatch: provid
 5. The configured default.
 
 Every choice records why it was made, so the learners can tell an operator's intent from their own picks. The planner
-uses `[authoring] planner_model` unless the request names a model. Chat picks its model with
-`model_selection::resolve_effective_model` (`crates/roko-cli/src/model_selection.rs`).
+uses `[authoring] planner_model` unless the request names a model. Every command outside a plan run (chat, the
+one-task `roko run`, `roko research` and the agent calls that write plans) picks its model with
+`model_selection::resolve_effective_model` (`crates/roko-cli/src/model_selection.rs`): `--model`, then the role's
+`[agent.roles.<role>] model`, then `[agent] default_model`.
 
 **Prompt assembly.** `PromptAssembler::assemble` (`dispatch/prompt_builder.rs`) builds a `RoleSystemPromptSpec`
 (`crates/roko-compose/src/role_prompts.rs`). The spec drives roko-compose's `SystemPromptBuilder`
@@ -344,7 +352,7 @@ in the prompt's diagnostics. `SystemPromptBuilder::build` normalizes its output 
 stays byte-stable for provider prompt caching. The role's identity, the prompt's first layer, comes from
 `crates/roko-compose/src/role_identity.rs` (`role_identity_for`).
 
-**Act.** `AgentDispatcherV2` (`crates/roko-cli/src/dispatch_v2.rs`) builds the agent with roko-agent's one
+**Act.** `ProviderDispatcher` (`crates/roko-cli/src/dispatch/provider.rs`) builds the agent with roko-agent's one
 constructor, `create_agent_for_model` (`crates/roko-agent/src/provider/mod.rs`). That function:
 
 - resolves the model key to a provider profile from config;
@@ -547,11 +555,12 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
   `roko bench`; no check settles a capture, so it records the episode, the records derived from it and its cost, and
-  trains nothing. `roko chat` and ACP prompts record their calls without the router too. Learned state (the cascade
-  router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the Graph path's
-  (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph runs (the
-  vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8. Shared stores
-  are still merged under a lock, since roko serve and a plan run can share a workspace.
+  trains nothing. Every other model call outside a Graph run records its call without the router too: roko's chat
+  (plain `roko`), ACP prompts, the vision loop, `roko bench`'s calls and roko serve's model calls, template
+  dispatches and external feedback. Learned state (the cascade router, the prompt experiments, playbooks and the
+  other stores a verified attempt trains) is the Graph path's alone (find-e6f156, find-c4e0f8): an ACP prompt draws
+  no prompt-experiment arm, and roko serve settles no trial. roko-learn's crate doc names each store's writer.
+  Shared stores are still merged under a lock, since roko serve and a plan run can share a workspace.
 
 The loop census (`crates/roko-learn/src/loop_audit/census.rs`, with its `loops.toml`) is roko's own description of
 which loops exist and which state files they read. Keep it in step when you add or remove a loop.
@@ -570,39 +579,48 @@ policy is missing or unknown, or a command cannot be checked, the action is refu
   1. argument schema validation;
   2. registry lookup: an unregistered name is an unknown tool and is refused;
   3. the effective timeout;
-  4. the task's `allowed_tools` and `denied_tools`;
-  5. the tool's permission against the role's capabilities (`satisfied_by`);
-  6. extension hooks and production hooks;
-  7. the role's `SafetyLayer` (`check_pre_execution_with_def`): sandbox level, the role's tool list, the permission
-     list, rate limits, the shell policy (below), network, path, budget, contract;
-  8. the durable immune controls (`check_tool_control`);
-  9. the outbound-effect policy;
-  10. the handler itself, under its timeout;
-  11. the result: bounded, scrubbed of secrets, screened by the immune boundary, and recorded in one audit line.
+  4. the role's tool policy (`EffectiveToolPolicy`, `safety/tool_policy.rs`), the one answer to whether this role
+     may run this tool: the names its contract forbids or allows, the task's `allowed_tools` and `denied_tools`,
+     the role's `tools` globs from `roko.toml`, and the capabilities the tool needs. A tool that is not one of
+     roko-std's own, an MCP server's or a plugin's, needs what the role's profile grants;
+  5. extension hooks and production hooks;
+  6. the role's `SafetyLayer` (`check_pre_execution_with_def`): sandbox level, rate limits, the shell policy
+     (below), network, path, budget, the contract's invariants and governance;
+  7. the durable immune controls (`check_tool_control`);
+  8. the outbound-effect policy;
+  9. the handler itself, under its timeout;
+  10. the result: bounded, scrubbed of secrets, screened by the immune boundary, and recorded in one audit line.
 - **CLI agents** run their own tools. roko reaches them in two ways. One is the Claude CLI's PreToolUse hooks,
   written into `--settings` by `claude_cli_agent.rs`: each runs the roko binary that spawned the agent
-  (`roko hook pre-tool-use`, `claude_cli_agent/hook.rs`) on every Bash and file-tool call, and blocks the call unless
-  roko lets it run. The other is each CLI's own permission flags. The CLIs whose commands roko cannot check before
-  they run are kept out of the person's shared checkout (decision 1214, section 2.3).
+  (`roko hook pre-tool-use`, `claude_cli_agent/hook.rs`) on every Bash and file-tool call, and, under a contract, on
+  every MCP tool call, which it holds to the contract with the same `EffectiveToolPolicy` the dispatcher asks; it
+  blocks the call unless roko lets it run. The other is each CLI's own permission settings: the Claude CLI's tool
+  flags, and the Gemini CLI's allowlist of built-in tools, which roko writes into the run's own system settings
+  (`provider/gemini_cli.rs`). The CLIs whose commands roko cannot check before they run are kept out of the person's
+  shared checkout (decision 1214, section 2.3).
 
 **One shell policy.** An agent's shell command gets one verdict whichever provider runs it. The rules are written
 once, in `crates/roko-std/src/tool/builtin/sandbox/shell.rs` (`check_shell_command`), which walks the command's words
 as the shell runs them: recursive deletes (`rm -r`, `find -delete`, `rm` run by `xargs`), git commands that discard
 work, move branches or push, `sudo` and its kind, a shell running what `curl` fetched, disks, `roko safety release`,
 and reads of key files, secret-holding configs and the audit vault. Every path applies it: the `SafetyLayer` and
-roko-std's `bash` tool, ACP's `bash` tool, the Codex broker, and the Claude CLI hook.
+roko-std's `bash` tool, which ACP sessions run too, the Codex broker, and the Claude CLI hook.
 `crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of commands each path is tested on (gap-90a7b3;
 before it, a Python hook and a substring denylist each refused what the other let through).
 
 **What fails closed, concretely:**
 
-- `SafetyLayer::with_defaults` (`crates/roko-agent/src/safety/mod.rs`) denies every tool until a role or a contract
-  grants tools.
+- `SafetyLayer::with_defaults` (`crates/roko-agent/src/safety/mod.rs`) holds the restricted contract, which denies
+  every tool, until a role or a contract grants tools.
 - Role contracts are compiled in: `include_str!` of `safety/contracts/<role>.yaml`, written as the JSON subset of
-  YAML so they parse without a YAML dependency (`safety/contract.rs`). A role with no bundled contract gets
-  `AgentContract::restricted`: no tools, no network, and small token and cost caps
-  (`SafetyLayer::contract_for_role`). The one exception: if `roko.toml` gives that role an explicit `tools` list,
-  that list binds instead.
+  YAML so they parse without a YAML dependency (`safety/contract.rs`). They name no tools: a contract takes the
+  tools its role may not run from roko-std's role profile when it loads (`roko_std::denied_tools_for_role`), the one
+  place a role's restrictions are written. A role with no bundled contract gets `AgentContract::restricted`: no
+  tools, no network, and small token and cost caps (`SafetyLayer::contract_for_role`). The one exception: if
+  `roko.toml` gives that role an explicit `tools` list, that list binds instead.
+- An MCP or plugin tool on a known role runs only with the capabilities the role's profile grants, so a role that
+  may not edit files may not edit them through an MCP server either (`EffectiveToolPolicy`; the table test
+  `effective_tool_policy_table` pins what each role may run).
 - An MCP tool that does not describe itself counts as an outbound effect (`safety/effects.rs`).
 - In the engine and checkpoints: a graph registry without a dispatcher refuses to report work. A checkpoint whose
   committed bytes changed refuses to resume. An unknown checkpoint schema fails closed. A task with verify steps is
@@ -653,9 +671,10 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 - The stall watchdog (`graph_task_dispatch/watchdog.rs`) warns after `[conductor] silence_timeout_secs` of silence and
   cancels the call after `task_stall_secs`. The task's `timeout_secs` stays the outer bound.
 - The conductor (roko-conductor's `React` watchers, fed by `graph_task_dispatch/supervision.rs`) can restart an attempt
-  or stop the run. Its ring is fed only with these signals: an attempt's start, its live messages and tool calls, its
-  gate verdict and compile diagnostic, and the worktree count from disk admission. Watchers that look for other
-  signals cannot fire on a Graph run. `[conductor] supervise = false` turns the conductor off.
+  or stop the run. Its ring is fed with an attempt's start, its live messages and tool calls, and its task's settled
+  verify runs (gate verdict and compile diagnostic), and it keeps only watchers those signals can fire
+  (`every_conductor_watcher_can_fire_on_a_graph_run`). What it finds in a task's verify runs is published as advice
+  and cancels nothing. `[conductor] supervise = false` turns the conductor off.
 
 **Signals.** A CLI plan run claims SIGINT, SIGTERM and SIGHUP for its lifetime (`install_plan_run_signal_handlers` in
 `plan_runner.rs`; `cli_signals.rs`).
@@ -663,16 +682,19 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 - The first signal cancels the graph and sends SIGTERM to in-flight agents. Running checkpoints are finalized as
   `interrupted`. Agents that ignored SIGTERM are killed once the graph has ended.
 - A second signal, or `FORCED_EXIT_GRACE` after the first, forces the exit from a plain thread, so a wedged async
-  runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks running checkpoints
-  `interrupted` (bug-4641e3).
+  runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks the checkpoints the process
+  has open `interrupted` through their commit points (bug-4641e3, `mark_open_checkpoints_interrupted` in
+  `graph_checkpoint/abandoned.rs`). A stop the run's time limit asks for gets the same grace (find-493ee1).
 - Exit codes come from `PlanRunInterrupt::exit_code`: 130, 143 or 129.
 
 Library callers such as serve keep their own signal handling. They stop a run through its interrupt handle
 (`GraphPlanRunParams::interrupt`), or through a cancellation token for a prompt run (`PromptRun::cancel` in `run.rs`).
 
 **Control.** These all become `ExecutionCommand`s (`crates/roko-cli/src/execution_control.rs`): TUI keys,
-`roko plan pause`, `resume`, `cancel`, `retry` and `budget raise`, `roko inject`, and serve's pause and resume.
-`route_execution_commands` (`plan_runner.rs`) applies them to the running plans. A command it cannot carry out is
+`roko plan pause`, `resume`, `cancel`, `retry` and `budget raise`, `roko inject`, and serve's pause and resume. All
+but the TUI's reach the run through its control socket (`crates/roko-cli/src/inject/transport.rs`), which answers
+each with the run's acknowledgement; serve sends its pause and resume the same way, through
+`CliRuntime::send_run_control`. `route_execution_commands` (`plan_runner.rs`) applies them to the running plans. A command it cannot carry out is
 rejected with its reason, never acknowledged and then dropped. Pause is a flag that every task's `CellContext`
 carries. While it is set, no plan and no attempt starts, a retry included, and running attempts finish
 (`operator_pause.rs`, decision 1206).
@@ -708,7 +730,7 @@ it starts (`crates/roko-serve/src/state.rs`).
 
 | Surface | Entry | Notes |
 |---|---|---|
-| CLI | `crates/roko-cli/src/main.rs` (`Cli`, `Command`, one dispatch `match`); handlers in `src/commands/` | A removed command keeps a hidden variant that prints its replacement and exits 1 (`removed_command`). Anything a user must see is printed, not logged. Bare `roko` on a terminal starts the chat REPL (`unified.rs`) |
+| CLI | `crates/roko-cli/src/main.rs` (`Cli`, `Command`, one dispatch `match`); handlers in `src/commands/` | A removed command or flag is a usage error (`removed_commands_and_flags_are_usage_errors`); `roko --help` lists the commands by `COMMAND_GROUPS`. Anything a user must see is printed, not logged. Bare `roko` on a terminal starts the chat REPL (`unified.rs`) |
 | Run view | `crates/roko-cli/src/graph_execution/run_view.rs` | What `roko run` and `roko plan run` draw on a terminal, from the run's dashboard events. The summary goes to stdout |
 | Dashboard | `roko dashboard` (`commands/dashboard.rs`, `src/tui/`) | Mirrors a running plan through `.roko/runtime/hub.sock` (`state_hub_ipc.rs`), or rebuilds state from `.roko/events.jsonl` |
 | HTTP control plane | `roko serve`, `crates/roko-serve/` (`routes::build_router`) | REST, SSE and WebSocket, on :6677 by default. Embeds the portal |
@@ -720,9 +742,10 @@ it starts (`crates/roko-serve/src/state.rs`).
 **How serve is built.**
 
 - **Router and auth.** `build_router` (`routes/mod.rs`) nests the route modules under `/api`. With auth on, each
-  route gets three layers: `require_api_key` (API key, JWT, agent token or session cookie), `require_scope` (admin,
-  write or read, from the route scope manifest), and `require_route_permission` (RBAC). `scrub_secrets` redacts tokens
-  in every `/api` and `/mcp` JSON reply.
+  route gets three layers: `require_api_key` (API key, JWT, agent token or session cookie), `require_scope` (the scope
+  the request's row of `ROUTE_GUARDS` names), and `require_route_permission` (the RBAC permission of the same row).
+  `ROUTE_GUARDS` (`routes/route_guard.rs`) is the one table of what each route needs, and an unlisted write fails
+  closed. `scrub_secrets` redacts tokens in every `/api` and `/mcp` JSON reply.
 - **No dependency on the CLI.** serve defines the `CliRuntime` trait (`crates/roko-serve/src/runtime.rs`), and roko-cli
   implements it (`RokoCliRuntime`, `crates/roko-cli/src/serve_runtime.rs`). Through it serve runs and generates plans,
   reads checkpoints and decides effects with the CLI's code, while staying below the CLI in the crate graph.
@@ -739,18 +762,21 @@ it starts (`crates/roko-serve/src/state.rs`).
 - **Portal.** The portal (`apps/portal/`) is a static Next.js export that serve embeds
   (`crates/roko-serve/src/embedded.rs`). On load, `lib/bootstrap.ts` trades a `#token=` fragment for a session cookie,
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript
-  (`lib/runState.ts`) the way the server folds them (`DashboardSnapshot::apply` in
-  `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
-- **The inference gateway.** roko-gateway is used only by roko-serve. Agent dispatch on the plan path does not go
-  through it.
+  (`lib/runState/`, a table from event type to reducer) the way the server folds them (`DashboardSnapshot::apply`
+  in `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
+- **No inference gateway.** Agents call their providers through roko-agent's adapters. The roko-gateway library, a
+  central pipeline for model calls that no run went through, lost its one host when serve's gateway routes were
+  removed (find-83dd18) and was deleted (find-a84e5a); `docs/v3/20-GATEWAY.md` keeps its design.
 
 **ACP is its own path.** roko-acp (`crates/roko-acp/`) answers an editor's prompt in `handle_session_prompt`
 (`bridge_events/mod.rs`). It does not use the Graph engine. It dispatches a single agent with provider failover, or
-runs its own workflow pipeline (`runner.rs`), whose checks are Cargo's compile, test and clippy gates. It builds its
-own provider health registry and rate limiter (`session.rs`), and has its own tools and learning writes. Its system
-prompt comes from the same constructor as a plan task's, `RoleSystemPromptSpec`, for the editor surface
-(`AcpSession::build_system_prompt`; `roko chat` uses the chat surface): the identity is the editor one for the role
-of the session's mode, and the sections are not capped per role.
+runs its own workflow pipeline (`runner.rs`), whose checks are the workspace's required `[[gates.rungs]]` (Cargo's
+compile, test and clippy gates in a Cargo workspace that declares none). It builds its own provider health registry
+and rate limiter (`session.rs`), and has its own learning writes; its file, search, shell and fetch tools are
+roko-std's, run by roko-std's handlers. Its system prompt comes from the same constructor as a plan task's,
+`RoleSystemPromptSpec`, for the editor surface (`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the
+chat surface): the identity is the editor one for the role of the session's mode, and the sections are not capped per
+role.
 
 **Contracts that must stay compatible.** Other programs depend on these:
 
@@ -766,8 +792,8 @@ of the session's mode, and the sections are not capped per role.
 - **`roko --version`'s `git <sha>`** (`long_version` in `main.rs`).
 - **Files under `.roko/`.** Older and newer binaries read them, so a format change needs a reader for the old shape.
   The code has these today:
-  - checkpoint manifests v2 and v3 still resume (`graph_checkpoint.rs`), and so does a checkpoint with the legacy graph
-    fingerprint;
+  - checkpoint manifests v2 and v3 still resume (the schema versions in `graph_checkpoint.rs`, the reader and the
+    in-memory migration in `graph_checkpoint/resume.rs`), and so does a checkpoint with the legacy graph fingerprint;
   - episodes are read from `.roko/episodes.jsonl` and two older locations (`project_episode_paths` in
     `crates/roko-learn/src/runtime_feedback/persistence.rs`);
   - the signal log falls back to the legacy `engrams.jsonl` (`RokoLayout::signals_path_with_fallback`);
@@ -791,7 +817,7 @@ reports `passed: true`.
 | 0 | roko-primitives (HDC vectors, tier routing) |
 | 1 | roko-core (the `Signal` type, kernel traits, the config schema and loader, DTOs shared across crates, child-environment policy), roko-runtime |
 | 2 | The library crates: roko-fs, roko-graph, roko-agent, roko-std, roko-learn, roko-neuro, roko-compose, roko-index and the roko-lang-* crates, roko-plugin, roko-daimon, roko-dreams, the MCP crates, and others |
-| 3 | roko-gate, roko-conductor, roko-execution, roko-gateway |
+| 3 | roko-gate, roko-conductor, roko-execution |
 | 4 | The surfaces: roko-cli, roko-serve, roko-acp, roko-agent-server |
 
 The dependency directions that matter, each checked in the crates' manifests:

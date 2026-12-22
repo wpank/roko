@@ -230,7 +230,6 @@ fn plan_run_log_file_records_one_bracketed_run() {
             "plan",
             "run",
             "plans",
-            "--no-tui",
             "--log-file",
             "events.jsonl",
         ],

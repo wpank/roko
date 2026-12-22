@@ -90,8 +90,7 @@ management, and runtime infrastructure.
 | roko-compose | `crates/roko-compose/` | ~33,000 | 419 | Wired | Prompt assembly, 11 role templates, 9-layer SystemPromptBuilder, E44 cross-cut functors (4 functors, 6 natural transforms), VCG attention auction, EnrichedCell |
 | roko-conductor | `crates/roko-conductor/` | ~10,800 | 320 | Wired | 12 watchers, circuit breaker, diagnosis. E33 telemetry producer |
 | roko-dreams | `crates/roko-dreams/` | ~14,700 | 89 | Wired | Offline consolidation: hypnagogia, imagination, NREM/REM/integration cycle, resident daemon scheduling (idle/cron/episode-count triggers) |
-| roko-gate | `crates/roko-gate/` | ~30,100 | 546 | Wired | 19 gates, 7-rung pipeline, adaptive EMA thresholds, enriched rung inputs |
-| roko-gateway | `crates/roko-gateway/` | ~5,200 | 26 | Complete (E26 12/12) | Nine-stage inference gateway: routing/fallback, exact/semantic caches, tool/output/thinking controls, convergence, cost accounting, key rotation, backpressure, batches |
+| roko-gate | `crates/roko-gate/` | ~30,100 | 546 | Wired | Gates, 7-rung pipeline, adaptive EMA thresholds, enriched rung inputs |
 | roko-learn | `crates/roko-learn/` | ~74,400 | 954 | Wired | Episodes, playbooks, bandits, model routing, A/B experiments, efficiency events, HDC consolidation, hindsight adjustments, c-factor governance, significance/early stopping, Variance Inequality, autocatalytic metrics |
 | roko-neuro | `crates/roko-neuro/` | ~22,700 | 243 | Wired | Durable knowledge store, distillation, tier progression, temporal query/GC, cross-domain transfer |
 | roko-runtime | `crates/roko-runtime/` | ~32,400 | 285 | Wired | ProcessSupervisor, event bus, cancellation, workflow contract, agent lifecycle |
@@ -130,9 +129,9 @@ roko-agent (T2)       roko-fs  roko-graph roko-chain roko-daimon roko-plugin
     |                      |       |                              |
     v                      v       v                              v
 roko-compose (T3) <-- roko-neuro <-- roko-learn <---------- roko-std
-    |                                    |
-    v                                    v
-roko-gate   roko-runtime   roko-dreams  roko-gateway
+    |
+    v
+roko-gate   roko-runtime   roko-dreams
     |              |            |
     +-------+------+------+-----+
             |             |

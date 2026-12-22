@@ -24,11 +24,14 @@ pub async fn health(State(state): State<Arc<AppState>>) -> (axum::http::StatusCo
     let uptime_secs = state.started_at.elapsed().as_secs();
     // Use try_read() to avoid blocking on RwLock contention during plan runs,
     // which caused health-check timeouts and false "SERVE OFFLINE" in the demo UI.
-    let active_plans = state
-        .active_plans
+    let (active_plans, active_runs) = state
+        .runs
         .try_read()
-        .map(|plans| plans.values().filter(|plan| plan.is_live()).count())
-        .unwrap_or(0);
+        .map(|table| {
+            let live_plans = table.plans().filter(|(_, plan)| plan.is_live()).count();
+            (live_plans, table.prompts().count())
+        })
+        .unwrap_or((0, 0));
     let supervised = state.supervisor.count().await;
     let discovered = state
         .discovered_agents
@@ -36,7 +39,6 @@ pub async fn health(State(state): State<Arc<AppState>>) -> (axum::http::StatusCo
         .map(|r| r.len())
         .unwrap_or(0);
     let active_agents = supervised.max(discovered);
-    let active_runs = state.active_runs.try_read().map(|r| r.len()).unwrap_or(0);
     let jwks_health = state.jwks_cache.cache_health().await;
     let jwks_configured = state.load_roko_config().serve.auth.privy_app_id.is_some();
 

@@ -25,7 +25,7 @@ use roko_core::disturbance::{
 };
 
 use super::*;
-use crate::dispatch_v2::CallAllowance;
+use crate::dispatch::CallAllowance;
 use crate::graph_checkpoint::CommittedHold;
 
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
@@ -1232,9 +1232,7 @@ impl CallAllowance for AttemptAllowance {
 /// Claude CLI does at the `--max-budget-usd` its attempt gave it
 /// (gap-e14344): its run ended `budget_exhausted`, in its own words. `None`
 /// for any other end.
-pub(super) fn own_budget_stop(
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
-) -> Option<String> {
+pub(super) fn own_budget_stop(dispatch: &crate::dispatch::AgentResultDispatch) -> Option<String> {
     let output = &dispatch.result.output;
     (output.tag("stop_reason") == Some("budget_exhausted")).then(|| {
         output
@@ -1677,11 +1675,11 @@ impl GraphTaskDispatcher {
     /// Claude CLI, which reports what each of its runs cost.
     pub(super) fn unpriced_under_cap(
         &self,
-        target: &crate::dispatch_v2::ProviderDispatchSpec,
+        target: &crate::dispatch::ProviderDispatchSpec,
     ) -> bool {
         target.provider_kind != roko_core::agent::ProviderKind::ClaudeCli
             && self.holds_a_cap()
-            && !crate::dispatch_v2::model_has_price(
+            && !crate::dispatch::pricing::model_has_price(
                 self.pricing_snapshot().as_deref(),
                 target.model_profile.as_ref(),
                 &target.model_slug,
@@ -1727,7 +1725,7 @@ impl GraphTaskDispatcher {
         &self,
         plan_id: &str,
         task_id: &str,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
     ) {
         let priced = self.dispatch_priced(dispatch);
         self.record_task_spend(plan_id, task_id, &dispatch.result.usage, priced);
@@ -3171,6 +3169,7 @@ exit 1
             ),
             "got {error:?}"
         );
+        crate::background_writes::settled(temp.path()).await;
     }
 
     /// `--no-budget` turns the daily check off, and a daily ceiling of `0.0`
@@ -3201,6 +3200,9 @@ exit 1
                 .await
                 .unwrap_or_else(|error| panic!("{label}: the call is admitted: {error}"));
             assert!(provider_ran(&temp), "{label}");
+            // The call's cost row is written in the background: it lands
+            // before `temp` goes, not after (bug-6f70e8).
+            crate::background_writes::settled(temp.path()).await;
         }
     }
 
@@ -3263,6 +3265,7 @@ exit 1
             .await
             .expect_err("the first call used tokens at $0");
         assert!(matches!(error, RokoError::Config(_)), "got {error:?}");
+        crate::background_writes::settled(temp.path()).await;
     }
 
     /// backlog 2111 (decision 2110, option a): once a call of a plan with a
@@ -3289,6 +3292,9 @@ exit 1
             let next = dispatcher
                 .dispatch(&make_spec(&other), Vec::new(), &batch_ctx())
                 .await;
+            // The calls' cost rows are written in the background: they land
+            // before `temp` goes, not after (bug-6f70e8).
+            crate::background_writes::settled(temp.path()).await;
             if ceiling.is_none() {
                 assert_eq!(stop, None);
                 next.expect("without a ceiling the plan dispatches on");
@@ -3436,6 +3442,7 @@ exit 1
             .expect("today's log holds nothing");
         let baseline = (*dispatcher.daily_budget.baseline.lock()).expect("read today");
         assert_eq!(baseline.day, today);
+        crate::background_writes::settled(temp.path()).await;
     }
 
     /// bug-f03b0d: a call whose spend the plan budget cannot settle (here a

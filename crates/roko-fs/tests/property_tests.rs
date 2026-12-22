@@ -1,7 +1,6 @@
 //! Property-based tests for roko-fs core types.
 
 use proptest::prelude::*;
-use roko_fs::gc::{FsRetentionPolicy, GcCandidate, GcReport};
 use roko_fs::layout::{LayoutVersion, RokoLayout};
 use roko_fs::observability::{MAX_METRIC_CARDINALITY, validate_cardinality, validate_metric_key};
 
@@ -58,45 +57,6 @@ proptest! {
             "for_project should produce a root ending in .roko, got: {root:?}");
         prop_assert!(root.starts_with(&project_root),
             "for_project root should be under the project root");
-    }
-}
-
-// ─── FsRetentionPolicy ───────────────────────────────────────────────────────
-
-proptest! {
-    /// Default policy has positive limits for all fields.
-    #[test]
-    fn default_retention_policy_positive(_dummy in 0u32..1) {
-        let p = FsRetentionPolicy::default();
-        prop_assert!(p.max_episodes > 0);
-        prop_assert!(p.max_run_age_days > 0);
-        prop_assert!(p.max_archive_age_days > 0);
-        prop_assert!(p.size_threshold_mb > 0);
-        prop_assert!(p.max_cache_entries > 0);
-    }
-}
-
-// ─── GcReport pure-logic ─────────────────────────────────────────────────────
-
-proptest! {
-    /// is_empty() matches candidates being empty.
-    #[test]
-    fn gc_report_is_empty_iff_no_candidates(n in 0usize..20) {
-        let candidates: Vec<GcCandidate> = (0..n)
-            .map(|i| GcCandidate {
-                path: std::path::PathBuf::from(format!("/tmp/candidate-{i}")),
-                reason: "test".into(),
-                size_bytes: 1024 * (i as u64 + 1),
-            })
-            .collect();
-        let report = GcReport {
-            candidates,
-            total_bytes: 0,
-            removed_count: 0,
-            failed_count: 0,
-        };
-        prop_assert_eq!(report.is_empty(), n == 0);
-        prop_assert_eq!(report.candidate_count(), n);
     }
 }
 

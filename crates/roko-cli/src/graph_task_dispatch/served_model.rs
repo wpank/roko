@@ -68,7 +68,7 @@ impl ServedModel {
     /// What served `dispatch`: the usage observation's model, and the
     /// `models_reported` tag roko's tool loop sets when its turns named
     /// different models.
-    pub(super) fn of(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> Self {
+    pub(super) fn of(dispatch: &crate::dispatch::AgentResultDispatch) -> Self {
         let reported = dispatch
             .result
             .usage_obs
@@ -105,7 +105,7 @@ impl GraphTaskDispatcher {
     /// The dated price snapshot this run prices model calls from (backlog
     /// 2114): the one decision 2113 picks for the workspace, loaded once.
     pub(super) fn pricing_snapshot(&self) -> Option<Arc<PriceSnapshot>> {
-        crate::dispatch_v2::pricing_snapshot(&self.config.pricing, &self.workdir)
+        crate::dispatch::pricing::pricing_snapshot(&self.config.pricing, &self.workdir)
     }
 
     /// Check the model the provider reported serving `dispatch` against the
@@ -117,7 +117,7 @@ impl GraphTaskDispatcher {
         &self,
         spec: &TaskExecutionSpec,
         task_id: &str,
-        dispatch: &mut crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &mut crate::dispatch::AgentResultDispatch,
     ) -> Option<RokoError> {
         let served = ServedModel::of(dispatch);
         if !served.mismatch {
@@ -158,7 +158,7 @@ impl GraphTaskDispatcher {
     /// reported cost stands.
     pub(super) fn price_by_served_model(
         &self,
-        dispatch: &mut crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &mut crate::dispatch::AgentResultDispatch,
         served: &str,
     ) {
         if is_cli_backend(dispatch.target.provider_kind) {
@@ -169,7 +169,7 @@ impl GraphTaskDispatcher {
         let usage = &mut dispatch.result.usage;
         usage.cost_usd = 0.0;
         let snapshot = self.pricing_snapshot();
-        crate::dispatch_v2::fill_usage_cost_from_pricing(
+        crate::dispatch::pricing::fill_usage_cost_from_pricing(
             usage,
             snapshot.as_deref(),
             profile,
@@ -185,14 +185,11 @@ impl GraphTaskDispatcher {
     /// the plan's spend ceilings count it ([`Self::record_dispatch_spend`]):
     /// its cost is known, or the model whose rates price it has a rate, and a
     /// rate of 0 is free, not unknown (bug-1bc222,
-    /// [`crate::dispatch_v2::usage_is_priced`]). On an API provider that
+    /// [`crate::dispatch::pricing::usage_is_priced`]). On an API provider that
     /// model is the one it reported serving in place of the one launched
     /// ([`Self::price_by_served_model`]): with no rate for that one, the
     /// call's cost is unknown whatever the launched model's rate.
-    pub(super) fn dispatch_priced(
-        &self,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
-    ) -> bool {
+    pub(super) fn dispatch_priced(&self, dispatch: &crate::dispatch::AgentResultDispatch) -> bool {
         let snapshot = self.pricing_snapshot();
         let usage = &dispatch.result.usage;
         let target = &dispatch.target;
@@ -203,14 +200,14 @@ impl GraphTaskDispatcher {
         {
             let models = self.config.effective_models();
             let profile = served_profile(&models, reported);
-            return crate::dispatch_v2::usage_is_priced(
+            return crate::dispatch::pricing::usage_is_priced(
                 usage,
                 snapshot.as_deref(),
                 profile,
                 reported,
             );
         }
-        crate::dispatch_v2::usage_is_priced(
+        crate::dispatch::pricing::usage_is_priced(
             usage,
             snapshot.as_deref(),
             target.model_profile.as_ref(),

@@ -333,9 +333,9 @@ mod tests {
         }
     }
 
-    /// Stores writing one secrets file at once, as `roko config set-secret`
-    /// in two terminals would, never fail and never publish a mixed or
-    /// truncated file: each write stages in a file of its own.
+    /// Stores writing one secrets file at once, as `roko config secrets set
+    /// --project` in two terminals would, never fail and never publish a
+    /// mixed or truncated file: each write stages in a file of its own.
     #[test]
     fn concurrent_stores_never_publish_a_mixed_secrets_file() {
         let dir = tempdir().unwrap();

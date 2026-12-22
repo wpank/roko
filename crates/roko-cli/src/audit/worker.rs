@@ -284,7 +284,7 @@ impl AuditAllowance {
     }
 }
 
-impl crate::dispatch_v2::CallAllowance for AuditAllowance {
+impl crate::dispatch::CallAllowance for AuditAllowance {
     fn refuse_call(&self) -> Option<String> {
         let spent = self.spent.lock();
         if spent.unpriced {
@@ -434,7 +434,7 @@ impl AuditWorker {
     /// The vault's ledger cannot be opened, or the thread cannot start.
     pub fn start(context: WorkerContext) -> std::io::Result<Self> {
         let ledger = AuditLedger::open(&context.vault)?
-            .with_mirror(context.workdir.join(".roko/audit/audits.jsonl"));
+            .with_mirror(roko_fs::RokoLayout::for_project(&context.workdir).audits_mirror_path());
         let (sender, units) = tokio::sync::mpsc::channel(CHANNEL_CAPACITY);
         let (done, finished) = std::sync::mpsc::channel();
         let cancel = CancellationToken::new();
@@ -1471,7 +1471,7 @@ mod tests {
     /// Claude CLI gets what is left as its own limit.
     #[test]
     fn audit_allowance_refuses_calls_past_its_limit() {
-        use crate::dispatch_v2::CallAllowance;
+        use crate::dispatch::CallAllowance;
 
         let allowance = AuditAllowance::new(0.25);
         assert_eq!(allowance.refuse_call(), None);

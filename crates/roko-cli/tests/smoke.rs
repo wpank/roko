@@ -10,8 +10,7 @@ use roko_agent::claude_cli_agent::build_settings_json;
 use roko_agent::provider::claude_cli::ClaudeCliAdapter;
 use roko_agent::provider::{AgentOptions, ProviderAdapter};
 use roko_agent_server::AgentServer;
-use roko_cli::prompting::{PromptBuildOptions, build_role_system_prompt};
-use roko_compose::TaskContext;
+use roko_compose::{RoleSystemPromptSpec, TaskContext};
 use roko_core::agent::ProviderKind;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
@@ -85,12 +84,9 @@ fn item_02_system_prompt_builder_renders_role_layers() {
         .with_goal("keep the system prompt path wired")
         .with_workspace("crates/roko-cli")
         .with_domain_notes("Exercise the live RoleSystemPromptSpec builder path.");
-    let prompt = build_role_system_prompt(
-        AgentRole::Implementer,
-        task,
-        "Read,Edit,Bash",
-        PromptBuildOptions::default(),
-    );
+    let prompt = RoleSystemPromptSpec::new(AgentRole::Implementer, task, "Read,Edit,Bash")
+        .with_cache_markers()
+        .build();
 
     assert!(
         prompt.starts_with("You are the Implementer."),
@@ -267,21 +263,34 @@ async fn item_05_mcp_config_passthrough_reaches_agent_cli() {
     let script = tmp.path().join("claude-capture.sh");
     let args_file = tmp.path().join("args.txt");
     let prompt_file = tmp.path().join("prompt.txt");
+    let passed_mcp_file = tmp.path().join("passed-mcp.json");
     let mcp_config = tmp.path().join("mcp.json");
-    fs::write(&mcp_config, "{}").expect("write mcp config");
+    fs::write(
+        &mcp_config,
+        r#"{"servers": [{"name": "github", "command": "roko-mcp-github"}]}"#,
+    )
+    .expect("write mcp config");
 
+    // The fake CLI keeps a copy of the MCP config file it was given, which
+    // the run removes when it ends.
     write_executable(
         &script,
         &format!(
             r#"#!/bin/sh
 set -eu
 printf '%s\n' "$@" > "{args_file}"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then cat "$arg" > "{passed_mcp_file}"; fi
+  prev="$arg"
+done
 cat > "{prompt_file}"
 printf '%s\n' '{{"type":"content_block_delta","delta":{{"text":"mcp-ok"}}}}'
 printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0}}'
 "#,
             args_file = args_file.display(),
             prompt_file = prompt_file.display(),
+            passed_mcp_file = passed_mcp_file.display(),
         ),
     );
 
@@ -362,9 +371,15 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         args_text.contains("--mcp-config"),
         "CLAUDE.md item 05 invalidated: MCP config flag was not forwarded to the agent CLI\n{args_text}"
     );
-    assert!(
-        args_text.contains(mcp_config.to_str().expect("mcp path")),
-        "CLAUDE.md item 05 invalidated: MCP config path was not forwarded to the agent CLI\n{args_text}"
+    // roko's config reaches Claude Code in its own `mcpServers` shape
+    // (bug-33c4f8).
+    let passed: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(&passed_mcp_file).expect("the MCP config file the CLI was given"),
+    )
+    .expect("the MCP config file is JSON");
+    assert_eq!(
+        passed["mcpServers"]["github"]["command"], "roko-mcp-github",
+        "CLAUDE.md item 05 invalidated: the agent CLI did not get the configured MCP servers\n{passed}"
     );
     assert!(
         args_text.contains("--strict-mcp-config"),

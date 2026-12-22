@@ -43,12 +43,12 @@ impl FileCache {
 
     /// Open the default cache at `.roko/demo-cache/` relative to workdir.
     pub fn open_default(workdir: &Path) -> Self {
-        Self::open(workdir.join(".roko").join("demo-cache"))
+        Self::open(roko_core::layout::RokoLayout::for_project(workdir).demo_cache_dir())
     }
 
-    /// Check if the file cache is enabled via environment variable.
+    /// Whether the `ROKO_DEMO_CACHE` switch is on.
     pub fn is_enabled() -> bool {
-        std::env::var_os("ROKO_DEMO_CACHE").is_some_and(|v| v == "1" || v == "true")
+        roko_core::config::env_flag("ROKO_DEMO_CACHE")
     }
 
     /// Look up a cached response by hash.
@@ -193,5 +193,45 @@ mod tests {
         cache.put(&k1, &entry).unwrap();
         cache.put(&k2, &entry).unwrap();
         assert_eq!(cache.keys().len(), 2);
+    }
+
+    /// find-4172b5: `ROKO_DEMO_CACHE` is read like every other on/off
+    /// switch: `TRUE`, `yes` and ` on ` turn it on; `0`, `off` and an empty
+    /// value leave it off. Each value is read in a child process of this test
+    /// binary, since a test cannot set a variable in its own.
+    #[test]
+    fn the_demo_cache_switch_reads_like_every_switch() {
+        const PROBE: &str = "ROKO_TEST_DEMO_CACHE_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            println!("demo-cache-enabled={}", FileCache::is_enabled());
+            return;
+        }
+        let exe = std::env::current_exe().expect("the test binary");
+        for (value, on) in [
+            ("TRUE", true),
+            ("yes", true),
+            (" on ", true),
+            ("1", true),
+            ("0", false),
+            ("off", false),
+            ("", false),
+        ] {
+            let output = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "file_cache::tests::the_demo_cache_switch_reads_like_every_switch",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(PROBE, "1")
+                .env("ROKO_DEMO_CACHE", value)
+                .output()
+                .expect("run the probe");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains(&format!("demo-cache-enabled={on}")),
+                "ROKO_DEMO_CACHE={value:?}: {stdout}"
+            );
+        }
     }
 }

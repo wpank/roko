@@ -35,7 +35,7 @@ use axum::http::{Method, Request};
 use crate::rbac::Permission;
 use crate::rbac::Permission::{
     AgentSpawn, AgentStop, ApiKeyCreate, ConfigEdit, PlanCreate, PlanExecute, SecretsRead,
-    SecretsWrite, TeamManage, TokenIssue, ViewDashboard,
+    TeamManage, TokenIssue, ViewDashboard,
 };
 
 /// The methods a row covers.
@@ -43,8 +43,6 @@ use crate::rbac::Permission::{
 pub(crate) enum Methods {
     /// `GET`, `HEAD` and `OPTIONS`: the reads.
     Reads,
-    /// `GET` and `HEAD`.
-    GetHead,
     /// Every method that is not a read.
     Writes,
     /// Every method.
@@ -55,7 +53,6 @@ impl Methods {
     fn covers(self, method: &Method) -> bool {
         match self {
             Self::Reads => is_read(method),
-            Self::GetHead => matches!(*method, Method::GET | Method::HEAD),
             Self::Writes => !is_read(method),
             Self::Any => true,
         }
@@ -117,14 +114,8 @@ const fn writes(path: &'static str, scope: &'static str, permission: Permission)
 /// row's scope, since `write` maps to the Member role.
 pub(crate) const ROUTE_GUARDS: &[RouteGuard] = &[
     // --- reads ---------------------------------------------------------------------------
-    // The auth audit log and the secrets store are sensitive even to read.
+    // The auth audit log is sensitive even to read.
     reads("/api/auth/audit/**", Some(SecretsRead)),
-    RouteGuard {
-        methods: Methods::GetHead,
-        path: "/api/secrets/**",
-        scope: "read",
-        permission: Some(SecretsRead),
-    },
     // A terminal socket's GET opens a shell, so it is guarded as a write.
     RouteGuard {
         methods: Methods::Any,
@@ -133,12 +124,11 @@ pub(crate) const ROUTE_GUARDS: &[RouteGuard] = &[
         permission: Some(AgentSpawn),
     },
     reads("/**", None),
-    // --- writes: keys, tokens, secrets and configuration ---------------------------------
+    // --- writes: keys, tokens and configuration ------------------------------------------
     writes("/api/api-keys/**", "admin", ApiKeyCreate),
     writes("/api/agent-tokens/**", "admin", TokenIssue),
     // Issuing a relay token needs `token:issue`, which only admins hold.
     writes("/api/relay-tokens/**", "admin", TokenIssue),
-    writes("/api/secrets/**", "admin", SecretsWrite),
     writes("/api/config/**", "admin", ConfigEdit),
     // Durable local registry lifecycle and indexer control.
     writes("/api/registries/**", "admin", ConfigEdit),
@@ -175,33 +165,23 @@ pub(crate) const ROUTE_GUARDS: &[RouteGuard] = &[
     // --- writes: work --------------------------------------------------------------------
     writes("/api/run/**", "write", PlanExecute),
     writes("/api/jobs/**", "write", PlanExecute),
-    writes("/api/research/**", "write", PlanExecute),
-    writes("/api/inference/**", "write", PlanExecute),
-    writes("/api/gateway/**", "write", PlanExecute),
     writes("/api/rpc/**", "write", PlanExecute),
-    writes("/api/vision-loop/**", "write", PlanExecute),
     writes("/api/defi/**", "write", PlanExecute),
     // Approving a staged outbound effect runs a plan agent's held tool call (9133).
     writes("/api/effects/**", "write", PlanExecute),
     writes("/api/arenas/*/attempts/**", "write", PlanExecute),
     writes("/api/arenas/**", "write", PlanCreate),
     writes("/api/marketplace/**", "write", PlanCreate),
-    writes("/api/templates/**", "write", PlanCreate),
     writes("/api/groups/**", "write", PlanCreate),
     writes("/api/invitations/**", "write", PlanCreate),
     // --- writes: workspace state ---------------------------------------------------------
     writes("/api/deployments/**", "write", ConfigEdit),
-    writes("/api/subscriptions/**", "write", ConfigEdit),
-    writes("/api/triggers/**", "write", ConfigEdit),
     writes("/api/heartbeats/**", "write", ConfigEdit),
     writes("/api/neuro/**", "write", ConfigEdit),
     writes("/api/signals/**", "write", ConfigEdit),
-    writes("/api/connectors/**", "write", ConfigEdit),
     writes("/api/feeds/**", "write", ConfigEdit),
-    writes("/api/recipes/**", "write", ConfigEdit),
     writes("/api/webhooks/**", "write", ConfigEdit),
     writes("/api/providers/**", "write", ConfigEdit),
-    writes("/api/cache/**", "write", ConfigEdit),
     writes("/api/learn/homeostasis/**", "write", ConfigEdit),
     writes("/api/surface-events", "write", ConfigEdit),
 ];
@@ -339,8 +319,6 @@ mod tests {
         ApiKey,
         /// Outside every guard: probes, signed webhooks, share links and session minting.
         Public,
-        /// Not compiled into any build: no module declares the file.
-        Unmounted,
     }
 
     impl Mount {
@@ -349,7 +327,6 @@ mod tests {
                 Self::Guarded => "guarded",
                 Self::ApiKey => "api-key",
                 Self::Public => "public",
-                Self::Unmounted => "unmounted",
             }
         }
     }
@@ -393,7 +370,6 @@ mod tests {
             "/api/routing",
             Mount::Guarded,
         ),
-        ("routes/platforms.rs", "routes", "", Mount::Unmounted),
     ];
 
     /// The router functions this build leaves out (their feature is off), whose paths no
@@ -653,17 +629,12 @@ mod tests {
     }
 
     #[test]
-    fn route_guard_reads_need_read_except_secrets_the_audit_log_and_a_terminal() {
+    fn route_guard_reads_need_read_except_the_audit_log_and_a_terminal() {
         let guard = |method: Method, path: &str| {
             let guard = route_guard_for(&method, path);
             (guard.scope, guard.permission)
         };
         assert_eq!(guard(Method::GET, "/api/jobs"), ("read", None));
-        assert_eq!(
-            guard(Method::GET, "/api/secrets"),
-            ("read", Some(SecretsRead))
-        );
-        assert_eq!(guard(Method::OPTIONS, "/api/secrets"), ("read", None));
         assert_eq!(
             guard(Method::OPTIONS, "/api/auth/audit"),
             ("read", Some(SecretsRead))
@@ -684,12 +655,9 @@ mod tests {
         // A table row wins over a plugin's declared scope.
         register_extension_route_scopes([
             ("/hooks/test-plugin".to_string(), "write".to_string()),
-            ("/api/secrets".to_string(), "read".to_string()),
+            ("/api/config".to_string(), "read".to_string()),
         ]);
-        assert_eq!(
-            route_guard_for(&Method::POST, "/api/secrets").scope,
-            "admin"
-        );
+        assert_eq!(route_guard_for(&Method::POST, "/api/config").scope, "admin");
         let plugin = route_guard_for(&Method::POST, "/hooks/test-plugin/run");
         assert_eq!(
             (plugin.scope, plugin.permission),
@@ -807,7 +775,7 @@ mod tests {
             // off; see the next test.
             let disabled_terminal = (route.source.as_str(), route.router_fn.as_str())
                 == ("terminal.rs", "disabled_routes");
-            if route.mount == Mount::Unmounted || left_out || disabled_terminal {
+            if left_out || disabled_terminal {
                 continue;
             }
             let path = concrete(&route.path);

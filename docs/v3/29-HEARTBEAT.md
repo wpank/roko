@@ -376,7 +376,7 @@ tier gate decision:
 3. **COMPOSE** _(T1/T2 only)_: Assemble context via VCG auction (T2) or fixed-template
    (T1). Token budget: ~4,000 (T1) or ~32,000 (T2).
 4. **ACT** _(T1/T2 only)_: Call the LLM through CascadeRouter model selection.
-5. **VERIFY** _(if acted)_: Gate pipeline with ratcheting and adaptive thresholds.
+5. **VERIFY** _(if acted)_: Gate pipeline with adaptive thresholds.
 6. **PERSIST + BROADCAST**: Store Signal with lineage. Publish Pulse.
 7. **REACT**: Episode log, Daimon PAD update, Router feedback, prediction calibration.
 
@@ -570,9 +570,14 @@ computation).
 | Tier | Decay Multiplier | Promotion Threshold |
 |---|---|---|
 | Transient | 0.1x base | (initial state) |
-| Working | 0.5x base | confidence >= 0.50, used >= 2 times |
-| Consolidated | 1.0x base | confidence >= 0.70, used >= 5 times |
-| Persistent | 5.0x base | confidence >= 0.90, used >= 10 times |
+| Working | 0.5x base | `transient_confirmations` confirmations (default 2) and confidence >= 0.50 |
+| Consolidated | 1.0x base | `working_contexts` distinct contexts (default 3) and confidence >= 0.60 |
+| Persistent | 5.0x base | No promotion reaches it; the dream cycle writes the playbooks it compiles at this tier |
+
+`PromotionRule` (`crates/roko-neuro/src/tier_progression.rs`) is the one rule that promotes an
+entry, one tier at a time and never past Consolidated. Use alone never promotes: a confidence
+rise from use can lift an entry over the rule's confidence floor, but only confirmations and
+distinct contexts move it ([Delta Consolidation Loop](depth/29-heartbeat/delta-consolidation-loop.md#4-knowledge-tier-promotion)).
 
 This implements the Complementary Learning Systems framework (McClelland et al. 1995):
 fast episodic memory (gamma/theta) consolidates into slow semantic memory (delta)
@@ -1703,7 +1708,7 @@ invoke_agent {roko-agent}                          [CLIENT span]
 - [01-SIGNAL.md](01-SIGNAL.md) -- Signal and Pulse: the universal datum
 - [05-AGENT.md](05-AGENT.md) -- Agent dispatch and provider architecture
 - [06-COMPOSITION.md](06-COMPOSITION.md) -- Context engineering and the COMPOSE step
-- [07-GATES.md](07-GATES.md) -- The VERIFY step: 19 gates, 7-rung pipeline
+- [07-GATES.md](07-GATES.md) -- The VERIFY step: gates, 7-rung pipeline
 - [08-LEARNING.md](08-LEARNING.md) -- CascadeRouter, episodes, playbooks, experiments
 - [09-MEMORY.md](09-MEMORY.md) -- Neuro knowledge store and tier progression
 - [10-DREAMS.md](10-DREAMS.md) -- Delta consolidation: dream engine specification

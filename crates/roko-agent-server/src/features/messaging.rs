@@ -270,6 +270,7 @@ async fn stream_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -337,7 +338,9 @@ mod tests {
         }
     }
 
-    fn test_state(dispatcher: Option<Arc<dyn DispatchLike>>) -> Arc<AgentState> {
+    /// A sidecar whose log, which each message appends to, is `log` in
+    /// `dir`: a temp directory the test keeps until it ends.
+    fn test_state(dir: &Path, dispatcher: Option<Arc<dyn DispatchLike>>) -> Arc<AgentState> {
         let mut state = AgentState::new(
             "agent-1".to_string(),
             None,
@@ -346,7 +349,8 @@ mod tests {
             None,
             None,
             None,
-        );
+        )
+        .with_log_path(dir.join("log"));
         if let Some(dispatcher) = dispatcher {
             state = state.with_message_dispatcher(dispatcher);
         }
@@ -396,11 +400,15 @@ mod tests {
 
     #[tokio::test]
     async fn message_with_mock_dispatcher_returns_real_content() {
-        let state = test_state(Some(Arc::new(MockDispatcher {
-            response: chat_response("Hello, test"),
-            stream_chunks: Vec::new(),
-            error: None,
-        })));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(
+            dir.path(),
+            Some(Arc::new(MockDispatcher {
+                response: chat_response("Hello, test"),
+                stream_chunks: Vec::new(),
+                error: None,
+            })),
+        );
         let response = router()
             .with_state(state)
             .oneshot(message_request_json(json!({ "prompt": "ping" })))
@@ -415,8 +423,9 @@ mod tests {
 
     #[tokio::test]
     async fn message_without_dispatcher_returns_503() {
+        let dir = tempfile::tempdir().expect("tempdir");
         let response = router()
-            .with_state(test_state(None))
+            .with_state(test_state(dir.path(), None))
             .oneshot(message_request_json(json!({ "prompt": "ping" })))
             .await
             .expect("response");
@@ -433,11 +442,15 @@ mod tests {
 
     #[tokio::test]
     async fn message_dispatch_error_returns_502() {
-        let state = test_state(Some(Arc::new(MockDispatcher {
-            response: ChatResponse::default(),
-            stream_chunks: Vec::new(),
-            error: Some(SidecarDispatchError::DispatchFailed("boom".to_string())),
-        })));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(
+            dir.path(),
+            Some(Arc::new(MockDispatcher {
+                response: ChatResponse::default(),
+                stream_chunks: Vec::new(),
+                error: Some(SidecarDispatchError::DispatchFailed("boom".to_string())),
+            })),
+        );
         let response = router()
             .with_state(state)
             .oneshot(message_request_json(json!({ "prompt": "ping" })))
@@ -456,11 +469,15 @@ mod tests {
 
     #[tokio::test]
     async fn message_preserves_context() {
-        let state = test_state(Some(Arc::new(MockDispatcher {
-            response: chat_response("Hello, test"),
-            stream_chunks: Vec::new(),
-            error: None,
-        })));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(
+            dir.path(),
+            Some(Arc::new(MockDispatcher {
+                response: chat_response("Hello, test"),
+                stream_chunks: Vec::new(),
+                error: None,
+            })),
+        );
         let response = router()
             .with_state(state)
             .oneshot(message_request_json(json!({
@@ -477,11 +494,15 @@ mod tests {
 
     #[tokio::test]
     async fn stream_with_mock_dispatcher_streams_chunks() {
-        let state = test_state(Some(Arc::new(MockDispatcher {
-            response: chat_response("Hello, world"),
-            stream_chunks: vec!["Hello".to_string(), ", ".to_string(), "world".to_string()],
-            error: None,
-        })));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(
+            dir.path(),
+            Some(Arc::new(MockDispatcher {
+                response: chat_response("Hello, world"),
+                stream_chunks: vec!["Hello".to_string(), ", ".to_string(), "world".to_string()],
+                error: None,
+            })),
+        );
         let (addr, handle) = spawn_ws_server(state).await;
         let url = format!("ws://{addr}/stream");
         let (mut socket, _) = connect_async(&url).await.expect("connect websocket");
@@ -520,11 +541,15 @@ mod tests {
         let chunks: Vec<String> = (0..2 * STREAM_EVENT_CAPACITY)
             .map(|i| format!("chunk-{i}"))
             .collect();
-        let state = test_state(Some(Arc::new(MockDispatcher {
-            response: chat_response("done"),
-            stream_chunks: chunks.clone(),
-            error: None,
-        })));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(
+            dir.path(),
+            Some(Arc::new(MockDispatcher {
+                response: chat_response("done"),
+                stream_chunks: chunks.clone(),
+                error: None,
+            })),
+        );
         let (addr, handle) = spawn_ws_server(state).await;
         let url = format!("ws://{addr}/stream");
         let (mut socket, _) = connect_async(&url).await.expect("connect websocket");

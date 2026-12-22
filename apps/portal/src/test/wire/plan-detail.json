@@ -7,7 +7,10 @@
   "last_run": {
     "continues": false,
     "max_usd": 3.0,
-    "passed_tasks": ["T1", "T2"],
+    "passed_tasks": [
+      "T1",
+      "T2"
+    ],
     "resumable": false,
     "run_id": "31e52490-4366-4ca8-9aa5-7e1e81b45fc1",
     "spent_usd": 0.875,

@@ -12,11 +12,12 @@ dev-dependencies. Three surfaces build their system prompts here, through one co
   `RoleSystemPromptSpec` for every try and adds what the plan path gathers (knowledge, playbooks, error patterns,
   retry feedback);
 - editor sessions: roko-acp's `AcpSession::build_system_prompt` (`crates/roko-acp/src/session.rs`);
-- `roko chat`: roko-cli's chat session (`crates/roko-cli/src/chat_session.rs`).
+- roko's chat (plain `roko` in a terminal, and its one-shot `roko "<prompt>"`): roko-cli's chat session
+  (`crates/roko-cli/src/chat_session.rs`).
 
 roko-serve's dispatch (`crates/roko-serve/src/dispatch.rs`) uses `SystemPromptBuilder` directly. The default build
-uses roko-learn's playbooks, skills and section-effectiveness registry, roko-neuro's context chunks and roko-agent
-(history compaction); roko-daimon and roko-dreams serve the parked cross-cut functors.
+uses roko-learn's playbooks, skills and section-effectiveness registry and roko-neuro's context chunks; roko-agent,
+roko-daimon and roko-dreams serve the parked cross-cut functors.
 
 ## Main types and functions
 
@@ -44,7 +45,7 @@ uses roko-learn's playbooks, skills and section-effectiveness registry, roko-neu
 - `BudgetPredictor` (`src/budget_predictor.rs`): predicts a task's token budget from its features and efficiency
   history.
 - `detect_conventions`, `ProjectConventions` (`src/conventions.rs`) and `TokenCounter` (`src/token_counter.rs`):
-  project conventions and model-aware token counts, which `roko chat` uses.
+  project conventions and model-aware token counts, which roko's chat uses.
 
 ```rust
 use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority};
@@ -100,12 +101,17 @@ cargo test -p roko-compose --features cross-cut-functors
 
 ## Why it looks like this
 
-- **One constructor for every system prompt.** Plan tasks, `roko chat` and editor sessions built their prompts three
+- **One constructor for every system prompt.** Plan tasks, roko's chat and editor sessions built their prompts three
   ways, and the editor's prompt lost its working directory (find-abe4be).
 - **Only the identities of the role templates survive.** The template bodies rendered prompts no run sent; their
   identity strings live in `src/role_identity.rs` (find-d23ce7).
 - **One retrieval design.** An uncalled second design (a bidding context provider, its Graph cells and a retrieval
   bidder) was deleted; the plan path's prompt builder is the one that runs (find-a403de).
+- **No plan enrichment, context mesh or history compaction here.** A 12-step pipeline that would have written plan
+  artifacts (briefs, decompositions, research memos, verify scripts) with a model per step, an `AGENTS.md` parser, a
+  cross-agent context mesh and a conversation compactor sat in this crate with no caller, and were deleted
+  (find-74e0d3). A plan comes from `roko plan generate` and `roko research enhance-plan`; roko-agent's tool loop
+  compacts a long conversation itself (`tool_loop/compaction.rs`).
 - **Budgets allocate density-greedy.** The VCG auction and its learning bidders were retired because no run ever
   registered a bidder; the strategy names still parse (backlog 4218).
 - **A task's declared files get a section of their own**, under the role's file budget, so a long spec cannot crowd

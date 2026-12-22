@@ -345,7 +345,7 @@ the existing one.
 The workflow:
 
 1. Task description mentions "implement a prompt budget system."
-2. SymbolResolver finds `PromptBudget` in `crates/roko-compose/src/templates/common.rs`.
+2. SymbolResolver finds `PromptBudget` in `crates/roko-compose/src/budget.rs`.
 3. Anti-pattern detection injects: "PromptBudget already exists. Do not create
    a new budget type. Extend or modify the existing one."
 4. The agent receives both the exact type signature (from resolution) and
@@ -382,5 +382,4 @@ parallel implementations.
 | `system-prompt-builder-9-layer.md` | Layer 7: Anti-Patterns |
 | `lost-in-the-middle-u-shape.md` | Placement::End rationale |
 | `role-templates-11.md` | Per-role anti-pattern budgets |
-| `enrichment-pipeline-13-step.md` | Pre-computed artifacts that include symbol refs |
 | [06-COMPOSITION.md](../../06-COMPOSITION.md) ss 10 | Parent chapter symbol resolution |

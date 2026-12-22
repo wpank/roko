@@ -2207,7 +2207,10 @@ mod tests {
         let backend = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
             .with_base_url(format!("http://{addr}"))
             .with_timeout_ms(5_000);
-        let agent = ToolLoopAgent::new(make_tool_loop(backend)).with_tools(test_tools());
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let agent = ToolLoopAgent::new(make_tool_loop(backend))
+            .with_tools(test_tools())
+            .with_worktree_path(workspace.path());
         let (live_tx, mut live_rx) = mpsc::channel::<LiveAgentEvent>(64);
         let boundary = ImmuneScreenedAgent::with_store(
             Box::new(agent),

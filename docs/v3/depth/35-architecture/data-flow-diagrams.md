@@ -207,8 +207,8 @@ system. Every arrow is a function call with real code behind it.
   | EpisodeLogger   |  crates/roko-learn/src/episode_logger.rs
   | episodes.jsonl  |  Record: task, model, cost, tokens, duration, verdicts
   |                 |
-  | engrams.jsonl   |  crates/roko-fs/src/file_substrate.rs
-  |                 |  Store agent output Signal in substrate
+  | attempts.jsonl  |  .roko/runs/<run>/: one settled verdict per attempt
+  |                 |  (a plan run writes no Signal to signals.jsonl)
   |                 |
   | state/graph/    |  crates/roko-graph/src/snapshot.rs
   |                 |  Checkpoint execution state for resume
@@ -228,10 +228,13 @@ system. Every arrow is a function call with real code behind it.
   | GateFailureRepl |  crates/roko-cli/src/runner/gate_dispatch.rs
   |                 |  Build revision plan from failure details
   | CascadeRouter   |  Record escalation outcome (if model was changed)
-  | Conductor       |  crates/roko-conductor/src/lib.rs
-  |  12 watchers:   |  Check for anomalies:
-  |  - stuck agent  |    budget exhaustion, quality degradation,
-  |  - circuit break|    latency spike, cost anomaly, stuck loops
+  | Conductor       |  crates/roko-conductor/src/lib.rs, evaluated every 5 s by
+  |  watchers:      |  crates/roko-cli/src/graph_task_dispatch/supervision.rs
+  |  - ghost-turn   |    on each running attempt: empty or repeated messages
+  |                 |    -> restart the attempt
+  |  - verify-run   |    iteration-loop, test-failure-budget, compile-fail-
+  |    watchers     |    repeat read the task's verify runs -> advice
+  |  - circuit break|  The plan's budget is held at dispatch, not by a watcher
   +------+---------+
 ```
 
@@ -333,6 +336,10 @@ The internal mechanics of Step 4 (ACT), showing the provider selection and tool 
 ## 4. Gate Validation Pipeline
 
 How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
+This ladder is `ProductionGateService`, which only `roko plan run --rich-topology`
+and the deep audit's re-runs reach. A default plan task is checked by its own
+verify steps and the workspace `[[gates.rungs]]` commands, each run as a `ShellGate`
+(`graph_task_dispatch/verification.rs`; roko-gate's README has the map).
 
 ```
   Agent output (code changes in worktree)
@@ -349,7 +356,8 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
          |
          v
   Rung 0: COMPILE -----> cargo check / tsc / go build
-         |                compile_errors.rs parses diagnostics
+         |                tool_output/rustc.rs parses rustc's diagnostics,
+         |                compile_errors.rs classifies them
          | pass?           |
          |            fail: Verdict { passed: false,
          v                   gate: "compile", details: error_msg }
@@ -386,19 +394,19 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
   | -> accept      |  | -> collect    |
   | Signal         |  | all verdicts  |
   +------+--------+  | -> feed back  |
-         |           | to replan     |
+         |           | to the retry  |
          v           +------+--------+
   Proceed to                |
   PERSIST step              v
-                      +-----+--------+
-                      | Replan Logic  |  gate_dispatch.rs
-                      |               |  build_gate_failure_plan_revision()
-                      | Include:      |
-                      |  - failed gate|  Which rung failed?
-                      |  - error msg  |  What was the error?
-                      |  - attempt #  |  How many retries so far?
-                      |  - prior diff |  What did the agent change?
-                      +------+--------+
+                      +-----+----------+
+                      | Retry feedback |  graph_task_dispatch/verification.rs
+                      |                |  classify_step_failure()
+                      | Include:       |
+                      |  - failed check|  Which check failed?
+                      |  - error msg   |  What was the error?
+                      |  - attempt #   |  How many retries so far?
+                      |  - prior diff  |  What did the agent change?
+                      +------+---------+
                              |
                              v
                       Feed failure context into
@@ -428,7 +436,7 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
   |   roko learn gates                          |
   +--------------------------------------------+
 
-  The 19 gate types (13 rung-dispatched + 6 standalone):
+  The gates:
 
   Rung-dispatched:
     R0: CompileGate
@@ -439,13 +447,11 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
     R5: PropertyTestGate, FactCheckGate
     R6: IntegrationGate, LlmJudgeGate
 
-  Standalone (invoked outside the rung pipeline):
+  Outside the ladder:
+    ShellGate         -- a plan task's verify steps and [[gates.rungs]] commands
     DiffGate          -- post-task diff analysis
-    CodeExecutionGate -- sandboxed code execution
-    ShellGate         -- arbitrary shell command verification
-    BenchmarkRegressionGate -- performance benchmarks
-    FormatCheckGate   -- code formatting (cargo fmt)
-    SecurityScanGate  -- security scanning
+    BenchmarkRegressionGate -- performance benchmarks against stored baselines
+    schema, judge and citations rungs -- selected by a work-domain pack
 ```
 
 ---
@@ -744,9 +750,9 @@ How an API request flows through `roko serve`.
   +------+--------+
   | Axum Router    |  crates/roko-serve/src/routes/
   | (roko-serve)   |  REST routes organized by subsystem:
-  |                |   /health, /api/metrics, /api/plans, /api/research,
-  |                |   /api/agents, /api/knowledge, /api/learn,
-  |                |   /api/config, /api/events, /api/feeds, etc.
+  |                |   /health, /metrics, /api/plans, /api/agents,
+  |                |   /api/knowledge, /api/learn, /api/config,
+  |                |   /api/events, /api/feeds, etc.
   +------+--------+
          |
          v
@@ -799,8 +805,8 @@ No global database, no external server dependency.
 ```
   .roko/                            (gitignored -- local state only)
     |
-    +-- engrams.jsonl              Signal log (append-only JSONL)
-    |                              Every Signal ever created
+    +-- signals.jsonl              Signal log (append-only JSONL)
+    |                              What roko serve stores; plan runs do not write it
     |                              Content-addressed, immutable lines
     |
     +-- episodes.jsonl             Episode log (agent turn records)
@@ -865,7 +871,7 @@ How a Signal is born, lives, and (optionally) dies.
     v
   Store.put(signal) -> ContentHash
     |  Idempotent: same content = same hash = no duplicate
-    |  Written to .roko/engrams.jsonl
+    |  Written to .roko/signals.jsonl
     v
   Active life
     |  Queried via Store.query() or Store.query_similar() (HDC)
@@ -913,10 +919,9 @@ How the SystemPromptBuilder assembles the 9 layers into a single prompt.
          |
          v
   Layer 1: ROLE IDENTITY                               [Cache tier: SYSTEM]
-    "You are a senior Rust engineer working on the roko project."
-    Source: crates/roko-compose/src/templates/{role}.rs
-    11 role templates: implementer, reviewer, researcher, refactorer,
-    strategist, conductor, integration, scribe, quick, task_impl, common
+    "You are the Implementer. Your job is to write production-quality code..."
+    Source: crates/roko-compose/src/role_identity.rs (role_identity_for)
+    the main roles' texts; any other role gets a line naming its label
          |
   Layer 2: CONVENTIONS                                  [Cache tier: SYSTEM]
     "Follow these conventions: snake_case, thiserror for errors,

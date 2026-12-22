@@ -37,7 +37,7 @@ pub(super) struct CheapFactoryAgent {
     pub(super) timeout_ms: u64,
     /// What its calls may spend, as an audit's allowance bounds a B3 review
     /// (gap-d76b1b); `None` leaves a one-shot helper call unbounded.
-    pub(super) allowance: Option<Arc<dyn crate::dispatch_v2::CallAllowance>>,
+    pub(super) allowance: Option<Arc<dyn crate::dispatch::CallAllowance>>,
 }
 
 /// The output of a helper call that never reached a provider.
@@ -422,10 +422,9 @@ pub(super) fn upstream_outputs(input: &[Signal]) -> Vec<(String, Vec<String>)> {
 
 /// Build a reasonable `RoutingContext` for Graph task dispatch.
 ///
-/// This provides the cascade router with actionable task signals without
-/// requiring the full runner-v2 internal state. The Graph engine has less
-/// runtime state than the event loop, so fields like `active_agents` and
-/// `ready_queue_depth` are set to sane defaults.
+/// This gives the cascade router actionable task signals from the task and
+/// its role. A task's dispatch does not see the run's scheduler, so fields
+/// like `active_agents` and `ready_queue_depth` are set to fixed defaults.
 ///
 /// The task's authored `category`, `complexity_band` and `reasoning_level`
 /// win over what its role and tier suggest. The context is a first

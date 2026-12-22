@@ -1,6 +1,7 @@
 //! Verify dispatch: the inline gate rung executor, `run_gate_once` (no
 //! production caller; see its docs), and the helpers Graph dispatch shares
-//! with it: auto-fix, compile ownership and verify-step gates.
+//! with it: auto-fix and verify-step gates; the compile lock their cargo
+//! steps take is `roko_gate::compile_lock`.
 //!
 //! Sub-modules extracted for clarity:
 //! - [`cargo_command`](super::cargo_command) — Cargo command parsing/fingerprinting
@@ -8,9 +9,8 @@
 //! - [`gate_report`](super::gate_report) — output rendering and failure classification
 //! - [`gate_adapter`](super::gate_adapter) — `RunnerProductionGateAdapter` and artifact store
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::Arc;
 use std::time::Instant;
 
 use roko_core::config::{GateMode, GatesConfig};
@@ -19,6 +19,7 @@ use roko_core::{
     Verdict, Verify,
 };
 use roko_fs::RokoLayout;
+use roko_gate::compile_lock::acquire_compile_ownership;
 use roko_gate::diff_gate::DiffPayload;
 use roko_gate::llm_judge_gate::JudgePayload;
 use roko_gate::rung_dispatch::{
@@ -30,7 +31,7 @@ use roko_gate::test_gate::TestGate;
 use roko_gate::verdict_publisher::VerdictPublisher;
 use roko_gate::{GatePayload, PlanComplexity, ShellGate};
 use tokio::process::Command;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 use tracing::{error, info, warn};
 
@@ -109,243 +110,27 @@ impl GateTaskContext {
     }
 }
 
-pub(crate) fn fast_mode_enabled() -> bool {
-    std::env::var("ROKO_FAST_MODE").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
-fn task_verify_only_enabled() -> bool {
-    std::env::var("ROKO_TASK_VERIFY_ONLY").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
+/// FAST mode gives a task's verification to its one authored verify step:
+/// a task with none, or with more than one, is refused.
 fn fast_task_verify_contract_error(
     fast_mode: bool,
-    task_verify_only: bool,
     authored_verify_count: usize,
 ) -> Option<String> {
-    (fast_mode && task_verify_only && authored_verify_count != 1).then(|| {
+    (fast_mode && authored_verify_count != 1).then(|| {
         format!(
             "FAST task-owned verification requires exactly one authored verify step; found {authored_verify_count}"
         )
     })
 }
 
-fn effective_gate_mode(configured: GateMode, fast_mode: bool, task_verify_only: bool) -> GateMode {
-    // Backward-compatible fail-safe for callers of the original FAST switch.
-    // The supported wrapper now sets `ROKO_GATE_MODE=focused` explicitly.
-    if fast_mode && task_verify_only && configured == GateMode::Full {
+/// The gate mode a rung runs in: FAST narrows `full` to `focused`, as
+/// `./dev.sh fast` asks with `ROKO_GATE_MODE=focused`.
+fn effective_gate_mode(configured: GateMode, fast_mode: bool) -> GateMode {
+    if fast_mode && configured == GateMode::Full {
         GateMode::Focused
     } else {
         configured
     }
-}
-
-// ── Compile coordination ────────────────────────────────────────────────
-
-#[derive(Default)]
-struct CompileCoordinatorRegistry {
-    repositories: HashMap<PathBuf, Weak<Semaphore>>,
-    workdir_keys: HashMap<PathBuf, PathBuf>,
-}
-
-type CompileCoordinators = Mutex<CompileCoordinatorRegistry>;
-
-/// This process's compile semaphore for `workdir`'s repository, and the key
-/// of that repository: its canonical git common dir, or `workdir` itself
-/// outside git.
-async fn compile_coordinator(workdir: &Path, permits: usize) -> (Arc<Semaphore>, PathBuf) {
-    static COORDINATORS: OnceLock<CompileCoordinators> = OnceLock::new();
-    let coordinators =
-        COORDINATORS.get_or_init(|| Mutex::new(CompileCoordinatorRegistry::default()));
-    let workdir_key = workdir.to_path_buf();
-    {
-        let coordinators = coordinators
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(repository) = coordinators.workdir_keys.get(&workdir_key)
-            && let Some(existing) = coordinators
-                .repositories
-                .get(repository)
-                .and_then(Weak::upgrade)
-        {
-            return (existing, repository.clone());
-        }
-    }
-
-    let common_dir = timeout(
-        Duration::from_secs(2),
-        Command::new("git")
-            .args(["rev-parse", "--git-common-dir"])
-            .current_dir(workdir)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .filter(|output| output.status.success())
-    .and_then(|output| String::from_utf8(output.stdout).ok())
-    .map(|path| {
-        let path = PathBuf::from(path.trim());
-        if path.is_absolute() {
-            path
-        } else {
-            workdir.join(path)
-        }
-    })
-    .unwrap_or_else(|| workdir.to_path_buf());
-    let repository = tokio::fs::canonicalize(&common_dir)
-        .await
-        .unwrap_or(common_dir);
-
-    let mut coordinators = coordinators
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    coordinators
-        .workdir_keys
-        .insert(workdir_key, repository.clone());
-    if let Some(existing) = coordinators
-        .repositories
-        .get(&repository)
-        .and_then(Weak::upgrade)
-    {
-        return (existing, repository);
-    }
-    coordinators
-        .repositories
-        .retain(|_, coordinator| coordinator.strong_count() > 0);
-    let coordinator = Arc::new(Semaphore::new(permits.max(1)));
-    coordinators
-        .repositories
-        .insert(repository.clone(), Arc::downgrade(&coordinator));
-    (coordinator, repository)
-}
-
-/// What a cargo command holds while it runs: this process's compile permit
-/// and, in a git repository whose slot files could be opened, one of the
-/// build slots the repository shares with other roko processes. Dropping it
-/// releases the slot, then the permit.
-#[derive(Debug)]
-pub(crate) struct CompileOwnership {
-    _slot: Option<BuildSlot>,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
-
-/// One cross-process build slot: an exclusive advisory lock on a lock file
-/// in [`build_slot_dir`], held until dropped (gap-c89b40).
-#[derive(Debug)]
-pub(crate) struct BuildSlot {
-    _lock: std::fs::File,
-}
-
-/// Where the roko processes that build in one repository take turns, like
-/// the in-process permits per repository: `roko-build-slots/` in its git
-/// common dir (`repository`), which all its worktrees share and no `git
-/// status` lists. `None` outside a git repository.
-fn build_slot_dir(repository: &Path) -> Option<PathBuf> {
-    (repository.join("HEAD").is_file() && repository.join("objects").is_dir())
-        .then(|| repository.join("roko-build-slots"))
-}
-
-/// Take one of `slots` build slots in `dir`, waiting up to `max_wait` for one
-/// to free up. `Ok(None)` when the slot files can't be opened or locked at
-/// all: the build then runs on this process's compile permit alone.
-async fn acquire_build_slot(
-    dir: &Path,
-    slots: usize,
-    max_wait: Duration,
-) -> Result<Option<BuildSlot>, String> {
-    use fs2::FileExt as _;
-    let unavailable = |error: std::io::Error| {
-        warn!(
-            dir = %dir.display(),
-            %error,
-            "build slots unavailable; using this process's compile permit alone"
-        );
-        Ok(None)
-    };
-    if let Err(error) = std::fs::create_dir_all(dir) {
-        return unavailable(error);
-    }
-    let started = Instant::now();
-    let mut pause = Duration::from_millis(25);
-    loop {
-        for slot in 0..slots.max(1) {
-            let lock = match std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(dir.join(format!("slot-{slot}.lock")))
-            {
-                Ok(lock) => lock,
-                Err(error) => return unavailable(error),
-            };
-            match lock.try_lock_exclusive() {
-                Ok(()) => return Ok(Some(BuildSlot { _lock: lock })),
-                Err(error) if error.kind() == fs2::lock_contended_error().kind() => {}
-                Err(error) => return unavailable(error),
-            }
-        }
-        let waited = started.elapsed();
-        if waited >= max_wait {
-            return Err(format!(
-                "no build slot in {} freed up within {}s",
-                dir.display(),
-                max_wait.as_secs()
-            ));
-        }
-        tokio::time::sleep(pause.min(max_wait.saturating_sub(waited))).await;
-        pause = (pause * 2).min(Duration::from_secs(1));
-    }
-}
-
-pub(crate) async fn acquire_compile_ownership(
-    workdir: &Path,
-    permits: usize,
-    max_wait: Duration,
-    plan_id: &str,
-    task_id: &str,
-    command: &str,
-) -> Result<CompileOwnership, String> {
-    let started = Instant::now();
-    let (coordinator, repository) = compile_coordinator(workdir, permits).await;
-    let permit = timeout(max_wait, coordinator.acquire_owned())
-        .await
-        .map_err(|_| format!("compile ownership timed out for `{command}`"))?
-        .map_err(|_| "compile ownership semaphore closed".to_string())?;
-    // Then a slot shared with the other roko processes that build in this
-    // repository, in what is left of the wait (gap-c89b40).
-    let build_slot = match build_slot_dir(&repository) {
-        Some(dir) => acquire_build_slot(&dir, permits, max_wait.saturating_sub(started.elapsed()))
-            .await
-            .map_err(|error| format!("compile ownership timed out for `{command}`: {error}"))?,
-        None => None,
-    };
-    info!(
-        plan_id,
-        task_id,
-        command,
-        wait_ms = elapsed_millis(started),
-        compile_concurrency = permits.max(1),
-        build_slot = build_slot.is_some(),
-        "compile ownership acquired"
-    );
-    Ok(CompileOwnership {
-        _slot: build_slot,
-        _permit: permit,
-    })
 }
 
 pub(super) fn elapsed_millis(started: Instant) -> u64 {
@@ -924,13 +709,13 @@ pub async fn run_gate_once(
         "gate rung starting"
     );
 
-    let fast_mode = fast_mode_enabled();
-    let cargo_profile =
-        (fast_mode && cargo_profile_available(&workdir, "dev-fast")).then_some("dev-fast");
-    let task_verify_only = task_verify_only_enabled();
+    // FAST mode, read once for the rung.
+    let fast = crate::graph_execution::fast_lane::FastMode::from_env(&workdir);
+    let fast_mode = fast.is_some();
+    let cargo_profile = fast.and_then(|fast| fast.attempts.cargo_profile);
     let mut task_verify_contract_error =
-        fast_task_verify_contract_error(fast_mode, task_verify_only, verify_steps.len());
-    let configured_mode = effective_gate_mode(gates_config.mode, fast_mode, task_verify_only);
+        fast_task_verify_contract_error(fast_mode, verify_steps.len());
+    let configured_mode = effective_gate_mode(gates_config.mode, fast_mode);
     let planned_files = task_context
         .as_ref()
         .map(|context| context.planned_files.as_slice())
@@ -1044,11 +829,12 @@ pub async fn run_gate_once(
         &gate_target_crates,
         main_target_dir.as_deref(),
         &gates_config.env_passthrough,
+        fast_mode,
     );
 
-    let execute_pipeline = gate_mode == GateMode::Full && (!task_verify_only || focused_fallback);
+    let execute_pipeline = gate_mode == GateMode::Full && (!fast_mode || focused_fallback);
     let targeted_check =
-        (execute_pipeline && !focused_fallback && !gates_config.has_custom_rungs())
+        (fast_mode && execute_pipeline && !focused_fallback && !gates_config.has_custom_rungs())
             .then(|| targeted_cargo_check(&workdir, &gate_target_crates))
             .flatten();
     if let Some(targeted) = targeted_check.as_ref() {
@@ -1322,6 +1108,7 @@ pub async fn run_gate_once(
                 main_target_dir.as_deref(),
                 gates_config.compile_concurrency,
                 &gates_config.env_passthrough,
+                fast_mode,
             )
             .await
         } else {
@@ -1777,7 +1564,11 @@ fn build_rung_execution_config(
     let generated_test_artifacts: Option<Arc<dyn roko_gate::generated_test_gate::ArtifactStore>> = {
         // `.roko/generated-tests/`: where the Graph dispatcher wrote eval
         // artifacts before S05 F2 removed that write.
-        let store = FsGeneratedArtifactStore::new(workdir.join(".roko"));
+        let store = FsGeneratedArtifactStore::new(
+            roko_fs::RokoLayout::for_project(&workdir)
+                .root()
+                .to_path_buf(),
+        );
         if store.matching_entries("generated-tests/gen_").is_empty() {
             None
         } else {
@@ -1830,7 +1621,8 @@ pub(crate) const GATE_RUNG_ENV: [&str; 4] = [
 
 /// The gate payload signal of one rung. Its commands get `env_passthrough`
 /// (`[gates] env_passthrough`) on top of the gate allowlist, as Graph verify
-/// steps do (gap-bbbfbc).
+/// steps do (gap-bbbfbc); in FAST mode (`fast_mode`) they build in the
+/// `dev-fast` profile when `workdir` declares it.
 fn gate_signal(
     plan_id: &str,
     task_id: &str,
@@ -1839,6 +1631,7 @@ fn gate_signal(
     target_crates: &[String],
     main_target_dir: Option<&Path>,
     env_passthrough: &[String],
+    fast_mode: bool,
 ) -> Signal {
     let attempt_sentinel = RokoLayout::for_project(workdir)
         .gate_attempts_dir()
@@ -1857,7 +1650,7 @@ fn gate_signal(
         .with_env(rung_env, rung.to_string())
         .with_env(sentinel_env, attempt_sentinel.to_string_lossy().to_string());
 
-    if fast_mode_enabled() && cargo_profile_available(workdir, "dev-fast") {
+    if fast_mode && cargo_profile_available(workdir, "dev-fast") {
         payload = payload.with_cargo_profile("dev-fast");
     }
 
@@ -1980,6 +1773,7 @@ async fn run_focused_baseline_verify(
     main_target_dir: Option<&Path>,
     compile_concurrency: usize,
     env_passthrough: &[String],
+    fast_mode: bool,
 ) -> Option<Vec<GateVerdictSummary>> {
     let steps = steps
         .into_iter()
@@ -2000,6 +1794,7 @@ async fn run_focused_baseline_verify(
         target_crates,
         main_target_dir,
         env_passthrough,
+        fast_mode,
     );
     let ctx = roko_core::Context::now();
     let verdicts = run_verify_steps(
@@ -2130,18 +1925,15 @@ mod tests {
 
     #[test]
     fn fast_task_verify_only_requires_exactly_one_authored_step() {
-        assert!(fast_task_verify_contract_error(true, true, 0).is_some());
-        assert!(fast_task_verify_contract_error(true, true, 2).is_some());
-        assert!(fast_task_verify_contract_error(true, true, 1).is_none());
-
+        assert!(fast_task_verify_contract_error(true, 0).is_some());
+        assert!(fast_task_verify_contract_error(true, 2).is_some());
+        assert!(fast_task_verify_contract_error(true, 1).is_none());
         assert!(
-            fast_task_verify_contract_error(false, true, 0).is_none(),
-            "default mode preserves the existing verify-only behavior"
+            fast_task_verify_contract_error(false, 0).is_none(),
+            "outside FAST a task may have any number of verify steps"
         );
-        assert!(
-            fast_task_verify_contract_error(true, false, 0).is_none(),
-            "FAST canonical verification is unaffected"
-        );
+        assert_eq!(effective_gate_mode(GateMode::Full, true), GateMode::Focused);
+        assert_eq!(effective_gate_mode(GateMode::Full, false), GateMode::Full);
     }
 
     #[test]
@@ -2505,7 +2297,7 @@ path = "src/shared.rs"
     #[tokio::test]
     async fn verify_steps_fail_when_a_piped_command_fails_before_tail() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[]);
+        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[], false);
         let ctx = roko_core::Context::now();
         let step = VerifyStep {
             phase: "test".to_string(),
@@ -2525,7 +2317,7 @@ path = "src/shared.rs"
     #[tokio::test]
     async fn verify_steps_pass() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[]);
+        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[], false);
         let ctx = roko_core::Context::now();
         let step = VerifyStep {
             phase: "structural".to_string(),
@@ -2542,56 +2334,22 @@ path = "src/shared.rs"
         assert_eq!(verdicts.first().map(|verdict| verdict.passed), Some(true));
     }
 
-    /// gap-c89b40: processes that build in one repository take turns through
-    /// its build slots. A second holder of the only slot waits for it, a second
-    /// slot is free, and a released slot can be taken again.
-    #[tokio::test]
-    async fn build_slots_are_shared_through_lock_files() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let dir = tempdir.path().join(".roko-build-slots");
-        let first = acquire_build_slot(&dir, 1, Duration::from_secs(5))
-            .await
-            .expect("the first slot")
-            .expect("slot files open");
-        let error = acquire_build_slot(&dir, 1, Duration::from_millis(50))
-            .await
-            .expect_err("the only slot is held");
-        assert!(error.contains("no build slot"), "{error}");
-        let second = acquire_build_slot(&dir, 2, Duration::from_millis(50))
-            .await
-            .expect("the second slot")
-            .expect("slot files open");
-
-        drop(first);
-        drop(second);
-        let again = acquire_build_slot(&dir, 1, Duration::from_millis(50))
-            .await
-            .expect("the released slot");
-        assert!(again.is_some());
-    }
-
-    /// gap-c89b40: a repository's build slots live in its git common dir, which
-    /// every worktree shares and `git status` never lists; outside git there
-    /// are none.
-    #[test]
-    fn build_slots_live_in_the_git_common_dir() {
-        let repo = git_repo();
-        let common_dir = repo.path().join(".git");
-        assert_eq!(
-            build_slot_dir(&common_dir),
-            Some(common_dir.join("roko-build-slots"))
-        );
-        let plain = tempfile::tempdir().expect("tempdir should be created");
-        assert_eq!(build_slot_dir(plain.path()), None);
-    }
-
     /// gap-bbbfbc: a runner gate payload hands its commands `[gates]
     /// env_passthrough`, as Graph verify payloads do.
     #[test]
     fn gate_signal_payload_carries_env_passthrough() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let passthrough = vec!["DATABASE_URL".to_string()];
-        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &passthrough);
+        let signal = gate_signal(
+            "plan",
+            "task",
+            2,
+            tempdir.path(),
+            &[],
+            None,
+            &passthrough,
+            false,
+        );
         let payload: GatePayload = signal.body.as_json().expect("gate payload");
         assert_eq!(payload.env_passthrough, ["DATABASE_URL"]);
     }
@@ -3679,7 +3437,7 @@ cargo_fix_enabled = false
         let passthrough = [PASSED.to_string()];
         let rung_out = dir.path().join("rung.env");
         let gate = verify_step_gate("T1", &verify_step(&dump_env_command(&rung_out)), None);
-        let signal = gate_signal("plan", "T1", 0, dir.path(), &[], None, &passthrough);
+        let signal = gate_signal("plan", "T1", 0, dir.path(), &[], None, &passthrough, false);
 
         let verdict = gate.verify(&signal, &roko_core::Context::at(0)).await;
 

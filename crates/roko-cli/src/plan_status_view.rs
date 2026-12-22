@@ -726,6 +726,37 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
         assert!(readings.starts_with("  1/3 tasks · 2m 0"), "{text}");
         assert!(readings.contains(" · $0.84 of $3.00 · "), "{text}");
         assert!(readings.ends_with(" · 1/3 checks"), "{text}");
+        // find-765147: `roko status` lists the run with the same SPENT, the
+        // settled spend and the open try's calls from one commit.
+        let workspace_status = crate::status_view::collect(root).await;
+        let listed = workspace_status
+            .runs
+            .iter()
+            .find(|run| run.plan_id == "demo")
+            .expect("roko status lists the run");
+        assert_eq!(term_style::money(listed.spent_usd), "$0.84");
+        // find-765147: `roko diagnose --json` gives the run the same SPENT,
+        // where it gives the run's spend: the run, its state, and the plan's
+        // spend over its runs, which the cost ledger has no call of here.
+        let report =
+            crate::commands::diagnose::build_report(root, "demo", false).expect("diagnose report");
+        let json = serde_json::to_value(&report).expect("diagnose --json");
+        let spent = |pointer: &str| json.pointer(pointer).and_then(serde_json::Value::as_f64);
+        assert_eq!(
+            spent("/graph_run/spent_usd")
+                .map(term_style::money)
+                .as_deref(),
+            Some("$0.84"),
+            "{json}"
+        );
+        assert_eq!(
+            spent("/run_state/total_cost_usd")
+                .map(term_style::money)
+                .as_deref(),
+            Some("$0.84"),
+            "{json}"
+        );
+        assert_eq!(spent("/total_cost_usd"), None, "{json}");
 
         // Every task passed and the run ended: TIME is the run's own.
         let (workspace, run_id, _lock) =

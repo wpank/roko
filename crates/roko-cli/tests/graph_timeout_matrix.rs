@@ -177,7 +177,6 @@ fn plan_run(workspace: &ScriptedPlanWorkspace, extra: &[&str]) -> Command {
     let mut command = roko(workspace, &["--json", "plan", "run"]);
     command
         .arg(format!("plans/{PLAN}"))
-        .arg("--no-tui")
         .arg("--workdir")
         .arg(&workspace.repo)
         .arg("--log-file")

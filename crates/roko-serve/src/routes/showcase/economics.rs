@@ -18,7 +18,6 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use roko_core::DashboardEvent;
-use roko_learn::self_model::gate::CALIBRATION_FILE;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -101,7 +100,7 @@ pub fn start_calibration_mirror(state: Arc<AppState>) -> JoinHandle<()> {
 
 /// Where the workspace's calibration export lives.
 fn calibration_path(state: &AppState) -> PathBuf {
-    state.workdir.join(".roko").join(CALIBRATION_FILE)
+    roko_fs::RokoLayout::for_project(&state.workdir).self_model_calibration_path()
 }
 
 /// Publish the export at `path` when its bytes differ from `seen`, the digest of the version

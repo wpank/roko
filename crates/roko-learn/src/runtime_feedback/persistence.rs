@@ -234,14 +234,14 @@ pub struct ProjectLearningSnapshot {
 /// Order: root episodes (canonical) -> learn dir -> memory dir.
 #[must_use]
 pub fn project_episode_paths(workdir: impl AsRef<Path>) -> Vec<PathBuf> {
-    let roko = workdir.as_ref().join(".roko");
+    let layout = roko_fs::RokoLayout::for_project(workdir);
     vec![
         // Canonical: root episodes.jsonl
-        roko.join("episodes.jsonl"),
+        layout.episodes_path(),
         // Legacy pre-V3 learning-runtime sink.
-        roko.join("learn").join("episodes.jsonl"),
+        layout.learn_dir().join("episodes.jsonl"),
         // Legacy pre-V2 memory sink.
-        roko.join("memory").join("episodes.jsonl"),
+        layout.memory_dir().join("episodes.jsonl"),
     ]
 }
 
@@ -277,7 +277,7 @@ pub async fn read_project_episodes_lossy(
 pub async fn read_project_efficiency_events(
     workdir: impl AsRef<Path>,
 ) -> Result<Vec<AgentEfficiencyEvent>, LearningRuntimeError> {
-    read_efficiency_events(&workdir.as_ref().join(".roko/learn/efficiency.jsonl")).await
+    read_efficiency_events(&roko_fs::RokoLayout::for_project(workdir).efficiency_path()).await
 }
 
 /// Read the current project learning artifacts for CLI/API presentation.
@@ -289,15 +289,15 @@ pub async fn read_project_learning_snapshot(
     workdir: impl AsRef<Path>,
 ) -> Result<ProjectLearningSnapshot, LearningRuntimeError> {
     let workdir = workdir.as_ref();
-    let roko = workdir.join(".roko");
-    let efficiency_path = roko.join("learn").join("efficiency.jsonl");
-    let provider_model_outcomes_path = roko.join("learn").join("provider-model-outcomes.jsonl");
-    let efficiency_summaries_path = roko.join("learn").join("efficiency-summaries.jsonl");
-    let gate_outcomes_path = roko.join("learn").join("gate-outcomes.jsonl");
-    let retry_outcomes_path = roko.join("learn").join("retry-outcomes.jsonl");
-    let knowledge_seeds_path = roko.join("learn").join("knowledge-seeds.jsonl");
-    let cascade_router_path = roko.join("learn").join("cascade-router.json");
-    let knowledge_path = roko.join("neuro").join("knowledge.jsonl");
+    let paths = LearningPaths::for_project(workdir);
+    let efficiency_path = paths.efficiency_jsonl;
+    let provider_model_outcomes_path = paths.provider_model_outcomes_jsonl;
+    let efficiency_summaries_path = paths.efficiency_summaries_jsonl;
+    let gate_outcomes_path = paths.gate_outcomes_jsonl;
+    let retry_outcomes_path = paths.retry_outcomes_jsonl;
+    let knowledge_seeds_path = paths.knowledge_seeds_jsonl;
+    let cascade_router_path = paths.cascade_router_json;
+    let knowledge_path = roko_fs::RokoLayout::for_project(workdir).knowledge_path();
 
     let episodes = read_project_episodes_lossy(workdir).await?;
     let resolved_episode_path = resolve_project_episode_path(workdir);

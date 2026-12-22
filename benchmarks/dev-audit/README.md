@@ -12,8 +12,10 @@ python3 scripts/dev_benchmark.py list
 python3 scripts/dev_benchmark.py run --dry-run --base <commit>
 ```
 
-The stock command lanes use providers, so execution fails closed without both `--allow-network`
-and an explicit `--max-cost-usd` ceiling. Commands are argv arrays rather than shell strings. The
+`run`, with or without `--dry-run`, refuses a selected fixture whose plan has no `tasks.toml` at the
+base commit, since every sample runs the plan from a checkout of that commit; the stock fixtures are
+finished plans kept under `plans/archive/`. The stock command lanes use providers, so execution fails closed without both
+`--allow-network` and an explicit `--max-cost-usd` ceiling. Commands are argv arrays rather than shell strings. The
 runner also caps repetitions, per-command deadline, total deadline envelope, run count, free disk,
 session size, and individual cache size.
 

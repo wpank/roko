@@ -64,7 +64,9 @@ fn compute_disk_usage(workdir: &Path) -> Result<DiskUsageResponse, std::io::Erro
         "normal"
     };
 
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     let target_dir = workdir.join("target");
     let worktrees_dir = workdir.join(".claude").join("worktrees");
 

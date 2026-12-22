@@ -80,7 +80,7 @@ cargo test -p roko-std --features chain chain_tools_have_handlers_when_feature_e
 - `tests/golden_tools.rs`: every built-in definition has a name, a description and an object schema.
 - `tests/property_tests.rs`: proptest over tool inputs: no panics, write-read round trips, idempotent edits.
 - `src/tool/builtin/sandbox/secret_read_cases.txt`: the commands that must not read a key file. The sandbox's tests,
-  roko-agent's Claude CLI guard tests and the guard script (`crates/roko-agent/src/claude_cli_guard.py`) share it.
+  roko-agent's Claude CLI hook tests and `crates/roko-cli/tests/claude_hook.rs` share it.
 
 ## Why it looks like this
 

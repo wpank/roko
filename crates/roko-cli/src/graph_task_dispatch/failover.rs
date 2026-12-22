@@ -225,7 +225,7 @@ fn failover_route_event(
     plan_id: &str,
     task_id: &str,
     attempt: u32,
-    target: &crate::dispatch_v2::ProviderDispatchSpec,
+    target: &crate::dispatch::ProviderDispatchSpec,
     refusals: &[ProviderRefusal],
     rung: Option<String>,
     step: u32,
@@ -460,7 +460,7 @@ impl GraphTaskDispatcher {
         allowance: Option<&TryAllowance>,
         dashboard: Option<DashboardRow<'_>>,
         theta: Option<&HarnessParams>,
-    ) -> Result<(crate::dispatch_v2::AgentResultDispatch, FailoverChain)> {
+    ) -> Result<(crate::dispatch::AgentResultDispatch, FailoverChain)> {
         let pinned = self.cli_model_override.is_some();
         let mut candidate = DispatchCandidate {
             model_key: request.model_key.clone(),
@@ -811,7 +811,7 @@ impl GraphTaskDispatcher {
         spec: &TaskExecutionSpec,
         task_id: &str,
         attempt_key: &str,
-        target: &crate::dispatch_v2::ProviderDispatchSpec,
+        target: &crate::dispatch::ProviderDispatchSpec,
         waited: &mut Duration,
         progress: Option<&super::watchdog::AttemptProgress>,
     ) -> bool {
@@ -929,9 +929,9 @@ impl GraphTaskDispatcher {
     fn resolve_candidate(
         &self,
         candidate: &DispatchCandidate,
-    ) -> crate::dispatch_v2::ProviderDispatchSpec {
+    ) -> crate::dispatch::ProviderDispatchSpec {
         let config = candidate.config.as_ref().unwrap_or(&self.config);
-        crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(config))
+        crate::dispatch::ProviderDispatchResolver::new(Arc::clone(config))
             .resolve(&candidate.model_key)
     }
 
@@ -946,7 +946,7 @@ impl GraphTaskDispatcher {
         candidate: &DispatchCandidate,
         request: &AgentDispatchRequest,
     ) -> Option<ProviderRefusal> {
-        use crate::dispatch_v2::ProviderRuntime;
+        use crate::dispatch::ProviderRuntime;
         use roko_learn::provider_health::ErrorClass;
 
         let target = self.resolve_candidate(candidate);
@@ -986,7 +986,7 @@ impl GraphTaskDispatcher {
                 true,
             ));
         }
-        if let Err(error) = crate::dispatch_v2::validate_contract_support(request, &target) {
+        if let Err(error) = crate::dispatch::provider::validate_contract_support(request, &target) {
             return Some(refusal(
                 "contract_unsupported",
                 error.to_string(),
@@ -1195,7 +1195,9 @@ impl GraphTaskDispatcher {
                 continue;
             }
             only_unguarded = false;
-            if let Err(error) = crate::dispatch_v2::validate_contract_support(request, &target) {
+            if let Err(error) =
+                crate::dispatch::provider::validate_contract_support(request, &target)
+            {
                 skipped.push(format!("{}: {error}", candidate.model_key));
                 continue;
             }
@@ -1246,7 +1248,7 @@ impl GraphTaskDispatcher {
     /// `openai_compat` provider whose command is `codex` counts as Codex.
     fn unguarded_in_checkout(
         &self,
-        target: &crate::dispatch_v2::ProviderDispatchSpec,
+        target: &crate::dispatch::ProviderDispatchSpec,
     ) -> Option<ProviderKind> {
         if self.workspace_provider.is_some()
             || self.config.runner.allow_unguarded_agents_in_checkout
@@ -1254,7 +1256,7 @@ impl GraphTaskDispatcher {
             return None;
         }
         let kind = match &target.runtime {
-            crate::dispatch_v2::ProviderRuntime::Cli(cli) => cli.descriptor.provider_kind,
+            crate::dispatch::ProviderRuntime::Cli(cli) => cli.descriptor.provider_kind,
             _ => target.provider_kind,
         };
         UNGUARDED_CLI_KINDS.contains(&kind).then_some(kind)
@@ -1278,7 +1280,7 @@ impl GraphTaskDispatcher {
         }) {
             return Err(format!("provider `{provider_id}` is unavailable too"));
         }
-        if let crate::dispatch_v2::ProviderRuntime::Unsupported(unsupported) = &target.runtime {
+        if let crate::dispatch::ProviderRuntime::Unsupported(unsupported) = &target.runtime {
             return Err(format!(
                 "provider `{provider_id}` is not dispatchable: {}",
                 unsupported.detail
@@ -1482,7 +1484,7 @@ pub(super) fn lasting_immune_denial(reason: &str) -> Option<String> {
 /// The words of a provider that rejected roko's credentials in `dispatch`,
 /// whose failed result said `text`, naming how to log in (backlog 1116).
 pub(super) fn rejected_credentials(
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    dispatch: &crate::dispatch::AgentResultDispatch,
     text: &str,
 ) -> String {
     let key_env = dispatch
@@ -3040,14 +3042,29 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         assert_eq!(invocations(&calls), 0, "nothing failed over");
     }
 
-    /// A stand-in provider that serves `capacity` calls at once, each after
-    /// `hold`, with `answer`, and refuses any call beyond them with HTTP 429
-    /// and a `Retry-After` of one second, as z.ai refuses calls past an
-    /// account's concurrency. It takes `calls` calls and records each one's
+    /// How long [`spawn_concurrency_limited_mock`] holds the calls it took
+    /// for a refusal that never comes, well inside the fixtures' provider
+    /// timeout: a test that sends no call over capacity then fails on what
+    /// the stand-in saw instead of hanging.
+    const REFUSAL_WAIT: Duration = Duration::from_secs(FIXTURE_HANG_GUARD_SECS / 2);
+
+    /// A stand-in provider that takes `capacity` calls at once and refuses a
+    /// call beyond them with HTTP 429 and a `Retry-After` of one second, as
+    /// z.ai refuses calls past an account's concurrency. It takes `calls`
+    /// calls, answers the ones it takes with `answer`, and records each one's
     /// arrival and status.
+    ///
+    /// Whether it refuses a call depends on the order the calls come in, not
+    /// on when: on a loaded runner they can reach it seconds apart
+    /// (bug-db046a). The calls it takes stay in flight until it has refused
+    /// one, however late that call comes, and then for `hold`, so a call the
+    /// refused task makes within `hold` finds it still full; a call it takes
+    /// after that is answered at once. Its base URL has a path of its own:
+    /// the process-wide limiter keeps what a refusal taught by endpoint, and
+    /// another test's stand-in may have had the same port.
     fn spawn_concurrency_limited_mock(
         capacity: usize,
-        hold: std::time::Duration,
+        hold: Duration,
         answer: serde_json::Value,
         calls: usize,
     ) -> (String, Arc<parking_lot::Mutex<Vec<(Instant, u16)>>>) {
@@ -3055,42 +3072,62 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
 
         use crate::graph_task_dispatch::tests::{openai_mock_wire, read_mock_request};
 
+        /// The calls the stand-in has in flight, and when it refused one.
+        #[derive(Default)]
+        struct Provider {
+            in_flight: usize,
+            refused_at: Option<Instant>,
+        }
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = format!(
+            "http://{}/concurrency-limited/v1",
+            listener.local_addr().expect("mock addr")
+        );
         let served = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let log = Arc::clone(&served);
-        let in_flight = Arc::new(parking_lot::Mutex::new(0_usize));
+        let provider = Arc::new((
+            parking_lot::Mutex::new(Provider::default()),
+            parking_lot::Condvar::new(),
+        ));
         std::thread::spawn(move || {
             for _ in 0..calls {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
-                let (log, in_flight, answer) =
-                    (Arc::clone(&log), Arc::clone(&in_flight), answer.clone());
+                let (log, provider, answer) =
+                    (Arc::clone(&log), Arc::clone(&provider), answer.clone());
                 std::thread::spawn(move || {
                     let Some(request) = read_mock_request(&mut stream) else {
                         return;
                     };
                     let arrived = Instant::now();
-                    let admitted = {
-                        let mut in_flight = in_flight.lock();
-                        let admitted = *in_flight < capacity;
-                        if admitted {
-                            *in_flight += 1;
-                        }
-                        admitted
-                    };
                     let streamed = request["stream"] == serde_json::Value::Bool(true);
-                    if !admitted {
+                    let (state, refusal) = &*provider;
+                    let mut state = state.lock();
+                    if state.in_flight >= capacity {
+                        state.refused_at.get_or_insert(arrived);
                         log.lock().push((arrived, 429));
+                        refusal.notify_all();
+                        drop(state);
                         let wire = openai_mock_wire(&rate_limited_turn(1), streamed);
                         let _ = stream.write_all(wire.as_bytes());
                         return;
                     }
+                    state.in_flight += 1;
                     log.lock().push((arrived, 200));
-                    std::thread::sleep(hold);
+                    refusal.wait_while_until(
+                        &mut state,
+                        |state| state.refused_at.is_none(),
+                        arrived + REFUSAL_WAIT,
+                    );
+                    let answer_at = state.refused_at.map_or(arrived, |refused| refused + hold);
+                    drop(state);
+                    std::thread::sleep(answer_at.saturating_duration_since(Instant::now()));
+                    // The call ends as its answer goes out, so a call the
+                    // run's limiter held back for it finds the slot free.
+                    provider.0.lock().in_flight -= 1;
                     let _ = stream.write_all(openai_mock_wire(&answer, streamed).as_bytes());
-                    *in_flight.lock() -= 1;
                 });
             }
         });
@@ -3107,21 +3144,38 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// run's shared limit holds its calls back without calling, so the
     /// provider sees one 429 in all; and every task passes in its one try,
     /// on the rung's model, with nowhere to fail over.
+    ///
+    /// The provider has an id of its own (bug-db046a). Every OpenAI-compatible
+    /// call first takes a slot of the process-wide limiter's calls a minute,
+    /// kept by provider id, and the other tests' stand-ins are all
+    /// `mock_api`: once their calls have used a minute's slots, each call
+    /// waits for the next slot, a second apart. The refused task's next call
+    /// could then reach the run's limiter only after the stand-in has
+    /// answered the other two, and the test would pass whether or not the
+    /// limiter holds calls back.
     #[tokio::test]
     async fn three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try() {
         const RUN: &str = "three-at-once";
+        const PROVIDER: &str = "two_at_once_api";
         let temp = tempdir().expect("tempdir");
         let calls = temp.path().join("claude-calls.log");
         let claude = temp.path().join("fake-claude.sh");
         session_limit_claude(&claude, &calls);
-        let (base_url, served) = spawn_concurrency_limited_mock(
-            2,
-            std::time::Duration::from_secs(3),
-            final_turn("done"),
-            4,
-        );
+        let (base_url, served) =
+            spawn_concurrency_limited_mock(2, Duration::from_secs(3), final_turn("done"), 4);
+        let mut config = rate_limited_config(&claude, &base_url);
+        let provider = config
+            .providers
+            .shift_remove("mock_api")
+            .expect("the stand-in's provider");
+        config.providers.insert(PROVIDER.to_string(), provider);
+        config
+            .models
+            .get_mut("api-model")
+            .expect("the tasks' model")
+            .provider = PROVIDER.to_string();
         let runs_dir = temp.path().join(".roko/runs");
-        let dispatcher = make_bare_dispatcher(rate_limited_config(&claude, &base_url), temp.path())
+        let dispatcher = make_bare_dispatcher(config, temp.path())
             .await
             .with_feedback(GraphFeedbackContext {
                 runs_dir: Some(runs_dir.clone()),
@@ -3166,7 +3220,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         // in a few hundred milliseconds.
         let last = served.iter().map(|(at, _)| *at).max().expect("calls");
         assert!(
-            last.duration_since(refused[0]) >= std::time::Duration::from_secs(1),
+            last.duration_since(refused[0]) >= Duration::from_secs(1),
             "{served:?}"
         );
         assert_eq!(invocations(&calls), 0, "nothing failed over");

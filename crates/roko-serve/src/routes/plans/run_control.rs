@@ -3,87 +3,38 @@
 
 use super::*;
 
-use crate::runtime::{CheckpointRun, RunOrigin};
+use crate::run_table::{Run, RunTable};
+use crate::runtime::{CheckpointRun, RunControl, RunOrigin};
 use crate::state::{
-    OperationStatus, PLAN_RUN_QUEUE_CAPACITY, PlanRunSpec, PlanRunStatus, PlanSetSpec,
-    QueuedPlanRun, QueuedRun, RunHandle, RunState,
+    PLAN_RUN_QUEUE_CAPACITY, PlanRunSpec, PlanSetSpec, QueuedPlanRun, QueuedRun, RunState,
 };
 use roko_core::dashboard_snapshot::classify_task_outcome;
 
 // ── Active-run bookkeeping helpers ────────────────────────────────────
 
-/// Returns the map key of any live run entry ([`PlanHandle::is_live`]), or
-/// `None` when every entry has ended or the map is empty.
+/// The key of a live plan run ([`PlanHandle::is_live`]), or `None` when every
+/// plan run in `table` has ended.
 ///
 /// A finished entry does **not** constitute a conflict: `execute_plan`
 /// replaces a stale finished entry rather than blocking on it.
-pub(super) fn active_run_conflict(
-    active: &std::collections::HashMap<String, PlanHandle>,
-) -> Option<String> {
-    active
-        .iter()
+pub(super) fn active_run_conflict(table: &RunTable) -> Option<String> {
+    table
+        .plans()
         .find(|(_, h)| h.is_live())
-        .map(|(key, _)| key.clone())
+        .map(|(key, _)| key.to_string())
 }
 
-/// Whether `id` names the run with map key `key`, run id `run_id` and member
-/// plan ids `members`: it is one of them.
-fn names_run(id: &str, key: &str, run_id: &str, members: &[String]) -> bool {
-    key == id || run_id == id || members.iter().any(|m| m == id)
-}
-
-/// Whether `id` names the queued run `queued`.
-fn queued_run_named(queued: &QueuedPlanRun, id: &str) -> bool {
-    let spec = &queued.spec;
-    names_run(id, &spec.key, &spec.run_id, &spec.members)
-}
-
-/// The queued run `id` names, with its place in the queue, 1 being next
+/// The queued plan run `id` names, with its place in the queue, 1 being next
 /// (decision 9105): queued prompt runs count, as they wait in the same order
 /// (gap-9a8d66).
-fn queued_run_for(state: &AppState, id: &str) -> Option<(usize, QueuedPlanRun)> {
-    let queued = {
-        let queue = state
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let index = queue
-            .iter()
-            .position(|queued| queued_run_named(queued, id))?;
-        (index + 1, queue[index].clone())
-    };
-    let position = state
-        .queue_position(&queued.1.spec.run_id)
-        .unwrap_or(queued.0);
-    Some((position, queued.1))
-}
-
-/// Returns the map key of the live entry whose key or run id equals `id`, or
-/// whose `members` list contains `id`.
-///
-/// Returns `None` when no live entry matches — either because `id` is
-/// unknown or because every matching entry has already ended.
-pub(super) fn active_run_for(
-    active: &std::collections::HashMap<String, PlanHandle>,
-    id: &str,
-) -> Option<String> {
-    active
-        .iter()
-        .find(|(key, h)| h.is_live() && names_run(id, key, &h.id, &h.members))
-        .map(|(key, _)| key.clone())
-}
-
-/// Returns the map key of the newest entry `id` names whose run has ended,
-/// kept so its status route can report how it ended (G43).
-pub(super) fn finished_run_for(
-    active: &std::collections::HashMap<String, PlanHandle>,
-    id: &str,
-) -> Option<String> {
-    active
-        .iter()
-        .filter(|(key, h)| !h.is_live() && names_run(id, key, &h.id, &h.members))
-        .max_by_key(|(_, h)| h.status.finished_at)
-        .map(|(key, _)| key.clone())
+fn queued_run_for(table: &RunTable, id: &str) -> Option<(usize, QueuedPlanRun)> {
+    table
+        .queue()
+        .enumerate()
+        .find_map(|(index, queued)| match queued {
+            QueuedRun::Plan(plan) if queued.names(id) => Some((index + 1, plan.clone())),
+            _ => None,
+        })
 }
 
 /// How a plan run ended (G43): [`RunState::of_ended_run`] over whether it was
@@ -97,7 +48,7 @@ fn plan_run_end(
     cancelled: bool,
     success: bool,
     failure: Option<String>,
-) -> PlanRunStatus {
+) -> RunStatus {
     let mut outcomes = std::collections::BTreeMap::new();
     for envelope in hub.replay_from(first_seq) {
         if let roko_core::DashboardEvent::TaskCompleted {
@@ -117,7 +68,7 @@ fn plan_run_end(
     let state = RunState::of_ended_run(cancelled, success, tasks);
     let error = (state == RunState::Failed)
         .then(|| failure.unwrap_or_else(|| "a task of the run failed".to_string()));
-    PlanRunStatus::ended(state, error)
+    RunStatus::ended(state, error)
 }
 
 /// Tell `/ws` clients that the plan run `run_id` ended, and how (gap-6f0eca): the
@@ -140,8 +91,8 @@ fn publish_plan_run_completed(
 /// Record `status`, how the plan run `run_id` ended, on its handle under
 /// `key`, unless a newer run has taken the key or the run's end is already
 /// recorded.
-async fn record_plan_run_end(state: &AppState, key: &str, run_id: &str, status: PlanRunStatus) {
-    if let Some(handle) = state.active_plans.write().await.get_mut(key)
+async fn record_plan_run_end(state: &AppState, key: &str, run_id: &str, status: RunStatus) {
+    if let Some(handle) = state.runs.write().await.plan_mut(key)
         && handle.id == run_id
         && !handle.status.state.is_terminal()
     {
@@ -678,17 +629,15 @@ impl LiveRun {
 }
 
 /// The run holding the workspace's plan executor (9113), if any: a live plan
-/// run in `plans`, or a gated prompt run still going in `runs` (gap-9a8d66).
-/// An agent's chat reply, which takes no runner lock, does not count.
-pub(crate) fn workspace_busy(
-    runs: &std::collections::HashMap<String, RunHandle>,
-    plans: &std::collections::HashMap<String, PlanHandle>,
-) -> Option<LiveRun> {
-    if let Some(key) = active_run_conflict(plans) {
+/// run, or a gated prompt run still going (gap-9a8d66). An agent's chat
+/// reply, which takes no runner lock, does not count.
+pub(crate) fn workspace_busy(table: &RunTable) -> Option<LiveRun> {
+    if let Some(key) = active_run_conflict(table) {
         return Some(LiveRun { key, prompt: false });
     }
-    runs.values()
-        .find(|run| run.cancel.is_some() && matches!(run.status, OperationStatus::Running))
+    table
+        .prompts()
+        .find(|run| run.cancel.is_some() && run.is_live())
         .map(|run| LiveRun {
             key: run.id.clone(),
             prompt: true,
@@ -702,47 +651,38 @@ async fn start_or_queue_plan_run(
     state: &Arc<AppState>,
     spec: PlanRunSpec,
 ) -> Result<Option<usize>, ApiError> {
-    // Lock both run maps once, in the lock order, to check and start or queue
-    // in one step (no TOCTOU race). A queue left waiting with no live run
-    // starts first, and this run goes behind it.
-    let mut runs = state.active_runs.write().await;
-    let mut active = state.active_plans.write().await;
-    start_queued_run(state, &mut runs, &mut active);
-    let Some(live) = workspace_busy(&runs, &active) else {
-        launch_plan_run(state, &mut active, spec, false);
+    // Lock the run table once to check and start or queue in one step (no
+    // TOCTOU race). A queue left waiting with no live run starts first, and
+    // this run goes behind it.
+    let mut table = state.runs.write().await;
+    start_queued_run(state, &mut table);
+    let Some(live) = workspace_busy(&table) else {
+        launch_plan_run(state, &mut table, spec, false);
         return Ok(None);
     };
-    let queued = state.queued_runs();
+    let queued = table.queued();
     if queued >= PLAN_RUN_QUEUE_CAPACITY {
         return Err(live.conflict(queued));
     }
     let run_id = spec.run_id.clone();
-    state
-        .plan_queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push_back(QueuedPlanRun {
-            spec,
-            queued_at: chrono::Utc::now(),
-        });
-    Ok(state.queue_position(&run_id).or(Some(queued + 1)))
+    table.enqueue(QueuedRun::Plan(QueuedPlanRun {
+        spec,
+        queued_at: chrono::Utc::now(),
+    }));
+    Ok(table.queue_position(&run_id).or(Some(queued + 1)))
 }
 
 /// Start the oldest queued run, a plan run or a gated prompt run, when no run
-/// holds the workspace (decision 9105, gap-9a8d66). `runs` and `plans` are the
-/// locked `active_runs` and `active_plans` maps.
-pub(crate) fn start_queued_run(
-    state: &Arc<AppState>,
-    runs: &mut std::collections::HashMap<String, RunHandle>,
-    plans: &mut std::collections::HashMap<String, PlanHandle>,
-) {
-    if workspace_busy(runs, plans).is_some() || state.cancel.is_cancelled() {
+/// holds the workspace (decision 9105, gap-9a8d66). `table` is the locked run
+/// table.
+pub(crate) fn start_queued_run(state: &Arc<AppState>, table: &mut RunTable) {
+    if workspace_busy(table).is_some() || state.cancel.is_cancelled() {
         return;
     }
-    match state.pop_queued_run() {
-        Some(QueuedRun::Plan(queued)) => launch_plan_run(state, plans, queued.spec, true),
+    match table.pop_queued() {
+        Some(QueuedRun::Plan(queued)) => launch_plan_run(state, table, queued.spec, true),
         Some(QueuedRun::Prompt(queued)) => {
-            crate::routes::run::launch_queued_prompt_run(state, runs, queued);
+            crate::routes::run::launch_queued_prompt_run(state, table, queued);
         }
         None => {}
     }
@@ -750,23 +690,22 @@ pub(crate) fn start_queued_run(
 
 /// Start the next queued run, now that a run has ended.
 pub(crate) async fn start_next_queued_run(state: &Arc<AppState>) {
-    let mut runs = state.active_runs.write().await;
-    let mut active = state.active_plans.write().await;
-    start_queued_run(state, &mut runs, &mut active);
+    let mut table = state.runs.write().await;
+    start_queued_run(state, &mut table);
 }
 
-/// Spawn the run `spec` describes and insert its handle into `active`, which
+/// Start the run `spec` describes in `table`, the locked run table, which
 /// holds no live run. A run started from the queue (`revalidate`) checks its
 /// plans again before it runs them.
 fn launch_plan_run(
     state: &Arc<AppState>,
-    active: &mut std::collections::HashMap<String, PlanHandle>,
+    table: &mut RunTable,
     spec: PlanRunSpec,
     revalidate: bool,
 ) {
     match spec.plan_set.clone() {
-        Some(set) => launch_plan_set_run(state, active, spec, set, revalidate),
-        None => launch_single_plan_run(state, active, spec, revalidate),
+        Some(set) => launch_plan_set_run(state, table, spec, set, revalidate),
+        None => launch_single_plan_run(state, table, spec, revalidate),
     }
 }
 
@@ -857,11 +796,10 @@ async fn record_refused_start(
     }
 }
 
-/// Spawn the single-plan run `spec` describes and insert its handle into
-/// `active` under the plan's id.
+/// Start the single-plan run `spec` describes in `table` under the plan's id.
 fn launch_single_plan_run(
     state: &Arc<AppState>,
-    active: &mut std::collections::HashMap<String, PlanHandle>,
+    table: &mut RunTable,
     spec: PlanRunSpec,
     revalidate: bool,
 ) {
@@ -879,7 +817,7 @@ fn launch_single_plan_run(
     let hub = state.state_hub.clone();
     let first_run_seq = hub.total_published();
 
-    let handle = tokio::spawn({
+    let task = {
         let plan_id = spec.key.clone();
         let plan_dir = spec.plan_dir.clone();
         let run_id = spec.run_id.clone();
@@ -966,26 +904,27 @@ fn launch_single_plan_run(
             record_plan_run_end(&state_for_task, &plan_id, &run_id, status).await;
             start_next_queued_run(&state_for_task).await;
         }
-    });
-
-    let plan_handle = PlanHandle {
-        id: spec.run_id,
-        plan_dir: spec.plan_dir,
-        members: spec.members,
-        status: PlanRunStatus::running(),
-        handle,
-        cancel,
-        max_usd: spec.max_usd,
-        started_at: chrono::Utc::now(),
     };
-    active.insert(spec.key, plan_handle);
+
+    table.spawn(spec.key, task, |handle| {
+        Run::Plan(PlanHandle {
+            id: spec.run_id,
+            plan_dir: spec.plan_dir,
+            members: spec.members,
+            status: RunStatus::running(),
+            handle,
+            cancel,
+            max_usd: spec.max_usd,
+            started_at: chrono::Utc::now(),
+        })
+    });
 }
 
-/// Spawn the plan-set run `spec` describes, with its options `set`, and
-/// insert its handle into `active` under its run id.
+/// Start the plan-set run `spec` describes, with its options `set`, in
+/// `table` under its run id.
 fn launch_plan_set_run(
     state: &Arc<AppState>,
-    active: &mut std::collections::HashMap<String, PlanHandle>,
+    table: &mut RunTable,
     spec: PlanRunSpec,
     set: PlanSetSpec,
     revalidate: bool,
@@ -1006,7 +945,7 @@ fn launch_plan_set_run(
     let hub = state.state_hub.clone();
     let first_run_seq = hub.total_published();
 
-    let handle = tokio::spawn(async move {
+    let task = async move {
         let started = std::time::Instant::now();
         let options = PlanRunOptions {
             cancel: Some(task_cancel.clone()),
@@ -1058,19 +997,20 @@ fn launch_plan_set_run(
         publish_plan_run_completed(&bus, &run_id, status.state);
         record_plan_run_end(&state_for_task, &run_id, &run_id, status).await;
         start_next_queued_run(&state_for_task).await;
-    });
-
-    let plan_handle = PlanHandle {
-        id: spec.run_id,
-        plan_dir: spec.plan_dir,
-        members: spec.members,
-        status: PlanRunStatus::running(),
-        handle,
-        cancel,
-        max_usd: spec.max_usd,
-        started_at: chrono::Utc::now(),
     };
-    active.insert(spec.key, plan_handle);
+
+    table.spawn(spec.key, task, |handle| {
+        Run::Plan(PlanHandle {
+            id: spec.run_id,
+            plan_dir: spec.plan_dir,
+            members: spec.members,
+            status: RunStatus::running(),
+            handle,
+            cancel,
+            max_usd: spec.max_usd,
+            started_at: chrono::Utc::now(),
+        })
+    });
 }
 
 /// 422 for a run `roko plan run` would refuse: the message names each error
@@ -1158,10 +1098,10 @@ pub(super) async fn plan_status(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let active = state.active_plans.read().await;
-    let live = active_run_for(&active, &id);
+    let table = state.runs.read().await;
+    let live = table.live_plan_for(&id);
     if live.is_none()
-        && let Some((position, queued)) = queued_run_for(&state, &id)
+        && let Some((position, queued)) = queued_run_for(&table, &id)
     {
         return Ok(Json(json!({
             "id": queued.spec.run_id,
@@ -1176,11 +1116,11 @@ pub(super) async fn plan_status(
         })));
     }
     let key = live
-        .or_else(|| finished_run_for(&active, &id))
+        .or_else(|| table.ended_plan_for(&id))
         .ok_or_else(|| ApiError::not_found("no execution of this plan is known"))?;
-    let h = active
-        .get(&key)
-        .expect("key from active_run_for must exist in map");
+    let h = table
+        .plan(&key)
+        .expect("key from live_plan_for must exist in the table");
     let run_state = h.state();
     Ok(Json(json!({
         "id": h.id,
@@ -1189,74 +1129,57 @@ pub(super) async fn plan_status(
         "status": run_state.as_str(),
         "error": h.status.error,
         "finished": run_state.is_terminal(),
-        "finished_at": h.status.finished_at,
+        "finished_at": h.status.ended_at,
     })))
 }
 
 // ── Pause / Resume ───────────────────────────────────────────────────
 
-/// How long `pause_plan` and `resume_plan` wait for the run to take the
-/// command they send it. The plan-set driver reads its control file every
-/// 100 ms.
-const RUN_CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// How often they look whether it has.
-const RUN_CONTROL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// The id of the active run of plan (or run key) `id`: 404 when there is
 /// none, 409 when it already finished.
 async fn running_run(state: &AppState, id: &str) -> Result<String, ApiError> {
-    let active = state.active_plans.read().await;
-    let key = active_run_for(&active, id)
+    let table = state.runs.read().await;
+    let key = table
+        .live_plan_for(id)
         .ok_or_else(|| ApiError::not_found("no active execution for this plan"))?;
-    let handle = active
-        .get(&key)
-        .expect("key from active_run_for must exist in map");
+    let handle = table
+        .plan(&key)
+        .expect("key from live_plan_for must exist in the table");
     if handle.handle.is_finished() {
         return Err(ApiError::conflict("plan execution already finished"));
     }
     Ok(handle.id.clone())
 }
 
-/// Send `action` (`pause` or `resume`) to the plan-set driver of the run in
-/// `workdir` through its control file, `.roko/state/control.json`, as `roko
-/// plan pause` and `roko plan resume` do, and wait for the run to take it.
+/// Send `command` to the plan-set driver of the run in `state`'s workspace
+/// through the run's control socket, as `roko plan pause` and `roko plan
+/// resume` do, and return once the run has taken it (find-9e63e0). Each
+/// command gets the run's own answer, so a pause and a resume sent one after
+/// the other are applied in order, and none is lost.
 ///
 /// # Errors
 ///
-/// 500 when the command cannot be written; 409 when the run did not take it
-/// in time, in which case it is withdrawn.
-async fn send_run_control(workdir: &std::path::Path, action: &str) -> Result<(), ApiError> {
-    let state_dir = roko_fs::RokoLayout::for_project(workdir).state_dir();
-    let path = state_dir.join("control.json");
-    let failed = |error: std::io::Error| {
-        ApiError::internal(format!("cannot send the {action} to the run: {error}"))
-    };
-    tokio::fs::create_dir_all(&state_dir)
+/// 409 when no run in the workspace listens, or the run refused the command
+/// or did not answer in time; 500 when it could not be sent.
+async fn send_run_control(state: &AppState, command: RunControl) -> Result<(), ApiError> {
+    let label = command.label();
+    match state
+        .runtime
+        .send_run_control(&state.workdir, command)
         .await
-        .map_err(failed)?;
-    // Written whole, so the run never reads half a command.
-    let staged_name = format!("control.json.{}.tmp", uuid::Uuid::new_v4().simple());
-    let staged = state_dir.join(staged_name);
-    let command = json!({ "command": action }).to_string();
-    tokio::fs::write(&staged, command).await.map_err(failed)?;
-    tokio::fs::rename(&staged, &path).await.map_err(failed)?;
-
-    let started = tokio::time::Instant::now();
-    while tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        if started.elapsed() >= RUN_CONTROL_TIMEOUT {
-            // Withdrawn, unless the run took it meanwhile.
-            return match tokio::fs::remove_file(&path).await {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(ApiError::conflict(format!(
-                    "the plan run did not take the {action} within {}s",
-                    RUN_CONTROL_TIMEOUT.as_secs()
-                ))),
-            };
-        }
-        tokio::time::sleep(RUN_CONTROL_POLL).await;
+    {
+        Ok(Some(reply)) if reply.accepted => Ok(()),
+        Ok(Some(reply)) => Err(ApiError::conflict(format!(
+            "the plan run refused the {label}: {}",
+            reply.message
+        ))),
+        Ok(None) => Err(ApiError::conflict(format!(
+            "no plan run in this workspace listens for the {label}"
+        ))),
+        Err(error) => Err(ApiError::internal(format!(
+            "cannot send the {label} to the run: {error:#}"
+        ))),
     }
-    Ok(())
 }
 
 /// `POST /api/plans/:id/pause` — hold a running plan run (decision 1206).
@@ -1273,7 +1196,7 @@ pub(super) async fn pause_plan(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let run_id = running_run(&state, &id).await?;
-    send_run_control(&state.workdir, "pause").await?;
+    send_run_control(&state, RunControl::Pause).await?;
     Ok(Json(json!({ "paused": true, "run_id": run_id })))
 }
 
@@ -1293,7 +1216,7 @@ pub(super) async fn resume_plan(
     Path(id): Path<String>,
 ) -> Result<axum::response::Response, ApiError> {
     if let Ok(run_id) = running_run(&state, &id).await {
-        send_run_control(&state.workdir, "resume").await?;
+        send_run_control(&state, RunControl::Resume).await?;
         let body = json!({ "resumed": true, "resume": true, "run_id": run_id });
         return Ok(Json(body).into_response());
     }
@@ -1330,12 +1253,12 @@ pub(super) async fn resume_plan(
 /// `"already_ended": true` and the `reason`, every time (bug-dceafd). 404
 /// when no run has the id.
 pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<Value, ApiError> {
-    let mut active = state.active_plans.write().await;
+    let mut table = state.runs.write().await;
     // Resolve by key, run id or member plan id; else look in the queue, then
     // for a run whose process is gone.
-    let Some(key) = active_run_for(&active, id) else {
-        let queued = cancel_queued_run(state, &mut active, id);
-        drop(active);
+    let Some(key) = table.live_plan_for(id) else {
+        let queued = cancel_queued_run(state, &mut table, id);
+        drop(table);
         if queued.is_err()
             && let Some(ended) = interrupted_run(state, id).await
         {
@@ -1343,9 +1266,9 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
         }
         return queued;
     };
-    let handle = active
-        .get(&key)
-        .expect("key from active_run_for must exist in map");
+    let handle = table
+        .plan(&key)
+        .expect("key from live_plan_for must exist in the table");
 
     if handle.handle.is_finished() {
         return Err(ApiError::not_found("no active execution for this plan"));
@@ -1360,14 +1283,14 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
 
     // Release the write lock so the spawned task can make progress during the
     // grace window.
-    drop(active);
+    drop(table);
 
     // Give the task a short grace period to observe the cancel signal.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let had_to_abort = {
-        let active_check = state.active_plans.read().await;
-        if let Some(h) = active_check.get(&key) {
+        let table = state.runs.read().await;
+        if let Some(h) = table.plan(&key) {
             if !h.handle.is_finished() {
                 task_abort.abort();
                 true
@@ -1382,7 +1305,7 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
     // The run is over: record it as cancelled, unless its task recorded how
     // it ended first. No snapshot is written — a cancelled plan is not
     // resumable.
-    let cancelled = PlanRunStatus::ended(RunState::Cancelled, None);
+    let cancelled = RunStatus::ended(RunState::Cancelled, None);
     record_plan_run_end(state, &key, &run_id, cancelled).await;
     // An aborted run's task never started the next queued run; this does,
     // unless the task did first (decision 9105).
@@ -1428,34 +1351,64 @@ async fn interrupted_run(state: &AppState, id: &str) -> Option<Value> {
 /// handle, kept under its run id, records it as cancelled so its status route
 /// reports it; the run never started, so the handle's task only stands in.
 /// 404 when no queued run matches either.
-fn cancel_queued_run(
-    state: &AppState,
-    active: &mut std::collections::HashMap<String, PlanHandle>,
-    id: &str,
-) -> Result<Value, ApiError> {
-    let removed = {
-        let mut queue = state
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let index = queue.iter().position(|run| queued_run_named(run, id));
-        index.and_then(|index| queue.remove(index))
+fn cancel_queued_run(state: &AppState, table: &mut RunTable, id: &str) -> Result<Value, ApiError> {
+    let removed =
+        table.take_queued(|queued| matches!(queued, QueuedRun::Plan(_)) && queued.names(id));
+    let Some(QueuedRun::Plan(queued)) = removed else {
+        return Err(ApiError::not_found("no active execution for this plan"));
     };
-    let spec = removed
-        .ok_or_else(|| ApiError::not_found("no active execution for this plan"))?
-        .spec;
+    let spec = queued.spec;
     let plan_handle = PlanHandle {
         id: spec.run_id.clone(),
         plan_dir: spec.plan_dir,
         members: spec.members,
-        status: PlanRunStatus::ended(RunState::Cancelled, None),
+        status: RunStatus::ended(RunState::Cancelled, None),
         handle: tokio::spawn(async {}),
         cancel: CancelToken::new(),
         max_usd: spec.max_usd,
         started_at: chrono::Utc::now(),
     };
-    active.insert(spec.run_id.clone(), plan_handle);
+    table.insert(spec.run_id.clone(), Run::Plan(plan_handle));
     // The run never started, so nothing else will say it ended.
     publish_plan_run_completed(&state.event_bus, &spec.run_id, RunState::Cancelled);
     Ok(crate::routes::cancel::stopped_now(&spec.run_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::NoOpRuntime;
+
+    /// find-9e63e0: a pause no run takes is a 409 naming why: no run in the
+    /// workspace listens for it.
+    #[tokio::test]
+    async fn a_pause_no_run_takes_is_refused() {
+        use crate::state::PlanHandle;
+        use roko_runtime::cancel::CancelToken;
+
+        let (_dir, state) = super::super::tests::test_state_with_runtime(Arc::new(NoOpRuntime));
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        state.runs.write().await.insert(
+            "held-plan".to_string(),
+            Run::Plan(PlanHandle {
+                id: "run-1".to_string(),
+                plan_dir: state.workdir.join("plans").join("held-plan"),
+                members: vec!["held-plan".to_string()],
+                status: crate::state::RunStatus::running(),
+                handle,
+                cancel: CancelToken::new(),
+                max_usd: None,
+                started_at: chrono::Utc::now(),
+            }),
+        );
+
+        let error = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
+            .await
+            .expect_err("no run listens");
+
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+        assert!(error.message.contains("listens"), "{}", error.message);
+    }
 }

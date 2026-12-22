@@ -418,7 +418,6 @@ keystore files, or interactive stdin. Never from CLI flags or config files.
 | `[inference]` | Yes | No (next turn) |
 | `[neuro]` | Partial | `path` requires restart |
 | `[mesh]` | No | Yes |
-| `[tools]` | Yes | No |
 | `[budget]` | Yes | No (immediate) |
 | `[heartbeat]` | Yes | No (next tick) |
 

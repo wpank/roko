@@ -2,7 +2,9 @@
 //! read, write and validate a plan's source.
 
 use super::*;
+use crate::run_table::Run;
 use crate::runtime::{ProgressReporter, RunOrigin};
+use crate::state::RunState;
 
 #[derive(Deserialize, Validate)]
 pub(super) struct CreatePlanRequest {
@@ -124,10 +126,8 @@ pub(super) async fn plan_chat(
                 if let Some(ref text) = output_text {
                     if let Ok(mutations) = serde_json::from_str::<Value>(text) {
                         // Write the mutations to a response file for the caller.
-                        let mutations_path = workdir
-                            .join(".roko")
-                            .join("state")
-                            .join(format!("{plan_id}.chat-response.json"));
+                        let mutations_path = roko_fs::RokoLayout::for_project(&workdir)
+                            .plan_chat_response_path(&plan_id);
                         if let Err(err) = tokio::fs::write(
                             &mutations_path,
                             serde_json::to_string_pretty(&mutations).unwrap_or_default(),
@@ -289,9 +289,9 @@ pub(crate) fn plan_request_text(
 /// only when plan `slug` loads afterwards. A generation that fails, or that
 /// finishes without writing that plan, ends it `Failed { error }`.
 ///
-/// The operation handle is registered in `state.operations` before the spawned
-/// task can finish (a oneshot start signal gates the task exactly as
-/// `spawn_background_run` in `routes/run.rs` does), so polling
+/// The operation's task is started in the run table
+/// ([`crate::run_table::RunTable::spawn`]), so
+/// its handle is in before the task can record how it ended, and polling
 /// `GET /api/operations/{id}` is race-free from the moment this handler returns.
 pub(super) async fn generate_plan(
     State(state): State<Arc<AppState>>,
@@ -395,23 +395,17 @@ pub(crate) async fn start_plan_generation(
     let slug_for_task = slug.clone();
     let state_for_task = Arc::clone(state);
 
-    // Gate the task on a start signal so the handle is always registered before
-    // the task can write back its result (mirrors `spawn_background_run`).
-    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
     // gap-11d870: the generation reports what it is doing, and the
     // operation's status shows its latest report.
     let (progress_tx, progress_rx) = tokio::sync::watch::channel(Value::Null);
     // bug-36ce72: a cancel stops the write while its planner works.
     let cancel = tokio_util::sync::CancellationToken::new();
 
-    let handle = tokio::spawn({
+    let task = {
         let op_id = op_id.clone();
         let cancel = cancel.clone();
         let stage = progress_rx.clone();
         async move {
-            // Wait until the caller has inserted the OperationHandle.
-            let _ = start_rx.await;
-
             // Announce the start on the dashboard stream.
             {
                 use roko_core::DashboardEvent;
@@ -489,15 +483,11 @@ pub(crate) async fn start_plan_generation(
                     if !repairs.is_empty() {
                         result["repairs"] = json!(repairs);
                     }
-                    let result_json = serde_json::to_string(&result).unwrap_or_default();
-
-                    // Completed, in the handle and the kept record (bug-a0f01e).
+                    // Succeeded, in the handle and the kept record (bug-a0f01e).
                     crate::operations::finish_operation(
                         &state_for_task,
                         &op_id,
-                        crate::state::OperationStatus::Completed {
-                            result: Some(result_json),
-                        },
+                        RunStatus::succeeded(Some(result)),
                     )
                     .await;
 
@@ -528,9 +518,7 @@ pub(crate) async fn start_plan_generation(
                     crate::operations::finish_operation(
                         &state_for_task,
                         &op_id,
-                        crate::state::OperationStatus::Failed {
-                            error: error_msg.clone(),
-                        },
+                        RunStatus::ended(RunState::Failed, Some(error_msg.clone())),
                     )
                     .await;
 
@@ -554,26 +542,29 @@ pub(crate) async fn start_plan_generation(
                 }
             }
         }
-    });
-
-    let op = OperationHandle {
-        id: op_id.clone(),
-        kind,
-        status: OperationStatus::Running,
-        handle,
-        started: std::time::Instant::now(),
-        progress: Some(progress_rx),
-        write: Some(crate::state::PlanWrite {
-            plan_id: slug.clone(),
-            title: row_title,
-            max_usd: cap.max_usd,
-            cancel,
-        }),
     };
 
-    state.operations.write().await.insert(op_id.clone(), op);
-    // Unblock the task now that the handle is registered.
-    let _ = start_tx.send(());
+    let write = crate::state::PlanWrite {
+        plan_id: slug.clone(),
+        title: row_title,
+        max_usd: cap.max_usd,
+        cancel,
+    };
+    state
+        .runs
+        .write()
+        .await
+        .spawn(op_id.clone(), task, |handle| {
+            Run::Operation(OperationHandle {
+                id: op_id.clone(),
+                kind,
+                status: RunStatus::running(),
+                handle,
+                started: std::time::Instant::now(),
+                progress: Some(progress_rx),
+                write: Some(write),
+            })
+        });
 
     (op_id, slug)
 }
@@ -637,7 +628,8 @@ fn plan_being_saved(progress: &Value) -> bool {
 /// handle and the kept record, which keep its last progress and so what its
 /// settled calls cost, and on both event streams.
 async fn end_cancelled_write(state: &AppState, op_id: &str, slug: &str) {
-    crate::operations::finish_operation(state, op_id, OperationStatus::Cancelled).await;
+    crate::operations::finish_operation(state, op_id, RunStatus::ended(RunState::Cancelled, None))
+        .await;
     state
         .state_hub
         .publish_batch(vec![roko_core::DashboardEvent::EventLogEntry {
@@ -674,13 +666,13 @@ pub(crate) async fn cancel_plan_write(
     id: &str,
 ) -> Option<Result<Value, ApiError>> {
     let found = {
-        let operations = state.operations.read().await;
-        let named = operations
-            .get(id)
+        let table = state.runs.read().await;
+        let named = table
+            .operation(id)
             .filter(|operation| operation.write.is_some());
         let running = || {
-            operations.values().find(|operation| {
-                matches!(operation.status, OperationStatus::Running)
+            table.operations().find(|operation| {
+                operation.is_live()
                     && operation
                         .write
                         .as_ref()
@@ -693,48 +685,48 @@ pub(crate) async fn cancel_plan_write(
                 operation.id.clone(),
                 write.plan_id.clone(),
                 write.cancel.clone(),
-                operation.status.clone(),
+                operation.state(),
                 crate::operations::latest_progress(operation),
             ))
         })
     };
-    let Some((op_id, plan_id, cancel, status, progress)) = found else {
+    let Some((op_id, plan_id, cancel, run_state, progress)) = found else {
         // A write whose handle was collected is in the kept record.
         let finished = crate::operations::finished_operation(state, id)?;
         let plan_id = finished.kind.strip_prefix("plan_generate:")?;
         return Some(write_ended(
             id,
             plan_id,
-            &finished.status,
+            finished.status.state,
             finished.progress,
         ));
     };
-    if !matches!(status, OperationStatus::Running) {
-        return Some(write_ended(&op_id, &plan_id, &status, progress));
+    if run_state.is_terminal() {
+        return Some(write_ended(&op_id, &plan_id, run_state, progress));
     }
 
     cancel.cancel();
     let deadline = tokio::time::Instant::now() + WRITE_CANCEL_WAIT;
     loop {
-        let held = state.operations.read().await.get(&op_id).map(|operation| {
+        let held = state.runs.read().await.operation(&op_id).map(|operation| {
             (
-                operation.status.clone(),
+                operation.state(),
                 crate::operations::latest_progress(operation),
             )
         });
         // A handle collected already left its kept record.
-        let (status, progress) = match held {
+        let (run_state, progress) = match held {
             Some(held) => held,
             None => crate::operations::finished_operation(state, &op_id)
-                .map_or((OperationStatus::Cancelled, None), |finished| {
-                    (finished.status, finished.progress)
+                .map_or((RunState::Cancelled, None), |finished| {
+                    (finished.status.state, finished.progress)
                 }),
         };
-        match status {
-            OperationStatus::Running if tokio::time::Instant::now() < deadline => {
+        match run_state {
+            RunState::Queued | RunState::Running if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            OperationStatus::Running => {
+            RunState::Queued | RunState::Running => {
                 let what = if progress.as_ref().is_some_and(plan_being_saved) {
                     "is saving its plan, so a cancel can't stop it now"
                 } else {
@@ -744,32 +736,32 @@ pub(crate) async fn cancel_plan_write(
                     "the write of plan '{plan_id}' {what}"
                 ))));
             }
-            OperationStatus::Cancelled => {
+            RunState::Cancelled => {
                 return Some(Ok(cancelled_write(&op_id, &plan_id, progress)));
             }
-            status => return Some(write_ended(&op_id, &plan_id, &status, progress)),
+            ended => return Some(write_ended(&op_id, &plan_id, ended, progress)),
         }
     }
 }
 
-/// The answer to a cancel of plan write `op_id` that ended with `status`
-/// before it: a cancelled write's own answer, else a 409 that says how it
-/// ended.
+/// The answer to a cancel of plan write `op_id` that ended in `ended` before
+/// it: a cancelled write's own answer, else a 409 that says how it ended.
 fn write_ended(
     op_id: &str,
     plan_id: &str,
-    status: &OperationStatus,
+    ended: RunState,
     progress: Option<Value>,
 ) -> Result<Value, ApiError> {
-    let ended = match status {
-        OperationStatus::Cancelled => {
+    let ended = match ended {
+        RunState::Cancelled => {
             let mut answer = cancelled_write(op_id, plan_id, progress);
             answer["already_ended"] = json!(true);
             return Ok(answer);
         }
-        OperationStatus::Running => "is still running",
-        OperationStatus::Completed { .. } => "had already written it",
-        OperationStatus::Failed { .. } => "had already failed",
+        RunState::Queued | RunState::Running => "is still running",
+        RunState::Succeeded => "had already written it",
+        // A write ends written, failed or cancelled: no other end is a success.
+        RunState::Failed | RunState::Unverified | RunState::Interrupted => "had already failed",
     };
     Err(ApiError::conflict(format!(
         "the write of plan '{plan_id}' {ended}"
@@ -786,7 +778,7 @@ fn cancelled_write(op_id: &str, plan_id: &str, progress: Option<Value>) -> Value
         "cancelled": true,
         "run_id": op_id,
         "plan_id": plan_id,
-        "state": crate::state::RunState::Cancelled.as_str(),
+        "state": RunState::Cancelled.as_str(),
         "cost_usd": cost_usd,
     })
 }
@@ -807,10 +799,11 @@ pub(super) struct ReviseRequest {
 ///
 /// The background task calls `runtime.revise_plan`, then finalises the
 /// operation exactly as `generate_plan` does:
-/// - `Completed { result: {"slug", "task_count", "diff"} }` when the source was
-///   written; `diff` is the task-level plan diff (3216), which the portal shows.
-/// - `Failed { error }` when the plan was rejected (validation errors) or the
-///   agent failed.
+/// - `succeeded` with the result `{"slug", "task_count", "diff"}` when the
+///   source was written; `diff` is the task-level plan diff (3216), which the
+///   portal shows.
+/// - `failed` with its error when the plan was rejected (validation errors) or
+///   the agent failed.
 ///
 /// Publishes `event_log_entry` events for `plan_revise.started`,
 /// `plan_revise.completed`, and `plan_revise.failed`.
@@ -839,8 +832,8 @@ pub(super) async fn revise_plan(
 
     // 409 — active plan run includes this plan.
     {
-        let active = state.active_plans.read().await;
-        if let Some(conflict_key) = active_run_for(&active, &id) {
+        let table = state.runs.read().await;
+        if let Some(conflict_key) = table.live_plan_for(&id) {
             return Err(ApiError::conflict(format!(
                 "plan '{id}' is part of an active run (run key: {conflict_key}); \
                  finish or cancel the run before revising the plan"
@@ -850,11 +843,11 @@ pub(super) async fn revise_plan(
 
     // 409 — another revision for the same plan is already in progress.
     {
-        let ops = state.operations.read().await;
+        let table = state.runs.read().await;
         let revision_kind = format!("plan_revise:{id}");
-        let already_running = ops
-            .values()
-            .any(|op| op.kind == revision_kind && matches!(op.status, OperationStatus::Running));
+        let already_running = table
+            .operations()
+            .any(|op| op.kind == revision_kind && op.is_live());
         if already_running {
             return Err(ApiError::conflict(format!(
                 "a revision of plan '{id}' is already in progress"
@@ -871,16 +864,9 @@ pub(super) async fn revise_plan(
     let feedback = req.feedback.clone();
     let state_for_task = Arc::clone(&state);
 
-    // Gate the task on a start signal so the handle is always registered before
-    // the task can write back its result (mirrors `generate_plan`).
-    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
-
-    let handle = tokio::spawn({
+    let task = {
         let op_id = op_id.clone();
         async move {
-            // Wait until the caller has inserted the OperationHandle.
-            let _ = start_rx.await;
-
             // Announce start.
             {
                 use roko_core::DashboardEvent;
@@ -906,18 +892,15 @@ pub(super) async fn revise_plan(
                 Ok(Some(dto)) => {
                     let (event_type, success) = if dto.revised {
                         // Written successfully.
-                        let result_json = serde_json::to_string(&json!({
+                        let result = json!({
                             "slug": plan_id_for_task,
                             "task_count": dto.task_count,
                             "diff": dto.diff,
-                        }))
-                        .unwrap_or_default();
+                        });
                         crate::operations::finish_operation(
                             &state_for_task,
                             &op_id,
-                            crate::state::OperationStatus::Completed {
-                                result: Some(result_json),
-                            },
+                            RunStatus::succeeded(Some(result)),
                         )
                         .await;
                         ("plan_revise.completed", true)
@@ -930,9 +913,7 @@ pub(super) async fn revise_plan(
                         crate::operations::finish_operation(
                             &state_for_task,
                             &op_id,
-                            crate::state::OperationStatus::Failed {
-                                error: error_msg.clone(),
-                            },
+                            RunStatus::ended(RunState::Failed, Some(error_msg.clone())),
                         )
                         .await;
                         bus.publish(ServerEvent::Error { message: error_msg });
@@ -963,9 +944,7 @@ pub(super) async fn revise_plan(
                     crate::operations::finish_operation(
                         &state_for_task,
                         &op_id,
-                        crate::state::OperationStatus::Failed {
-                            error: error_msg.clone(),
-                        },
+                        RunStatus::ended(RunState::Failed, Some(error_msg.clone())),
                     )
                     .await;
                     {
@@ -995,9 +974,7 @@ pub(super) async fn revise_plan(
                     crate::operations::finish_operation(
                         &state_for_task,
                         &op_id,
-                        crate::state::OperationStatus::Failed {
-                            error: error_msg.clone(),
-                        },
+                        RunStatus::ended(RunState::Failed, Some(error_msg.clone())),
                     )
                     .await;
                     {
@@ -1020,21 +997,23 @@ pub(super) async fn revise_plan(
                 }
             }
         }
-    });
-
-    let op = OperationHandle {
-        id: op_id.clone(),
-        kind,
-        status: OperationStatus::Running,
-        handle,
-        started: std::time::Instant::now(),
-        progress: None,
-        write: None,
     };
 
-    state.operations.write().await.insert(op_id.clone(), op);
-    // Unblock the task now that the handle is registered.
-    let _ = start_tx.send(());
+    state
+        .runs
+        .write()
+        .await
+        .spawn(op_id.clone(), task, |handle| {
+            Run::Operation(OperationHandle {
+                id: op_id.clone(),
+                kind,
+                status: RunStatus::running(),
+                handle,
+                started: std::time::Instant::now(),
+                progress: None,
+                write: None,
+            })
+        });
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -1083,9 +1062,11 @@ pub(super) struct PutPlanSourceRequest {
 
 /// `PUT /api/plans/{id}/source` — overwrite the raw `tasks.toml` for a plan.
 ///
-/// - 200 `{ "saved": true, "errors", "warnings", "diagnostics" }` on success.
+/// - 200 `{ "saved": true, "errors", "warnings", "diagnostics" }` on success,
+///   the plan's other findings among the warnings.
 /// - 422 `{ "code": "invalid_plan", "message", "errors", "warnings", "diagnostics" }`
-///   when validation rejects the content (file on disk untouched).
+///   when a finding keeps the plan from running, as `roko plan run` would
+///   refuse it (file on disk untouched).
 /// - 404 for an unknown plan.
 /// - 409 when an active run already includes the plan (it reads the source
 ///   mid-flight; changing it would corrupt the run).
@@ -1097,14 +1078,14 @@ pub(super) async fn put_plan_source(
     validate_path_segment(&id, "plan id")?;
 
     // 409 when a live run includes this plan (source is read mid-flight).
-    let active = state.active_plans.read().await;
-    if let Some(conflict_key) = active_run_for(&active, &id) {
+    let table = state.runs.read().await;
+    if let Some(conflict_key) = table.live_plan_for(&id) {
         return Err(ApiError::conflict(format!(
             "plan '{id}' is part of an active run (run key: {conflict_key}); \
              finish or cancel the run before editing its source"
         )));
     }
-    drop(active);
+    drop(table);
 
     // Parse the request body.
     let req: PutPlanSourceRequest = serde_json::from_slice(&body).map_err(ApiError::parse)?;
@@ -1165,7 +1146,8 @@ pub(super) struct ValidatePlanRequest {
 ///
 /// Always returns 200 with `{ "valid", "errors", "warnings", "diagnostics" }`
 /// regardless of whether the plan is valid — an invalid plan is a normal
-/// editing state. `errors` and `warnings` are arrays of lines; the portal
+/// editing state. `errors` and `warnings` are arrays of lines: an error is a
+/// finding that keeps the plan from running, a warning any other. The portal
 /// renders its badge from `valid` and the diagnostics, and anchors each
 /// diagnostic to the task it names via `task_id`.
 ///

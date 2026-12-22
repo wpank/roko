@@ -1,7 +1,49 @@
 //! dashboard command handlers.
 
 use crate::*;
+use roko_cli::term_style;
 use roko_fs::RokoLayout;
+
+/// `roko dashboard`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct DashboardArgs {
+    /// Specific dashboard page slug to render.
+    #[arg(long)]
+    pub(crate) page: Option<String>,
+    /// List all available page slugs.
+    #[arg(long)]
+    pub(crate) list_pages: bool,
+    /// Force text-mode output instead of the interactive terminal UI.
+    #[arg(long)]
+    pub(crate) text: bool,
+    /// Render all TUI tabs headlessly to text files in the given directory and exit.
+    #[arg(long)]
+    pub(crate) snapshot: Option<PathBuf>,
+    /// Use high-contrast color scheme for accessibility (WCAG 2.1 AA).
+    #[arg(long)]
+    pub(crate) high_contrast: bool,
+    /// Disable animations for reduced-motion accessibility.
+    #[arg(long)]
+    pub(crate) reduced_motion: bool,
+}
+
+/// Run `roko dashboard`: the accessibility flags become the
+/// `ROKO_HIGH_CONTRAST` and `ROKO_REDUCED_MOTION` the TUI reads, then the
+/// headless snapshot of every tab (`--snapshot`) or the dashboard itself.
+pub(crate) async fn dispatch_dashboard(cli: &Cli, args: DashboardArgs) -> Result<i32> {
+    #[allow(unsafe_code)]
+    if args.high_contrast {
+        unsafe { std::env::set_var("ROKO_HIGH_CONTRAST", "1") };
+    }
+    #[allow(unsafe_code)]
+    if args.reduced_motion {
+        unsafe { std::env::set_var("ROKO_REDUCED_MOTION", "1") };
+    }
+    if let Some(snapshot_dir) = args.snapshot {
+        return cmd_dashboard_snapshot(cli, &snapshot_dir).await;
+    }
+    cmd_dashboard(cli, args.page, args.list_pages, args.text, None).await
+}
 
 pub(crate) async fn cmd_dashboard(
     cli: &Cli,
@@ -154,23 +196,6 @@ pub(crate) fn render_data_page(title: &str, slug: &str, intent: &str, lines: &[S
     out
 }
 
-pub(crate) fn format_percent(value: f64) -> String {
-    format!("{:.1}%", value * 100.0)
-}
-
-pub(crate) fn format_currency(value: f64) -> String {
-    format!("${value:.4}")
-}
-
-pub(crate) fn format_duration(ms: f64) -> String {
-    if ms >= 1000.0 {
-        let seconds = ms / 1000.0;
-        format!("{seconds:.2}s")
-    } else {
-        format!("{ms:.0}ms")
-    }
-}
-
 pub(crate) async fn load_cfactor_history(path: PathBuf) -> Vec<CFactor> {
     let Ok(text) = tokio::fs::read_to_string(&path).await else {
         return Vec::new();
@@ -198,8 +223,12 @@ impl CommandDashboardSnapshot {
         let layout = RokoLayout::for_project(workdir);
         let episodes = EpisodeLogger::read_all_lossy(layout.episodes_path()).await?;
         let task_metrics = roko_cli::tui::dashboard::attempt_ledger_metrics(workdir);
-        let cfactor_history =
-            load_cfactor_history(workdir.join(".roko").join("learn").join("c-factor.jsonl")).await;
+        let cfactor_history = load_cfactor_history(
+            roko_fs::RokoLayout::for_project(&workdir)
+                .learn_dir()
+                .join("c-factor.jsonl"),
+        )
+        .await;
         let cfactor = cfactor_history.last().cloned();
         let headlines = compute_headlines(&task_metrics);
         Ok(Self {
@@ -233,54 +262,60 @@ impl CommandDashboardSnapshot {
                     cfactor.overall, trend, summary.episode_count
                 ),
                 format!("episodes: {}", summary.episode_count),
-                format!("success rate: {}", format_percent(summary.success_rate)),
+                format!(
+                    "success rate: {}",
+                    term_style::percent(summary.success_rate)
+                ),
                 format!(
                     "avg cost / episode: {}",
-                    format_currency(summary.avg_cost_per_episode)
+                    term_style::money(summary.avg_cost_per_episode)
                 ),
                 format!(
                     "avg wall time: {}",
-                    format_duration(summary.avg_wall_time_ms)
+                    term_style::duration_ms(summary.avg_wall_time_ms)
                 ),
-                format!("cache hit rate: {}", format_percent(summary.cache_hit_rate)),
-                format!("haiku share: {}", format_percent(summary.haiku_share)),
+                format!(
+                    "cache hit rate: {}",
+                    term_style::percent(summary.cache_hit_rate)
+                ),
+                format!("haiku share: {}", term_style::percent(summary.haiku_share)),
                 format!("current c-factor: {:.2} {}", cfactor.overall, trend),
                 format!(
                     "gate pass rate: {}",
-                    format_percent(cfactor.components.gate_pass_rate)
+                    term_style::percent(cfactor.components.gate_pass_rate)
                 ),
                 format!(
                     "cost efficiency: {}",
-                    format_percent(cfactor.components.cost_efficiency)
+                    term_style::percent(cfactor.components.cost_efficiency)
                 ),
-                format!("speed: {}", format_percent(cfactor.components.speed)),
+                format!("speed: {}", term_style::percent(cfactor.components.speed)),
                 format!(
                     "information flow rate: {}",
-                    format_percent(cfactor.components.information_flow_rate)
+                    term_style::percent(cfactor.components.information_flow_rate)
                 ),
                 format!(
                     "first-try rate: {}",
-                    format_percent(cfactor.components.first_try_rate)
+                    term_style::percent(cfactor.components.first_try_rate)
                 ),
                 format!(
                     "knowledge growth: {}",
-                    format_percent(cfactor.components.knowledge_growth)
+                    term_style::percent(cfactor.components.knowledge_growth)
                 ),
                 format!(
                     "knowledge integration rate: {}",
-                    format_percent(cfactor.components.knowledge_integration_rate)
+                    term_style::percent(cfactor.components.knowledge_integration_rate)
                 ),
                 format!(
                     "convergence velocity: {}",
-                    format_percent(cfactor.components.convergence_velocity)
+                    term_style::percent(cfactor.components.convergence_velocity)
                 ),
                 format!(
                     "turn-taking equality: {}",
-                    format_percent(cfactor.components.turn_taking_equality)
+                    term_style::percent(cfactor.components.turn_taking_equality)
                 ),
                 format!(
                     "social sensitivity: {}",
-                    format_percent(cfactor.components.social_perceptiveness)
+                    term_style::percent(cfactor.components.social_perceptiveness)
                 ),
             ],
         )
@@ -298,11 +333,11 @@ impl CommandDashboardSnapshot {
                     "focus: {} attempts across {} plans, {} first-attempt pass rate",
                     headlines.n_records,
                     headlines.n_plans,
-                    format_percent(headlines.first_attempt_pass_rate)
+                    term_style::percent(headlines.first_attempt_pass_rate)
                 ),
                 format!(
                     "first-attempt pass rate: {}",
-                    format_percent(headlines.first_attempt_pass_rate)
+                    term_style::percent(headlines.first_attempt_pass_rate)
                 ),
                 format!(
                     "avg iterations per plan: {:.2}",
@@ -310,14 +345,17 @@ impl CommandDashboardSnapshot {
                 ),
                 format!(
                     "avg cost per plan: {}",
-                    format_currency(headlines.avg_cost_per_plan)
+                    term_style::money(headlines.avg_cost_per_plan)
                 ),
                 format!(
                     "avg input tokens per spawn: {:.0}",
                     headlines.avg_input_tokens_per_spawn
                 ),
-                format!("haiku share: {}", format_percent(summary.haiku_share)),
-                format!("cache hit rate: {}", format_percent(summary.cache_hit_rate)),
+                format!("haiku share: {}", term_style::percent(summary.haiku_share)),
+                format!(
+                    "cache hit rate: {}",
+                    term_style::percent(summary.cache_hit_rate)
+                ),
             ],
         )
     }
@@ -480,7 +518,7 @@ mod tests {
         for line in [
             "focus: 3 attempts across 1 plans, 66.7% first-attempt pass rate",
             "first-attempt pass rate: 66.7%",
-            "avg cost per plan: $0.7500",
+            "avg cost per plan: $0.75",
         ] {
             assert!(trends.contains(line), "{line}: {trends}");
         }

@@ -1,7 +1,9 @@
 # Linear gate pipeline: compile -> test -> clippy
 #
 # This is the standard CI verification pipeline for a Rust workspace.
-# Each gate must pass before the next one executes.
+# Each gate runs its cargo command over the workspace (`cargo check`,
+# `cargo test`, `cargo clippy -- -D warnings`); a gate that fails fails its
+# node, so the next one does not run.
 #
 # Usage:
 #   roko graph run examples/graphs/linear-gates.toml
@@ -25,24 +27,18 @@ capabilities = ["read_fs", "shell"]
 id = "compile"
 cell_type = "gate.compile"
 outputs = ["artifact"]
-[nodes.config]
-workspace = "."
 
 [[nodes]]
 id = "test"
 cell_type = "gate.test"
 inputs = ["compile.artifact"]
 outputs = ["report"]
-[nodes.config]
-timeout_secs = 300
 
 [[nodes]]
 id = "clippy"
 cell_type = "gate.clippy"
 inputs = ["test.report"]
 outputs = ["lint_report"]
-[nodes.config]
-strict = true
 
 [[edges]]
 from = "compile"

@@ -17,7 +17,7 @@
 //!
 //! - [`IntegrationScenario::BuildTest`] — invoke the project's test
 //!   runner (e.g. `cargo test -- <pattern>`), aggregating the
-//!   `passed/failed/ignored` summary into [`TestCount`].
+//!   `passed/failed/ignored` summary into a [`TestCount`](roko_core::TestCount).
 //! - [`IntegrationScenario::Script`] — execute a shell script from
 //!   disk via `bash`; exit code 0 is the source of truth.
 //! - [`IntegrationScenario::Custom`] — run a caller-supplied
@@ -45,7 +45,7 @@ use crate::gate_env::inherit_gate_env;
 use crate::payload::{BuildSystem, GatePayload};
 use async_trait::async_trait;
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
-use roko_core::{Context, Signal, TestCount, Verdict, Verify};
+use roko_core::{Context, Signal, Verdict, Verify};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -378,7 +378,7 @@ async fn run_build_test(
     let stdout = crate::output_text::output_text(&output.stdout);
     let stderr = crate::output_text::output_text(&output.stderr);
     let combined = truncate_detail(&stdout, &stderr);
-    let counts = parse_cargo_style_counts(&combined);
+    let counts = crate::tool_output::libtest::counts(&combined);
     let digest = extract_failure_digest(&combined);
 
     let mut verdict = if output.status.success() {
@@ -500,38 +500,6 @@ fn truncate_detail(stdout: &str, stderr: &str) -> String {
     format!("...[truncated {} bytes]...\n{}", idx, &combined[idx..])
 }
 
-fn parse_cargo_style_counts(output: &str) -> Option<TestCount> {
-    let mut total = TestCount::default();
-    let mut saw_summary = false;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with("test result:") {
-            continue;
-        }
-        saw_summary = true;
-        let passed = extract_number_before(trimmed, "passed");
-        let failed = extract_number_before(trimmed, "failed");
-        let ignored = extract_number_before(trimmed, "ignored");
-        total.passed += passed;
-        total.failed += failed;
-        total.ignored += ignored;
-    }
-    if saw_summary { Some(total) } else { None }
-}
-
-fn extract_number_before(line: &str, label: &str) -> u32 {
-    for part in line.split(';') {
-        let p = part.trim();
-        if let Some(rest) = p.strip_suffix(label).map(str::trim_end)
-            && let Some(num_str) = rest.split_whitespace().last()
-            && let Ok(n) = num_str.parse::<u32>()
-        {
-            return n;
-        }
-    }
-    0
-}
-
 fn extract_failure_digest(output: &str) -> String {
     let mut names: Vec<&str> = Vec::new();
     for line in output.lines() {
@@ -554,6 +522,7 @@ fn extract_failure_digest(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roko_core::TestCount;
     use roko_core::{Body, Kind};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -677,13 +646,13 @@ mod tests {
     #[test]
     fn parse_counts_recognises_cargo_summary() {
         let out = "test result: ok. 7 passed; 0 failed; 2 ignored";
-        let tc = parse_cargo_style_counts(out).expect("summary present");
+        let tc = crate::tool_output::libtest::counts(out).expect("summary present");
         assert_eq!(tc, TestCount::new(7, 0, 2));
     }
 
     #[test]
     fn parse_counts_returns_none_when_absent() {
-        assert!(parse_cargo_style_counts("nothing here").is_none());
+        assert!(crate::tool_output::libtest::counts("nothing here").is_none());
     }
 
     #[test]

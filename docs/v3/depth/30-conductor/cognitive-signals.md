@@ -15,7 +15,7 @@ signals carry intent -- they tell the pipeline what to DO, not just what IS.
 > "Only variety can absorb variety."
 > -- Ashby (1956), *An Introduction to Cybernetics*
 
-The current `ConductorDecision` has three variants (Continue, Restart, Fail).
+The worst-severity policy makes three decisions (Continue, Restart, Fail).
 Cognitive signals expand the vocabulary to eight, directly addressing Ashby's Law:
 the regulator's variety must match the system's variety.
 
@@ -40,9 +40,8 @@ pub enum CognitiveSignal {
 
 **Intent**: Temporarily halt execution of the current task or plan.
 
-**When emitted**: Spec drift detected (need to verify spec is current), cost
-approaching budget (need operator approval), infrastructure degraded (wait for
-recovery).
+**When emitted**: The Conductor never emits a `Pause`; it emits `Escalate`,
+`Explore`, `Cooldown` and `Shutdown` (section 4).
 
 **Orchestrator response**: Suspend the affected agent process. Preserve state. Do
 not kill -- the work may be resumable.
@@ -180,17 +179,22 @@ signals can safely ignore them.
 
 ## 4. Implementation Status
 
-The Conductor currently expresses decisions through `ConductorDecision`
-(Continue/Restart/Fail), which covers a subset of cognitive signal semantics:
+`CognitiveSignal` has all eight variants (`crates/roko-core/src/conductor.rs`).
+`Conductor::evaluate_full` returns a `ConductorEvaluation`: the primary
+`ConductorDecision` (`Continue`, `Nudge`, `ForceAdvance`, `Restart` or `Fail`; the
+worst-severity policy makes only `Continue`, `Restart` and `Fail`) with the
+cognitive signals beside it. It emits these:
 
-| ConductorDecision | Equivalent Cognitive Signal |
-|-------------------|---------------------------|
-| Continue | (no signal -- healthy) |
-| Restart | Escalate or InjectContext + Resume |
-| Fail | Shutdown (for the specific plan) |
+| Signal | When the Conductor emits it |
+|--------|---------------------------|
+| Escalate | `compile-fail-repeat` or `test-failure-budget` fires and neither `ghost-turn` nor `iteration-loop` does (tier 2); a `quality_degradation` compound pattern (tier 3); an unhealthy provider, with a provider-health tracker attached (tier 2) |
+| Explore | `ghost-turn` or `iteration-loop` fires (budget x1.5); a `progress_stall` compound pattern (x2.0) |
+| Cooldown | The predictive breaker's 3-step forecast reaches its trip threshold (factor 1.5) |
+| Shutdown | The plan's circuit breaker is tripped, or the predictive breaker's 1-step forecast trips it |
 
-The missing signals (Pause, Resume, Reprioritize, InjectContext, Cooldown, Explore)
-represent planned extensions that would give the Conductor more nuanced control.
+It never emits Pause, Resume, Reprioritize or InjectContext. A Graph run acts on
+the decision alone and reads none of the signals; the Conductor it builds has no
+predictive breaker and no provider-health tracker.
 
 ---
 

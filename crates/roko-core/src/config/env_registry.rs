@@ -16,8 +16,10 @@
 //! ## Adding a new env var
 //!
 //! Add an `EnvVarSpec` to the category function it belongs to, with `Sensitivity::Secret`
-//! for a key, token or password. A variable roko sets on a process it starts and reads
-//! there is `Stability::Internal`.
+//! for a key, token or password: exactly the names roko's one secret-name rule calls a
+//! credential's (`child_env::is_secret_env_name`), which the log scrubber applies too; the
+//! test `secret_marks_follow_the_secret_name_rule` holds the two together. A variable roko
+//! sets on a process it starts and reads there is `Stability::Internal`.
 
 use serde::Serialize;
 use std::fmt;
@@ -727,7 +729,7 @@ fn config_schema_env() -> Vec<EnvVarSpec> {
             owner: "Config schema overrides",
             purpose: "Cargo compile concurrency (positive integer)",
             value_type: ValueType::Uint,
-            default: "system default",
+            default: "1",
             precedence: "env > config gates.compile_concurrency",
             scope: Scope::Gate,
             sensitivity: Sensitivity::Public,
@@ -997,10 +999,11 @@ fn server_deploy() -> Vec<EnvVarSpec> {
         EnvVarSpec {
             name: "PORT",
             owner: "Server / deploy",
-            purpose: "HTTP server listen port",
+            purpose: "roko serve's listen port (ServerConfig::listen_port); roko serve --detach \
+                      starts its serve with --port and without PORT",
             value_type: ValueType::Uint,
             default: "6677",
-            precedence: "CLI --port > env > config serve.port > 6677",
+            precedence: "CLI --port > env > config server.port > 6677",
             scope: Scope::Server,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
@@ -1036,23 +1039,11 @@ fn server_deploy() -> Vec<EnvVarSpec> {
             purpose: "URL of the roko serve instance",
             value_type: ValueType::Url,
             default: "http://localhost:6677",
-            precedence: "ROKO_SERVE_URL > ROKO_SERVER_URL > default",
+            precedence: "env > default",
             scope: Scope::Global,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
             replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_SERVER_URL",
-            owner: "Server / deploy",
-            purpose: "Fallback serve URL (use ROKO_SERVE_URL instead)",
-            value_type: ValueType::Url,
-            default: "http://localhost:6677",
-            precedence: "ROKO_SERVE_URL > ROKO_SERVER_URL > default",
-            scope: Scope::Global,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Deprecated,
-            replacement: Some("ROKO_SERVE_URL"),
         },
         EnvVarSpec {
             name: "ROKO_API_KEY",
@@ -1217,18 +1208,6 @@ fn server_deploy() -> Vec<EnvVarSpec> {
 fn runner_gate() -> Vec<EnvVarSpec> {
     vec![
         EnvVarSpec {
-            name: "ROKO_TASK_VERIFY_ONLY",
-            owner: "Runner / gate",
-            purpose: "Run only the authored verify command, skip pipeline gates",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only",
-            scope: Scope::Gate,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_ACP_PROGRESS",
             owner: "ACP",
             purpose: "Set to `1` by the ACP bridge on a slash command's `roko` subprocess: a Graph \
@@ -1240,18 +1219,6 @@ fn runner_gate() -> Vec<EnvVarSpec> {
             scope: Scope::Acp,
             sensitivity: Sensitivity::Public,
             stability: Stability::Unstable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_EXPLICIT_CARGO_CLEAN",
-            owner: "Runner / gate",
-            purpose: "Enable explicit cargo clean of task build artifacts",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
             replacement: None,
         },
         EnvVarSpec {
@@ -1540,19 +1507,6 @@ fn child_process_protocol() -> Vec<EnvVarSpec> {
             purpose: "On every CLI agent roko spawns and every command an agent's tool runs, the \
                       agent's id; `roko safety release` refuses to run under it",
             value_type: ValueType::String,
-            default: "",
-            precedence: "set by roko",
-            scope: Scope::Agent,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Internal,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_AGENT_SHARED_TARGET",
-            owner: "Set by roko on processes it starts",
-            purpose: "In an agent's environment, `1` gives a CLI agent the repository's own \
-                      target/ instead of one in its worktree",
-            value_type: ValueType::Bool,
             default: "",
             precedence: "set by roko",
             scope: Scope::Agent,
@@ -2002,6 +1956,22 @@ mod tests {
         }
     }
 
+    /// bug-6fe6ff: a variable is marked secret exactly when roko's one
+    /// secret-name rule calls its name a credential's, the rule the log
+    /// scrubber and the child-environment policies apply.
+    #[test]
+    fn secret_marks_follow_the_secret_name_rule() {
+        for spec in env_registry() {
+            let name = spec.name.trim_end_matches('*');
+            assert_eq!(
+                spec.sensitivity == Sensitivity::Secret,
+                crate::child_env::is_secret_env_name(name),
+                "{}",
+                spec.name
+            );
+        }
+    }
+
     #[test]
     fn deprecated_vars_have_documentation() {
         let registry = env_registry();
@@ -2039,17 +2009,23 @@ mod tests {
         assert_eq!(parsed.len(), registry.len());
     }
 
+    /// find-4172b5: the one on/off switch parser turns a switch on for `1`,
+    /// `true`, `yes` and `on`, in any case and with spaces around it, and
+    /// leaves it off for anything else, or when it is unset.
     #[test]
     fn bool_env_consistency() {
-        // Verify that parse_bool_env in schema.rs and the env_flag_enabled pattern
-        // both accept the same canonical vocabulary.
-        use crate::config::schema::parse_bool_env;
-        for truthy in &["1", "true", "yes", "on", "TRUE", "Yes", "ON"] {
+        use crate::config::schema::{env_flag, parse_bool_env};
+        for truthy in &[
+            "1", "true", "yes", "on", "TRUE", "Yes", "ON", " yes ", "\ton\n",
+        ] {
             assert!(parse_bool_env(truthy), "{truthy} should be truthy");
         }
-        for falsy in &["0", "false", "no", "off", "FALSE", "No", "OFF", ""] {
+        for falsy in &[
+            "0", "false", "no", "off", "FALSE", "No", "OFF", "", "2", "enabled",
+        ] {
             assert!(!parse_bool_env(falsy), "{falsy} should be falsy");
         }
+        assert!(!env_flag("ROKO_TEST_SWITCH_NOBODY_SETS_4172B5"));
     }
 
     #[test]
@@ -2072,7 +2048,6 @@ mod tests {
     fn deprecated_aliases_name_their_replacement() {
         let registry = env_registry();
         for (alias, replacement) in [
-            ("ROKO_SERVER_URL", "ROKO_SERVE_URL"),
             ("ROKO_VERBOSE", "ROKO_LOG=debug"),
             ("ROKO_DEBUG", "ROKO_LOG=debug"),
         ] {

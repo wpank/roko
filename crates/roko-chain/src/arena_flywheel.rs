@@ -48,7 +48,7 @@ impl TraceCollector {
     /// ```
     #[must_use]
     pub fn from_workspace(workspace: &Path) -> Self {
-        Self::new(workspace.join(".roko").join("arenas"))
+        Self::new(roko_core::layout::RokoLayout::for_project(workspace).arenas_dir())
     }
 
     fn arena_dir(&self, arena_id: &[u8; 32]) -> PathBuf {

@@ -6,7 +6,6 @@
   ],
   "governance": [
     { "MaxToolCallsPerTurn": 8 },
-    { "ForbiddenTools": ["web_fetch", "web_search"] },
     { "RequireToolBeforeEdit": "read_file" }
   ],
   "recovery": [

@@ -1,8 +1,7 @@
 # Architecture Guide
 
 > **Implementation status (2026-09):** REFERENCE -- This chapter is a comprehensive
-> architecture guide verified against the codebase as of 2026-09-15. 39 workspace
-> members. ~1M lines of Rust. 10,300+ tests. Graph engine is the sole executor
+> architecture guide verified against the codebase as of 2026-09-15. Graph engine is the sole executor
 > since #260/#276. All 48 epics accepted. See `.roko/GAPS.md` for product residuals.
 
 ---
@@ -201,9 +200,9 @@ graph TB
 
     subgraph Operations ["Operational Core"]
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
-        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
-        GATE["roko-gate<br/><i>19 gates, 7 rungs,<br/>adaptive thresholds</i>"]
-        CONDUCTOR["roko-conductor<br/><i>12 watchers,<br/>circuit breaker</i>"]
+        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>role identities</i>"]
+        GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
+        CONDUCTOR["roko-conductor<br/><i>attempt watchers,<br/>circuit breaker</i>"]
     end
 
     subgraph Learning ["Learning & Memory"]
@@ -453,8 +452,8 @@ sequenceDiagram
     Gate-->>Runner: pass or fail + diagnostics
 
     alt Gates passed
-        Runner->>Store: 6. PERSIST: write episode + signal
-        Note right of Store: .roko/episodes.jsonl<br/>.roko/engrams.jsonl<br/>.roko/state/graph/
+        Runner->>Store: 6. PERSIST: write episode + verdict + checkpoint
+        Note right of Store: .roko/episodes.jsonl<br/>.roko/runs/<br/>.roko/state/graph/
         Runner->>Learn: 7. LEARN: update feedback
         Note right of Learn: Router reward, affect update,<br/>knowledge admission,<br/>efficiency event, threshold EMA
     else Gates failed
@@ -516,7 +515,8 @@ Step 5: VERIFY -- run gates
 Step 6: PERSIST -- record results
   On success: the episode is written to .roko/episodes.jsonl
   The Graph engine checkpoints state to .roko/state/graph/
-  The Signal is stored in the substrate (.roko/engrams.jsonl)
+  The attempt's verdict is recorded in .roko/runs/<run>/attempts.jsonl
+  (a plan run writes nothing to the Signal log, .roko/signals.jsonl)
      |
      v
 Step 7: LEARN -- update the feedback loop
@@ -530,8 +530,11 @@ Step 7: LEARN -- update the feedback loop
 Step 8: REACT -- handle failure
   If gates failed: GateFailureReplan (roko-cli/runner) builds a revision plan.
   If the model was escalated: CascadeRouter records the escalation outcome.
-  The conductor's 12 watchers (roko-conductor) monitor for stuck agents,
-  budget exhaustion, quality degradation, and other anomalies.
+  Every 5 s the conductor (roko-conductor) evaluates each running attempt:
+  ghost-turn restarts an attempt whose messages keep coming back empty or
+  repeated, and iteration-loop, test-failure-budget and compile-fail-repeat
+  publish advice from the task's verify runs. The plan's budget is held at
+  the dispatch boundary (graph_task_dispatch/budget.rs), not by a watcher.
 ```
 
 ### Offline learning: the Dream cycle
@@ -578,7 +581,6 @@ graph TD
         mcpgh["roko-mcp-github"]
         mcpstdio["roko-mcp-stdio"]
         plugin["roko-plugin"]
-        gateway["roko-gateway"]
     end
 
     subgraph T6 ["Tier 6: Code Intelligence"]
@@ -671,9 +673,9 @@ The operational core: LLM dispatch, prompt assembly, verification.
 | Crate | What it does | Key types |
 |-------|-------------|-----------|
 | **roko-agent** | 12 LLM provider backends, agent pools, MCP tool integration, tool dispatch loop, safety layer with role-based access. Largest non-CLI crate. | `AgentDispatcher`, `ToolDispatcher`, `SafetyLayer` |
-| **roko-compose** | 9-layer SystemPromptBuilder, 11 role templates, enrichment pipeline, context assembly, symbol resolution. | `SystemPromptBuilder`, `RoleSystemPromptSpec`, `PromptComposer` |
+| **roko-compose** | 9-layer SystemPromptBuilder, the role identities, budget-fitted prompt composition, context assembly. | `SystemPromptBuilder`, `RoleSystemPromptSpec`, `PromptComposer` |
 | **roko-gate** | 19 gate types in a 7-rung pipeline. Adaptive EMA thresholds. Compile, test, clippy, diff, LLM judge, fact check, and more. | `GatePipeline`, `AdaptiveThresholds`, `CompileGate`, `TestGate` |
-| **roko-conductor** | 12 reactive watchers, circuit breaker, diagnosis engine. Detects stuck agents, budget exhaustion, quality degradation. | `Conductor`, `CircuitBreaker`, `DiagnosisEngine` |
+| **roko-conductor** | Reactive watchers (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat), circuit breaker, diagnosis engine. A Graph run evaluates it on each running attempt every 5 s: ghost-turn restarts an attempt whose messages keep coming back empty or repeated, and what the other watchers find in a task's verify runs is published as advice ([30-CONDUCTOR](30-CONDUCTOR.md)). | `Conductor`, `CircuitBreaker`, `DiagnosisEngine` |
 
 ### Tier 4: Learning and Memory
 
@@ -694,7 +696,7 @@ How users and external systems interact with Roko.
 |-------|-------------|-----------|
 | **roko-cli** | Main binary (`roko`). CLI commands, plan DAG runner, merge queue, worktree manager, interactive ratatui TUI with 10 tabs (F1-F10). | `PlanRunner`, `TuiBridge`, `DashboardApp` |
 | **roko-serve** | HTTP control plane: REST routes (counts in `tools/http_route_inventory.snapshot.json`) + SSE + WebSocket on port 6677. Relay subscription execution, arena/meta-agent services. | Axum routes, `StateHub`, `PeriodicObserver` |
-| **roko-acp** | Agent Client Protocol server for editor integration (Cursor, etc.). Mutation consent, budget enforcement, experiment assignment. 180 tests. | `AcpServer`, `AcpSession` |
+| **roko-acp** | Agent Client Protocol server for editor integration (Cursor, etc.). Mutation consent, budget enforcement. | `AcpServer`, `AcpSession` |
 | **roko-agent-server** | Per-agent HTTP sidecar: `/message` (real LLM dispatch), `/stream` (WebSocket), `/predictions`, `/research`, `/tasks`. | Sidecar routes |
 
 ### Tier 6: Code Intelligence
@@ -709,7 +711,7 @@ Static analysis and language support for richer prompts.
 | **roko-lang-go** | Go language provider. |
 | **roko-mcp-code** | Code-intelligence MCP server (shipped binary). Symbol lookup, dependency graph. |
 
-### Tier 7: MCP, Plugin, and Gateway
+### Tier 7: MCP and Plugin
 
 Tool ecosystem and inference pipeline.
 
@@ -718,7 +720,6 @@ Tool ecosystem and inference pipeline.
 | **roko-mcp-github** | GitHub MCP server (shipped binary). Plan PRs, CI integration. | Wired |
 | **roko-mcp-stdio** | Shared JSON-RPC 2.0 transport for all MCP servers. | Wired |
 | **roko-plugin** | Plugin SDK: signed dependency graphs, WASM hooks, strict admission, kernel confinement. | Wired (E32 8/8) |
-| **roko-gateway** | Nine-stage inference gateway: routing/fallback, caching, tool controls, cost accounting, key rotation, backpressure. | Wired (E26 12/12) |
 
 ### Tier 8: Chain and Economy
 
@@ -799,8 +800,8 @@ curl -X POST http://localhost:6677/api/plans/execute -d '{"path":"plans/"}'
 ```
 
 The server exposes REST routes (counts in `tools/http_route_inventory.snapshot.json`) organized by
-subsystem: health/metrics, plans, research, agents, knowledge, learning,
-configuration, events, and more.
+subsystem: health/metrics, plans, agents, knowledge, learning, configuration, events,
+and more.
 
 ### roko-acp: editor integration
 
@@ -812,8 +813,10 @@ roko acp  # start the ACP server
 ```
 
 ACP provides mutation consent (file writes require editor permission), budget
-enforcement, health-aware provider selection, and experiment assignment. It exposes
-the full Roko runtime to editor-driven development workflows.
+enforcement and health-aware provider selection. An ACP prompt draws no
+prompt-experiment arm and settles none: a prompt is a capture, with no check to settle
+a trial, and Graph runs settle the arms. It exposes the full Roko runtime to
+editor-driven development workflows.
 
 ---
 
@@ -921,7 +924,7 @@ cargo build --workspace       # build all 36 workspace members
 ### Run the test suite
 
 ```bash
-cargo test --workspace        # 10,300+ tests
+cargo test --workspace
 ```
 
 ### Check for lint violations
@@ -997,9 +1000,10 @@ Each subsystem has a chapter in this tree ([00-INDEX](00-INDEX.md) lists them), 
 - [Memory](09-MEMORY.md) -- knowledge entries, tiers, distillation
 - [Safety](12-SAFETY.md) -- trust origin, immune graph, capabilities
 
-Two guides have no chapter here yet and stay in the superseded `docs/v2`:
-[GitHub Integration](../v2/GITHUB-INTEGRATION.md) (PRs, CI, webhooks) and
-[Fast Development](../v2/29-FAST-DEVELOPMENT.md) (the FAST self-development lane).
+Three guides live in chapter depth folders:
+[GitHub Integration](depth/19-tools/github-integration.md) (credentials, issues, MCP, webhooks, CI),
+[FAST Development](depth/31-self-hosting/07-fast-development.md) (the FAST self-development lane) and
+[Run Evidence Bundles](depth/31-self-hosting/08-evidence-bundles.md).
 
 ### Key files to read
 
@@ -1034,9 +1038,9 @@ Two guides have no chapter here yet and stay in the superseded `docs/v2`:
 | `README.md` | Quick start, configuration, deployment, gate pipeline, multi-provider setup. |
 | `docs/v2/ARCHITECTURE-GUIDE.md` | Detailed v2 architecture: trait signatures, state machines, data flow. |
 | `docs/v2/CLI-REFERENCE.md` | Complete CLI command reference with all flags and examples. |
-| `docs/v2/GITHUB-INTEGRATION.md` | GitHub workflow automation setup and troubleshooting. |
-| `docs/v2/29-FAST-DEVELOPMENT.md` | FAST self-development lane contract and boundaries. |
-| `docs/v2/30-EVIDENCE-BUNDLES.md` | Run evidence bundle format and collection. |
+| `docs/v3/depth/19-tools/github-integration.md` | GitHub integration: setup, what plan runs do, webhooks, troubleshooting. |
+| `docs/v3/depth/31-self-hosting/07-fast-development.md` | FAST self-development lane contract and boundaries. |
+| `docs/v3/depth/31-self-hosting/08-evidence-bundles.md` | Run evidence bundle format and collection. |
 | `tmp/docs-audit/01-CODEBASE-TRUTH.md` | Ground truth audit of all 39 workspace crates. |
 
 ### Project coordinates

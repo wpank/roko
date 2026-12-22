@@ -17,7 +17,7 @@
 
 use crate::payload::{BuildSystem, GatePayload, TestSelector};
 use async_trait::async_trait;
-use roko_core::{Context, Signal, TestCount, Verdict, Verify};
+use roko_core::{Context, Signal, Verdict, Verify};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::time::timeout;
@@ -268,7 +268,7 @@ impl Verify for PropertyTestGate {
         let stdout = crate::output_text::output_text(&output.stdout);
         let stderr = crate::output_text::output_text(&output.stderr);
         let combined = format!("{stdout}\n{stderr}");
-        let counts = parse_property_test_counts(&combined);
+        let counts = crate::tool_output::libtest::counts(&combined);
 
         let mut verdict = if output.status.success() {
             Verdict::pass(&self.name)
@@ -297,42 +297,6 @@ impl Verify for PropertyTestGate {
     fn name(&self) -> &str {
         &self.name
     }
-}
-
-/// Parse a cargo-style `test result:` summary from property-test output.
-///
-/// Identical format to [`crate::parse_test_counts`] on Cargo; duplicated
-/// here so `PropertyTestGate` can stand alone without depending on
-/// Rung-1 parsing internals (they may diverge — property runners can
-/// print extra shrink-progress noise between summary lines).
-#[must_use]
-pub fn parse_property_test_counts(output: &str) -> Option<TestCount> {
-    let mut total = TestCount::default();
-    let mut saw_summary = false;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with("test result:") {
-            continue;
-        }
-        saw_summary = true;
-        total.passed += extract_count(trimmed, "passed");
-        total.failed += extract_count(trimmed, "failed");
-        total.ignored += extract_count(trimmed, "ignored");
-    }
-    if saw_summary { Some(total) } else { None }
-}
-
-fn extract_count(line: &str, label: &str) -> u32 {
-    for part in line.split(';') {
-        let p = part.trim();
-        if let Some(rest) = p.strip_suffix(label).map(str::trim_end)
-            && let Some(num_str) = rest.split_whitespace().last()
-            && let Ok(n) = num_str.parse::<u32>()
-        {
-            return n;
-        }
-    }
-    0
 }
 
 /// Extract a shrunken counterexample from property-test output.
@@ -463,6 +427,7 @@ fn char_boundary_truncate(s: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roko_core::TestCount;
     use roko_core::{Body, Kind};
 
     fn empty_signal() -> Signal {
@@ -652,7 +617,7 @@ Falsifying example: test_never_exceeds(
     fn parses_cargo_test_result_summary() {
         let out = "running 2 tests\n\
                    test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
-        let tc = parse_property_test_counts(out).expect("summary present");
+        let tc = crate::tool_output::libtest::counts(out).expect("summary present");
         assert_eq!(tc, TestCount::new(2, 0, 0));
     }
 
@@ -660,13 +625,13 @@ Falsifying example: test_never_exceeds(
     fn parses_aggregated_summaries() {
         let out = "test result: ok. 3 passed; 0 failed; 1 ignored\n\
                    test result: FAILED. 1 passed; 2 failed; 0 ignored";
-        let tc = parse_property_test_counts(out).expect("summary present");
+        let tc = crate::tool_output::libtest::counts(out).expect("summary present");
         assert_eq!(tc, TestCount::new(4, 2, 1));
     }
 
     #[test]
     fn returns_none_without_summary() {
-        assert!(parse_property_test_counts("no summary here").is_none());
+        assert!(crate::tool_output::libtest::counts("no summary here").is_none());
     }
 
     // ── verify() integration via subprocess ─────────────────────────

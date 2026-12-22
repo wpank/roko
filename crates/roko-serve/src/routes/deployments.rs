@@ -580,7 +580,7 @@ async fn receive_callback(
 async fn persist_deployments(state: &Arc<AppState>) {
     let deps = state.deployments.read().await;
     let entries: Vec<_> = deps.values().collect();
-    let path = state.workdir.join(".roko").join("deployments.json");
+    let path = roko_fs::RokoLayout::for_project(&state.workdir).deployments_path();
     if let Err(err) = tokio::fs::create_dir_all(path.parent().unwrap_or(&state.workdir)).await {
         tracing::warn!(path = %path.display(), error = %err, "failed to create deployments directory");
         return;
@@ -604,7 +604,7 @@ async fn persist_deployments(state: &Arc<AppState>) {
 
 /// Load deployments from `.roko/deployments.json` on startup.
 pub async fn load_persisted_deployments(state: &Arc<AppState>) {
-    let path = state.workdir.join(".roko").join("deployments.json");
+    let path = roko_fs::RokoLayout::for_project(&state.workdir).deployments_path();
     let content = match tokio::fs::read_to_string(&path).await {
         Ok(c) => c,
         Err(_) => return,
@@ -795,7 +795,6 @@ mod tests {
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         }
     }

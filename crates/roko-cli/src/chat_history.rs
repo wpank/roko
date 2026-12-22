@@ -40,22 +40,16 @@ pub struct SessionSummary {
 
 /// Compute the sessions directory for a workspace.
 pub fn sessions_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("sessions")
+    roko_fs::RokoLayout::for_project(workdir).chat_sessions_dir()
 }
 
-/// Write a session summary file non-blockingly.
+/// Write a chat's summary to `.roko/sessions/<session_id>.json`, which
+/// `roko history` lists. The chat writes it as it ends.
 ///
-/// The write runs in a separate `tokio::spawn` task. Errors are logged but
-/// never bubbled back to the caller.
-pub fn save_summary_nonblocking(workdir: PathBuf, summary: SessionSummary) {
-    let _ = tokio::spawn(async move {
-        if let Err(error) = write_summary(&workdir, &summary) {
-            tracing::warn!(error = %error, "failed to persist chat session summary");
-        }
-    });
-}
-
-fn write_summary(workdir: &Path, summary: &SessionSummary) -> Result<()> {
+/// # Errors
+///
+/// The directory cannot be created or the file written.
+pub fn write_summary(workdir: &Path, summary: &SessionSummary) -> Result<()> {
     let dir = sessions_dir(workdir);
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join(format!("{}.json", summary.session_id));

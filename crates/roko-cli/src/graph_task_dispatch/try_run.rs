@@ -69,7 +69,7 @@ use super::task_checks::LeftChecks;
 use super::try_allowance::RungAllowance;
 use super::watchdog::AttemptInterrupted;
 use super::*;
-use crate::dispatch_v2::AgentResultDispatch;
+use crate::dispatch::AgentResultDispatch;
 use crate::graph_execution::disk_admission::DiskReservation;
 
 /// What admission gave a try: its task as this try runs it, and its hold on
@@ -1105,7 +1105,7 @@ impl GraphTaskDispatcher {
             allowance: self.metered_calls(
                 allowance
                     .cloned()
-                    .map(|allowance| -> Arc<dyn crate::dispatch_v2::CallAllowance> { allowance }),
+                    .map(|allowance| -> Arc<dyn crate::dispatch::CallAllowance> { allowance }),
                 &spec.plan_id,
                 &task.id,
                 attempt.key.attempt,
@@ -1134,7 +1134,7 @@ impl GraphTaskDispatcher {
         // every OpenAI-compatible model `codex_cli` and every Claude model
         // `claude_cli` (bug-2e5429); a model that does not resolve keeps
         // that label (backlog 1127).
-        let planned = crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(&self.config))
+        let planned = crate::dispatch::ProviderDispatchResolver::new(Arc::clone(&self.config))
             .resolve(model_key);
         tui.agent_spawned(
             agent_id,
@@ -1693,7 +1693,7 @@ impl GraphTaskDispatcher {
 
         // A billing refusal is logged so operators see the root cause. The
         // in-memory health registry has already been updated by the
-        // dispatch layer (dispatch_v2), which marks the provider as
+        // dispatch layer (`dispatch::provider`), which marks the provider as
         // Open-circuit with a 24-hour cooldown, so the next retry will route
         // to a different provider through the cascade router.
         if failed.failure == CallFailure::Billing {

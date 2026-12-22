@@ -11,7 +11,8 @@
 > (10/10 manifest): lifecycle type-state, five-phase VitalityTracker,
 > CorticalState energy fields, energy/affect coupling, EFE routing, GoalTree,
 > SlotManager, revisioned mode owners, and phase-aware runner dispatch are live.
-> 28 AgentRole variants map to 11 compose templates. The unused
+> Each AgentRole's system prompt opens with the identity `role_identity_for` gives it
+> (`crates/roko-compose/src/role_identity.rs`). The unused
 > AgentPool/MultiAgentPool were removed on 2026-10-01; `WarmPool` is the only
 > agent pool.
 
@@ -276,11 +277,11 @@ graph LR
 |-------|-------|
 | **Config key** | `kind = "claude_cli"` |
 | **Protocol** | Stream-JSON subprocess (`claude` CLI binary) |
-| **Capabilities** | Tool calling (internal tool loop), MCP passthrough (`--mcp-config`), `--system-prompt`/`--append-system-prompt`, `--allowedTools`, `--model`, `--permission-prompt-tool` |
+| **Capabilities** | Tool calling (internal tool loop), the servers of roko's MCP config written in Claude Code's own shape for the run (`--mcp-config`, section 7), `--system-prompt`/`--append-system-prompt`, `--tools`/`--disallowed-tools`, `--model` |
 | **Models** | All Anthropic models via `--model` flag |
 | **Config** | `command` (default: `"claude"`), `args`, `timeout_ms` |
 | **Limitations** | Drives its own internal tool loop; Roko's ToolDispatcher/SafetyLayer are bypassed (Claude CLI has its own safety). Cost reported natively. `bare_mode = true` replaces built-in prompt via `--system-prompt` |
-| **Isolation** | Every Claude Code run Roko starts, plan tasks and `roko chat` included, passes `--add-dir <workdir>`, `--setting-sources ""` and `--strict-mcp-config` and sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` (`ClaudeIsolation` in `claude_cli_agent.rs`). The user's own `~/.claude` settings, hooks, plugins, permission rules, CLAUDE.md files, auto-memory and MCP servers do not apply. The workdir's own `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules` do, and so does Roko's `--settings` (the guard hooks and key-file deny rules). On a machine with a managed `managed-mcp.json`, which already keeps exclusive control of MCP servers, `--strict-mcp-config` is left off, because Claude Code refuses it there. A run that would pass an MCP config is refused before it starts, since Claude Code refuses `--mcp-config` too. Not isolated: the Bash tool's snapshot of the user's shell (`~/.claude/shell-snapshots/`, from `~/.zshrc` or `~/.bashrc`), for which Claude Code has no switch. Each `ClaudeCliAgent` output carries `setting_sources`, `mcp_servers` (`roko` or `managed`) and `shell_snapshot=user` tags |
+| **Isolation** | Every Claude Code run Roko starts, plan tasks and the chat's turns included, passes `--add-dir <workdir>`, `--setting-sources ""` and `--strict-mcp-config` and sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` (`ClaudeIsolation` in `claude_cli_agent.rs`). The user's own `~/.claude` settings, hooks, plugins, permission rules, CLAUDE.md files, auto-memory and MCP servers do not apply. The workdir's own `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules` do, and so does Roko's `--settings` (the guard hooks and key-file deny rules). On a machine with a managed `managed-mcp.json`, which already keeps exclusive control of MCP servers, `--strict-mcp-config` is left off, because Claude Code refuses it there. A run that would pass an MCP config is refused before it starts, since Claude Code refuses `--mcp-config` too. Not isolated: the Bash tool's snapshot of the user's shell (`~/.claude/shell-snapshots/`, from `~/.zshrc` or `~/.bashrc`), for which Claude Code has no switch. Each `ClaudeCliAgent` output carries `setting_sources`, `mcp_servers` (`roko` or `managed`) and `shell_snapshot=user` tags |
 
 ### 3.3 CodexCli
 
@@ -311,10 +312,10 @@ graph LR
 |-------|-------|
 | **Config key** | `kind = "cursor_acp"` |
 | **Protocol** | Agent Client Protocol (JSON-RPC) |
-| **Capabilities** | Mutation consent, experiments, Anthropic MCP parity, truthful capabilities, USD budgets, health-aware selection, sandboxing, worktree inspection. 180 ACP tests pass |
+| **Capabilities** | Cursor's own agent loop runs the whole turn, in one HTTPS request (`CursorAgent`); roko's `SafetyLayer` scrubs the reply's text |
 | **Models** | Any model available through Cursor's agent runtime |
 | **Config** | `command` (e.g., `"cursor-agent"`), `timeout_ms` |
-| **Limitations** | Definition-only MCP advertisements fail closed; ACP/serve experiment injection still needs canonical-section/receipt parity with runner |
+| **Limitations** | The turn cap is advisory, since the request takes no turn limit; the response reports token counts only, no cost |
 
 ### 3.6 CursorCli
 
@@ -322,10 +323,10 @@ graph LR
 |-------|-------|
 | **Config key** | `kind = "cursor_cli"` |
 | **Protocol** | ACP JSON-RPC over stdio subprocess |
-| **Capabilities** | Same as CursorAcp, via subprocess transport |
+| **Capabilities** | Cursor's own agent loop runs the whole turn, over ACP on a subprocess's stdio (`CursorCliAgent`); under a contract, roko's declarative-plugin tools reach it through a per-call MCP endpoint (section 7) |
 | **Models** | Same as CursorAcp |
 | **Config** | `command`, `args`, `timeout_ms` |
-| **Limitations** | Subprocess variant; shares CursorAcp limitations |
+| **Limitations** | Subprocess variant; a run that starts more tool calls than its turn cap is stopped |
 
 ### 3.7 PerplexityApi
 
@@ -587,8 +588,9 @@ through the 9-layer `SystemPromptBuilder`.
 | **FullLoopValidator** | Validates end-to-end pipeline | Premium |
 
 `AgentRole::ALL_AGENTS` is a const array of all 27 working roles (everything
-except `Conductor`, which is a meta-watcher). The 11 compose templates group
-roles into behavioral families.
+except `Conductor`, which is a meta-watcher). `role_identity_for`
+(`crates/roko-compose/src/role_identity.rs`) gives the main roles an identity text of their own
+and every other role a one-line identity naming its label.
 
 ### Graduated autonomy by role
 
@@ -624,17 +626,34 @@ never ran outside their own tests. They were removed on 2026-10-01
 
 MCP (Model Context Protocol) integration operates at two levels:
 
-### CLI passthrough
+### CLI providers
 
-For CLI-based providers (ClaudeCli, CodexCli, GeminiCli), MCP config is passed
-directly via the `--mcp-config` flag. Plan tasks pass only `[agent] mcp_config`
-from `roko.toml`. Other Claude runs (`ClaudeCliAgent`, ACP sessions, serve
-templates) pass it, or else the workspace's own `.mcp.json`
-(`workspace_mcp_config`). A `.mcp.json` in a directory above the workspace or in
-`$HOME` never reaches a run. `find_mcp_config` still finds one for
-`roko config mcp` and `roko doctor`, which report where a config is. `roko chat`
-has its own order: `[agent] mcp_config`, then `.roko/mcp.json`, then
-`~/.claude/mcp-config.json`.
+A Claude CLI run gets the servers of roko's MCP config in Claude Code's own
+shape, the only one Claude Code reads: `ClaudeCliAgent::claude_mcp_config`
+writes the config's `servers` as `mcpServers` to a private file for the run,
+removed with it (`McpConfig::to_claude_mcp_servers`), and passes that file with
+`--mcp-config`. An `untrusted` server is left out, and a file already in Claude
+Code's `mcpServers` shape is passed as it is. `McpConfig` parses only `servers`,
+so roko's own tool loops read a file in Claude Code's shape as no servers. The
+config is the one the run is given (a plan task is given `[agent] mcp_config`
+from `roko.toml`), else the workdir's own `.mcp.json` (`workspace_mcp_config`).
+A `.mcp.json` in a directory above the workspace or in `$HOME` never reaches a
+run; only `roko config mcp` and `roko doctor`, which report where a config is,
+look there (`find_mcp_config`).
+
+The in-process chat that bare `roko` on a terminal runs (`ChatAgentSession`,
+`crates/roko-cli/src/chat_session.rs`) finds its config with
+`resolve_mcp_config`: `[agent] mcp_config`, then `.roko/mcp.json`, then the
+workspace's own `.mcp.json`, never the user's Claude home. Its streaming Claude
+CLI turn passes that file to Claude Code as it is (bug-ca30d6), so a file in
+roko's `servers` shape gives the turn no servers.
+
+roko passes the Codex CLI and the Gemini CLI no MCP config; a Gemini CLI run
+under a contract that restricts its role's tools gets a system settings file of
+its own that shuts out every MCP server and MCP tool. A Cursor CLI agent, and a
+Hermes agent run over ACP, get roko's declarative-plugin tools through a
+loopback per-call MCP endpoint whose bearer token carries the task's worktree
+and contract (`crates/roko-cli/src/dispatch/plugin_mcp.rs`).
 
 ```rust
 // crates/roko-agent/src/process/mcp.rs
@@ -749,7 +768,7 @@ every tool call through a 7-step pipeline:
 
 ```
 1. VALIDATE   -- identity + args against JSON schema from registry
-2. AUTHORIZE  -- task tool filters and role capabilities
+2. AUTHORIZE  -- the role's tool policy: names and capabilities
 3. SAFETY     -- hooks, policy, durable immune controls
 4. EXECUTE    -- handler under timeout/cancellation, panic-catching
 5. BOUND      -- recursively scrub, recover, re-bound results
@@ -794,12 +813,17 @@ every tool call through a 7-step pipeline:
 
 ### Tool policy
 
-Which tools a role may call is decided on every call. Step 2 applies the
-task's `allowed_tools` and `denied_tools` and the role's capabilities; step 3
-runs `SafetyLayer::check_pre_execution`, which applies the role's tool
-whitelist from config and its `AgentContract`: the contract's `allowed_tools`
-allowlist and its `ForbiddenTools` rules. There is no separate per-role tool
-menu: one was built but never attached to a dispatcher, and it was removed on
+Which tools a role may call is decided on every call, in one place: step 2
+asks the role's `EffectiveToolPolicy` (`safety/tool_policy.rs`). It puts
+together the names the role's contract forbids (`ForbiddenTools`, from
+roko-std's role profile) or allows (`allowed_tools`), the task's
+`allowed_tools` and `denied_tools`, the role's tool globs from config, and the
+capabilities the tool needs: the tool loop's grant, and for a tool that is not
+one of roko-std's own (an MCP server's, a plugin's) the role's grant too, so
+such a tool fails closed for a role whose profile keeps it from that kind of
+work. Step 3 runs the rest of `SafetyLayer`'s checks on the call's arguments
+and the contract's invariants. There is no separate per-role tool menu: one
+was built but never attached to a dispatcher, and it was removed on
 2026-10-01 (gap-48faa7).
 
 ---
@@ -942,22 +966,19 @@ parameter.
 
 ## 12. Safety Layer Overview
 
-The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` composes six policy
-families. Full detail is in [12-SAFETY](12-SAFETY.md).
+The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` is the check a role's
+tool calls pass before their handler runs. Full detail is in
+[12-SAFETY](12-SAFETY.md).
 
-```rust
-pub struct SafetyLayer {
-    pub bash_policy: BashPolicy,       // Command allowlist/denylist
-    pub git_policy: GitPolicy,         // Branch protection
-    pub network_policy: NetworkPolicy, // Outbound destination allowlist
-    pub path_policy: PathPolicy,       // Worktree escape prevention
-    pub scrub_policy: ScrubPolicy,     // Secret scrubbing from outputs
-    pub rate_limiter: Option<Arc<RateLimiter>>,
-    pub role: String,
-}
-```
-
-Pre-execution: `check_pre_execution` applies policies based on tool name.
+Pre-execution: `check_pre_execution_with_def` checks the tool's declared
+permissions against the sandbox level, the corrigibility heads and the taint
+ceiling, then `check_pre_execution` applies the role's tool list and permission
+list, rate limits, the shell-command policy to a shell tool's `command`, the
+network policy to a `url` argument, the path policy to a file argument, and the
+role's contract. The shell-command policy is roko-std's `check_shell_command`,
+the one policy every agent path applies, the Claude CLI's hook
+(`roko hook pre-tool-use`) included
+([12-SAFETY section 17.3](12-SAFETY.md#173-the-shell-command-policy)).
 Post-execution: `scrub_output` removes API keys, tokens, and secrets from tool
 output before it enters conversation history.
 
@@ -1172,7 +1193,7 @@ cargo run -p roko-cli -- doctor
 | `depth/05-03-chat-types.md` | ChatMessage/ChatResponse/ChatRequest canonical types |
 | `depth/05-04-agent-roles.md` | 28 roles, permissions, template mapping |
 | `depth/05-05-agent-pools.md` | The removed AgentPool and MultiAgentPool design |
-| `depth/05-06-mcp-integration.md` | MCP config, CLI passthrough, HTTP clients/resolvers |
+| `depth/05-06-mcp-integration.md` | MCP config, the Claude CLI's MCP file, HTTP clients/resolvers |
 | `depth/05-07-tool-loop.md` | ToolLoop internals, LlmBackend trait, checkpoint/resume |
 | `depth/05-08-harness-engineering.md` | Meta-Harness results, Roko's harness principles, HarnessX, Harness-Bench, Belief Divergence |
 | `depth/05-09-format-translation.md` | Translator trait, tool_format wire formats |

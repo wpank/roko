@@ -7,23 +7,93 @@
 #![allow(clippy::unwrap_used)]
 
 use super::creation_journal::{
-    CreationMarker, CreationPhase, creation_record_name, ensure_cleanup_safe, unlink_claim_file,
+    CreationMarker, CreationPhase, OperationLifecycle, creation_record_name, ensure_cleanup_safe,
+    retain_lock_if_cleanup_unproved, unlink_claim_file,
 };
 use super::git_ops::{
-    RetainedOwnership, isolate_worktree_config, read_gitdir, validate_id,
-    worktree_list_contains_path,
+    RetainedOwnership, await_owned_operation, isolate_worktree_config, read_gitdir,
+    reattach_rejected, validate_id, worktree_list_contains_path,
 };
 use super::{
-    AttemptAcceptance, CREATION_MARKER_DIR, CREATION_MARKER_SCHEMA, REPOSITORY_MUTATION_LOCK,
-    RUNTIME_SHUTDOWN_WAIT, TestClaimMutationBarrier, TestClaimMutationPoint, TestPhaseBarrier,
-    WorktreeConfig, WorktreeError, WorktreeHealth, WorktreeManager, attempt_review_diff,
-    clear_stale_index_lock, format_attempt_branch_name, format_attempt_worktree_id,
-    format_branch_name, validate_workspace_file_kinds_with,
+    AcceptedWorktree, AttemptAcceptance, CREATION_MARKER_DIR, CREATION_MARKER_SCHEMA,
+    REPOSITORY_MUTATION_LOCK, RUNTIME_SHUTDOWN_WAIT, TestClaimMutationBarrier,
+    TestClaimMutationPoint, TestPhaseBarrier, WorktreeConfig, WorktreeError, WorktreeHandle,
+    WorktreeHealth, WorktreeManager, attempt_review_diff, clear_stale_index_lock,
+    format_attempt_branch_name, format_attempt_worktree_id, format_branch_name,
+    validate_workspace_file_kinds_with,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+
+/// Plan checkouts on the plan branch (`roko/plan/<plan_id>`), which only these
+/// tests make: a Graph run makes attempt checkouts
+/// ([`WorktreeManager::create_for_attempt`]) and accepts them onto the plan
+/// branch. With a plan id they drive the same create, re-attach identity
+/// ([`WorktreeManager::try_reattach_locked_with_branch`]) and removal code.
+impl WorktreeManager {
+    /// Create the checkout of plan `plan_id` on its plan branch.
+    async fn create_for_plan(&self, plan_id: &str) -> Result<WorktreeHandle, WorktreeError> {
+        let branch = format_branch_name(plan_id);
+        self.create(plan_id, &branch).await
+    }
+
+    /// The checkout of plan `plan_id`: the tracked one, touched; else the
+    /// one on disk, re-attached when it passes the identity checks (an
+    /// unsafe path is refused, never replaced or removed); else a new one.
+    async fn ensure_for_plan(&self, plan_id: &str) -> Result<WorktreeHandle, WorktreeError> {
+        validate_id(plan_id)?;
+        self.reject_legacy_creation_marker(plan_id)?;
+        let operation = Arc::clone(&self.operations).lock_owned().await;
+        let manager = self.clone();
+        let plan_id = plan_id.to_string();
+        await_owned_operation(operation, move |lifecycle| async move {
+            let repository_lock = manager.acquire_repository_mutation_lock()?;
+            let result = manager.ensure_for_plan_locked(&plan_id, &lifecycle).await;
+            retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
+            result
+        })
+        .await
+    }
+
+    async fn ensure_for_plan_locked(
+        &self,
+        plan_id: &str,
+        lifecycle: &OperationLifecycle,
+    ) -> Result<WorktreeHandle, WorktreeError> {
+        let branch = format_branch_name(plan_id);
+        let tracked = self.active.lock().contains_key(plan_id);
+        let reattached = self
+            .try_reattach_locked_with_branch(plan_id, &branch)
+            .await?;
+        if tracked {
+            if reattached.is_none() {
+                return Err(reattach_rejected(
+                    plan_id,
+                    "tracked worktree path is missing",
+                ));
+            }
+            let mut guard = self.active.lock();
+            if let Some(handle) = guard.get_mut(plan_id) {
+                handle.last_active_ms = chrono::Utc::now().timestamp_millis();
+                return Ok(handle.clone());
+            }
+            return Err(WorktreeError::NotFound(plan_id.to_string()));
+        }
+        if let Some(handle) = reattached {
+            return Ok(handle);
+        }
+        let base = self.config.base_branch.clone();
+        self.create_locked(plan_id, &branch, &base, lifecycle).await
+    }
+
+    /// The last attempt this process accepted onto plan `plan_id`'s branch.
+    fn accepted_for_plan(&self, plan_id: &str) -> Option<AcceptedWorktree> {
+        self.accepted.lock().get(plan_id).cloned()
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
@@ -2334,6 +2404,47 @@ async fn a_resumed_run_starts_attempts_from_the_plan_branch() {
     assert!(!own.path.join("half-done.txt").exists());
 }
 
+/// bug-056b40: a resumed run re-attaches the attempt checkout its earlier
+/// process kept only when the checkout is provably that attempt's own. One
+/// whose administrative directory no longer points back at it (its `gitdir`
+/// names another path) is refused, and left where it is with its work.
+#[tokio::test]
+async fn a_resumed_run_refuses_a_kept_checkout_that_fails_the_identity_checks() {
+    let Some((_tmp, first_process)) = make_manager() else {
+        return;
+    };
+    let worktrees_root = first_process.config.worktrees_root.clone();
+    first_process.begin_plan_run("plan", "run-1").await.unwrap();
+    let kept = first_process
+        .create_for_attempt("plan", "task", 0)
+        .await
+        .unwrap();
+    std::fs::write(kept.path.join("half-done.txt"), b"in progress\n").unwrap();
+    let admin_dir = read_gitdir(&kept.path).unwrap();
+    std::fs::write(
+        admin_dir.join("gitdir"),
+        format!(
+            "{}\n",
+            first_process.config.repo_root.join(".git").display()
+        ),
+    )
+    .unwrap();
+
+    let resumed = manager_with_worktrees_root(&first_process, worktrees_root);
+    resumed.begin_plan_run("plan", "run-1").await.unwrap();
+    let error = resumed
+        .create_for_attempt("plan", "task", 0)
+        .await
+        .expect_err("a checkout that fails the identity checks is not re-attached");
+
+    assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
+    assert!(resumed.get(&kept.id).is_none());
+    assert_eq!(
+        std::fs::read_to_string(kept.path.join("half-done.txt")).unwrap(),
+        "in progress\n"
+    );
+}
+
 /// bug-06bd18: a new run of a plan does not stop at the checkout an earlier,
 /// failed run kept for one of its attempts. The kept checkout is set aside
 /// under `<id>-<run>`, its branch renamed to match and its uncommitted work
@@ -3215,39 +3326,6 @@ async fn ensure_for_plan_reuses_existing_worktree() {
 }
 
 #[tokio::test]
-async fn discover_existing_reattaches_on_disk_worktrees() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    // Create a worktree the normal way.
-    let original = mgr.create_for_plan("09-resume").await.unwrap();
-    let original_path = original.path.clone();
-    let original_branch = original.branch.clone();
-    assert!(original_path.exists());
-
-    // Build a *fresh* manager that doesn't know about the worktree.
-    let mgr2 = WorktreeManager::new(WorktreeConfig {
-        repo_root: mgr.config.repo_root.clone(),
-        base_branch: "main".to_string(),
-        worktrees_root: original_path.parent().unwrap().to_path_buf(),
-        max_live: None,
-        idle_ttl: Duration::from_secs(3600),
-    });
-    assert_eq!(mgr2.active_count(), 0);
-
-    // discover_existing should find the on-disk worktree.
-    let discovered = mgr2.discover_existing(&["09-resume", "nonexistent"]).await;
-    assert_eq!(discovered, vec!["09-resume".to_string()]);
-    assert_eq!(mgr2.active_count(), 1);
-
-    let handle = mgr2.get("09-resume").unwrap();
-    assert_eq!(handle.path, original_path);
-    assert_eq!(handle.branch, original_branch);
-    assert!(handle.created_at_ms > 0);
-    assert!(handle.last_active_ms >= handle.created_at_ms);
-}
-
-#[tokio::test]
 async fn ensure_for_plan_reattaches_untracked_on_disk_worktree() {
     let Some((_tmp, mgr)) = make_manager() else {
         return;
@@ -3269,6 +3347,11 @@ async fn ensure_for_plan_reattaches_untracked_on_disk_worktree() {
     let ensured = mgr2.ensure_for_plan("09-ensure").await.unwrap();
     assert_eq!(ensured.path, original_path);
     assert_eq!(ensured.branch, original.branch);
+    assert_eq!(mgr2.active_count(), 1);
+    let handle = mgr2.get("09-ensure").unwrap();
+    assert_eq!(handle.path, original_path);
+    assert!(handle.created_at_ms > 0);
+    assert!(handle.last_active_ms >= handle.created_at_ms);
 }
 
 /// bug-045773: a re-attached checkout keeps the commit it was made from,
@@ -3344,11 +3427,11 @@ async fn concurrent_ensure_for_plan_returns_one_shared_handle() {
 }
 
 #[tokio::test]
-async fn concurrent_discover_and_ensure_keep_one_active_handle() {
+async fn concurrent_reattaches_keep_one_active_handle() {
     let Some((_tmp, mgr)) = make_manager() else {
         return;
     };
-    let original = mgr.create_for_plan("09-discover-race").await.unwrap();
+    let original = mgr.create_for_plan("09-reattach-race").await.unwrap();
     let fresh = WorktreeManager::new(WorktreeConfig {
         repo_root: mgr.config.repo_root.clone(),
         base_branch: "main".to_string(),
@@ -3356,23 +3439,24 @@ async fn concurrent_discover_and_ensure_keep_one_active_handle() {
         max_live: None,
         idle_ttl: Duration::from_secs(3600),
     });
-    let ensure_manager = fresh.clone();
-    let discover_manager = fresh.clone();
+    let first_manager = fresh.clone();
+    let second_manager = fresh.clone();
 
-    let (ensured, discovered) = tokio::join!(
-        ensure_manager.ensure_for_plan("09-discover-race"),
-        discover_manager.discover_existing(&["09-discover-race"])
+    let (first, second) = tokio::join!(
+        first_manager.ensure_for_plan("09-reattach-race"),
+        second_manager.ensure_for_plan("09-reattach-race")
     );
 
-    let ensured = ensured.expect("ensure should reuse the candidate");
-    assert_eq!(ensured.path, original.path);
-    assert!(discovered.is_empty() || discovered == ["09-discover-race"]);
+    let first = first.expect("the first re-attach reuses the candidate");
+    let second = second.expect("the second re-attach reuses the candidate");
+    assert_eq!(first.path, original.path);
+    assert_eq!(second.path, original.path);
     assert_eq!(fresh.active_count(), 1);
-    assert_eq!(fresh.get("09-discover-race").unwrap().path, original.path);
+    assert_eq!(fresh.get("09-reattach-race").unwrap().path, original.path);
 }
 
 #[tokio::test]
-async fn discover_existing_rejects_wrong_branch() {
+async fn reattach_rejects_wrong_branch() {
     let Some((_tmp, mgr)) = make_manager() else {
         return;
     };
@@ -3388,19 +3472,13 @@ async fn discover_existing_rejects_wrong_branch() {
         idle_ttl: Duration::from_secs(3600),
     });
 
-    assert!(
-        fresh
-            .discover_existing(&["09-wrong-branch"])
-            .await
-            .is_empty()
-    );
-    assert!(fresh.get("09-wrong-branch").is_none());
     let error = fresh.ensure_for_plan("09-wrong-branch").await.unwrap_err();
     assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
+    assert!(fresh.get("09-wrong-branch").is_none());
 }
 
 #[tokio::test]
-async fn discover_existing_rejects_foreign_repository_worktree() {
+async fn reattach_rejects_foreign_repository_worktree() {
     let Some((tmp, mgr)) = make_manager() else {
         return;
     };
@@ -3424,13 +3502,10 @@ async fn discover_existing_rejects_foreign_repository_worktree() {
         .unwrap();
     assert!(status.success());
 
-    assert!(
-        mgr.discover_existing(&["09-foreign"]).await.is_empty(),
-        "a canonical-looking worktree from another repository must fail closed"
-    );
-    assert!(mgr.get("09-foreign").is_none());
+    // A canonical-looking worktree from another repository fails closed.
     let error = mgr.ensure_for_plan("09-foreign").await.unwrap_err();
     assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
+    assert!(mgr.get("09-foreign").is_none());
 }
 
 #[tokio::test]
@@ -3460,10 +3535,9 @@ async fn inherited_git_environment_cannot_spoof_reattach_identity() {
         ),
     ]);
 
-    assert!(manager.discover_existing(&[id]).await.is_empty());
-    assert!(manager.get(id).is_none());
     let error = manager.ensure_for_plan(id).await.unwrap_err();
     assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
+    assert!(manager.get(id).is_none());
     let listed = StdCommand::new("git")
         .current_dir(&manager.config.repo_root)
         .env_remove("GIT_DIR")
@@ -3510,7 +3584,7 @@ async fn create_and_health_ignore_command_local_git_environment_spoofing() {
 }
 
 #[tokio::test]
-async fn discover_existing_rejects_nonreciprocal_admin_gitdir_link() {
+async fn reattach_rejects_nonreciprocal_admin_gitdir_link() {
     let Some((_tmp, manager)) = make_manager() else {
         return;
     };
@@ -3523,14 +3597,9 @@ async fn discover_existing_rejects_nonreciprocal_admin_gitdir_link() {
     .unwrap();
     let fresh = WorktreeManager::new((*manager.config).clone());
 
-    assert!(
-        fresh
-            .discover_existing(&["09-nonreciprocal"])
-            .await
-            .is_empty()
-    );
     let error = fresh.ensure_for_plan("09-nonreciprocal").await.unwrap_err();
     assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
+    assert!(fresh.get("09-nonreciprocal").is_none());
 }
 
 #[tokio::test]
@@ -3621,14 +3690,15 @@ async fn ensure_for_plan_rejects_symlink_candidate() {
 }
 
 #[tokio::test]
-async fn discover_rejects_invalid_ids_without_creating_paths() {
+async fn reattach_rejects_invalid_ids_without_creating_paths() {
     let Some((_tmp, mgr)) = make_manager() else {
         return;
     };
 
-    let discovered = mgr.discover_existing(&["../escape", "has/slash"]).await;
+    for id in ["../escape", "has/slash"] {
+        assert!(mgr.ensure_for_plan(id).await.is_err(), "{id}");
+    }
 
-    assert!(discovered.is_empty());
     assert_eq!(mgr.active_count(), 0);
     assert!(!mgr.config.worktrees_root.exists());
 }

@@ -73,11 +73,11 @@ required. The `TOPICS` static array is the single source of truth.
   Compose, React, Bus, Connect), each implemented by a subsystem. A plan runs as a Graph
   of cells that call those subsystems directly.
 - **Level 2**: Trait contracts for each phase. `SystemPromptBuilder` assembles
-  9-layer prompts from role templates, domain context, and runtime state.
+  9-layer prompts from a role identity, domain context, and runtime state.
 - **Level 3**: Traits in `crates/roko-core/src/traits.rs`. Plans run through
   `run_graph_plan` (`crates/roko-cli/src/graph_execution/plan_runner.rs`). Prompt assembly uses
-  `RoleSystemPromptSpec` in the runner module. Templates in
-  `crates/roko-compose/src/templates/` (11 role templates).
+  `RoleSystemPromptSpec` from roko-compose, built in `roko-cli/src/dispatch/prompt_builder.rs`.
+  The role identities are in `crates/roko-compose/src/role_identity.rs`.
 
 ### `neuro` -- Durable Knowledge Store
 
@@ -117,10 +117,10 @@ required. The `TOPICS` static array is the single source of truth.
   is stored as a content-addressed signal with a blake3 hash and DAG lineage.
 - **Level 2**: Signals form an immutable DAG audit trail. Use
   `roko replay <hash>` to walk the lineage. Signals persist in
-  `.roko/engrams.jsonl`.
-- **Level 3**: Implementation in `crates/roko-core/src/engram.rs`. `Signal` is
-  the primary type name; `Engram` is the underlying struct with
-  `pub type Engram = Signal`.
+  `.roko/signals.jsonl`.
+- **Level 3**: Implementation in `crates/roko-core/src/signal.rs` (`engram.rs` re-exports
+  it). `Signal` is the struct; `Engram` is its legacy alias
+  (`pub type Engram = Signal`).
 
 ### Additional Topics
 

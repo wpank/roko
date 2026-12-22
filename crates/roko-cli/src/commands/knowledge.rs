@@ -1,4 +1,9 @@
-//! knowledge command handlers.
+//! `roko knowledge`: the durable knowledge store, dream consolidation, the
+//! custody chain and signal archival.
+//!
+//! [`dispatch_knowledge`] matches the subcommand once and calls the one
+//! function that runs it, with every flag the subcommand takes, so a flag
+//! cannot be parsed and then dropped on the way.
 
 use crate::*;
 use anyhow::ensure;
@@ -61,9 +66,6 @@ pub(crate) enum KnowledgeCmd {
         /// Filter by knowledge types (comma-separated; e.g. "insight,heuristic").
         #[arg(long)]
         types: Option<String>,
-        /// Exclude entries with any of these tags (comma-separated).
-        #[arg(long)]
-        exclude_tags: Option<String>,
     },
     /// Import a canonical, integrity-protected knowledge bundle.
     Import {
@@ -166,11 +168,7 @@ pub(crate) enum KnowledgeCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum KnowledgeDreamCmd {
     /// Run a dream consolidation cycle immediately.
-    Run {
-        /// Preview what would be consolidated without executing.
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Run,
     /// Show the latest dream report without running a new cycle.
     Report,
     /// Show when the next dream should fire.
@@ -220,64 +218,7 @@ pub enum KnowledgeSyncDirection {
     Both,
 }
 
-// Internal enum used by cmd_neuro — mirrors the old top-level NeuroCmd.
-// KnowledgeCmd dispatches to this.
-#[derive(Debug)]
-pub(crate) enum NeuroCmd {
-    Query {
-        topic: Vec<String>,
-        limit: u16,
-        verbose: bool,
-    },
-    Stats,
-    Gc {
-        threshold: Option<f64>,
-        dry_run: bool,
-    },
-    Export {
-        output: PathBuf,
-        force: bool,
-        top_n: Option<usize>,
-        min_confidence: Option<f64>,
-        types: Option<String>,
-        exclude_tags: Option<String>,
-    },
-    Import {
-        input: PathBuf,
-        decay_factor: f64,
-        legacy_raw: bool,
-        types: Option<String>,
-        min_confidence: Option<f64>,
-    },
-    Backup {
-        destination: PathBuf,
-        force: bool,
-        top_n: Option<usize>,
-    },
-    Restore {
-        source: PathBuf,
-        force: bool,
-        types: Option<String>,
-        min_confidence: Option<f64>,
-        generation: u32,
-        decay_factor: f64,
-        legacy_raw: bool,
-    },
-    Sync {
-        peer: String,
-        direction: KnowledgeSyncDirection,
-        max_send: usize,
-    },
-}
-
-// Internal enum used by cmd_dream — mirrors the old top-level DreamCmd.
-#[derive(Debug)]
-pub(crate) enum DreamCmdLegacy {
-    Run { dry_run: bool },
-    Report,
-    Schedule,
-}
-
+/// `roko knowledge`: each subcommand runs its own function, with its flags.
 pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i32> {
     match cmd {
         KnowledgeCmd::Query {
@@ -288,90 +229,63 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             // Read-only search: shared lock so query can coexist with an
             // active plan runner.
             let wd = resolve_workdir(cli);
-            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&wd.join(".roko"))?;
-            cmd_neuro(
-                cli,
-                NeuroCmd::Query {
-                    topic,
-                    limit,
-                    verbose,
-                },
-            )
-            .await
+            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(&wd).root(),
+            )?;
+            knowledge_query(cli, topic, limit, verbose)
         }
         KnowledgeCmd::Stats => {
             // Read-only stats: shared lock so stats can coexist with an
             // active plan runner.
             let wd = resolve_workdir(cli);
-            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&wd.join(".roko"))?;
-            cmd_neuro(cli, NeuroCmd::Stats).await
+            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(&wd).root(),
+            )?;
+            knowledge_stats(cli)
         }
         KnowledgeCmd::Retire { id, reason } => {
             let wd = resolve_workdir(cli);
             cmd_retire(cli, &wd, &id, &reason)
         }
-        KnowledgeCmd::Gc { .. } => {
-            cmd_neuro(
-                cli,
-                NeuroCmd::Gc {
-                    threshold: None,
-                    dry_run: false,
-                },
-            )
-            .await
-        }
+        KnowledgeCmd::Gc { threshold, dry_run } => knowledge_gc(cli, threshold, dry_run),
         KnowledgeCmd::Export {
             output,
             force,
             top_n,
-            ..
+            min_confidence,
+            types,
         } => {
-            cmd_neuro(
-                cli,
-                NeuroCmd::Export {
-                    output,
-                    force,
-                    top_n,
-                    min_confidence: None,
-                    types: None,
-                    exclude_tags: None,
-                },
-            )
-            .await
+            let filter = ExportFilter {
+                kinds: knowledge_kinds(types.as_deref())?,
+                min_confidence,
+                max_entries: top_n,
+                filter_secrets: true,
+                ..ExportFilter::default()
+            };
+            knowledge_export(cli, output, force, filter)
         }
         KnowledgeCmd::Import {
             input,
             decay_factor,
             legacy_raw,
-            ..
+            types,
+            min_confidence,
         } => {
-            cmd_neuro(
-                cli,
-                NeuroCmd::Import {
-                    input,
-                    decay_factor,
-                    legacy_raw,
-                    types: None,
-                    min_confidence: None,
-                },
-            )
-            .await
+            let options = ImportOptions {
+                confidence_discount: decay_factor,
+                source_label: "knowledge-import".to_owned(),
+                kinds: knowledge_kinds(types.as_deref())?,
+                min_confidence,
+                allow_legacy: legacy_raw,
+                ..ImportOptions::default()
+            };
+            knowledge_import(cli, input, decay_factor, options)
         }
         KnowledgeCmd::Backup {
             destination,
             force,
             top_n,
-        } => {
-            cmd_neuro(
-                cli,
-                NeuroCmd::Backup {
-                    destination,
-                    force,
-                    top_n,
-                },
-            )
-            .await
-        }
+        } => knowledge_backup(cli, destination, force, top_n),
         KnowledgeCmd::Restore {
             source,
             force,
@@ -380,36 +294,21 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             generation,
             decay_factor,
             legacy_raw,
-        } => {
-            cmd_neuro(
-                cli,
-                NeuroCmd::Restore {
-                    source,
-                    force,
-                    types,
-                    min_confidence,
-                    generation,
-                    decay_factor,
-                    legacy_raw,
-                },
-            )
-            .await
-        }
+        } => knowledge_restore(
+            cli,
+            source,
+            force,
+            types,
+            min_confidence,
+            generation,
+            decay_factor,
+            legacy_raw,
+        ),
         KnowledgeCmd::Sync {
             peer,
             direction,
             max_send,
-        } => {
-            cmd_neuro(
-                cli,
-                NeuroCmd::Sync {
-                    peer,
-                    direction,
-                    max_send,
-                },
-            )
-            .await
-        }
+        } => knowledge_sync(cli, peer, direction, max_send),
         KnowledgeCmd::Dream { cmd } => dispatch_knowledge_dream(cli, cmd).await,
         KnowledgeCmd::Custody { cmd } => {
             dispatch_knowledge_custody(cli, cmd)?;
@@ -422,6 +321,21 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
         } => cmd_archive(cli, &older_than, batch_size, dry_run).await,
         KnowledgeCmd::BackfillHdc => cmd_backfill_hdc(cli).await,
     }
+}
+
+/// The knowledge kinds a comma-separated `--types` names, or `None` for every kind.
+fn knowledge_kinds(types: Option<&str>) -> Result<Option<Vec<KnowledgeKind>>> {
+    types
+        .map(|types| {
+            let names: Vec<String> = types
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect();
+            parse_knowledge_kinds(&names)
+        })
+        .transpose()
 }
 
 /// `roko knowledge retire` (bug-2ad4fa): retire the entry `id` for `reason`.
@@ -507,11 +421,9 @@ async fn cmd_backfill_hdc(cli: &Cli) -> Result<i32> {
 
 pub(crate) async fn dispatch_knowledge_dream(cli: &Cli, cmd: KnowledgeDreamCmd) -> Result<i32> {
     match cmd {
-        KnowledgeDreamCmd::Run { .. } => {
-            cmd_dream(cli, DreamCmdLegacy::Run { dry_run: false }).await
-        }
-        KnowledgeDreamCmd::Report => cmd_dream(cli, DreamCmdLegacy::Report).await,
-        KnowledgeDreamCmd::Schedule => cmd_dream(cli, DreamCmdLegacy::Schedule).await,
+        KnowledgeDreamCmd::Run => dream_run(cli).await,
+        KnowledgeDreamCmd::Report => dream_report(cli),
+        KnowledgeDreamCmd::Schedule => dream_schedule(cli),
         KnowledgeDreamCmd::Journal { limit } => {
             let wd = resolve_workdir(cli);
             let journal = roko_dreams::phase2::DreamJournal::standard(&wd);
@@ -603,7 +515,7 @@ pub(crate) async fn cmd_archive(
     dry_run: bool,
 ) -> Result<i32> {
     let wd = resolve_workdir(cli);
-    let roko_dir = wd.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&wd).root().to_path_buf();
     if !roko_dir.exists() {
         bail!(
             "no .roko/ directory found in {}\n  -> Run `roko init` to create a workspace.",
@@ -714,593 +626,599 @@ fn query_entry_text(content: &str, verbose: bool) -> String {
     preview.join("\n   ")
 }
 
-pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
-    match cmd {
-        NeuroCmd::Query {
-            topic,
-            limit,
-            verbose,
-        } => {
-            let wd = resolve_workdir(cli);
-            let topic = topic.join(" ");
-            let topic = topic.trim().to_string();
-            if topic.is_empty() {
-                anyhow::bail!("provide a topic to query");
-            }
+/// `roko knowledge query`: the entries matching `topic`, most relevant first.
+fn knowledge_query(cli: &Cli, topic: Vec<String>, limit: u16, verbose: bool) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let topic = topic.join(" ");
+    let topic = topic.trim().to_string();
+    if topic.is_empty() {
+        anyhow::bail!("provide a topic to query");
+    }
 
-            let store = KnowledgeStore::for_workdir(&wd);
-            let limit = usize::from(limit);
-            let entries = store.query(&topic, limit).with_context(|| {
-                format!(
-                    "query knowledge store at {} for topic '{topic}'",
-                    store.path().display()
-                )
-            })?;
+    let store = KnowledgeStore::for_workdir(&wd);
+    let limit = usize::from(limit);
+    let entries = store.query(&topic, limit).with_context(|| {
+        format!(
+            "query knowledge store at {} for topic '{topic}'",
+            store.path().display()
+        )
+    })?;
 
-            if cli.json {
-                let payload = serde_json::json!({
-                    "workdir": wd,
-                    "topic": topic,
-                    "count": entries.len(),
-                    "entries": entries,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-                return Ok(EXIT_SUCCESS);
-            }
+    if cli.json {
+        let payload = serde_json::json!({
+            "workdir": wd,
+            "topic": topic,
+            "count": entries.len(),
+            "entries": entries,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(EXIT_SUCCESS);
+    }
 
-            println!(
-                "Knowledge matches for '{topic}' in {}:",
-                store.path().display()
-            );
-            if entries.is_empty() {
-                println!("  (no matches)");
-                return Ok(EXIT_SUCCESS);
-            }
+    println!(
+        "Knowledge matches for '{topic}' in {}:",
+        store.path().display()
+    );
+    if entries.is_empty() {
+        println!("  (no matches)");
+        return Ok(EXIT_SUCCESS);
+    }
 
-            for (idx, entry) in entries.iter().enumerate() {
-                println!(
-                    "{}. [{}] confidence {:.2} {}",
-                    idx + 1,
-                    format!("{:?}", entry.kind).to_lowercase(),
-                    entry.confidence.clamp(0.0, 1.0),
-                    query_entry_text(&entry.content, verbose)
-                );
-                if !entry.tags.is_empty() {
-                    println!("   tags: {}", entry.tags.join(", "));
-                }
-                if !entry.source_episodes.is_empty() {
-                    println!("   sources: {}", entry.source_episodes.join(", "));
-                }
-            }
-
-            Ok(EXIT_SUCCESS)
+    for (idx, entry) in entries.iter().enumerate() {
+        println!(
+            "{}. [{}] confidence {:.2} {}",
+            idx + 1,
+            format!("{:?}", entry.kind).to_lowercase(),
+            entry.confidence.clamp(0.0, 1.0),
+            query_entry_text(&entry.content, verbose)
+        );
+        if !entry.tags.is_empty() {
+            println!("   tags: {}", entry.tags.join(", "));
         }
-        NeuroCmd::Stats => {
-            let wd = resolve_workdir(cli);
-            let store = KnowledgeStore::for_workdir(&wd);
-            let stats = store.stats().with_context(|| {
-                format!("read knowledge store stats from {}", store.path().display())
-            })?;
-            // Each retired entry with how many times a run learned its
-            // lesson again since (bug-2ad4fa).
-            let retirements = store.retirements().with_context(|| {
-                format!(
-                    "read the retirement ledger {}",
-                    store.retired_path().display()
-                )
-            })?;
-
-            if cli.json {
-                let payload = serde_json::json!({
-                    "workdir": wd,
-                    "path": store.path(),
-                    "stats": stats,
-                    "retirements": retirements,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-                return Ok(EXIT_SUCCESS);
-            }
-
-            println!("Knowledge stats for {}:", store.path().display());
-            println!("  total entries: {}", stats.total_entries);
-            println!("  anti-knowledge: {}", stats.anti_knowledge_count);
-            println!("  retired: {}", stats.retired_count);
-            for retired in retirements.iter().filter(|retired| retired.relearned > 0) {
-                println!(
-                    "    {}: learned again {} time(s) since it was retired",
-                    retired.id, retired.relearned
-                );
-            }
-            println!(
-                "  average confidence: {}",
-                stats
-                    .average_confidence
-                    .map(|confidence| format!("{confidence:.3}"))
-                    .unwrap_or_else(|| "n/a".to_owned())
-            );
-            println!("  entries by kind:");
-            if stats.kind_counts.is_empty() {
-                println!("    (empty)");
-            } else {
-                for (kind, count) in &stats.kind_counts {
-                    println!("    {kind:<20} {count}");
-                }
-            }
-            println!("  entries by tier:");
-            if stats.tier_counts.is_empty() {
-                println!("    (empty)");
-            } else {
-                for (tier, count) in &stats.tier_counts {
-                    println!("    {tier:<20} {count}");
-                }
-            }
-            if !stats.source_counts.is_empty() {
-                println!("  entries by source:");
-                for (source, count) in &stats.source_counts {
-                    println!("    {source:<20} {count}");
-                }
-            }
-
-            match stats.oldest_entry.as_ref() {
-                Some(entry) => {
-                    println!(
-                        "  oldest entry: {} [{}] confidence {:.3} created {}",
-                        entry.id,
-                        format!("{:?}", entry.kind).to_lowercase(),
-                        entry.confidence.clamp(0.0, 1.0),
-                        entry.created_at
-                    );
-                }
-                None => println!("  oldest entry: (none)"),
-            }
-
-            match stats.newest_entry.as_ref() {
-                Some(entry) => {
-                    println!(
-                        "  newest entry: {} [{}] confidence {:.3} created {}",
-                        entry.id,
-                        format!("{:?}", entry.kind).to_lowercase(),
-                        entry.confidence.clamp(0.0, 1.0),
-                        entry.created_at
-                    );
-                }
-                None => println!("  newest entry: (none)"),
-            }
-
-            Ok(EXIT_SUCCESS)
-        }
-        NeuroCmd::Gc { .. } => {
-            let wd = resolve_workdir(cli);
-            let store = KnowledgeStore::for_workdir(&wd);
-            let before = store.stats().with_context(|| {
-                format!("read knowledge store stats from {}", store.path().display())
-            })?;
-            store.gc(DEFAULT_GC_MIN_CONFIDENCE).with_context(|| {
-                format!(
-                    "garbage collect knowledge store at {}",
-                    store.path().display()
-                )
-            })?;
-            let after = store.stats().with_context(|| {
-                format!(
-                    "read knowledge store stats from {} after gc",
-                    store.path().display()
-                )
-            })?;
-            let removed = before.total_entries.saturating_sub(after.total_entries);
-
-            if cli.json {
-                let payload = serde_json::json!({
-                    "workdir": wd,
-                    "path": store.path(),
-                    "threshold": DEFAULT_GC_MIN_CONFIDENCE,
-                    "before": before.total_entries,
-                    "after": after.total_entries,
-                    "removed": removed,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-                return Ok(EXIT_SUCCESS);
-            }
-
-            println!("Knowledge GC for {}:", store.path().display());
-            println!("  threshold: {:.3}", DEFAULT_GC_MIN_CONFIDENCE);
-            println!("  before: {}", before.total_entries);
-            println!("  after: {}", after.total_entries);
-            println!("  removed entries: {}", removed);
-
-            Ok(EXIT_SUCCESS)
-        }
-        NeuroCmd::Export {
-            output,
-            force,
-            top_n,
-            ..
-        } => {
-            let wd = resolve_workdir(cli);
-            if output.exists() && !force {
-                bail!(
-                    "knowledge export would overwrite {}. Re-run with --force to replace it.",
-                    output.display()
-                );
-            }
-            let store = KnowledgeStore::for_workdir(&wd);
-            let filter = ExportFilter {
-                max_entries: top_n,
-                filter_secrets: true,
-                ..Default::default()
-            };
-            let exported = store.export(&output, &filter)?;
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "workdir": wd,
-                        "output": output,
-                        "entries_exported": exported,
-                        "secret_filtering": true,
-                        "top_n": top_n,
-                    }))?
-                );
-            } else {
-                println!(
-                    "Exported {exported} secret-safe knowledge entries to {}",
-                    output.display()
-                );
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        NeuroCmd::Import {
-            input,
-            decay_factor,
-            legacy_raw,
-            ..
-        } => {
-            let wd = resolve_workdir(cli);
-            let store = KnowledgeStore::for_workdir(&wd);
-            let result = store.import(
-                &input,
-                &ImportOptions {
-                    confidence_discount: decay_factor,
-                    source_label: "knowledge-import".to_owned(),
-                    allow_legacy: legacy_raw,
-                    ..Default::default()
-                },
-            )?;
-            print_import_result(cli, &input, decay_factor, &result)?;
-            Ok(EXIT_SUCCESS)
-        }
-        NeuroCmd::Backup {
-            destination,
-            force,
-            top_n,
-        } => {
-            let wd = resolve_workdir(cli);
-            let report = backup_neuro_store(&wd, &destination, force, top_n)?;
-
-            if cli.json {
-                let payload = serde_json::json!({
-                    "workdir": wd,
-                    "backup_dir": destination,
-                    "knowledge_store": report.live.knowledge,
-                    "knowledge_backup": report.snapshot.knowledge,
-                    "confirmations_store": report.live.confirmations,
-                    "confirmations_backup": report.snapshot.confirmations,
-                    "confirmations_present": report.confirmations_present,
-                    "manifest": report.manifest,
-                    "top_n": top_n,
-                    "entries_exported": report.entries_exported,
-                    "force": force,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-                return Ok(EXIT_SUCCESS);
-            }
-
-            println!("Neuro backup written to {}:", destination.display());
-            println!("  knowledge: {}", report.snapshot.knowledge.display());
-            if let Some(n) = top_n {
-                println!("  genomic bottleneck: top {n} entries by confidence");
-            }
-            println!("  entries exported: {}", report.entries_exported);
-            if report.confirmations_present {
-                println!(
-                    "  confirmations: {}",
-                    report.snapshot.confirmations.display()
-                );
-            } else {
-                println!("  confirmations: (none)");
-            }
-
-            println!("  manifest: {}", report.manifest.display());
-
-            Ok(EXIT_SUCCESS)
-        }
-        NeuroCmd::Restore {
-            source,
-            force,
-            types,
-            min_confidence,
-            generation,
-            decay_factor,
-            legacy_raw,
-        } => {
-            let wd = resolve_workdir(cli);
-
-            // Parse type filters if provided.
-            let type_filters: Option<Vec<String>> = types.map(|t| {
-                t.split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            });
-
-            let report = restore_neuro_store(
-                &wd,
-                &source,
-                force,
-                generation,
-                decay_factor,
-                min_confidence,
-                type_filters.as_deref(),
-                legacy_raw,
-            )?;
-
-            let confidence_decay = decay_factor.powf(f64::from(generation));
-
-            if cli.json {
-                let payload = serde_json::json!({
-                    "workdir": wd,
-                    "backup_dir": source,
-                    "knowledge_store": report.live.knowledge,
-                    "knowledge_backup": report.snapshot.knowledge,
-                    "confirmations_store": report.live.confirmations,
-                    "confirmations_backup": report.snapshot.confirmations,
-                    "confirmations_present": report.confirmations_present,
-                    "manifest": report.manifest,
-                    "generation": generation,
-                    "confidence_decay": confidence_decay,
-                    "entries_restored": report.entries_restored,
-                    "entries_filtered": report.entries_filtered,
-                    "entries_skipped_dedup": report.entries_skipped_dedup,
-                    "entries_skipped_contradiction": report.entries_skipped_contradiction,
-                    "malformed_entries": report.malformed_entries,
-                    "legacy_input": report.legacy_input,
-                    "force": force,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-                return Ok(EXIT_SUCCESS);
-            }
-
-            println!("Neuro backup restored from {}:", source.display());
-            println!("  knowledge: {}", report.live.knowledge.display());
-            println!("  generation: {generation} (confidence decay: {confidence_decay:.4})");
-            println!("  entries restored: {}", report.entries_restored);
-            println!("  entries filtered: {}", report.entries_filtered);
-            println!(
-                "  entries skipped (dedup): {}",
-                report.entries_skipped_dedup
-            );
-            println!(
-                "  entries skipped (contradiction): {}",
-                report.entries_skipped_contradiction
-            );
-            println!("  tier: all restored entries set to Transient (quarantine)");
-            if report.confirmations_present {
-                println!("  confirmations: {}", report.live.confirmations.display());
-            } else {
-                println!("  confirmations: (none)");
-            }
-
-            Ok(EXIT_SUCCESS)
-        }
-        NeuroCmd::Sync {
-            peer,
-            direction,
-            max_send,
-        } => {
-            let wd = resolve_workdir(cli);
-
-            // Validate peer name before acquiring the lock.
-            roko_neuro::validate_peer_name(&peer)?;
-
-            // Acquire exclusive workspace lock for transactional sync (#37).
-            let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
-
-            let store = KnowledgeStore::for_workdir(&wd);
-            let layout = roko_neuro::MeshLayout::new(&wd);
-
-            let (should_send, should_receive) = match direction {
-                KnowledgeSyncDirection::Send => (true, false),
-                KnowledgeSyncDirection::Receive => (false, true),
-                KnowledgeSyncDirection::Both => (true, true),
-            };
-
-            // Use a workspace-derived ID as the source workspace identifier.
-            let source_workspace_id = wd
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            let mut sent_count = 0_usize;
-            let mut received_count = 0_usize;
-            let mut send_sequence = 0_u64;
-            let mut send_transfer_id = String::new();
-            let mut send_outbox_path = None;
-
-            if should_send {
-                match roko_neuro::send_sync(&wd, &peer, &source_workspace_id, &store, max_send)? {
-                    Some(result) => {
-                        sent_count = result.sent;
-                        send_sequence = result.high_water_sequence;
-                        send_transfer_id = result.transfer_id;
-                        send_outbox_path = Some(result.outbox_path);
-                    }
-                    None => {}
-                }
-            }
-
-            if should_receive {
-                let results = roko_neuro::receive_sync(&wd, &peer, &store)?;
-                for r in &results {
-                    received_count += r.imported;
-                }
-            }
-
-            let direction_str = match direction {
-                KnowledgeSyncDirection::Send => "send",
-                KnowledgeSyncDirection::Receive => "receive",
-                KnowledgeSyncDirection::Both => "both",
-            };
-
-            if cli.json {
-                let payload = serde_json::json!({
-                    "peer": peer,
-                    "direction": direction_str,
-                    "transport": "file transport",
-                    "sent": sent_count,
-                    "received": received_count,
-                    "local_seq": send_sequence,
-                    "transfer_id": send_transfer_id,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-                return Ok(EXIT_SUCCESS);
-            }
-
-            println!("Mesh sync with peer '{peer}' (file transport):");
-            println!("  direction: {direction_str}");
-            if should_send {
-                if let Some(ref path) = send_outbox_path {
-                    println!("  outbox: {}", path.display());
-                }
-                println!("  sent: {sent_count} entries");
-                println!("  local sequence: {send_sequence}");
-            }
-            if should_receive {
-                let inbox_dir = layout.inbox_dir(&peer);
-                println!("  inbox: {}", inbox_dir.display());
-                println!("  received: {received_count} entries (0.7x confidence discount)");
-            }
-
-            Ok(EXIT_SUCCESS)
+        if !entry.source_episodes.is_empty() {
+            println!("   sources: {}", entry.source_episodes.join(", "));
         }
     }
+
+    Ok(EXIT_SUCCESS)
 }
 
-pub(crate) async fn cmd_dream(cli: &Cli, cmd: DreamCmdLegacy) -> Result<i32> {
-    match cmd {
-        DreamCmdLegacy::Run { .. } => {
-            let workdir = resolve_workdir(cli);
-            prepare_runtime_hooks(&workdir, cli.quiet);
+/// `roko knowledge stats`: the store's counts, and each retired entry.
+fn knowledge_stats(cli: &Cli) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let store = KnowledgeStore::for_workdir(&wd);
+    let stats = store
+        .stats()
+        .with_context(|| format!("read knowledge store stats from {}", store.path().display()))?;
+    // Each retired entry with how many times a run learned its
+    // lesson again since (bug-2ad4fa).
+    let retirements = store.retirements().with_context(|| {
+        format!(
+            "read the retirement ledger {}",
+            store.retired_path().display()
+        )
+    })?;
 
-            let mut runner = build_dream_runner(cli, &workdir)?;
-            let report = match runner.consolidate_now() {
-                Ok(report) => report,
-                Err(e) => {
-                    // Appraise dream failure into the daimon affect state.
-                    use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState};
-                    let daimon_path = workdir.join(".roko").join("daimon").join("affect.json");
-                    let mut daimon = DaimonState::load_or_new(&daimon_path);
-                    let _ = daimon.appraise(AffectEvent::DreamFailure {
-                        task_type: "consolidation".to_string(),
-                        failure_count: 1,
-                    });
-                    return Err(e);
-                }
-            };
-            let cfactor_snapshot = refresh_cfactor_snapshot(workdir.join(".roko").join("learn"))
-                .await
-                .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
+    if cli.json {
+        let payload = serde_json::json!({
+            "workdir": wd,
+            "path": store.path(),
+            "stats": stats,
+            "retirements": retirements,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(EXIT_SUCCESS);
+    }
 
-            if cli.json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else if !cli.quiet {
-                println!(
-                    "dream cycle completed: {} episodes, {} clusters, {} knowledge entries, {} playbooks",
-                    report.processed_episodes,
-                    report.clusters.len(),
-                    report.knowledge_entries_written,
-                    report.playbooks_created
-                );
-                if let Some(processed_through) = report.processed_through {
-                    println!("processed through: {processed_through}");
-                }
-                println!(
-                    "report saved under: {}",
-                    workdir.join(".roko").join("dreams").display()
-                );
-                println!("c-factor: {:.3}", cfactor_snapshot.overall);
-            }
-
-            Ok(EXIT_SUCCESS)
-        }
-        DreamCmdLegacy::Report => {
-            let workdir = resolve_workdir(cli);
-            let runner = build_dream_runner(cli, &workdir)?;
-            let report = runner.latest_report()?.ok_or_else(|| {
-                anyhow!(
-                    "no dream report found in {}",
-                    workdir.join(".roko").join("dreams").display()
-                )
-            })?;
-            if cli.json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                println!(
-                    "dream report: {} episodes, {} clusters, {} knowledge entries, {} playbooks",
-                    report.processed_episodes,
-                    report.clusters.len(),
-                    report.knowledge_entries_written,
-                    report.playbooks_created
-                );
-                println!("started: {}", report.started_at);
-                println!("completed: {}", report.completed_at);
-                if let Some(processed_through) = report.processed_through {
-                    println!("processed through: {processed_through}");
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        DreamCmdLegacy::Schedule => {
-            let workdir = resolve_workdir(cli);
-            let runner = build_dream_runner(cli, &workdir)?;
-            let schedule = runner.schedule_next();
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "next_fire_seconds": schedule.map(|duration| duration.as_secs())
-                    })
-                );
-            } else if let Some(duration) = schedule {
-                println!("next dream in {:?}", duration);
-            } else {
-                println!("no dream scheduled");
-            }
-            Ok(EXIT_SUCCESS)
+    println!("Knowledge stats for {}:", store.path().display());
+    println!("  total entries: {}", stats.total_entries);
+    println!("  anti-knowledge: {}", stats.anti_knowledge_count);
+    println!("  retired: {}", stats.retired_count);
+    for retired in retirements.iter().filter(|retired| retired.relearned > 0) {
+        println!(
+            "    {}: learned again {} time(s) since it was retired",
+            retired.id, retired.relearned
+        );
+    }
+    println!(
+        "  average confidence: {}",
+        stats
+            .average_confidence
+            .map(|confidence| format!("{confidence:.3}"))
+            .unwrap_or_else(|| "n/a".to_owned())
+    );
+    println!("  entries by kind:");
+    if stats.kind_counts.is_empty() {
+        println!("    (empty)");
+    } else {
+        for (kind, count) in &stats.kind_counts {
+            println!("    {kind:<20} {count}");
         }
     }
+    println!("  entries by tier:");
+    if stats.tier_counts.is_empty() {
+        println!("    (empty)");
+    } else {
+        for (tier, count) in &stats.tier_counts {
+            println!("    {tier:<20} {count}");
+        }
+    }
+    if !stats.source_counts.is_empty() {
+        println!("  entries by source:");
+        for (source, count) in &stats.source_counts {
+            println!("    {source:<20} {count}");
+        }
+    }
+
+    match stats.oldest_entry.as_ref() {
+        Some(entry) => {
+            println!(
+                "  oldest entry: {} [{}] confidence {:.3} created {}",
+                entry.id,
+                format!("{:?}", entry.kind).to_lowercase(),
+                entry.confidence.clamp(0.0, 1.0),
+                entry.created_at
+            );
+        }
+        None => println!("  oldest entry: (none)"),
+    }
+
+    match stats.newest_entry.as_ref() {
+        Some(entry) => {
+            println!(
+                "  newest entry: {} [{}] confidence {:.3} created {}",
+                entry.id,
+                format!("{:?}", entry.kind).to_lowercase(),
+                entry.confidence.clamp(0.0, 1.0),
+                entry.created_at
+            );
+        }
+        None => println!("  newest entry: (none)"),
+    }
+
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge gc`: remove the entries whose confidence fell below
+/// `threshold` (default [`DEFAULT_GC_MIN_CONFIDENCE`]), as
+/// [`KnowledgeStore::gc`] decides it. With `dry_run` it reports what a gc
+/// would remove ([`KnowledgeStore::gc_candidates`]) and removes nothing.
+fn knowledge_gc(cli: &Cli, threshold: Option<f64>, dry_run: bool) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let store = KnowledgeStore::for_workdir(&wd);
+    let threshold = threshold.unwrap_or(DEFAULT_GC_MIN_CONFIDENCE);
+    let before = store
+        .stats()
+        .with_context(|| format!("read knowledge store stats from {}", store.path().display()))?;
+    let removed = if dry_run {
+        store
+            .gc_candidates(threshold)
+            .with_context(|| format!("read knowledge store at {}", store.path().display()))?
+    } else {
+        store.gc(threshold).with_context(|| {
+            format!(
+                "garbage collect knowledge store at {}",
+                store.path().display()
+            )
+        })?
+    };
+    let after = before.total_entries.saturating_sub(removed);
+
+    if cli.json {
+        let payload = serde_json::json!({
+            "workdir": wd,
+            "path": store.path(),
+            "threshold": threshold,
+            "dry_run": dry_run,
+            "before": before.total_entries,
+            "after": after,
+            "removed": removed,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(EXIT_SUCCESS);
+    }
+
+    if dry_run {
+        println!(
+            "Knowledge GC preview for {} (--dry-run: nothing removed):",
+            store.path().display()
+        );
+    } else {
+        println!("Knowledge GC for {}:", store.path().display());
+    }
+    println!("  threshold: {threshold:.3}");
+    println!("  before: {}", before.total_entries);
+    println!("  after: {after}");
+    if dry_run {
+        println!("  entries a gc would remove: {removed}");
+    } else {
+        println!("  removed entries: {removed}");
+    }
+
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge export`: write a canonical, secret-safe bundle of the
+/// entries `filter` selects to `output`.
+fn knowledge_export(cli: &Cli, output: PathBuf, force: bool, filter: ExportFilter) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    if output.exists() && !force {
+        bail!(
+            "knowledge export would overwrite {}. Re-run with --force to replace it.",
+            output.display()
+        );
+    }
+    let store = KnowledgeStore::for_workdir(&wd);
+    let exported = store.export(&output, &filter)?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "workdir": wd,
+                "output": output,
+                "entries_exported": exported,
+                "secret_filtering": true,
+                "top_n": filter.max_entries,
+            }))?
+        );
+    } else {
+        println!(
+            "Exported {exported} secret-safe knowledge entries to {}",
+            output.display()
+        );
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge import`: merge a canonical bundle into the store, its
+/// entries' confidence times `decay_factor`.
+fn knowledge_import(
+    cli: &Cli,
+    input: PathBuf,
+    decay_factor: f64,
+    options: ImportOptions,
+) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let store = KnowledgeStore::for_workdir(&wd);
+    let result = store.import(&input, &options)?;
+    print_import_result(cli, &input, decay_factor, &result)?;
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge backup`: copy the store, or its top `top_n` entries, to
+/// `destination`.
+fn knowledge_backup(
+    cli: &Cli,
+    destination: PathBuf,
+    force: bool,
+    top_n: Option<usize>,
+) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let report = backup_neuro_store(&wd, &destination, force, top_n)?;
+
+    if cli.json {
+        let payload = serde_json::json!({
+            "workdir": wd,
+            "backup_dir": destination,
+            "knowledge_store": report.live.knowledge,
+            "knowledge_backup": report.snapshot.knowledge,
+            "confirmations_store": report.live.confirmations,
+            "confirmations_backup": report.snapshot.confirmations,
+            "confirmations_present": report.confirmations_present,
+            "manifest": report.manifest,
+            "top_n": top_n,
+            "entries_exported": report.entries_exported,
+            "force": force,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(EXIT_SUCCESS);
+    }
+
+    println!("Neuro backup written to {}:", destination.display());
+    println!("  knowledge: {}", report.snapshot.knowledge.display());
+    if let Some(n) = top_n {
+        println!("  genomic bottleneck: top {n} entries by confidence");
+    }
+    println!("  entries exported: {}", report.entries_exported);
+    if report.confirmations_present {
+        println!(
+            "  confirmations: {}",
+            report.snapshot.confirmations.display()
+        );
+    } else {
+        println!("  confirmations: (none)");
+    }
+
+    println!("  manifest: {}", report.manifest.display());
+
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge restore`: restore a backup, each generation's confidence
+/// times `decay_factor`, its entries quarantined as transient.
+#[allow(clippy::too_many_arguments)]
+fn knowledge_restore(
+    cli: &Cli,
+    source: PathBuf,
+    force: bool,
+    types: Option<String>,
+    min_confidence: Option<f64>,
+    generation: u32,
+    decay_factor: f64,
+    legacy_raw: bool,
+) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+
+    // Parse type filters if provided.
+    let type_filters: Option<Vec<String>> = types.map(|t| {
+        t.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+
+    let report = restore_neuro_store(
+        &wd,
+        &source,
+        force,
+        generation,
+        decay_factor,
+        min_confidence,
+        type_filters.as_deref(),
+        legacy_raw,
+    )?;
+
+    let confidence_decay = decay_factor.powf(f64::from(generation));
+
+    if cli.json {
+        let payload = serde_json::json!({
+            "workdir": wd,
+            "backup_dir": source,
+            "knowledge_store": report.live.knowledge,
+            "knowledge_backup": report.snapshot.knowledge,
+            "confirmations_store": report.live.confirmations,
+            "confirmations_backup": report.snapshot.confirmations,
+            "confirmations_present": report.confirmations_present,
+            "manifest": report.manifest,
+            "generation": generation,
+            "confidence_decay": confidence_decay,
+            "entries_restored": report.entries_restored,
+            "entries_filtered": report.entries_filtered,
+            "entries_skipped_dedup": report.entries_skipped_dedup,
+            "entries_skipped_contradiction": report.entries_skipped_contradiction,
+            "malformed_entries": report.malformed_entries,
+            "legacy_input": report.legacy_input,
+            "force": force,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(EXIT_SUCCESS);
+    }
+
+    println!("Neuro backup restored from {}:", source.display());
+    println!("  knowledge: {}", report.live.knowledge.display());
+    println!("  generation: {generation} (confidence decay: {confidence_decay:.4})");
+    println!("  entries restored: {}", report.entries_restored);
+    println!("  entries filtered: {}", report.entries_filtered);
+    println!(
+        "  entries skipped (dedup): {}",
+        report.entries_skipped_dedup
+    );
+    println!(
+        "  entries skipped (contradiction): {}",
+        report.entries_skipped_contradiction
+    );
+    println!("  tier: all restored entries set to Transient (quarantine)");
+    if report.confirmations_present {
+        println!("  confirmations: {}", report.live.confirmations.display());
+    } else {
+        println!("  confirmations: (none)");
+    }
+
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge sync`: exchange entries with `peer` over the file transport.
+fn knowledge_sync(
+    cli: &Cli,
+    peer: String,
+    direction: KnowledgeSyncDirection,
+    max_send: usize,
+) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+
+    // Validate peer name before acquiring the lock.
+    roko_neuro::validate_peer_name(&peer)?;
+
+    // Acquire exclusive workspace lock for transactional sync (#37).
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&wd).root(),
+    )?;
+
+    let store = KnowledgeStore::for_workdir(&wd);
+    let layout = roko_neuro::MeshLayout::new(&wd);
+
+    let (should_send, should_receive) = match direction {
+        KnowledgeSyncDirection::Send => (true, false),
+        KnowledgeSyncDirection::Receive => (false, true),
+        KnowledgeSyncDirection::Both => (true, true),
+    };
+
+    // Use a workspace-derived ID as the source workspace identifier.
+    let source_workspace_id = wd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    let mut sent_count = 0_usize;
+    let mut received_count = 0_usize;
+    let mut send_sequence = 0_u64;
+    let mut send_transfer_id = String::new();
+    let mut send_outbox_path = None;
+
+    if should_send {
+        match roko_neuro::send_sync(&wd, &peer, &source_workspace_id, &store, max_send)? {
+            Some(result) => {
+                sent_count = result.sent;
+                send_sequence = result.high_water_sequence;
+                send_transfer_id = result.transfer_id;
+                send_outbox_path = Some(result.outbox_path);
+            }
+            None => {}
+        }
+    }
+
+    if should_receive {
+        let results = roko_neuro::receive_sync(&wd, &peer, &store)?;
+        for r in &results {
+            received_count += r.imported;
+        }
+    }
+
+    let direction_str = match direction {
+        KnowledgeSyncDirection::Send => "send",
+        KnowledgeSyncDirection::Receive => "receive",
+        KnowledgeSyncDirection::Both => "both",
+    };
+
+    if cli.json {
+        let payload = serde_json::json!({
+            "peer": peer,
+            "direction": direction_str,
+            "transport": "file transport",
+            "sent": sent_count,
+            "received": received_count,
+            "local_seq": send_sequence,
+            "transfer_id": send_transfer_id,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(EXIT_SUCCESS);
+    }
+
+    println!("Mesh sync with peer '{peer}' (file transport):");
+    println!("  direction: {direction_str}");
+    if should_send {
+        if let Some(ref path) = send_outbox_path {
+            println!("  outbox: {}", path.display());
+        }
+        println!("  sent: {sent_count} entries");
+        println!("  local sequence: {send_sequence}");
+    }
+    if should_receive {
+        let inbox_dir = layout.inbox_dir(&peer);
+        println!("  inbox: {}", inbox_dir.display());
+        println!("  received: {received_count} entries (0.7x confidence discount)");
+    }
+
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge dream run`: one consolidation cycle, now.
+async fn dream_run(cli: &Cli) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    prepare_runtime_hooks(&workdir, cli.quiet);
+
+    let mut runner = build_dream_runner(cli, &workdir)?;
+    let report = match runner.consolidate_now() {
+        Ok(report) => report,
+        Err(e) => {
+            // Appraise dream failure into the daimon affect state.
+            use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState};
+            let daimon_path = roko_fs::RokoLayout::for_project(&workdir).daimon_affect_path();
+            let mut daimon = DaimonState::load_or_new(&daimon_path);
+            let _ = daimon.appraise(AffectEvent::DreamFailure {
+                task_type: "consolidation".to_string(),
+                failure_count: 1,
+            });
+            return Err(e);
+        }
+    };
+    let cfactor_snapshot =
+        refresh_cfactor_snapshot(roko_fs::RokoLayout::for_project(&workdir).learn_dir())
+            .await
+            .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
+
+    if cli.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if !cli.quiet {
+        println!(
+            "dream cycle completed: {} episodes, {} clusters, {} knowledge entries, {} playbooks",
+            report.processed_episodes,
+            report.clusters.len(),
+            report.knowledge_entries_written,
+            report.playbooks_created
+        );
+        if let Some(processed_through) = report.processed_through {
+            println!("processed through: {processed_through}");
+        }
+        println!(
+            "report saved under: {}",
+            roko_fs::RokoLayout::for_project(&workdir)
+                .dreams_dir()
+                .display()
+        );
+        println!("c-factor: {:.3}", cfactor_snapshot.overall);
+    }
+
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge dream report`: the latest cycle's report.
+fn dream_report(cli: &Cli) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let runner = build_dream_runner(cli, &workdir)?;
+    let report = runner.latest_report()?.ok_or_else(|| {
+        anyhow!(
+            "no dream report found in {}",
+            roko_fs::RokoLayout::for_project(&workdir)
+                .dreams_dir()
+                .display()
+        )
+    })?;
+    if cli.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "dream report: {} episodes, {} clusters, {} knowledge entries, {} playbooks",
+            report.processed_episodes,
+            report.clusters.len(),
+            report.knowledge_entries_written,
+            report.playbooks_created
+        );
+        println!("started: {}", report.started_at);
+        println!("completed: {}", report.completed_at);
+        if let Some(processed_through) = report.processed_through {
+            println!("processed through: {processed_through}");
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko knowledge dream schedule`: when the next cycle would fire.
+fn dream_schedule(cli: &Cli) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let runner = build_dream_runner(cli, &workdir)?;
+    let schedule = runner.schedule_next();
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "next_fire_seconds": schedule.map(|duration| duration.as_secs())
+            })
+        );
+    } else if let Some(duration) = schedule {
+        println!("next dream in {:?}", duration);
+    } else {
+        println!("no dream scheduled");
+    }
+    Ok(EXIT_SUCCESS)
 }
 
 pub(crate) fn build_dream_runner(cli: &Cli, workdir: &Path) -> Result<DreamRunner> {
     let cli_config = resolve_config_for_workdir(cli, workdir)?;
     Ok(DreamRunner::new(
         workdir.to_path_buf(),
-        DreamLoopConfig {
-            auto_dream: cli_config.dreams.auto_dream,
-            idle_threshold_mins: cli_config.dreams.idle_threshold_mins,
-            min_episodes_for_dream: cli_config.dreams.min_episodes_for_dream,
-            schedule: cli_config.dreams.schedule_policy(),
-            agent: DreamAgentConfig {
-                command: cli_config.agent.command.clone(),
-                args: cli_config.agent.args.clone(),
-                model: cli_config.agent.model.clone(),
-                bare_mode: cli_config.agent.bare_mode,
-                effort: cli_config.agent.effort.clone(),
-                fallback_model: cli_config.agent.fallback_model.clone(),
-                timeout_ms: cli_config.agent.timeout_ms,
-                env: cli_config.agent.env.clone(),
-            },
-        },
+        cli_config.dream_loop_config(),
     ))
 }
 
@@ -2135,5 +2053,64 @@ mod tests {
         super::cmd_retire(&cli, dir, id, reason).expect("retired again");
         assert_eq!(store.retirements().expect("the ledger").len(), 1);
         assert!(super::cmd_retire(&cli, dir, "kn-typo", reason).is_err());
+    }
+
+    /// bug-e59c3d: `roko knowledge gc --dry-run --threshold <t>` reports what
+    /// a gc at `t` would remove and removes nothing; `gc --threshold <t>` then
+    /// removes exactly those entries. The flags reach the gc through the one
+    /// dispatch (find-d17472).
+    #[tokio::test]
+    async fn knowledge_gc_dry_run_removes_nothing() {
+        use clap::Parser as _;
+
+        let (_tmp, wd) = setup_workdir();
+        let store = KnowledgeStore::for_workdir(&wd);
+        let ids = || -> Vec<String> {
+            let mut ids: Vec<String> = store
+                .read_all()
+                .expect("read the store")
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let entry = |id: &str, content: &str, confidence: f64| KnowledgeEntry {
+            confidence,
+            ..make_entry(id, content)
+        };
+        store
+            .ingest(vec![
+                entry("low", "render demos must compensate locally", 0.02),
+                entry("mid", "presets set their own master gain", 0.3),
+                entry("high", "the plan check runs the whole test suite", 0.95),
+            ])
+            .expect("seed the store");
+        assert_eq!(ids(), ["high", "low", "mid"], "the store took all three");
+        let workdir = wd.to_str().expect("a UTF-8 path");
+        let gc = |extra: &[&str]| {
+            let mut args = vec!["roko", "--quiet", "knowledge", "gc", "--threshold", "0.5"];
+            args.extend_from_slice(extra);
+            args.extend(["--workdir", workdir]);
+            let mut cli = crate::Cli::try_parse_from(args).expect("parse knowledge gc");
+            let Some(crate::Command::Knowledge { cmd }) = cli.command.take() else {
+                panic!("expected knowledge gc");
+            };
+            (cli, cmd)
+        };
+
+        let (cli, cmd) = gc(&["--dry-run"]);
+        let code = super::dispatch_knowledge(&cli, cmd).await.expect("dry run");
+        assert_eq!(code, crate::EXIT_SUCCESS);
+        assert_eq!(ids(), ["high", "low", "mid"], "a dry run removed entries");
+        assert_eq!(store.gc_candidates(0.5).expect("candidates"), 2);
+
+        let (cli, cmd) = gc(&[]);
+        super::dispatch_knowledge(&cli, cmd).await.expect("gc");
+        assert_eq!(
+            ids(),
+            ["high"],
+            "gc at --threshold 0.5 keeps only what is above it"
+        );
     }
 }

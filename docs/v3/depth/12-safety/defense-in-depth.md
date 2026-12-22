@@ -65,8 +65,12 @@ See `sandboxing-5-level.md` for the full specification.
 
 The `SafetyLayer` in `roko-agent/src/safety/mod.rs` is a composite policy that chains:
 
-- `BashPolicy` -- deny dangerous shell commands.
-- `GitPolicy` -- deny force-push, protected branches.
+- the shell-command policy (`check_shell_command`, in roko-std) -- deny recursive
+  deletes, git commands that discard work, move branches or push, privilege
+  escalation, `curl | sh`, `mkfs` and `dd` on devices, and reads of secrets. It is roko's one
+  shell policy: roko-std's `bash` tool, which an editor (ACP) session runs too, the Claude CLI
+  hook (`roko hook pre-tool-use`) and the Codex stream broker apply the same check
+  ([12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)).
 - `NetworkPolicy` -- deny private networks, enforce HTTPS.
 - `PathPolicy` -- deny paths outside worktree.
 - `RateLimiter` -- deny if rate limit exceeded.
@@ -130,9 +134,9 @@ pub struct ToolPermission {
 }
 ```
 
-`ToolPermission::satisfied_by()` verifies that the role's granted permissions satisfy
-the tool's requirements. The deny list is evaluated before the allow list. A tool on
-both lists is blocked.
+The role's tool policy (`EffectiveToolPolicy`, `roko-agent/src/safety/tool_policy.rs`)
+checks the deny and allow lists, then that the capabilities granted satisfy the tool's
+(`ToolPermission::satisfied_by()`). A denial always wins: a tool on both lists is blocked.
 
 ---
 
@@ -154,8 +158,9 @@ writes, or a Graph that allows writes in a Space that denies them, both result i
 
 Human checkpoints are part of the permission model, not an exception to it. Three types:
 
-**Permission checkpoint.** Used for `AllowWithConfirm` decisions. The prompt shows the
-principal, action, target, and scope of approval (once or session).
+**Permission checkpoint.** A staged outbound effect: when the run's contract says to
+stage them, a tool call that sends, posts, pays or changes a remote system waits as an
+`EffectHold` until a person approves or rejects it (`roko effects`), and is applied once.
 
 **Ambiguity checkpoint.** Used when the choice between options is under-specified or
 low-confidence. Prevents accidental commitment under uncertainty and turns the user's
@@ -230,18 +235,17 @@ The rest of the safety chapter decomposes the spine:
 
 | Depth file | Concern |
 |---|---|
-| `capability-tokens.md` | Token-based access enforcement |
+| `capability-tokens.md` | Capability tokens: research background for a design roko does not implement |
 | `audit-chain.md` | SafetyHook, audit records, custody |
 | `taint-tracking-ifc.md` | Trust-origin lattice, information flow control |
-| `permits-allowlists.md` | ToolPermissionPolicy, role matrix |
+| `permits-allowlists.md` | ToolPermission, the tool policy (`EffectiveToolPolicy`), role matrix |
 | `loop-detection.md` | Non-widening validation, circuit breakers |
-| `sandboxing-5-level.md` | Five sandbox levels, plugin tier mapping |
+| `sandboxing-5-level.md` | Five sandbox levels, effective policies |
 | `prompt-security.md` | Hallucination detection, injection defense |
 | `threat-model.md` | Trust assumptions, attack surfaces |
-| `adaptive-risk.md` | SafetyBudget, Kelly fraction |
 | `corrigibility-5-head.md` | Five-head lexicographic ordering |
 | `witness-dag.md` | Cryptographic DAG for cognitive traces |
-| `temporal-logic.md` | LTL safety and liveness properties |
+| `temporal-logic.md` | LTL safety and liveness properties (design only) |
 | `formal-verification.md` | Structural invariants |
 | `cognitive-kernel-safety.md` | Namespaces, signals, syscalls |
 | `forensic-ai.md` | Replay, evidence integrity, regulatory compliance |

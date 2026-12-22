@@ -20,8 +20,8 @@ use anyhow::{Context as _, Result};
 use roko_core::config::schema::RokoConfig;
 
 use crate::agent_exec::AgentCapture;
+use crate::dispatch::AgentDispatchRequest;
 use crate::dispatch::SharedAgentFactory;
-use crate::dispatch_v2::AgentDispatchRequest;
 use crate::plan_authoring::AuthoringSpend;
 use crate::task_parser::{TaskDef, TaskMeta, TasksFile};
 
@@ -292,8 +292,9 @@ impl DocumentWriter {
             .await
             .with_context(|| format!("dispatch the model that writes {file}"))?;
         let reply = dispatch.result.output.body.as_text().unwrap_or("");
-        let snapshot = crate::dispatch_v2::pricing_snapshot(&self.config.pricing, &self.workdir);
-        let (api_equiv_usd, price_snapshot_id) = crate::dispatch_v2::api_equiv(
+        let snapshot =
+            crate::dispatch::pricing::pricing_snapshot(&self.config.pricing, &self.workdir);
+        let (api_equiv_usd, price_snapshot_id) = crate::dispatch::pricing::api_equiv(
             &dispatch.result,
             snapshot.as_deref(),
             &dispatch.target.model_slug,

@@ -7,9 +7,14 @@
 
 ## 1. Summary
 
-21 production failures across 6 categories. Each failure maps to one or more
-Conductor mechanisms (watchers, circuit breaker, diagnosis engine, anomaly
-detector, or process supervisor) that detects or prevents recurrence.
+21 production failures across 6 categories. Each failure lists the Conductor
+mechanisms (watchers, circuit breaker, diagnosis engine, anomaly detector, or
+process supervisor) that detect it or prevent its recurrence, or says the Conductor
+has none.
+
+On a Graph run only `ghost-turn`'s restart acts: the other watchers read a task's
+verify runs and advise, the circuit breaker records no failure, and nothing
+outside `roko-conductor` calls the diagnosis engine or the health monitor.
 
 ### Category Overview
 
@@ -18,8 +23,8 @@ detector, or process supervisor) that detects or prevents recurrence.
 | State Corruption | #1-4 | Event-sourced state, circuit breaker |
 | Data Pipeline | #5, #13-15 | Diagnosis engine, typed pipelines |
 | Process Management | #6-9 | ProcessSupervisor, ghost-turn watcher |
-| Resource Management | #10-12 | Cost watcher, context pressure watcher, anomaly detector |
-| Merge and Coordination | #16-18 | Review loop watcher, spec drift watcher |
+| Resource Management | #10-12 | None in the Conductor; disk admission covers #10 |
+| Merge and Coordination | #16-18 | Iteration loop watcher, compile-fail-repeat watcher |
 | Observability | #19-21 | Efficiency events, structured signals |
 
 ---
@@ -69,10 +74,10 @@ conflicts or quarantine loops.
 **Root Cause**: Plan branches were long-lived. The batch branch advanced as other
 plans merged. The longer a plan ran, the further its branch diverged.
 
-**Conductor Response**: Review loop watcher detects repeated merge-conflict
-rejections. Circuit breaker opens at `MAX_PLAN_FAILURES=2`. Structural prevention:
-ephemeral branch model where branches are born from current HEAD and merged or
-discarded immediately.
+**Conductor Response**: The Conductor has no review-loop watcher: no Graph run
+brings it a review cycle. Circuit breaker opens at `MAX_PLAN_FAILURES=2`.
+Structural prevention: ephemeral branch model where branches are born from current
+HEAD and merged or discarded immediately.
 
 ---
 
@@ -84,9 +89,10 @@ was interleaved, truncated, or lost.
 **Root Cause**: CONTEXT.md was a plain file in the shared worktree. No locking, no
 coordination.
 
-**Conductor Response**: Spec drift watcher detects quality degradation from
-corrupted context. Anomaly detector catches quality score drops. Structural
-prevention: event-sourced context via `context/in/` (read-only) and `context/out/`.
+**Conductor Response**: The Conductor has no spec-drift watcher: no Graph run
+brings it a drift measurement. Anomaly detector catches quality score drops.
+Structural prevention: event-sourced context via `context/in/` (read-only) and
+`context/out/`.
 
 ---
 
@@ -146,9 +152,9 @@ failed, and vice versa.
 **Root Cause**: Reviewers output TOML in markdown. The regex fallback parser was
 fragile and confused by similar patterns in commentary.
 
-**Conductor Response**: Review loop watcher fires at `MAX_REVIEW_CYCLES=3`.
-Structural prevention: typed review pipeline with `ReviewReport` struct and
-schema-validated JSON.
+**Conductor Response**: The Conductor has no review-loop watcher: no Graph run
+brings it a review cycle. Structural prevention: typed review pipeline with
+`ReviewReport` struct and schema-validated JSON.
 
 ---
 
@@ -179,9 +185,10 @@ Orphaned cargo processes accumulated, starving CPU and memory.
 **Root Cause**: `kill(pid)` does not kill descendants unless they are in the same
 process group.
 
-**Conductor Response**: Cost overrun watcher fires as orphaned processes indirectly
-increase turn costs. ProcessSupervisor provides `kill_all_descendants(pid)` with
-bottom-up kill ordering and periodic orphan reaper sweep.
+**Conductor Response**: The Conductor has no cost-overrun watcher: a plan's spend
+is held to its budget before each model call. ProcessSupervisor provides
+`kill_all_descendants(pid)` with bottom-up kill ordering and periodic orphan reaper
+sweep.
 
 ---
 
@@ -193,9 +200,10 @@ bottom-up kill ordering and periodic orphan reaper sweep.
 **Root Cause**: CLI spawns a new subprocess per turn. No persistent connection or
 subprocess reuse.
 
-**Conductor Response**: Time overrun watcher detects cumulative cold start overhead.
-Efficiency events capture per-turn `time_to_first_token_ms` and `wall_time_ms`.
-Structural prevention: agent connection pooling.
+**Conductor Response**: The Conductor has no time-overrun watcher: no Graph run
+brings it an attempt's timing. Efficiency events capture per-turn
+`time_to_first_token_ms` and `wall_time_ms`. Structural prevention: agent
+connection pooling.
 
 ---
 
@@ -209,9 +217,10 @@ without doing it. Burned significant token budget.
 instructions ambiguous, or errors unhandled.
 
 **Conductor Response**: Ghost-turn watcher (primary) fires at `MAX_GHOST_TURNS=3`.
-Stuck-pattern watcher detects repetitive output at `MAX_STUCK_PATTERNS=4`. Anomaly
-detector catches prompt loops (5 identical hashes in 20-prompt window) and cost
-spikes (z-score > 3.0).
+On a Graph run a message that repeats the attempt's previous one counts as a ghost
+turn, so the watcher catches repetitive output too. Anomaly detector catches
+prompt loops (5 identical hashes in 20-prompt window) and cost spikes (z-score >
+3.0).
 
 ---
 
@@ -227,8 +236,11 @@ drive. Cargo target directories and worktree copies had accumulated.
 **Root Cause**: No proactive disk monitoring. Multiple worktrees each with their
 own target directory. GC only ran when explicitly triggered.
 
-**Conductor Response**: Health monitor extended with disk pressure checks. Anomaly
-detector catches budget exhaustion. Structural prevention: DiskBudget estimates disk
+**Conductor Response**: The Conductor does not watch disk. Disk admission
+(`crates/roko-cli/src/graph_execution/disk_admission.rs`) reserves the space an
+attempt's worktree is expected to grow by before the attempt starts, and serialises
+attempts while a new one would not fit. Anomaly detector catches budget
+exhaustion. Structural prevention: DiskBudget estimates disk
 footprint before starting a plan and refuses if budget exceeds available space.
 `roko doctor disk` now provides proactive diagnostics.
 
@@ -243,8 +255,8 @@ verification. Serialized gate processing, one at a time.
 serialized all compilation. After worktree isolation, separate target directories
 made serialization unnecessary.
 
-**Conductor Response**: Time overrun watcher makes the bottleneck visible when gate
-queue waiting pushes phase time past 80%. Efficiency events reveal queue wait time
+**Conductor Response**: The Conductor has no time-overrun watcher, so it does not
+see a gate queue wait. Efficiency events reveal queue wait time
 through `wall_time_ms` vs `duration_ms` gap.
 
 ---
@@ -257,9 +269,9 @@ relevant context buried in large prompts or fixated on irrelevant context.
 **Root Cause**: "Include everything" prompt strategy. Prompts exceeding 100K tokens.
 LLM attention is not uniform -- middle content gets less attention.
 
-**Conductor Response**: Context window pressure watcher fires at 80% of model's
-context window (primary defense). Spec drift watcher catches quality degradation
-from oversized prompts. Structural prevention: adaptive context dropping via
+**Conductor Response**: The Conductor has no context-window or spec-drift watcher:
+no Graph run brings it an attempt's token usage or a drift measurement. Structural
+prevention: adaptive context dropping via
 SystemPromptBuilder signal_ratio scoring.
 
 ---
@@ -277,9 +289,10 @@ recovery.
 **Root Cause**: Long-lived branches needed rebasing onto advancing batch branch.
 Rebase failure was treated as permanent rather than recoverable.
 
-**Conductor Response**: Iteration loop watcher fires at `MAX_ITERATIONS=3` with
-Critical severity. Circuit breaker opens at `MAX_PLAN_FAILURES=2`. Structural
-prevention: ephemeral branches that are never rebased.
+**Conductor Response**: Iteration loop watcher fires after `MAX_ITERATION_LOOP=3`
+failed verify runs in a row, at warning; on a Graph run it advises. Circuit breaker
+opens at `MAX_PLAN_FAILURES=2`. Structural prevention: ephemeral branches that are
+never rebased.
 
 ---
 
@@ -305,8 +318,8 @@ symlinks. Changes by one agent affected another's view.
 **Root Cause**: Worktrees had symlinks to shared mutable files. Writes from any
 worktree mutated the same file.
 
-**Conductor Response**: Spec drift watcher detects output drift from corrupted
-shared state. Stuck-pattern watcher catches repetitive confused output. Structural
+**Conductor Response**: The Conductor has no spec-drift or repeated-action watcher;
+a message that repeats the attempt's previous one counts as a ghost turn. Structural
 prevention: full worktree isolation with no shared mutable state.
 
 ---
@@ -364,22 +377,22 @@ not checklist parsing.
 |---|-------|------------------|-------------------|
 | 1 | in_flight/completed overlap | Circuit breaker | Event-sourced state |
 | 2 | Orphaned plans | Iteration loop watcher | Event-sourced state |
-| 3 | Branch divergence | Review loop watcher | Circuit breaker |
-| 4 | CONTEXT.md concurrent appends | Spec drift watcher | Quality anomaly detector |
+| 3 | Branch divergence | None in the Conductor | Circuit breaker |
+| 4 | CONTEXT.md concurrent appends | None in the Conductor | Quality anomaly detector |
 | 5 | Counter bug (TOML fences) | Diagnosis engine | Schema validation |
 | 6 | Spawn races | Ghost-turn watcher | ProcessSupervisor |
-| 7 | Orphaned cargo processes | ProcessSupervisor | Cost watcher |
-| 8 | Claude CLI cold start | Time overrun watcher | Efficiency events |
+| 7 | Orphaned cargo processes | ProcessSupervisor | None in the Conductor |
+| 8 | Claude CLI cold start | None in the Conductor | Efficiency events |
 | 9 | Agent ghost turns | Ghost-turn watcher | Prompt loop detector |
-| 10 | Disk pressure | Health monitor | Budget anomaly |
-| 11 | Gate serialization | Time overrun watcher | Efficiency events |
-| 12 | Large prompt pressure | Context pressure watcher | Spec drift watcher |
+| 10 | Disk pressure | Disk admission (not the Conductor) | Budget anomaly |
+| 11 | Gate serialization | None in the Conductor | Efficiency events |
+| 12 | Large prompt pressure | None in the Conductor | -- |
 | 13 | Enrichment TOML fences | Diagnosis engine | Schema validation |
 | 14 | Verify script stale refs | Compile-fail-repeat watcher | Diagnosis engine |
-| 15 | Review verdict parsing | Review loop watcher | Typed review pipeline |
+| 15 | Review verdict parsing | None in the Conductor | Typed review pipeline |
 | 16 | Rebase failures | Iteration loop watcher | Circuit breaker |
 | 17 | Merge conflicts at gate | Compile-fail-repeat watcher | Circuit breaker |
-| 18 | Worktree symlinks | Spec drift watcher | Stuck-pattern watcher |
+| 18 | Worktree symlinks | None in the Conductor | -- |
 | 19 | Buried failures | Efficiency events | Conductor signals |
 | 20 | No failure signal | Diagnosis engine | Conductor signals |
 | 21 | ETA wrong | Anomaly detector | Efficiency events |

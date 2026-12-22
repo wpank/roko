@@ -127,7 +127,7 @@ check "a cross-origin write with the cookie is refused" \
 check "a same-origin write with the cookie passes auth" same_origin_write_passes_auth
 
 # ── A CLI client ───────────────────────────────────────────────────────────
-run_in_ws "$ROKO_BIN" plan run plans/live-b --no-tui >"$WS/client.out" 2>&1
+run_in_ws "$ROKO_BIN" plan run plans/live-b >"$WS/client.out" 2>&1
 CLIENT_RC=$?
 check "roko plan run authenticates to the server with the token file" submitted_with_token
 

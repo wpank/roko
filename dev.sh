@@ -147,7 +147,7 @@ cmd_cache() {
 
 cmd_fast() {
   local deadline="${ROKO_FAST_DEADLINE:-300}"
-  local bundle_root="${ROKO_EVIDENCE_ROOT:-.roko/runs}"
+  local bundle_root="${ROKO_EVIDENCE_ROOT:-.roko/evidence}"
   local label="roko-fast"
   local max_retries=0
   # Serialize tasks until the runner has a dedicated Cargo/verification
@@ -231,14 +231,13 @@ Usage:
   ./dev.sh fast [wrapper options] <plans-dir> [-- <native plan-run options>]
 
 Runs an existing target/debug/roko in opt-in FAST mode. It never invokes Cargo.
-The runner receives --no-tui, --max-retries 0, --max-tasks 1, a structured
+The runner receives --max-retries 0, --max-tasks 1, a structured
 event log (--log-file {bundle}/events.jsonl), and these environment variables:
 
   ROKO_FAST_MODE=1
   ROKO_FAST_PLAN_DEADLINE_SECS=<deadline minus settlement headroom>
   ROKO_GATE_MODE=focused
   ROKO_COMPILE_CONCURRENCY=1
-  ROKO_TASK_VERIFY_ONLY=1
 
 On the Graph engine, ROKO_FAST_MODE bounds prompt context, enforces the
 one-verify plan contract, and stops the run at ROKO_FAST_PLAN_DEADLINE_SECS
@@ -246,12 +245,13 @@ one-verify plan contract, and stops the run at ROKO_FAST_PLAN_DEADLINE_SECS
 ROKO_FAST_MAX_AGENT_TURNS turns (default 6) and 90 s, and a prompt section
 telling the agent to patch and hand off without running Cargo; simple cargo
 verify commands build with --profile dev-fast when Cargo.toml declares it, and
-a failed verify never runs cargo fix. The remaining variables are recorded in
-the evidence metadata.
+a failed verify never runs cargo fix. ROKO_GATE_MODE and ROKO_COMPILE_CONCURRENCY
+set [gates] mode and compile_concurrency. Every variable is recorded in the
+evidence metadata.
 
 Wrapper options:
   --deadline <seconds>    Hard command deadline including settlement (default: 300)
-  --bundle-root <dir>     Evidence parent (default: .roko/runs)
+  --bundle-root <dir>     Evidence parent (default: .roko/evidence)
   --label <name>          Run-ID label (default: roko-fast)
   --max-retries <n>       Runner retries (default: 0)
   --max-tasks <n>         Concurrent tasks (default: 1; explicit override)
@@ -280,9 +280,12 @@ Native options after -- are appended to `roko plan run`. FAST does not add
 --fresh, --force, --dangerously-skip-permissions, endpoint probes, screenshots,
 or mutating operations. Command output remains live and is also captured.
 
-FAST intentionally gives verification ownership to authored task `verify`
-steps. Each task should contain exactly one target-aware compile/test command;
-the canonical pipeline is skipped in this experimental lane.
+FAST gives verification to the authored task `verify` steps: each task must
+have exactly one target-aware compile/test command. FAST skips the task's Rust
+checks (fmt, clippy, doc tests), cargo fix after a failed verify, the send-back
+of a failed hand-off, judging a failed verify against the base commit and the
+model ladder's rung probes; the workspace's required [[gates.rungs]], verify
+depth and audits still run.
 
 Examples:
   ./dev.sh fast plans/my-plan
@@ -320,8 +323,8 @@ HELP
     local native_arg
     for native_arg in "${extra_args[@]}"; do
       case "$native_arg" in
-        --approval|--approval=*|--tui)
-          die "$native_arg conflicts with FAST mode's required --no-tui automation"
+        --tui)
+          die "$native_arg opens the dashboard, which FAST mode's unattended run does not use"
           ;;
         --log-file|--log-file=*|--screenshots|--max-retries|--max-retries=*|--max-tasks|--max-tasks=*)
           die "$native_arg is owned by the FAST wrapper; pass the corresponding wrapper option before the plan directory"
@@ -335,7 +338,6 @@ HELP
 
   local command_args=(
     "$roko_bin" plan run "$plans_dir"
-    --no-tui
     --max-retries "$max_retries"
     --log-file "{bundle}/events.jsonl"
   )
@@ -351,7 +353,6 @@ HELP
   export ROKO_FAST_PLAN_DEADLINE_SECS="$runner_deadline"
   export ROKO_GATE_MODE=focused
   export ROKO_COMPILE_CONCURRENCY=1
-  export ROKO_TASK_VERIFY_ONLY=1
 
   info "FAST mode is opt-in: prebuilt binary, bounded context, bounded run, evidence capture"
   info "Plan: $plans_dir (run budget=${runner_deadline}s + settlement headroom=${settlement_headroom}s, retries=$max_retries)"
@@ -1295,15 +1296,16 @@ create_pipeline_workspace() {
   PIPELINE_STEP_TIMES=()
   PIPELINE_STEP_RESULTS=()
 
-  # Init workspace
+  # Init workspace. `roko init` initializes the directory it is given, not
+  # --repo; --repo keeps roko's own log in the workspace too.
   info "Creating workspace: $PIPELINE_WORKSPACE"
   if $PIPELINE_DRY_RUN; then
-    info "(dry-run) would run: $roko --repo $PIPELINE_WORKSPACE init"
+    info "(dry-run) would run: $roko --repo $PIPELINE_WORKSPACE init $PIPELINE_WORKSPACE"
     ok "Workspace ready (dry-run): $PIPELINE_WORKSPACE"
     return 0
   fi
 
-  if ! $roko --repo "$PIPELINE_WORKSPACE" init 2>&1; then
+  if ! $roko --repo "$PIPELINE_WORKSPACE" init "$PIPELINE_WORKSPACE" 2>&1; then
     err "roko init failed in $PIPELINE_WORKSPACE"
     return 1
   fi
@@ -1722,19 +1724,21 @@ pipeline_cost_race() {
   local start_time=$SECONDS
 
   echo ""
-  echo "${BOLD}Cost Race${RESET}: naive (no replan) vs cascade (full pipeline)"
+  echo "${BOLD}Cost Race${RESET}: naive (--no-cascade, the default model) vs cascade routing"
   [ -n "$PIPELINE_MODEL" ] && echo "${DIM}Model: $PIPELINE_MODEL${RESET}"
   [ -n "$PIPELINE_PROVIDER" ] && echo "${DIM}Provider: $PIPELINE_PROVIDER${RESET}"
   echo "${DIM}Workspace: $PIPELINE_WORKSPACE${RESET}"
   echo ""
+  # The global --model skips the cascade router, so both runs would use one model.
+  [ -n "$PIPELINE_MODEL" ] && warn "--model pins both runs to $PIPELINE_MODEL: the cascade run is not routed"
 
   local prompt='Build a CLI calculator in Rust'
 
-  run_step 1 $total "Naive run (--no-replan)" \
-    "run \"$prompt\" --no-replan" \
+  run_step 1 $total "Naive run (--no-cascade)" \
+    "run \"$prompt\" --no-cascade" \
     180 || failed=1
 
-  run_step 2 $total "Cascade run (full pipeline)" \
+  run_step 2 $total "Cascade run (routed)" \
     "run \"$prompt\"" \
     180 || failed=1
 
@@ -1753,7 +1757,7 @@ pipeline_gate_retry() {
   local start_time=$SECONDS
 
   echo ""
-  echo "${BOLD}Gate Retry${RESET}: run → fail gates → classify → replan → retry"
+  echo "${BOLD}Gate Retry${RESET}: run → fail gates → classify → retry with feedback"
   [ -n "$PIPELINE_MODEL" ] && echo "${DIM}Model: $PIPELINE_MODEL${RESET}"
   [ -n "$PIPELINE_PROVIDER" ] && echo "${DIM}Provider: $PIPELINE_PROVIDER${RESET}"
   echo "${DIM}Workspace: $PIPELINE_WORKSPACE${RESET}"
@@ -1999,9 +2003,6 @@ cmd_pipeline() {
   case "$scenario" in
     plan|plan-pipeline)
       pipeline_plan $keep ;;
-    prd|prd-pipeline)
-      err "The prd pipeline went with roko prd (2026-10-02); use: ./dev.sh pipeline plan"
-      return 1 ;;
     research|research-loop)
       pipeline_research $keep ;;
     race|cost-race)
@@ -2036,8 +2037,8 @@ cmd_pipeline() {
       echo ""
       echo "  ${CYAN}plan${RESET}        Plan Pipeline: prompt → plan → validate → execute → status"
       echo "  ${CYAN}research${RESET}    Research Loop: research → plan → research-enhance → execute → learn"
-      echo "  ${CYAN}race${RESET}        Cost Race: naive (no replan) vs cascade (full pipeline)"
-      echo "  ${CYAN}gate${RESET}        Gate Retry: run → fail gates → classify → replan → retry"
+      echo "  ${CYAN}race${RESET}        Cost Race: naive (--no-cascade) vs cascade routing"
+      echo "  ${CYAN}gate${RESET}        Gate Retry: run → fail gates → classify → retry with feedback"
       echo "  ${CYAN}providers${RESET}   Provider Test: same prompt to N providers"
       echo "  ${CYAN}all${RESET}         Run all pipelines sequentially"
       echo ""
@@ -2054,7 +2055,7 @@ cmd_pipeline() {
       echo "  ./dev.sh pipeline plan --model glm-4-plus          Run with specific model"
       echo "  ./dev.sh pipeline plan --provider anthropic        Force anthropic for run steps"
       echo "  ./dev.sh pipeline gate --model gpt-4o --keep       Gate retry with GPT-4o, keep workspace"
-      echo "  ./dev.sh pipeline race --model claude-sonnet-4-20250514   Compare naive vs cascade with Sonnet"
+      echo "  ./dev.sh pipeline race --keep                      Compare naive vs cascade routing, keep workspace"
       echo "  ./dev.sh pipeline providers --providers anthropic,openai  Test only 2 providers"
       echo "  ./dev.sh pipeline all --model glm-4-plus           Full suite with one model"
       echo "  ./dev.sh pipeline plan --dry-run                   Preview commands without running"
@@ -2218,7 +2219,7 @@ PIPELINES (./dev.sh pipeline <name>)
   plan          Plan Pipeline: prompt → plan → validate → execute → status
   research      Research Loop: research → plan → research-enhance → execute → learn
   race          Cost Race: naive vs cascade routing
-  gate          Gate Retry: fail → classify → replan → retry
+  gate          Gate Retry: fail → classify → retry with feedback
   providers     Provider Test: same prompt to N providers
   all           Run all pipelines sequentially
 
@@ -2235,9 +2236,9 @@ EXAMPLES
   ./dev.sh check --fix                                 Format, then lint + test
   ./dev.sh fast plans/my-plan                          Five-minute FAST plan run + evidence
   ./dev.sh run-evidence --deadline 30 -- git status    Capture a bounded read-only command
-  ./dev.sh evidence-validate .roko/runs/<run-id>       Validate one portable bundle
+  ./dev.sh evidence-validate .roko/evidence/<run-id>   Validate one portable bundle
   ./dev.sh feedback --run-id <run-id>                  Read facts and next action for one run
-  ./dev.sh score --bundle-root .roko/runs              Aggregate all captured runs
+  ./dev.sh score --bundle-root .roko/evidence          Aggregate all captured runs
   ./dev.sh benchmark run --dry-run --base HEAD          Preview the benchmark matrix safely
   ./dev.sh benchmark history                            Refresh history; exit 1 on regressions
   ./dev.sh cache prune                                  Preview safe cache reclamation

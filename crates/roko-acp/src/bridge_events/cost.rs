@@ -11,10 +11,9 @@ use std::{
 };
 
 use roko_agent::ModelCallService;
-use roko_agent::provider::error_classify::classify_failure_text;
 use roko_core::ContentHash;
 use roko_core::DaimonPolicy;
-use roko_core::agent::{AgentRole, ResolvedModel, resolve_model};
+use roko_core::agent::{ResolvedModel, resolve_model};
 use roko_core::config::schema::RokoConfig;
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
 use roko_core::task::{TaskCategory, TaskComplexityBand};
@@ -28,12 +27,14 @@ use roko_neuro::KnowledgeTier;
 use tokio::task;
 use tracing::{debug, error, info, warn};
 
+use crate::background::BackgroundWork;
+use crate::mode::AcpMode;
 use crate::session::AcpSession;
 use crate::types::{ClientCapabilities, PermissionAction, StopReason};
 use roko_core::tool::ToolPermission;
 
 use super::StreamResult;
-use super::experiments::AcpCascadeSelection;
+use super::routing::AcpCascadeSelection;
 
 /// Maximum assistant response bytes stored in one history turn.
 pub(crate) const MAX_HISTORY_ASSISTANT_BYTES: usize = 10_240;
@@ -110,15 +111,15 @@ pub(crate) async fn append_acp_episode(
         .or(stream_error)
         .unwrap_or("");
     let output_hash = ContentHash::of(output_source.as_bytes()).to_hex();
-    let mode = session.config_state.agent_mode.clone();
-    let mut episode = Episode::new(mode.clone(), session.session_id.clone());
+    let mode = session.config_state.agent_mode.id();
+    let mut episode = Episode::new(mode, session.session_id.clone());
 
     episode.kind = if is_pipeline_dispatch {
         format!("acp-pipeline-{workflow_config}")
     } else {
         "acp-dispatch".to_string()
     };
-    episode.agent_template = mode.clone();
+    episode.agent_template = mode.to_string();
     episode.model = resolved.slug.clone();
     episode.backend = resolved.provider_kind.label().to_string();
     episode.trigger_kind = if is_pipeline_dispatch {
@@ -216,7 +217,7 @@ pub(crate) async fn append_acp_episode(
         episode.failure_reason = Some(failure_reason);
     }
 
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
+    let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
     if let Some(parent) = episodes_path.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
@@ -229,7 +230,8 @@ pub(crate) async fn append_acp_episode(
         );
     }
 
-    // Spawn background distillation so the knowledge store learns from each ACP interaction.
+    // Distil the episode in the background so the knowledge store learns
+    // from each ACP interaction; the session's background work holds the task.
     let distill_model = roko_config.agent.default_model.clone();
     let distill_caller: Arc<dyn roko_core::foundation::ModelCaller> = Arc::new(
         ModelCallService::new(distill_model)
@@ -237,12 +239,11 @@ pub(crate) async fn append_acp_episode(
             .with_working_dir(workdir)
             .with_immune_root(workdir),
     );
-    spawn_acp_distillation(workdir, episode, distill_caller);
+    spawn_acp_distillation(workdir, episode, distill_caller, &session.background);
 
     // Auto-dream consolidation (opt-in): after enough episodes accumulate,
-    // spawn a background dream cycle so patterns are extracted into
-    // `.roko/dreams/`.
-    maybe_spawn_dream_consolidation(workdir, roko_config);
+    // a background dream cycle extracts patterns into `.roko/dreams/`.
+    maybe_spawn_dream_consolidation(workdir, roko_config, &session.background);
 }
 
 /// Return the number of episodes recorded since the last dream report when an
@@ -258,8 +259,8 @@ pub(crate) fn acp_dream_due(workdir: &Path, config: &RokoConfig) -> Option<usize
         return None;
     }
 
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
-    let dream_dir = workdir.join(".roko").join("dreams");
+    let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
+    let dream_dir = roko_core::layout::RokoLayout::for_project(workdir).dreams_dir();
 
     // Count episodes since the last dream report.  Both helpers are
     // cheap (file I/O only, no LLM calls) so running them on the
@@ -354,9 +355,14 @@ pub(crate) fn claim_acp_dream<'a>(
     Some((episodes_since_dream, slot))
 }
 
-/// Spawn a background dream consolidation when [`claim_acp_dream`] gets one.
-/// This is fire-and-forget: failures are logged but never block the caller.
-pub(crate) fn maybe_spawn_dream_consolidation(workdir: &Path, config: &RokoConfig) {
+/// Spawn a background dream consolidation when [`claim_acp_dream`] gets one,
+/// its task held by `background`. The caller does not wait for it; a failure
+/// is logged.
+pub(crate) fn maybe_spawn_dream_consolidation(
+    workdir: &Path,
+    config: &RokoConfig,
+    background: &BackgroundWork,
+) {
     let Some((episodes_since_dream, slot)) = claim_acp_dream(&ACP_DREAM_SLOTS, workdir, config)
     else {
         return;
@@ -395,7 +401,7 @@ pub(crate) fn maybe_spawn_dream_consolidation(workdir: &Path, config: &RokoConfi
     // `block_in_place` internally, which panics when invoked from a
     // `spawn_blocking` thread because blocking threads are not async workers
     // and carry no reactor context to yield from.
-    let _handle = tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut runner = roko_dreams::DreamRunner::new(workdir, dream_config);
         if let Err(err) = runner.consolidate_async().await {
             warn!(?err, "background dream consolidation failed");
@@ -403,6 +409,7 @@ pub(crate) fn maybe_spawn_dream_consolidation(workdir: &Path, config: &RokoConfi
         // The dream is over, failed or not: free its slot.
         drop(slot);
     });
+    background.track("dream consolidation", handle);
 }
 
 /// Build the canonical efficiency event used for both learning telemetry and
@@ -465,7 +472,7 @@ pub(crate) fn acp_efficiency_event(
 /// before this returns: a prompt's learning records settle before the prompt
 /// does (bug-0e081d). A failure is logged and swallowed.
 pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
-    let path = workdir.join(".roko").join("learn").join("efficiency.jsonl");
+    let path = roko_core::layout::RokoLayout::for_project(workdir).efficiency_path();
 
     let written = task::spawn_blocking(move || {
         let line = match serde_json::to_string(&event) {
@@ -485,35 +492,18 @@ pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEffici
     }
 }
 
-pub(crate) fn acp_role_for_mode(mode: &str) -> AgentRole {
-    match mode {
-        "plan" => AgentRole::Strategist,
-        "research" => AgentRole::Researcher,
-        _ => AgentRole::Implementer,
-    }
-}
-
-/// The role whose bundled `AgentContract` gates an ACP session's tools. Contracts are
-/// named after roles, not modes, so `code` maps to `implementer`, `plan` to
-/// `strategist` and `research` to `researcher`. Any other mode keeps its name, finds no
-/// contract, and gets the deny-all restricted fallback.
-pub(crate) fn acp_contract_role_for_mode(mode: &str) -> String {
-    match mode.trim() {
-        mode @ ("code" | "plan" | "research") => acp_role_for_mode(mode).to_string(),
-        other => other.to_owned(),
-    }
-}
-
 /// Intersect the ACP client's session declarations with the selected role's
-/// permission ceiling. Interactive allow/always-allow decisions remain a
-/// separate per-call gate in `AcpBuiltinToolHandler`.
+/// permission ceiling: what the mode's role may do
+/// (`roko_agent::safety::role_permissions`, from its roko-std profile). The
+/// editor's allow and always-allow decisions remain a separate per-call gate
+/// in `AcpBuiltinToolHandler`.
 pub(crate) fn derive_acp_tool_capabilities(
-    mode: &str,
+    mode: AcpMode,
     client: &ClientCapabilities,
     has_session_mcp: bool,
     trusted_actions: &HashSet<PermissionAction>,
 ) -> ToolPermission {
-    let role = acp_role_for_mode(mode).tool_permissions();
+    let role = roko_agent::safety::role_permissions(mode.role());
     let fs = client.fs.as_ref();
     let mcp = client.mcp_servers == Some(true) && has_session_mcp;
     let write = fs.map_or_else(
@@ -539,30 +529,31 @@ pub(crate) fn derive_acp_tool_capabilities(
 }
 
 pub(crate) fn acp_routing_context(
-    mode: &str,
+    mode: AcpMode,
     prompt: &str,
     effort: &str,
     workdir: &Path,
 ) -> RoutingContext {
     let _prompt_len = prompt.len();
-    let task_category = if mode == "research" {
+    let task_category = if mode == AcpMode::Research {
         TaskCategory::Research
     } else {
         TaskCategory::Implementation
     };
 
-    let role = acp_role_for_mode(mode);
+    let role = mode.role();
 
     // T4: Load DaimonState from disk so affect-based routing actually works.
     // Canonical path is .roko/daimon/affect.json; fall back to legacy
     // .roko/state/daimon.json for old workspaces that haven't migrated yet.
     // We read-only — the orchestrator is the sole writer of DaimonState.
     let daimon_policy = {
-        let canonical = workdir.join(".roko").join("daimon").join("affect.json");
+        let layout = roko_core::layout::RokoLayout::for_project(workdir);
+        let canonical = layout.daimon_affect_path();
         let daimon_path = if canonical.exists() {
             canonical
         } else {
-            workdir.join(".roko").join("state").join("daimon.json")
+            layout.legacy_daimon_state_path()
         };
 
         if daimon_path.exists() {
@@ -622,37 +613,6 @@ pub(crate) fn acp_dispatch_succeeded(
             .unwrap_or(false)
 }
 
-/// What a turn's outcome says about its prompt, for the prompt's experiment
-/// receipt, as Graph dispatch's learning label does (bug-7e8dae):
-/// `Some(true)` for a turn that succeeded, `Some(false)` for one that failed,
-/// and `None` for one that a provider failure ended, which says nothing about
-/// the prompt.
-///
-/// A provider failure is a dispatch error that the shared classifier names:
-/// a usage or billing refusal, a rejected login, a rate limit, a server
-/// error or an empty response, or a timeout before the model answered
-/// anything (a timeout after part of an answer counts against the turn, as in
-/// Graph dispatch).
-pub(crate) fn acp_learning_success(
-    stream_result: Option<&StreamResult>,
-    task_error: Option<&str>,
-    stream_error: Option<&str>,
-) -> Option<bool> {
-    if acp_dispatch_succeeded(stream_result, task_error, stream_error) {
-        return Some(true);
-    }
-    let answered = stream_result.is_some_and(|sr| !sr.assistant_text.trim().is_empty());
-    let provider_failed =
-        task_error.is_some_and(
-            |error| match classify_failure_text(&error.to_ascii_lowercase()) {
-                "unknown" => false,
-                "timeout" => !answered,
-                _ => true,
-            },
-        );
-    (!provider_failed).then_some(false)
-}
-
 pub(crate) fn truncate_to_title(text: &str, max_len: usize) -> String {
     let trimmed = text.trim();
     // Take first line only.
@@ -698,13 +658,18 @@ pub(crate) fn score_to_confidence(score: f64) -> f64 {
 
 /// Distil a logged ACP `episode` into durable knowledge in the background,
 /// recording what the distillation call costs (bug-aad63e): the bare
-/// `ModelCallService` ACP distils through records nothing itself.
+/// `ModelCallService` ACP distils through records nothing itself. The task
+/// goes into `background`, which the server waits for at shutdown
+/// (gap-5f3c21).
 pub(crate) fn spawn_acp_distillation(
     workdir: &Path,
     episode: Episode,
     caller: Arc<dyn roko_core::foundation::ModelCaller>,
+    background: &BackgroundWork,
 ) {
-    roko_neuro::spawn_recorded_episode_distillation(workdir.to_path_buf(), episode, caller);
+    let handle =
+        roko_neuro::spawn_recorded_episode_distillation(workdir.to_path_buf(), episode, caller);
+    background.track("episode distillation", handle);
 }
 
 #[cfg(test)]
@@ -751,14 +716,14 @@ mod distillation_tests {
         let mut episode = Episode::new("acp", "acp-session-1");
         episode.success = true;
 
-        spawn_acp_distillation(tmp.path(), episode, Arc::new(FakeDistiller));
+        let background = BackgroundWork::new();
+        spawn_acp_distillation(tmp.path(), episode, Arc::new(FakeDistiller), &background);
 
-        // The distillation runs detached; the efficiency row is written last.
+        // The distillation's task is the background work's: waiting for it
+        // waits for the spend records.
+        let finished = background.finish(std::time::Duration::from_secs(10)).await;
+        assert_eq!(finished.completed, 1, "{finished:?}");
         let learn = tmp.path().join(".roko").join("learn");
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        while !learn.join("efficiency.jsonl").exists() && Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
         let costs = std::fs::read_to_string(learn.join("costs.jsonl")).expect("cost log");
         let rows: Vec<serde_json::Value> = costs
             .lines()

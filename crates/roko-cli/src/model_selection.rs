@@ -1,10 +1,43 @@
+//! Which model a command outside a plan run uses: one precedence for all of
+//! them ([`resolve_effective_model`]), with a variant for the model that
+//! writes plans ([`resolve_planner_selection`]).
+//!
+//! The precedence: the `--model` flag, the `--provider` flag (its
+//! alphabetically first `[models.*]` key), a task's model hint, the role's
+//! `[agent.roles.<role>] model`, then `[agent] default_model` when its
+//! provider can run it, else the first `[models.*]` key whose provider can,
+//! else the built-in default. The pick must resolve to a configured provider:
+//! a selection names its provider, its backend slug and the step that chose
+//! it ([`SelectionSource`]), so an error can say which step picked a model
+//! nothing can run.
+//!
+//! Who resolves here:
+//! - `roko chat` and the one-task `roko run` (`chat_inline::session`, `run`,
+//!   `unified`), which pass the `[prompt] role` as the role where they read
+//!   one;
+//! - every direct agent call (`agent_exec::exec_model`): `roko research` as
+//!   the researcher (or `--role`), plan writing and revision as the
+//!   strategist, on the planner model they pass;
+//! - the planner itself ([`resolve_planner_model`]): `--model`, then
+//!   `[authoring] planner_model`, then the strategist role's model, then the
+//!   project default; a chat host's plan is written by
+//!   [`chat_host_planner`]'s pick, a model roko's own tool loop runs;
+//! - `roko config providers test` and `roko config models route`, which show
+//!   the pick.
+//!
+//! Graph tasks do not come here: `dispatch::model_routing::ModelRouter` routes
+//! each try (an override, the task's hint, its `[routing.ladder]` rung, the
+//! cascade router, then the default), because a plan's tasks climb rungs and
+//! their verdicts teach the router, which a one-off call does not. A command
+//! that picked its model its own way would ignore the role overrides the
+//! others honour, so a new entry point calls [`resolve_effective_model`].
+
 use std::fmt;
 use std::path::Path;
 
 use indexmap::IndexMap;
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::{ProviderConfig, RokoConfig};
-use roko_learn::cascade_router::CascadeRouter;
 use thiserror::Error;
 
 use crate::config_helpers::find_role_override;
@@ -22,8 +55,6 @@ pub enum SelectionSource {
     AuthoringConfig,
     /// Model override from the role configuration.
     RoleConfig,
-    /// Model selected by the cascade router.
-    CascadeRouter,
     /// Workspace/project default model.
     ProjectDefault,
     /// Built-in fallback model.
@@ -40,7 +71,6 @@ impl SelectionSource {
             Self::TaskModel => "task model",
             Self::AuthoringConfig => "authoring config",
             Self::RoleConfig => "role config",
-            Self::CascadeRouter => "cascade router",
             Self::ProjectDefault => "project default",
             Self::BuiltInDefault => "built-in default",
         }
@@ -84,7 +114,7 @@ impl EffectiveModelSelection {
 
     /// Print the canonical selection line to stderr when verbose mode is active.
     pub fn print_stderr(&self) {
-        if std::env::var("ROKO_VERBOSE").map_or(false, |v| v == "1") {
+        if roko_core::config::env_flag("ROKO_VERBOSE") {
             eprintln!("{}", self.display_line());
         }
         tracing::debug!("{}", self.display_line());
@@ -276,23 +306,21 @@ struct ModelCandidate {
 /// model plans when `[authoring] planner_model` is unset.
 const PLANNER_ROLE: &str = "strategist";
 
-/// Resolve the effective model/provider pair using the shared precedence chain.
+/// Resolve the effective model/provider pair by the shared precedence: the
+/// model flag (`cli_model`), the provider flag (`cli_provider`, its
+/// alphabetically first `[models.*]` key), the task's model hint (`task_hint`),
+/// `role`'s `[agent.roles.<role>] model`, then `[agent] default_model` when its
+/// provider can run, else the first `[models.*]` key whose provider can, else
+/// the built-in default. The winner must resolve to a configured provider, or
+/// this fails saying which step picked it.
 pub fn resolve_effective_model(
     cli_model: Option<String>,
     task_hint: Option<String>,
     role: Option<String>,
-    cascade_router: Option<&CascadeRouter>,
     config: &RokoConfig,
     cli_provider: Option<String>,
 ) -> Result<EffectiveModelSelection, Error> {
-    let candidate = select_candidate(
-        cli_model,
-        task_hint,
-        role,
-        cascade_router,
-        config,
-        cli_provider,
-    )?;
+    let candidate = select_candidate(cli_model, task_hint, role, config, cli_provider)?;
     selection_for_candidate(candidate, config)
 }
 
@@ -318,7 +346,6 @@ pub fn resolve_planner_selection(
             cli_model,
             None,
             Some(PLANNER_ROLE.to_string()),
-            None,
             config,
             None,
         ),
@@ -360,44 +387,14 @@ fn selection_for_candidate(
     })
 }
 
-/// Convenience wrapper used by CLI command handlers.
-///
-/// Loads `roko.toml` from `workdir`, resolves the effective model with the
-/// standard precedence chain, prints the selection to stderr, and returns the
-/// `effective_model_key` string.  The `context` string is used only in the
-/// error message when resolution fails.
-pub fn resolve_effective_model_key(
-    workdir: &Path,
-    cli_model: Option<String>,
-    role: Option<&str>,
-    context: &str,
-) -> anyhow::Result<String> {
-    let config = roko_core::config::loader::load_config_unified(workdir)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let selection = resolve_effective_model(
-        cli_model,
-        None,
-        role.map(str::to_string),
-        None,
-        &config,
-        None,
-    )
-    .map_err(|err| anyhow::anyhow!("resolve model selection for {context}: {err}"))?;
-    selection.print_stderr();
-    if let Some(role_label) = role {
-        warn_unmet_role_capabilities(&config, role_label, &selection.effective_model_key);
-    }
-    Ok(selection.effective_model_key)
-}
-
 /// Resolve the model key that generates or revises a plan in `workdir`.
 ///
 /// Every plan generate and revise path calls this, so one key,
 /// `[authoring] planner_model`, reaches all of them: `roko plan generate` and
 /// `regenerate`, `roko run` when it plans, and the serve runtime's generate
-/// and revise. It loads
-/// `roko.toml` like [`resolve_effective_model_key`], applies
-/// [`resolve_planner_selection`], and prints the selection to stderr.
+/// and revise. It loads the workspace's config (user, project and
+/// `ROKO_CONFIG` layers), applies [`resolve_planner_selection`], and prints
+/// the selection to stderr.
 /// `context` names the caller in the error when resolution fails.
 pub fn resolve_planner_model(
     workdir: &Path,
@@ -483,7 +480,6 @@ fn select_candidate(
     cli_model: Option<String>,
     task_hint: Option<String>,
     role: Option<String>,
-    cascade_router: Option<&CascadeRouter>,
     config: &RokoConfig,
     cli_provider: Option<String>,
 ) -> Result<ModelCandidate, Error> {
@@ -525,28 +521,6 @@ fn select_candidate(
                 });
             }
         }
-    }
-
-    if let Some(router) = cascade_router {
-        // This selector has no richer feature context, so we ask the cascade
-        // for its deterministic raw-context choice.
-        let model = router.select(Vec::new()).model.slug;
-        let model = model.trim();
-        if model.is_empty() {
-            return Err(Error::EmptyModel {
-                selection_source: SelectionSource::CascadeRouter,
-            });
-        }
-        if config.provider_available_for_model_key(model) {
-            return Ok(ModelCandidate {
-                source: SelectionSource::CascadeRouter,
-                model: model.to_string(),
-            });
-        }
-        tracing::warn!(
-            model,
-            "cascade router selected model whose provider is unavailable; falling through"
-        );
     }
 
     let default_model = config.agent.default_model.trim();
@@ -678,7 +652,6 @@ mod tests {
 
     use roko_core::agent::ProviderKind;
     use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig, RoleOverride};
-    use roko_learn::cascade_router::CascadeRouter;
 
     fn role_model(model: &str) -> RoleOverride {
         RoleOverride {
@@ -789,12 +762,8 @@ mod tests {
         assert!(why.contains("ROKO_TEST_PLANNER_KEY"), "{why}");
     }
 
-    fn cascade_router(model: &str) -> CascadeRouter {
-        CascadeRouter::new(vec![model.to_string()])
-    }
-
     /// [`config_with_claude_models`] whose provider command is an absolute
-    /// path that exists, so the cascade-router and project-default steps,
+    /// path that exists, so the project-default step,
     /// which skip models whose provider is unavailable, do not depend on
     /// `claude` being on `PATH`.
     fn config_with_available_claude_models() -> RokoConfig {
@@ -881,13 +850,11 @@ mod tests {
             .agent
             .roles
             .insert("implementer".to_string(), role_model("claude-haiku-4-5"));
-        let router = cascade_router("claude-sonnet-4-6");
 
         let selection = resolve_effective_model(
             Some("claude-haiku-4-5".to_string()),
             Some("claude-sonnet-4-6".to_string()),
             Some("implementer".to_string()),
-            Some(&router),
             &config,
             None,
         )
@@ -912,13 +879,11 @@ mod tests {
             .agent
             .roles
             .insert("implementer".to_string(), role_model("claude-opus-4-6"));
-        let router = cascade_router("claude-sonnet-4-6");
 
         let selection = resolve_effective_model(
             None,
             Some("claude-haiku-4-5".to_string()),
             Some("implementer".to_string()),
-            Some(&router),
             &config,
             None,
         )
@@ -942,15 +907,9 @@ mod tests {
             .roles
             .insert("architect".to_string(), role_model("claude-opus-4-6"));
 
-        let selection = resolve_effective_model(
-            None,
-            None,
-            Some("architect".to_string()),
-            None,
-            &config,
-            None,
-        )
-        .expect("selection");
+        let selection =
+            resolve_effective_model(None, None, Some("architect".to_string()), &config, None)
+                .expect("selection");
 
         assert_eq!(selection.source, SelectionSource::RoleConfig);
         assert_eq!(
@@ -963,33 +922,12 @@ mod tests {
     }
 
     #[test]
-    fn cascade_router_is_consulted_when_no_explicit_selection_exists() {
-        let config = config_with_available_claude_models();
-        // Use claude-sonnet-4-6 because cold-start static routing for the
-        // Standard tier selects from ["glm-5.1", "claude-sonnet-4-6", ...] and
-        // only returns a slug present in the router's model_slugs.
-        let router = cascade_router("claude-sonnet-4-6");
-
-        let selection = resolve_effective_model(None, None, None, Some(&router), &config, None)
-            .expect("selection");
-
-        assert_eq!(selection.source, SelectionSource::CascadeRouter);
-        assert_eq!(
-            selection.requested_model.as_deref(),
-            Some("claude-sonnet-4-6")
-        );
-        assert_eq!(selection.effective_model_key, "claude-sonnet-4-6");
-        assert_eq!(selection.provider_key, "claude_cli");
-        assert!(selection.reason.contains("cascade router"));
-    }
-
-    #[test]
-    fn config_default_is_used_when_cascade_is_absent() {
+    fn config_default_is_used_when_no_flag_hint_or_role_picks() {
         let mut config = config_with_available_claude_models();
         config.agent.default_model = "claude-opus-4-6".to_string();
 
         let selection =
-            resolve_effective_model(None, None, None, None, &config, None).expect("selection");
+            resolve_effective_model(None, None, None, &config, None).expect("selection");
 
         assert_eq!(selection.source, SelectionSource::ProjectDefault);
         assert_eq!(
@@ -1008,7 +946,7 @@ mod tests {
         let builtin_default = RokoConfig::default().agent.default_model;
 
         let selection =
-            resolve_effective_model(None, None, None, None, &config, None).expect("selection");
+            resolve_effective_model(None, None, None, &config, None).expect("selection");
 
         assert_eq!(selection.source, SelectionSource::BuiltInDefault);
         assert_eq!(
@@ -1026,7 +964,7 @@ mod tests {
         config.agent.default_model = "claude-opus-4-6".to_string();
 
         let selection =
-            resolve_effective_model(None, None, None, None, &config, None).expect("selection");
+            resolve_effective_model(None, None, None, &config, None).expect("selection");
 
         assert_eq!(
             selection.display_line(),
@@ -1049,9 +987,8 @@ mod tests {
             explicit_profile("custom-provider", "gpt-4o"),
         );
 
-        let err =
-            resolve_effective_model(Some("custom".to_string()), None, None, None, &config, None)
-                .expect_err("selection should fail");
+        let err = resolve_effective_model(Some("custom".to_string()), None, None, &config, None)
+            .expect_err("selection should fail");
 
         assert!(err.to_string().contains("provider 'custom-provider'"));
     }
@@ -1062,7 +999,6 @@ mod tests {
 
         let err = resolve_effective_model(
             Some("definitely-not-a-model".to_string()),
-            None,
             None,
             None,
             &config,
@@ -1105,7 +1041,6 @@ mod tests {
             Some("gpt-new-unconfigured".to_string()),
             None,
             None,
-            None,
             &config,
             None,
         )
@@ -1142,7 +1077,6 @@ mod tests {
             None,
             Some("claude-opus-4-6".to_string()),
             Some("implementer".to_string()),
-            None,
             &config,
             Some("claude_cli".to_string()),
         )
@@ -1165,7 +1099,6 @@ mod tests {
             None,
             Some("claude-sonnet-4-6".to_string()),
             None,
-            None,
             &config,
             Some("nonexistent_provider".to_string()),
         )
@@ -1180,7 +1113,7 @@ mod tests {
     fn empty_cli_model_string_is_an_error() {
         let config = config_with_claude_models();
 
-        let err = resolve_effective_model(Some("".to_string()), None, None, None, &config, None)
+        let err = resolve_effective_model(Some("".to_string()), None, None, &config, None)
             .expect_err("empty model should error");
 
         assert!(matches!(
@@ -1196,7 +1129,7 @@ mod tests {
     fn whitespace_only_cli_model_is_an_error() {
         let config = config_with_claude_models();
 
-        let err = resolve_effective_model(Some("   ".to_string()), None, None, None, &config, None)
+        let err = resolve_effective_model(Some("   ".to_string()), None, None, &config, None)
             .expect_err("whitespace-only model should error");
 
         assert!(matches!(
@@ -1208,7 +1141,7 @@ mod tests {
     }
 
     /// Fallback scenario 5: role config with empty model falls through to
-    /// cascade router or project default (does not error).
+    /// the project default (does not error).
     #[test]
     fn role_with_empty_model_falls_through() {
         let mut config = config_with_available_claude_models();
@@ -1218,15 +1151,9 @@ mod tests {
             .roles
             .insert("architect".to_string(), role_model(""));
 
-        let selection = resolve_effective_model(
-            None,
-            None,
-            Some("architect".to_string()),
-            None,
-            &config,
-            None,
-        )
-        .expect("should fall through to project default");
+        let selection =
+            resolve_effective_model(None, None, Some("architect".to_string()), &config, None)
+                .expect("should fall through to project default");
 
         assert_eq!(selection.source, SelectionSource::ProjectDefault);
     }
@@ -1255,7 +1182,6 @@ mod tests {
         );
 
         let selection = resolve_effective_model(
-            None,
             None,
             None,
             None,

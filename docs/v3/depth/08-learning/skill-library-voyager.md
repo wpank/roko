@@ -94,7 +94,7 @@ Roko implements an adapted version:
 | Skill library | `SkillLibrary` in `roko-learn` with JSON persistence |
 | Iterative prompting | Gate pipeline validates; failed attempts retry with context |
 | Environment feedback | Gate verdicts (compile, test, lint, diff) |
-| Code verification | 19-gate pipeline in `roko-gate` |
+| Code verification | The gates in `roko-gate` |
 
 The key difference from Voyager (which operates in Minecraft) is that Roko's
 environment is a real codebase with deterministic verification: the gate

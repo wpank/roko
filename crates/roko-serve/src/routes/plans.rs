@@ -19,7 +19,7 @@ use crate::events::ServerEvent;
 use crate::extract::{RequestPayload, ValidJson, validate_with_validator};
 use crate::plan_types::{CreatePlanOutcome, Plan, PlanSourceDto, PlanTask, PlanValidationDto};
 use crate::runtime::{PlanExecutionResult, PlanRunOptions, RunResult};
-use crate::state::{AppState, OperationHandle, OperationStatus, PlanHandle};
+use crate::state::{AppState, OperationHandle, PlanHandle, RunStatus};
 use roko_core::agent::resolve_model;
 use roko_learn::cost_projection::{CompletedTask, CostProjector, RemainingTask};
 use roko_runtime::cancel::CancelToken;

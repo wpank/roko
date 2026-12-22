@@ -35,7 +35,7 @@ use roko_agent::provider::error_classify::{
 
 use super::task_run::ResumeNotes;
 use super::*;
-use crate::dispatch_v2::AgentResultDispatch;
+use crate::dispatch::AgentResultDispatch;
 
 /// The failure class of a try whose reply ran past its model's output
 /// limit (bug-f6b99f).

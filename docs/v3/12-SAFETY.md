@@ -61,8 +61,9 @@ The concrete defensive stack, from lowest to highest:
 3. **Plugin sandbox tiers** -- declarative tools, native extensions, and WASM extensions each
    get a different trust envelope (see Section 8).
 4. **Policy and gate checks** -- pre-call, post-call, taint-aware blocking, and review
-   checkpoints. The `SafetyLayer` chains `BashPolicy`, `GitPolicy`, `NetworkPolicy`,
-   `PathPolicy`, `ScrubPolicy`, and `RateLimiter`.
+   checkpoints. The `SafetyLayer` applies roko's one shell-command policy
+   (`check_shell_command`, Section 17.3), `NetworkPolicy`, `PathPolicy`, `ScrubPolicy` and the
+   `RateLimiter`.
 5. **Audit trail and attestation** -- durable evidence of authorization, taint, verdicts,
    and outcome persisted via `WitnessLogger` and the custody chain.
 6. **Threat monitoring** -- the five-layer immune pipeline Graph, incident response,
@@ -82,8 +83,7 @@ block-beta
         L5c["Content-Addressed Evidence"]
     end
     block:L4["Layer 4: Policy & Gate Checks"]:1
-        L4a["BashPolicy"]
-        L4b["GitPolicy"]
+        L4a["Shell policy"]
         L4c["NetworkPolicy"]
         L4d["PathPolicy"]
         L4e["ScrubPolicy"]
@@ -286,10 +286,12 @@ The taint lattice is classical IFC. Two recent extensions complement it:
 
 ---
 
-## 3. Capability Tokens and Wrappers
+## 3. Capabilities
 
-Roko uses object-capability (OCaps) tokens for fine-grained access control, following
-Dennis & Van Horn (1966).
+roko has no object-capability tokens in the sense of Dennis & Van Horn (1966): no agent holds
+an unforgeable token that it hands on. What an agent may do is decided by sets that can only
+narrow as they compose: the capabilities below, the role's tool policy (Section 8.1), and the
+grants of a meta-agent lineage (Section 9.1).
 
 ### 3.1 Three-Layer Capability Intersection
 
@@ -308,67 +310,44 @@ Effective_Capability = Cell_Capability ∩ Graph_Capability ∩ Space_Capability
 
 The intersection is a pure narrowing operation: capabilities only shrink as they compose.
 
-### 3.2 AgentWarrant
+### 3.2 Plugin Tier Enforcement
 
-The `AgentWarrant` (`roko-agent/src/safety/capabilities.rs`) is an unforgeable token
-carrying a reduced capability set:
+Five plugin tiers bound what a plugin or an MCP server may do:
 
-```rust
-pub struct AgentWarrant {
-    pub id: [u8; 32],                    // Random token identifier
-    pub capabilities: Vec<Capability>,    // Granted capabilities
-    pub issuer: String,                  // Authority that issued the warrant
-    pub expires_at: Option<u64>,         // Expiry in unix seconds
-    pub delegate_depth: u8,              // Remaining delegation depth
-}
-```
+| Tier | Level | Read | Network | Filesystem Write | Subprocess |
+|---|---|---|---|---|---|
+| Untrusted | 1 | No | No | No | No |
+| Sandboxed | 2 | Yes | No | No | No |
+| Standard | 3 | Yes | Yes | Yes | Yes |
+| Trusted | 4 | Yes | Yes | Yes | Yes |
+| Kernel | 5 | Yes | Yes | Yes | Yes |
 
-Five capability kinds:
+`check_plugin_tier()` (`roko-agent/src/safety/capabilities.rs`) checks one capability
+(`ReadPath`, `WritePath`, `Exec` or `Network`, roko-core's `PluginAccessCapability`) against a
+tier, and `check_tool_tier()` (`roko-agent/src/mcp/handler.rs`) checks each capability an MCP
+tool needs. What a tool needs comes from its server's annotations, never its name: reading
+always, writing unless `readOnlyHint` is true (or whenever `destructiveHint` is), the network
+unless `openWorldHint` is false, the MCP spec's defaults filling what a server leaves out
+(`EffectiveHints::permission`, the same bits the tool's `ToolPermission` carries). A tool with
+no annotations may therefore write and reach the network, and only `standard` or higher serves
+it; a `sandboxed` server serves only tools that say they are read-only and closed-world
+(gap-dc69ae). ACP applies it at `Sandboxed` to the
+tools of every MCP server an editor session connects (`roko-acp/src/bridge_events/tools.rs`),
+so they may read but not write, run commands or reach the network. The in-process MCP handler
+resolver (`roko-agent/src/mcp/handler.rs`) applies it to every tool of the MCP servers in an MCP
+config file (`.mcp.json` or `[agent] mcp_config`) that roko's own tool loops call: each server at
+its configured `tier`, `Sandboxed` when it sets none, so a call its tier does not permit is
+refused with the tier in the reason (`McpRuntime::resolver`, gap-20e58c). A Claude CLI run gets
+the same servers through `--mcp-config`, but for `untrusted` ones, and calls them itself; the
+other tiers do not reach those calls. Only Trusted and Kernel plugins may read secrets
+(`PluginTier::allows_secrets`).
 
-| Kind | What it grants |
-|---|---|
-| `Tool(name)` | Permission to invoke a named tool |
-| `Exec(program)` | Permission to spawn a subprocess |
-| `ReadPath(path)` | Permission to read files under a path prefix |
-| `WritePath(path)` | Permission to write files under a path prefix |
-| `Network { host, port }` | Permission to connect to a host:port |
-
-### 3.3 Delegation
-
-Warrants delegate via `delegate()`, which creates a child warrant with a strict subset of
-the parent's capabilities and one fewer delegation depth:
-
-```rust
-pub fn delegate(warrant: &AgentWarrant, subset: &[Capability])
-    -> Result<AgentWarrant, CapabilityError>
-```
-
-Delegation fails if:
-- The parent warrant has expired (`CapabilityError::Expired`).
-- `delegate_depth == 0` (`CapabilityError::DepthExhausted`).
-- Any requested capability is not covered by the parent (`CapabilityError::NotCovered`).
-
-### 3.4 Plugin Tier Enforcement
-
-Five plugin tiers map to capability gates:
-
-| Tier | Level | Network | Filesystem Write | Subprocess |
-|---|---|---|---|---|
-| Untrusted | 1 | No | No | No |
-| Sandboxed | 2 | No | No | No |
-| Standard | 3 | Yes | Yes | Yes |
-| Trusted | 4 | Yes | Yes | Yes |
-| Kernel | 5 | Yes | Yes | Yes |
-
-`check_plugin_capability()` cross-references `PluginTier` with `SandboxConfig` and requires
-both to agree. Unknown capability names always return `false` (deny-by-default).
-
-### 3.5 Relation to Recent Research
+### 3.3 Relation to Recent Research
 
 - **Tracking Capabilities** (arXiv:2603.00991, Best Paper ACM CAIS 2026) introduces capture
   checking for agent safety, formally verifying that capabilities do not escape their intended
-  scope. Roko's warrant-based delegation provides structural containment; capture checking
-  would add formal verification of capability flow.
+  scope. roko's containment is structural (sets that only narrow, Section 9.1's non-widening
+  grants); capture checking would add formal verification of capability flow.
 
 **Academic foundation:** Dennis, J.B. and Van Horn, E.C. (1966). "Programming Semantics
 for Multiprogrammed Computations." *Communications of the ACM*, 9(3), 143--155.
@@ -422,17 +401,21 @@ Within the five-head evaluation, deference to the operator therefore comes first
 ordering covers only the actions that pass through roko's safety layer; what an agent does
 outside it is checked by narrower, per-provider guards or not at all. Today (2026-10-03):
 
-- **Codex** runs its own shell. Its stream broker checks each command against roko's key-file
-  and git guards, but only once the command has started, so it stops the run and keeps a key
+- **Codex** runs its own shell. Its stream broker applies roko's shell policy (Section 17.3) to
+  each command, but only once the command has started, so it stops the run and keeps a key
   file's contents from the model without undoing a command that already ran (1215).
 - **Cursor and Gemini CLI agents** run their own tools with no roko command guard. They run
   only in per-task worktrees, where a destructive git command cannot reach the operator's
-  checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216).
+  checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216). A
+  Gemini CLI run under a contract that restricts its tools gets only the built-in tools the
+  contract permits (the CLI's `tools.core`) and no MCP server (gap-499894).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 
-roko's own `bash` tool and the Claude CLI hook deny `git stash`, `git clean`, `git checkout`,
-`git switch`, `git restore` and `git push` (1201).
+roko's own `bash` tool, which ACP sessions run too, and the Claude CLI hook
+(`roko hook pre-tool-use`) apply the same policy before a command runs; among the rest it
+denies `git stash`, `git clean`, `git checkout`, `git switch`, `git restore` and `git push`
+(1201, Section 17.3).
 
 ### 4.1 Lexicographic Evaluation
 
@@ -774,17 +757,12 @@ graph LR
 | Isolate | Tier 2 | No | No | No |
 | Quarantine | most_restricted | No | No | No |
 
-### 6.3 Plugin Tier Mapping
+### 6.3 Plugin Tiers and Sandbox Levels
 
-Plugin tiers map monotonically to sandbox levels:
-
-| Plugin Tier | Sandbox Level |
-|---|---|
-| Kernel (5) | None |
-| Trusted (4) | Observe |
-| Standard (3) | Restrict |
-| Sandboxed (2) | Isolate |
-| Untrusted (1) | Quarantine |
+Plugin tiers and sandbox levels are separate settings, and no code maps one onto the
+other. A plugin's or MCP server's tier bounds the capabilities of its own tools
+(Section 3.2); the sandbox level is the agent's, from `[runner] sandbox_level`
+(`restrict` by default).
 
 ### 6.4 Enforcement
 
@@ -868,21 +846,33 @@ Every capability-related event is logged as a Signal on the Bus:
 
 ## 8. Permits and Allowlists
 
-### 8.1 Tool Permission Policy
+### 8.1 The Tool Policy
 
-The `ToolPermissionPolicy` governs the default for unconfigured tools:
+Whether a role's agent may run a tool is decided in one place,
+`EffectiveToolPolicy` (`roko-agent/src/safety/tool_policy.rs`). The dispatcher
+computes it for each call and asks it before any hook or handler runs. It
+refuses a tool when:
 
-```rust
-pub enum ToolPermissionPolicy {
-    AllowExplicit,  // Fail-closed: only listed tools are permitted (default)
-    DenyExplicit,   // Fail-open: all tools permitted unless listed
-}
-```
+1. the role's contract (`ForbiddenTools`, which roko-std's role profile
+   supplies when the contract loads) or the task (`denied_tools`) denies its
+   name;
+2. a list that narrows the role's tools does not name it: the contract's
+   `allowed_tools`, the task's `allowed_tools`, or the role's
+   `[agent.roles.<role>] tools` globs;
+3. it needs a capability that is not granted. The tool loop's capabilities
+   apply to every tool (they give the network to the researcher alone). A tool
+   that is not one of roko-std's sixteen, such as an MCP server's or a
+   plugin's, also needs the role's own grant, unless a list in 2 names it. The
+   role grants a capability when it may run every roko-std tool that needs it,
+   so a researcher, which may not edit files, may not call an MCP server's
+   `write_file` either.
 
-Under `AllowExplicit` (the default):
-- An empty tool list denies everything.
-- The wildcard `"*"` permits all tools.
-- Unknown roles that have no matching YAML bundle cannot access any tools.
+A role roko ships no contract for gets the restricted contract, whose empty
+`allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names
+no role, does the same. A role's restrictions are written once, in roko-std's
+`RoleToolProfile`s: the bundled contract YAMLs hold invariants, budgets,
+governance and recovery. The test `effective_tool_policy_table` pins which
+tools each bundled role may run.
 
 ### 8.2 Role Contracts
 
@@ -891,24 +881,24 @@ Agents operate under `AgentContract` contracts that define behavioral bounds:
 ```rust
 pub struct AgentContract {
     pub role: String,
-    pub allowed_tools: Option<Vec<String>>,
     pub invariants: Vec<Invariant>,
-    pub governance_rules: Vec<GovernanceRule>,
+    pub governance: Vec<GovernanceRule>,
+    pub recovery: Vec<RecoveryAction>,
+    pub allowed_tools: Option<Vec<String>>,
+    pub max_taint_level: CamelTaintLevel,
 }
 ```
 
 Contract bundles are compile-time role assets under `roko-agent/src/safety/contracts/`:
-`architect.yaml`, `auditor.yaml`, `auto-fixer.yaml`, `implementer.yaml`, `researcher.yaml`,
-`reviewer.yaml`, `scribe.yaml`, `strategist.yaml`.
+`architect.yaml`, `auditor.yaml`, `auto-fixer.yaml`, `implementer.yaml`,
+`quick-reviewer.yaml`, `researcher.yaml`, `reviewer.yaml`, `scribe.yaml`, `strategist.yaml`.
 
-The `SafetyLayer` intersects role tool allowlists with contract allowlists. Denials always
-win. Unknown roles that have no matching bundle receive a hardened default contract with
-zero tool access.
-
-### 8.3 AllowlistGuard
-
-The `AllowlistGuard` provides glob-pattern-based tool filtering per role. Patterns support
-`*` (prefix match), `**/` (directory traversal), and exact match.
+The contract's names feed the tool policy (Section 8.1), where a denial always wins. Its
+invariants (`MaxTokensPerTurn`, `RequireGateBeforeCommit`, `NoNetworkAccess`) and governance
+rules (`MaxToolCallsPerTurn`, `MaxCostPerTurn`, `MaxConsecutiveFailures`,
+`RequireToolBeforeEdit`) are checked by the `SafetyLayer` before each tool call (Section 12).
+A role with no bundled contract gets `AgentContract::restricted`: no tools, no network,
+4,000 tokens and $0.50 a turn, at most 10 tool calls a turn and 3 consecutive failures.
 
 ---
 
@@ -950,22 +940,7 @@ pub struct DepthLimits {
 }
 ```
 
-### 9.3 Temporal Monitoring
-
-The `TemporalMonitor` (`roko-agent/src/safety/temporal.rs`) evaluates LTL properties on
-the tool call stream:
-
-```rust
-pub enum LtlProperty {
-    Never(condition),      // Safety: this condition must never hold
-    Always(condition),     // Invariant: this condition must always hold
-    Eventually(condition), // Liveness: this condition must eventually hold
-}
-```
-
-Violations produce `SafetyViolation` values with `Block` or `Warn` severity.
-
-### 9.4 Relation to Research
+### 9.3 Relation to Research
 
 - **Collusion detection** (arXiv:2604.01151) addresses multi-agent interpretability for
   detecting coordination among agents that individually appear compliant. Roko's recursive
@@ -1010,8 +985,8 @@ reach LLM backends, producing `SanitizeResult` values with audit entries.
   would complement it with provably correct behavioral bounds.
 
 - **AgentSpec** (arXiv:2503.18666, ICSE 2026) defines a runtime DSL for enforcing agent
-  behavior specifications. Roko's temporal monitor and contract system serve a similar role
-  with YAML-based contracts rather than a dedicated DSL.
+  behavior specifications. roko's role contracts (Section 8.2) serve a similar role, as
+  bundled YAML checked before each tool call rather than a dedicated DSL.
 
 ---
 
@@ -1022,7 +997,7 @@ reach LLM backends, producing `SanitizeResult` values with audit entries.
 | Component | Trust level | Rationale |
 |---|---|---|
 | Roko kernel code | Full trust | In-tree Rust, audited |
-| LLM providers | Conditional | Outputs are tainted; capabilities are bounded by warrants |
+| LLM providers | Conditional | Outputs are tainted; tools are bounded by the role's tool policy |
 | User input | Local taint | May contain injection attempts; never automatically trusted |
 | External data | External taint | Fetched URLs, webhooks, imported data |
 | Plugins (Tier 1-2) | Minimal | Data-only; outputs are tainted |
@@ -1035,7 +1010,7 @@ reach LLM backends, producing `SanitizeResult` values with audit entries.
 |---|---|---|
 | Prompt injection | Adversarial input alters agent behavior | Taint propagation, corrigibility heads, output verification |
 | Memory poisoning | Corrupted knowledge leads to bad decisions | Immune pipeline, contradiction detection, quarantine |
-| Tool abuse | Agent misuses tools for unintended effects | Capability tokens, sandbox levels, pre/post-call hooks |
+| Tool abuse | Agent misuses tools for unintended effects | Tool policy, shell policy, sandbox levels, pre/post-call hooks |
 | Exfiltration | Secrets leak through model outputs or events | ScrubPolicy, TaintedString flow rules, secret redaction |
 | Privilege escalation | Agent acquires capabilities beyond its grant | Non-widening delegation, three-layer intersection |
 | Collusion | Multiple agents coordinate to circumvent controls | Structural non-widening, audit trail, immune pipeline |
@@ -1053,57 +1028,42 @@ The following are acknowledged product residuals outside strict E34 acceptance:
 
 ---
 
-## 12. Adaptive Risk
+## 12. Budgets and Caps
 
-### 12.1 Safety Budget
+roko has no adaptive risk budget: no score of how risky or irreversible an action is, and no
+confidence estimate that widens or narrows a limit. Its limits are fixed numbers, in two places.
 
-The `SafetyBudgetTracker` (`roko-agent/src/safety/risk.rs`) maintains a risk budget that
-decrements with each risky action:
+### 12.1 Per-Turn Caps in the Role Contract
 
-```rust
-pub struct SafetyBudget {
-    pub dimensions: Vec<BudgetDimension>,
-}
+A role's contract (Section 8.2) carries caps that the `SafetyLayer` checks before each tool
+call, after the tool policy has admitted the tool (`AgentContract::check_pre_execution`,
+`roko-agent/src/safety/contract.rs`):
 
-pub enum BudgetCheckResult {
-    WithinBudget,
-    NearLimit { dimension: String, utilization: f64 },
-    Exhausted { dimension: String },
-}
-```
+| Rule | What it bounds |
+|---|---|
+| `Invariant::MaxTokensPerTurn` | The size of a call's `content`, `prompt`, `input` or `source` argument, at four characters a token |
+| `GovernanceRule::MaxToolCallsPerTurn` | The tool calls admitted in one turn |
+| `GovernanceRule::MaxCostPerTurn` | The spend recorded on the turn's earlier actions, in USD |
+| `GovernanceRule::MaxConsecutiveFailures` | Failed calls in a row |
 
-### 12.2 Operational Confidence
+A breach refuses the call as a contract violation (`ToolError::PermissionDenied`), and the
+contract's `recovery` actions say what follows: retry, downgrade, abort or alert.
 
-The `OperationalConfidenceTracker` uses a `BetaDistribution` to maintain a Bayesian
-estimate of operational safety from success/failure observations:
+### 12.2 Spend Budgets
 
-```rust
-pub struct BetaDistribution {
-    pub alpha: f64,   // Success count + prior
-    pub beta: f64,    // Failure count + prior
-}
-```
+A plan run's spend is bounded in layers: a daily ceiling, the plan budget, which hands out a
+reservation before each call, the task's own limit, and the rung allowance while a task can
+still climb. [ARCHITECTURE.md section 2.3](../ARCHITECTURE.md#23-one-try-of-a-task) describes
+them. Actions that cannot be undone are refused or held by policy rather than scored: the
+shell policy refuses commands that discard work or publish (Section 17.3), and an outbound
+effect is allowed, denied or staged for a person's approval as the run's contract says.
 
-The confidence multiplier modulates risk limits: higher confidence permits larger
-actions. The `kelly_fraction()` function computes the optimal fraction of the safety
-budget to allocate based on the current confidence estimate.
-
-### 12.3 Irreversibility Scoring
-
-`irreversibility_score()` estimates the difficulty of undoing an action. Higher scores
-trigger stricter review requirements.
-
-### 12.4 Spending Limits
-
-The `SpendingLimiter` (`roko-agent/src/safety/spending.rs`) enforces per-tool cost
-estimates against configured budgets, preventing runaway API spending.
-
-### 12.5 Relation to Research
+### 12.3 Relation to Research
 
 - **Berkenkamp et al. (2017).** "Safe Model-Based Reinforcement Learning with Stability
   Guarantees." *NeurIPS*. -- Provides formal safety guarantees for learning agents that
-  remain within safe operating regions. Roko's adaptive risk budget serves an analogous
-  function for the agent dispatch domain.
+  remain within safe operating regions. roko does not implement such an adaptive region: its
+  caps stay where configuration puts them.
 
 ---
 
@@ -1394,7 +1354,9 @@ sqlite_wal_mode = true           # WAL mode for concurrent reads.
 
 ### 14.1 Temporal Logic Properties
 
-The `TemporalMonitor` evaluates LTL properties on the tool call stream:
+roko checks no temporal logic at run time: nothing monitors the tool call stream against
+LTL properties. Properties such as these are design targets, which the code keeps by
+construction where Section 14.2 says so:
 
 ```
 G(¬forbidden_action)
@@ -1406,6 +1368,9 @@ GF(queued_task → dispatched)
 G(tainted_input → ¬(persist ∧ ¬reviewed))
     "Tainted input is never persisted without review"
 ```
+
+[Temporal Logic](depth/12-safety/temporal-logic.md) lists more of them and what enforces
+each informally today.
 
 ### 14.2 Invariants
 
@@ -1420,8 +1385,8 @@ The following invariants are enforced structurally:
 ### 14.3 Relation to Research
 
 - **VIGIL** (arXiv:2606.26524) uses SMT-based behavioral enforcement to formally verify
-  agent behavior against specifications. Roko's temporal monitor provides runtime LTL
-  checking; VIGIL's SMT approach would enable static verification.
+  agent behavior against specifications. roko has neither runtime LTL checking nor static
+  verification; its invariants hold by construction and by tests.
 
 ---
 
@@ -1547,64 +1512,92 @@ Exceeded rate limits produce `ToolError::RateLimited` and are recorded in the au
 
 ### 17.2 Tool Isolation
 
-Each tool invocation passes through the full `SafetyLayer` chain:
+Every tool call an in-process tool loop makes goes through `ToolDispatcher::dispatch`
+(`crates/roko-agent/src/dispatcher/mod.rs`). It runs the role's `SafetyLayer`
+(`SafetyLayer::check_pre_execution_with_def`, `crates/roko-agent/src/safety/mod.rs`) and the
+production hooks before the handler, and bounds and screens the result after it.
+[docs/ARCHITECTURE.md](../ARCHITECTURE.md#31-safety-and-why-it-fails-closed) section 3.1 lists
+the checks in the order the code runs them.
 
 ```mermaid
 sequenceDiagram
     participant Agent
-    participant Pre as SafetyLayer<br/>Pre-Checks
+    participant Pre as SafetyLayer<br/>and hooks
     participant Tool as Tool<br/>Execution
-    participant Post as SafetyLayer<br/>Post-Checks
+    participant Post as Result<br/>filter
     participant Screen as Immune<br/>Pipeline
 
     Agent->>Pre: tool_call(name, params)
 
-    Note over Pre: BashPolicy -- deny dangerous commands
-    Note over Pre: GitPolicy -- deny force-push
-    Note over Pre: NetworkPolicy -- enforce HTTPS
-    Note over Pre: PathPolicy -- deny outside worktree
-    Note over Pre: SandboxPolicy -- enforce level
-    Note over Pre: RateLimiter -- deny if exceeded
-    Note over Pre: ToolPermissionPolicy -- allowlist
-    Note over Pre: AgentContract -- invariants
-    Note over Pre: TemporalMonitor -- LTL props
-    Note over Pre: CorrigibilityHook -- 5 heads
-    Note over Pre: TaintLevelHook -- taint ceiling
+    Note over Pre: Sandbox level, the tool's declared permissions
+    Note over Pre: The role's tools (EffectiveToolPolicy)
+    Note over Pre: Rate limits
+    Note over Pre: Shell policy (check_shell_command)
+    Note over Pre: Network destinations, file paths
+    Note over Pre: The role's contract
+    Note over Pre: Known-tool sanity, taint ceiling, corrigibility
 
     alt Any pre-check fails
         Pre-->>Agent: REJECTED (short-circuit)
     else All pre-checks pass
         Pre->>Tool: execute()
         Tool->>Post: raw result
-        Note over Post: ScrubPolicy -- redact secrets
-        Note over Post: ResultFilter -- size/content
-        Post->>Screen: screened result
+        Note over Post: Bound the size, redact secrets
+        Post->>Screen: filtered result
         Note over Screen: Five-stage immune<br/>decision Graph
         Screen->>Agent: safe result
     end
 ```
 
-```
-SafetyLayer::check_pre_execution()
-  |
-  +--> BashPolicy::check()          -- deny dangerous shell commands
-  +--> GitPolicy::check()           -- deny force-push, protected branches
-  +--> NetworkPolicy::check()       -- deny private networks, enforce HTTPS
-  +--> PathPolicy::check()          -- deny paths outside worktree
-  +--> SandboxPolicy::check_call()  -- enforce sandbox level restrictions
-  +--> RateLimiter::check()         -- deny if rate limit exceeded
-  +--> ToolPermissionPolicy::check() -- deny if tool not in allowlist
-  +--> AgentContract::check()       -- deny if contract invariant violated
-  +--> TemporalMonitor::evaluate()  -- deny if LTL property violated
-  +--> CorrigibilityHook            -- deny if corrigibility head vetoes
-  +--> TaintLevelHook               -- deny if taint exceeds ceiling
-  |
-  [post-execution]
-  +--> ScrubPolicy::scrub_output()  -- redact secrets in output
-  +--> ResultFilter::filter()       -- apply size and content checks
-```
+The first failure short-circuits: the later checks and the handler do not run, and the call
+returns that refusal as its error.
 
-The first failure in the chain short-circuits; all subsequent checks are skipped.
+### 17.3 The Shell-Command Policy
+
+An agent's shell command gets one verdict whichever provider runs the agent. The rules are
+written once, in roko-std: `check_shell_command` in
+`crates/roko-std/src/tool/builtin/sandbox.rs`, which walks the command's words the way the
+shell runs them (`crates/roko-std/src/tool/builtin/sandbox/shell.rs`, whose module doc lists
+every rule). It refuses:
+
+- **deletes of whole trees**: a recursive `rm`, `find -delete`, and `rm`, `unlink` or `shred`
+  run on a list the check cannot see (what `find -exec`, `xargs` or a `$(find …)` hands them);
+- **git commands that discard work, move branches or publish**: `checkout`, `switch`,
+  `restore`, `push`, `reset --hard`, `stash` (but `stash list` and `stash show`), `clean`
+  (but a dry run), branch renames and forced deletes, and a delete of `main` or `master`.
+  roko delivers an agent's work itself. A git subcommand that is not one of git's own is
+  refused too, since an alias can run anything;
+- **privilege escalation**: `sudo`, `doas`, `su`, `runuser`, `pkexec`;
+- **code from the network run by a shell**: `curl … | sh` and the like;
+- **disks and the whole filesystem**: `mkfs`, `dd` on a device, a redirection onto a disk
+  device, a recursive `chmod 777` of an absolute path, the fork bomb;
+- **`roko safety release`**, which lifts an immune control: only a person does that, after
+  reviewing it (find-d05b5e);
+- **secrets**: a provider key file, a roko config file that holds a secret, or the audit
+  vault, whether the command names one or a recursive search or a listed read reaches it;
+- **what the check cannot follow**: a command longer than `MAX_COMMAND_CHARS` characters,
+  command lines nested too deep, and an expansion that yields too many words.
+
+Every command in a chain is checked, and so are the commands that wrappers (`timeout`, `env`,
+`xargs`), shells (`sh -c`), `eval`, substitutions, `find -exec` and `ssh` run, and
+here-document bodies. The policy judges the words that run, so a quoted mention
+(`git commit -m "drop sudo"`) is not refused.
+
+Every path an agent's command takes applies it:
+
+| Path | Where |
+|---|---|
+| In-process tool loops | `SafetyLayer::check_pre_execution` (`crates/roko-agent/src/safety/mod.rs`), and roko-std's `bash` tool again in its handler (`crates/roko-std/src/tool/builtin/bash.rs`) |
+| Editors over ACP | roko-std's `bash` tool, which an ACP session's tool loop runs behind the same dispatcher checks (`crates/roko-acp/src/bridge_events/tools.rs`) |
+| Codex CLI agents | The Codex stream broker (`crates/roko-agent/src/exec.rs`), which sees a command only once it has started, so it stops the run but cannot undo the command |
+| Claude CLI agents | The PreToolUse hook roko writes into `--settings`: it runs `roko hook pre-tool-use` on every Bash call (`crates/roko-agent/src/claude_cli_agent/hook.rs`) and blocks the call unless the policy allows it |
+
+`crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of commands every path is
+tested on, and `crates/roko-std/src/tool/builtin/sandbox/secret_read_cases.txt` the reads of
+secrets. The policy has no switches: a role or a contract narrows which tools an agent may
+call, not what a shell command may do. It is best effort, not a sandbox: a script file, a
+variable or an encoded command can still hide what it runs, and roko has no OS sandbox
+(gap-8f8544).
 
 ---
 
@@ -1647,14 +1640,18 @@ points back to the finding.
 
 ### 19.1 Mandatory Hook Chain
 
-The production hook chain is mandatory and cannot be bypassed:
+Every production `ToolDispatcher` holds a `ProductionSafetyChain`
+(`crates/roko-agent/src/dispatcher/production_safety_chain.rs`), which cannot be built without a
+resolved `SafetyLayer`; its module doc gives each stage's single owner:
 
 ```rust
-// Production hook chain (evaluated in order)
+// Production safety chain (evaluated in order)
+SafetyLayer pre-checks  // Sandbox, role and task tool lists, tool tier, rate,
+                        // shell policy, network, path, contract
+HallucinationDetector   // Reject an unknown tool or malformed parameters
 TaintLevelHook          // Reject if input taint exceeds role ceiling
 CorrigibilityHook       // Reject if any corrigibility head vetoes
-SafetyLayer pre-checks  // Path, bash, git, network, rate, contract
-SandboxPolicy           // Sandbox level enforcement
+// the handler runs, then ResultFilter bounds and scrubs its output
 ```
 
 ### 19.2 Audited Taint/Corrigibility Chain
@@ -1735,23 +1732,22 @@ cargo clippy --workspace --no-deps -- -D warnings
 
 | File | What it covers |
 |---|---|
-| `depth/12-01-taint-lattice.md` | Full lattice specification, TaintTracker API, persistence |
-| `depth/12-02-capability-tokens.md` | AgentWarrant, delegation, plugin tiers, permission policy |
-| `depth/12-03-corrigibility-ordering.md` | Five-head evaluation, CorrigibilityHook, dispatch context |
-| `depth/12-04-immune-pipeline.md` | Five-layer immune Graph, threat classes, containment actions |
-| `depth/12-05-sandbox-policy.md` | Five sandbox levels, effective policies, plugin tier mapping |
-| `depth/12-06-witness-dag.md` | Full crypto spec: vertex types, edge types, hash formulas, DAG struct |
-| `depth/12-07-audit-chain.md` | SafetyHook, SafetyAuditRecord, SecurityEvent types |
-| `depth/12-08-quarantine.md` | QuarantineEntry, resolution workflow, transitive incidents |
-| `depth/12-09-recursive-safety.md` | MetaAgentGrant, non-widening validation, depth limits |
-| `depth/12-10-cognitive-kernel.md` | Namespaces, cognitive signals, engram syscalls, scheduling |
-| `depth/12-11-adaptive-risk.md` | SafetyBudget, BetaDistribution, Kelly fraction, spending limits |
-| `depth/12-12-prompt-security.md` | Hallucination detection, normalization, scrubbing, data-LLM |
-| `depth/12-13-threat-model.md` | Trust assumptions, attack surfaces, residual risks |
-| `depth/12-14-forensic-replay.md` | Provenance traversal, incident reconstruction, evidence integrity |
-| `depth/12-15-provider-isolation.md` | Provider trust boundary, workspace-rooted authority |
-| `depth/12-16-tool-cooldown.md` | Rate limiting, pre/post-call chain, short-circuit semantics |
-| `depth/12-17-formal-verification.md` | LTL properties, structural invariants, SMT prospects |
+| [Threat Model](depth/12-safety/threat-model.md) | Trust assumptions, attack surfaces, residual risks |
+| [Defense in Depth](depth/12-safety/defense-in-depth.md) | The defense layers, and which depth file covers each concern |
+| [Five-Head Corrigibility](depth/12-safety/corrigibility-5-head.md) | Five-head evaluation, CorrigibilityHook, dispatch context |
+| [Taint Tracking](depth/12-safety/taint-tracking-ifc.md) | Trust-origin lattice, TaintTracker API, persistence |
+| [Five-Level Sandboxing](depth/12-safety/sandboxing-5-level.md) | Five sandbox levels, effective policies |
+| [Capability Tokens](depth/12-safety/capability-tokens.md) | Compile-time capability tokens: research background for a design roko does not implement |
+| [Permits and Allowlists](depth/12-safety/permits-allowlists.md) | ToolPermission, the tool policy (`EffectiveToolPolicy`), role matrix |
+| [Cognitive Kernel Safety](depth/12-safety/cognitive-kernel-safety.md) | Namespaces, cognitive signals, engram syscalls, scheduling |
+| [Prompt Security](depth/12-safety/prompt-security.md) | Hallucination detection, normalization, scrubbing, data-LLM |
+| [Loop Detection](depth/12-safety/loop-detection.md) | MetaAgentGrant, non-widening validation, circuit breakers |
+| [Audit Chain](depth/12-safety/audit-chain.md) | SafetyHook, SafetyAuditRecord, SecurityEvent types |
+| [Witness DAG](depth/12-safety/witness-dag.md) | Vertex types, edge types, hash formulas, DAG struct |
+| [Forensic AI](depth/12-safety/forensic-ai.md) | Provenance traversal, incident reconstruction, evidence integrity |
+| [Formal Verification](depth/12-safety/formal-verification.md) | Structural invariants, SMT prospects |
+| [Temporal Logic](depth/12-safety/temporal-logic.md) | LTL and CTL properties: design only |
+| [MEV Protection](depth/12-safety/mev-protection.md) | Pre-flight simulation and private submission: a chain-domain design |
 
 ---
 
@@ -1803,7 +1799,7 @@ cargo clippy --workspace --no-deps -- -D warnings
 ## Cross-References
 
 - [03-GRAPH.md](03-GRAPH.md) -- Graph execution, Cells, topology
-- [07-GATES.md](07-GATES.md) -- 19 gates, 7-rung pipeline, adaptive thresholds
+- [07-GATES.md](07-GATES.md) -- gates, 7-rung pipeline, adaptive thresholds
 - [08-LEARNING.md](08-LEARNING.md) -- Playbook store, cascade routing, experiments
 - [09-MEMORY.md](09-MEMORY.md) -- Neuro store, knowledge tiers, decay
 - [10-DREAMS.md](10-DREAMS.md) -- Consolidation cycle, delta probes

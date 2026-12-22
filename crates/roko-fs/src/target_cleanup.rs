@@ -10,10 +10,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-static CARGO_CLEAN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
@@ -38,17 +35,6 @@ impl TargetDir {
     pub fn age_days(&self) -> u32 {
         u32::try_from(age_secs(self.last_modified) / DAY_SECS).unwrap_or(u32::MAX)
     }
-}
-
-/// Backwards-compatible summary of an age-based target cleanup pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct CleanupReport {
-    /// Number of `target/` directories found during the scan.
-    pub dirs_scanned: usize,
-    /// Number of directories successfully removed.
-    pub dirs_removed: usize,
-    /// Total bytes freed by the removal.
-    pub bytes_freed: u64,
 }
 
 /// Rebuild impact of deleting a candidate.
@@ -110,7 +96,7 @@ pub struct ProtectedCachePath {
 pub struct CacheCleanupPolicy {
     /// Combined target budget across Git-authoritative worktrees.
     pub target_budget_bytes: u64,
-    /// Completed evidence-run budget under `.roko/runs`.
+    /// Completed evidence-bundle budget under `.roko/evidence`.
     pub evidence_budget_bytes: u64,
     /// Context-pack cache budget.
     pub context_cache_budget_bytes: u64,
@@ -206,50 +192,6 @@ pub async fn scan_target_dirs(root: &Path) -> std::io::Result<Vec<TargetDir>> {
     .map_err(|error| std::io::Error::other(format!("target scan task failed: {error}")))?
 }
 
-/// Legacy age cleanup retained for runner compatibility.
-///
-/// It now removes only targets belonging to Git-unregistered runner
-/// worktrees. Live/current worktrees and their warm caches are never selected.
-pub async fn clean_stale_targets(root: &Path, max_age_days: u32) -> std::io::Result<CleanupReport> {
-    let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let root = canonical_real_dir(&root)?;
-        let targets = discover_worktree_targets(&root)?;
-        let mut report = CleanupReport::default();
-        for entry in targets {
-            let Ok(metadata) = std::fs::symlink_metadata(&entry.target) else {
-                continue;
-            };
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                continue;
-            }
-            report.dirs_scanned += 1;
-            if entry.git_authoritative
-                || workspace_is_active(&entry.checkout)
-                || age_secs(metadata.modified().unwrap_or(UNIX_EPOCH))
-                    < u64::from(max_age_days) * DAY_SECS
-            {
-                continue;
-            }
-            let Some(_locks) = try_lock_target_profiles(&entry.target)? else {
-                continue;
-            };
-            validate_removal_path(&entry.target, std::slice::from_ref(&entry.checkout))?;
-            let size = dir_size_bytes(&entry.target);
-            match std::fs::remove_dir_all(&entry.target) {
-                Ok(()) => {
-                    report.dirs_removed += 1;
-                    report.bytes_freed = report.bytes_freed.saturating_add(size);
-                }
-                Err(error) => tracing::warn!(path = %entry.target.display(), %error, "stale target cleanup failed"),
-            }
-        }
-        Ok(report)
-    })
-    .await
-    .map_err(|error| std::io::Error::other(format!("target cleanup task failed: {error}")))?
-}
-
 /// Inspect bounded build/evidence/log caches and optionally remove candidates.
 ///
 /// `apply=false` is guaranteed read-only. `apply=true` acquires a global
@@ -334,59 +276,6 @@ pub async fn cleanup_workspace_caches(
     })
     .await
     .map_err(|error| std::io::Error::other(format!("cache cleanup task failed: {error}")))?
-}
-
-/// Run `cargo clean` only for a cold, inactive worktree target.
-///
-/// This compatibility function no longer destroys the target produced by the
-/// task that just completed. Fresh targets are retained for subsequent tasks.
-pub async fn cargo_clean(workdir: &Path) -> std::io::Result<()> {
-    let explicitly_enabled = std::env::var("ROKO_EXPLICIT_CARGO_CLEAN").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    });
-    if !explicitly_enabled {
-        tracing::debug!(
-            workdir = %workdir.display(),
-            "preserving warm target; set ROKO_EXPLICIT_CARGO_CLEAN=1 for an explicit cold clean"
-        );
-        return Ok(());
-    }
-    let target = workdir.join("target");
-    let metadata = match tokio::fs::symlink_metadata(&target).await {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(std::io::Error::other(
-            "refusing cargo clean for non-directory target",
-        ));
-    }
-    if age_secs(metadata.modified().unwrap_or(UNIX_EPOCH)) < DAY_SECS {
-        tracing::debug!(path = %target.display(), "preserving fresh target cache");
-        return Ok(());
-    }
-
-    let _clean_guard = CARGO_CLEAN_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    let output = tokio::process::Command::new("cargo")
-        .arg("clean")
-        .current_dir(workdir)
-        .output()
-        .await?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(std::io::Error::other(format!(
-        "cargo clean failed in {}: {}",
-        workdir.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    )))
 }
 
 fn scan_workspace_caches_sync(
@@ -503,9 +392,11 @@ fn scan_evidence_runs(
     policy: &CacheCleanupPolicy,
     report: &mut CacheCleanupReport,
 ) -> std::io::Result<()> {
-    let runs = root.join(".roko/runs");
+    // The bundles scripts/run_evidence.py writes; a run's own records in
+    // `.roko/runs/` are not evidence and are never pruned here (bug-5c16f2).
+    let bundles = crate::RokoLayout::for_project(root).evidence_dir();
     let mut terminal = Vec::new();
-    for path in real_child_dirs(&runs).unwrap_or_default() {
+    for path in real_child_dirs(&bundles).unwrap_or_default() {
         let metadata = std::fs::symlink_metadata(&path)?;
         let size = dir_size_bytes(&path);
         report.evidence_bytes = report.evidence_bytes.saturating_add(size);
@@ -570,7 +461,7 @@ fn scan_context_cache(
     policy: &CacheCleanupPolicy,
     report: &mut CacheCleanupReport,
 ) -> std::io::Result<()> {
-    let cache = root.join(".roko/cache/context-pack-cache");
+    let cache = crate::RokoLayout::for_project(root).context_pack_cache_dir();
     let mut entries = Vec::new();
     for path in real_child_entries(&cache).unwrap_or_default() {
         let metadata = std::fs::symlink_metadata(&path)?;
@@ -690,7 +581,8 @@ fn discover_worktree_targets(root: &Path) -> std::io::Result<Vec<WorktreeTarget>
         insert_worktree_target(&mut by_checkout, root.to_path_buf(), None, true);
     }
 
-    for checkout in real_child_dirs(&root.join(".roko/worktrees")).unwrap_or_default() {
+    let worktrees = crate::RokoLayout::for_project(root).worktrees_dir();
+    for checkout in real_child_dirs(&worktrees).unwrap_or_default() {
         if !by_checkout.contains_key(&checkout) {
             insert_worktree_target(&mut by_checkout, checkout, None, false);
         }
@@ -729,7 +621,7 @@ fn allowed_cleanup_roots(root: &Path, roko_dir: Option<&Path>) -> std::io::Resul
 }
 
 fn prepare_roko_dir(root: &Path, create: bool) -> std::io::Result<Option<PathBuf>> {
-    let roko_dir = root.join(".roko");
+    let roko_dir = crate::RokoLayout::for_project(root).root().to_path_buf();
     match std::fs::symlink_metadata(&roko_dir) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(std::io::Error::other(format!(
@@ -925,7 +817,7 @@ fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
 }
 
 fn workspace_is_active(checkout: &Path) -> bool {
-    let lock = checkout.join(".roko/runtime/roko.lock");
+    let lock = crate::RokoLayout::for_project(checkout).lock_file();
     if !lock.exists() {
         return false;
     }
@@ -990,7 +882,7 @@ fn locks_for_candidate(
             .find(|path| path.join(".git").exists()),
     };
     if let Some(checkout) = checkout {
-        let runtime = checkout.join(".roko/runtime");
+        let runtime = crate::RokoLayout::for_project(checkout).runtime_dir();
         if runtime.is_dir() {
             let Some(lock) = try_lock_existing(&runtime.join("roko.lock"))? else {
                 return Ok(None);
@@ -1169,12 +1061,42 @@ mod tests {
         assert!(outside.path().join("important").exists());
     }
 
+    /// bug-5c16f2: evidence bundles live in `.roko/evidence/`, apart from the
+    /// runs' own records in `.roko/runs/`. A terminal bundle past retention
+    /// is pruned; a run's records are not evidence and are not touched.
+    #[tokio::test]
+    async fn terminal_bundles_under_evidence_are_pruned_and_run_records_are_not_evidence() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let bundle = canonical_root(&root).join(".roko/evidence/old-run");
+        let records = canonical_root(&root).join(".roko/runs/old-run");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            bundle.join("summary.json"),
+            br#"{"terminal":true,"git":{"head_before":"old"}}"#,
+        )
+        .unwrap();
+        std::fs::write(records.join("attempts.jsonl"), b"{}\n").unwrap();
+
+        let report = cleanup_workspace_caches(root.path(), policy(), true)
+            .await
+            .unwrap();
+
+        assert!(
+            !bundle.exists(),
+            "a terminal bundle past retention is pruned"
+        );
+        assert!(records.exists(), "a run's records are not evidence");
+        assert!(!report.protected.iter().any(|entry| entry.path == records));
+    }
+
     #[tokio::test]
     async fn nonterminal_and_current_revision_evidence_are_preserved() {
         let root = TempDir::new().unwrap();
         std::fs::create_dir(root.path().join(".git")).unwrap();
-        let active = canonical_root(&root).join(".roko/runs/active");
-        let current = canonical_root(&root).join(".roko/runs/current");
+        let active = canonical_root(&root).join(".roko/evidence/active");
+        let current = canonical_root(&root).join(".roko/evidence/current");
         std::fs::create_dir_all(&active).unwrap();
         std::fs::create_dir_all(&current).unwrap();
         std::fs::write(active.join("status.jsonl"), b"started\n").unwrap();

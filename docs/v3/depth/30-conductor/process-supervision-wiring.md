@@ -376,18 +376,20 @@ each other:
 
 | Aspect | ProcessSupervisor | Conductor |
 |--------|------------------|-----------|
-| Level | Process (OS-level) | Plan (task-level) |
-| Monitors | PIDs, exit codes, resource usage | Watcher signals, quality metrics |
-| Detects | Orphans, crashes, OOM, hangs | Stuck patterns, cost spikes, loops |
-| Responds | Kill, restart process | Restart plan, fail plan |
+| Level | Process (OS-level) | Task attempt |
+| Monitors | PIDs, exit codes, resource usage | An attempt's messages and tool calls, its task's verify runs |
+| Detects | Orphans, crashes, OOM, hangs | Ghost turns, failing verify runs, repeated compile errors, rising test failures |
+| Responds | Kill, restart process | Restart the attempt, fail the run |
 | Persistence | PID registry in memory | Circuit breaker in DashMap |
 
-The Conductor decides; the Supervisor executes:
+The Conductor decides; on a Graph run the Graph task dispatcher executes, and a
+restart does not go through the Supervisor:
 
 ```
-Conductor: "Agent for plan-42 has 3 ghost turns -> restart"
-    +-> Supervisor.kill_all_descendants(agent_pid_for_plan_42)
-        Supervisor.spawn(plan_42, task, cmd)  // fresh attempt
+Conductor: "attempt of plan-42/task-1 has 3 ghost turns -> restart"
+    +-> GraphConductor::tick cancels the attempt's token
+        run_watched drops the provider call      // the attempt fails
+        Graph engine retries the task            // fresh attempt, under max_retries
 ```
 
 ---
@@ -398,4 +400,5 @@ Conductor: "Agent for plan-42 has 3 ghost turns -> restart"
 |------|------|
 | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation |
 | `crates/roko-cli/src/runner/` | PlanRunner that uses the supervisor |
-| `crates/roko-conductor/src/conductor.rs` | Conductor that issues decisions the supervisor executes |
+| `crates/roko-conductor/src/conductor.rs` | Conductor that issues decisions |
+| `crates/roko-cli/src/graph_task_dispatch/supervision.rs` | Graph supervision that carries out the Conductor's decisions |

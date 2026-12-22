@@ -583,7 +583,7 @@ pub struct IndexMeta {
 impl IndexStore {
     /// Resolve the canonical DB path for a workspace root.
     pub fn db_path_for(root: &Path) -> PathBuf {
-        root.join(".roko").join(INDEX_DB_NAME)
+        roko_core::layout::RokoLayout::for_project(root).index_db_path()
     }
 
     /// Open an existing index database for read-only queries.
@@ -916,8 +916,9 @@ impl IndexStore {
 
     /// Validate that the DB path is safely inside `.roko/`.
     fn validate_db_path(db_path: &Path, root: &Path) -> Result<()> {
-        let roko_dir = root.join(".roko");
-        if !db_path.starts_with(&roko_dir) {
+        let layout = roko_core::layout::RokoLayout::for_project(root);
+        let roko_dir = layout.root();
+        if !db_path.starts_with(roko_dir) {
             bail!(
                 "index database path escapes .roko directory: {}",
                 db_path.display()

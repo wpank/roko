@@ -15,6 +15,9 @@ source = "r2-failover-flake: inventory after bug-db046a (2026-12-18)"
 discovered_from = "item:bug-db046a"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::a_held_call_waits_for_a_slot_instead_of_a_substitute", "crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::a_call_held_mid_run_waits_and_continues_its_conversation", "crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::a_held_call_that_then_waits_long_keeps_its_queue_and_its_providers_timeout", "crates/roko-cli/src/graph_task_dispatch.rs::tests::spawn_openai_mock"]
 links = { depends_on = [], blocks = [], related = ["bug-db046a", "gap-fd15bb"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'fn stand_in_base_url' crates/roko-cli/src/graph_task_dispatch.rs && grep -q 'fn probed_ladder_config' crates/roko-cli/src/graph_task_dispatch/failover.rs && grep -c 'held_at_the_limiter(&dispatcher' crates/roko-cli/src/graph_task_dispatch/failover.rs | grep -qx 3 && grep -qw 'fn a_call_held_mid_run_waits_and_continues_its_conversation' crates/roko-cli/src/graph_task_dispatch/failover.rs && cargo test -p roko-cli --lib -- graph_task_dispatch::failover::tests::a_held_call graph_task_dispatch::failover::tests::a_call_held_mid_run"
 +++
 
 ## Problem

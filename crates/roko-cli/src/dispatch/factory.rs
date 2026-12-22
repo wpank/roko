@@ -306,6 +306,12 @@ impl SharedAgentFactory {
         }
     }
 
+    /// The run's limiter of each provider's requests and tokens a minute.
+    #[cfg(test)]
+    pub(crate) fn rate_limiter(&self) -> &Arc<ProviderRateLimiter> {
+        &self.rate_limiter
+    }
+
     /// Why `model`, a model name dispatch runs (a `[models.*]` key or slug),
     /// failed its tool-use probe this run, when it did (backlog 1121).
     pub fn failed_probe(&self, model: &str) -> Option<&str> {

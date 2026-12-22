@@ -1,0 +1,472 @@
+{
+  "generated": "Written by tools/docs_integrity/crate_graph.py from docs/v3/.vitepress/data/crates.toml and the workspace manifests. Do not edit: change those and run the tool.",
+  "tiers": [
+    {
+      "id": "primitives",
+      "label": "Primitives"
+    },
+    {
+      "id": "kernel",
+      "label": "Kernel"
+    },
+    {
+      "id": "engine",
+      "label": "Engine"
+    },
+    {
+      "id": "agent",
+      "label": "Agent"
+    },
+    {
+      "id": "cognitive",
+      "label": "Cognitive"
+    },
+    {
+      "id": "surface",
+      "label": "Surface"
+    },
+    {
+      "id": "infra",
+      "label": "Infra"
+    }
+  ],
+  "crates": [
+    {
+      "name": "roko-primitives",
+      "tier": "primitives",
+      "layer": 0,
+      "page": "/01-SIGNAL",
+      "description": "Dependency-free compute primitives: hyperdimensional (HDC) vectors, the PAD affect vector and the inference tier type.",
+      "deps": [],
+      "optional": {}
+    },
+    {
+      "name": "roko-core",
+      "tier": "kernel",
+      "layer": 1,
+      "page": "/01-SIGNAL",
+      "description": "The kernel: the Signal type, the kernel traits, the configuration schema and loader, and the types every roko crate shares.",
+      "deps": [
+        "roko-primitives"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-fs",
+      "tier": "kernel",
+      "layer": 2,
+      "page": "/01-SIGNAL",
+      "description": "The filesystem side of roko's state: the signal log behind the kernel Store, locked JSON and JSONL writes, per-run event indexes and disk housekeeping.",
+      "deps": [
+        "roko-core",
+        "roko-primitives"
+      ],
+      "optional": {
+        "roko-primitives": [
+          "hdc"
+        ]
+      }
+    },
+    {
+      "name": "roko-std",
+      "tier": "kernel",
+      "layer": 2,
+      "page": "/19-TOOLS-PLUGINS",
+      "description": "The built-in agent tools, the path sandbox that guards them and the per-role tool profiles, plus in-memory and no-op kernel trait implementations.",
+      "deps": [
+        "roko-chain",
+        "roko-core",
+        "roko-fs"
+      ],
+      "optional": {
+        "roko-chain": [
+          "chain"
+        ]
+      }
+    },
+    {
+      "name": "roko-graph",
+      "tier": "engine",
+      "layer": 2,
+      "page": "/03-GRAPH",
+      "description": "The Graph engine, roko's only plan executor: a DAG of Cells that pass Signals, with topology, cost state and checkpoints.",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-gate",
+      "tier": "engine",
+      "layer": 3,
+      "page": "/07-GATES",
+      "description": "Verification: the gates that check an attempt's work, the rung pipeline, the analysis of their failures and the deep audits.",
+      "deps": [
+        "roko-agent",
+        "roko-core",
+        "roko-learn"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-compose",
+      "tier": "engine",
+      "layer": 2,
+      "page": "/06-COMPOSITION",
+      "description": "Prompt assembly: the role system prompt every agent runs with, and the composer that fits prompt sections to a token budget.",
+      "deps": [
+        "roko-agent",
+        "roko-core",
+        "roko-daimon",
+        "roko-dreams",
+        "roko-learn",
+        "roko-neuro",
+        "roko-primitives"
+      ],
+      "optional": {
+        "roko-primitives": [
+          "hdc"
+        ]
+      }
+    },
+    {
+      "name": "roko-plugin",
+      "tier": "engine",
+      "layer": 2,
+      "page": "/19-TOOLS-PLUGINS",
+      "description": "Plugin manifests, the signed extension-package contract, and the event sources that turn cron ticks and file changes into signals.",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-conductor",
+      "tier": "engine",
+      "layer": 3,
+      "page": "/30-CONDUCTOR",
+      "description": "Watchers that scan a running attempt's signals for trouble, and the policy that decides whether to carry on, restart the attempt or fail the run.",
+      "deps": [
+        "roko-core",
+        "roko-learn"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-runtime",
+      "tier": "engine",
+      "layer": 1,
+      "page": "/04-EXECUTION",
+      "description": "Async infrastructure: event buses, cancellation, process supervision, the dashboard state hub and runtime-event logs.",
+      "deps": [
+        "roko-core",
+        "roko-primitives"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-execution",
+      "tier": "engine",
+      "layer": 3,
+      "page": "/04-EXECUTION",
+      "description": "The workspace diagnostics behind roko doctor, and the authored-graph controller behind roko graph run.",
+      "deps": [
+        "roko-core",
+        "roko-graph"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-agent",
+      "tier": "agent",
+      "layer": 2,
+      "page": "/05-AGENT",
+      "description": "The agents roko runs: provider adapters, the tool loop, the tool dispatcher and its safety layer, the MCP client and agent process supervision.",
+      "deps": [
+        "roko-core",
+        "roko-fs",
+        "roko-graph",
+        "roko-std"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-daimon",
+      "tier": "cognitive",
+      "layer": 2,
+      "page": "/11-AFFECT",
+      "description": "The affect engine: a pleasure, arousal and dominance state that task outcomes move and that can shift routing.",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-learn",
+      "tier": "cognitive",
+      "layer": 2,
+      "page": "/08-LEARNING",
+      "description": "Learning: episodes, pattern discovery, model routing, bandits, playbooks, prompt experiments and efficiency events.",
+      "deps": [
+        "roko-agent",
+        "roko-core",
+        "roko-daimon",
+        "roko-fs",
+        "roko-primitives"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-neuro",
+      "tier": "cognitive",
+      "layer": 2,
+      "page": "/09-MEMORY",
+      "description": "The durable knowledge store: the lessons runs learn, and how they are admitted, ranked, promoted and retired.",
+      "deps": [
+        "roko-agent",
+        "roko-core",
+        "roko-fs",
+        "roko-learn",
+        "roko-primitives"
+      ],
+      "optional": {
+        "roko-primitives": [
+          "hdc"
+        ]
+      }
+    },
+    {
+      "name": "roko-dreams",
+      "tier": "cognitive",
+      "layer": 2,
+      "page": "/10-DREAMS",
+      "description": "Offline consolidation: a dream replays past episodes, distils them into knowledge and playbooks, and writes a report.",
+      "deps": [
+        "roko-agent",
+        "roko-core",
+        "roko-learn",
+        "roko-neuro",
+        "roko-primitives"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-cli",
+      "tier": "surface",
+      "layer": 4,
+      "page": "/28-CLI",
+      "description": "The roko binary: runs prompts and plans, shows runs as they go, reports what roko has learned, and serves the HTTP control plane and portal.",
+      "deps": [
+        "roko-acp",
+        "roko-agent",
+        "roko-agent-server",
+        "roko-chain",
+        "roko-compose",
+        "roko-conductor",
+        "roko-core",
+        "roko-daimon",
+        "roko-dreams",
+        "roko-execution",
+        "roko-fs",
+        "roko-gate",
+        "roko-graph",
+        "roko-index",
+        "roko-lang-rust",
+        "roko-learn",
+        "roko-mcp-github",
+        "roko-neuro",
+        "roko-plugin",
+        "roko-runtime",
+        "roko-serve",
+        "roko-std"
+      ],
+      "optional": {
+        "roko-acp": [
+          "acp"
+        ],
+        "roko-chain": [
+          "alloy-backend",
+          "chain"
+        ]
+      }
+    },
+    {
+      "name": "roko-serve",
+      "tier": "surface",
+      "layer": 4,
+      "page": "/26-HTTP-API",
+      "description": "The HTTP control plane: REST routes, SSE and WebSocket streams and webhook ingestion on one port (6677 by default).",
+      "deps": [
+        "roko-agent",
+        "roko-agent-server",
+        "roko-chain",
+        "roko-compose",
+        "roko-core",
+        "roko-daimon",
+        "roko-dreams",
+        "roko-fs",
+        "roko-gate",
+        "roko-learn",
+        "roko-mcp-stdio",
+        "roko-neuro",
+        "roko-plugin",
+        "roko-primitives",
+        "roko-runtime",
+        "roko-std"
+      ],
+      "optional": {
+        "roko-chain": [
+          "alloy-backend",
+          "chain"
+        ],
+        "roko-primitives": [
+          "hdc"
+        ]
+      }
+    },
+    {
+      "name": "roko-acp",
+      "tier": "surface",
+      "layer": 4,
+      "page": "/27-ACP",
+      "description": "roko as a coding agent inside an editor: an Agent Client Protocol server, JSON-RPC 2.0 over stdio.",
+      "deps": [
+        "roko-agent",
+        "roko-compose",
+        "roko-core",
+        "roko-dreams",
+        "roko-fs",
+        "roko-gate",
+        "roko-learn",
+        "roko-neuro",
+        "roko-runtime",
+        "roko-std"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-agent-server",
+      "tier": "surface",
+      "layer": 4,
+      "page": "/depth/26-http/04-sidecar-api",
+      "description": "The per-agent HTTP sidecar: one long-running agent's messaging, predictions, research and task queue behind REST and a WebSocket.",
+      "deps": [
+        "agent-relay",
+        "roko-agent",
+        "roko-chain",
+        "roko-core",
+        "roko-fs",
+        "roko-neuro"
+      ],
+      "optional": {
+        "roko-chain": [
+          "chain"
+        ]
+      }
+    },
+    {
+      "name": "roko-chain",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/23-PAYMENTS-ECONOMY",
+      "description": "Chain client primitives and local registry, marketplace, arena and DeFi state machines. Parked: a default build leaves it out (decision 9201).",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-index",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/34-CODE-INTELLIGENCE",
+      "description": "Code intelligence: parses source files into symbols, links them into a graph, ranks them with PageRank and fingerprints them for similarity search.",
+      "deps": [
+        "roko-core",
+        "roko-lang-go",
+        "roko-lang-rust",
+        "roko-lang-typescript",
+        "roko-primitives"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-lang-rust",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/depth/34-code-intel/language-providers",
+      "description": "The Rust LanguageProvider: imports and top-level symbols from Rust source text.",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-lang-typescript",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/depth/34-code-intel/language-providers",
+      "description": "The TypeScript and JavaScript LanguageProvider: imports and top-level symbols from TS and JS source text.",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-lang-go",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/depth/34-code-intel/language-providers",
+      "description": "The Go LanguageProvider: imports and top-level symbols from Go source text.",
+      "deps": [
+        "roko-core"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-mcp-code",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/34-CODE-INTELLIGENCE",
+      "description": "A stdio MCP server that answers code-intelligence queries (search, symbols, references, callers, assembled context) from a roko-index workspace index.",
+      "deps": [
+        "roko-core",
+        "roko-index",
+        "roko-mcp-stdio"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-mcp-github",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/depth/19-tools/mcp-github",
+      "description": "GitHub for roko: an MCP server that gives agents github.* tools, and the REST client roko-cli calls directly.",
+      "deps": [
+        "roko-mcp-stdio"
+      ],
+      "optional": {}
+    },
+    {
+      "name": "roko-mcp-stdio",
+      "tier": "infra",
+      "layer": 2,
+      "page": "/depth/19-tools/mcp-architecture",
+      "description": "The JSON-RPC 2.0 framing roko's MCP servers share: one request or response per line on stdin and stdout.",
+      "deps": [],
+      "optional": {}
+    },
+    {
+      "name": "agent-relay",
+      "tier": "infra",
+      "layer": null,
+      "page": "/18-CONNECTIVITY",
+      "description": "A standalone relay between agents: WebSocket presence, agent cards, message forwarding and topic pub/sub.",
+      "deps": [
+        "roko-core",
+        "roko-plugin"
+      ],
+      "optional": {}
+    }
+  ]
+}

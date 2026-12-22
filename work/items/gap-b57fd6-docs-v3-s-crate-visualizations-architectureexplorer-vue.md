@@ -16,6 +16,9 @@ discovered_from = "gap-2bdfb0"
 anchors = ["docs/v3/.vitepress/components/ArchitectureExplorer.vue", "docs/v3/.vitepress/components/CrateGraph3D.vue"]
 lane = "docs"
 links = { depends_on = [], blocks = [], related = ["gap-2bdfb0"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -qE '(loc|tests): [0-9]|deps: \\[' docs/v3/.vitepress/components/ArchitectureExplorer.vue docs/v3/.vitepress/components/CrateGraph3D.vue && python3 tools/docs_integrity/crate_graph.py --check && python3 -m unittest tools.docs_integrity.test_crate_graph"
 +++
 
 ## Problem
@@ -45,3 +48,5 @@ them at build time instead of writing numbers that go stale; check the component
 
 Every `deps` list in both components matches its crate's `Cargo.toml`, and neither component carries a
 hand-written line or test count.
+The `[[verify]]` greps both components for a hand-written count or dependency list, runs
+`tools/docs_integrity/crate_graph.py --check` (the data they import matches the manifests) and the tool's tests.

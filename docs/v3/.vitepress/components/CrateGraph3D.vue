@@ -38,21 +38,17 @@
 
         <div class="cg3d-panel-stats">
           <div class="cg3d-stat">
-            <span class="cg3d-stat-val">{{ formatLoc(selectedCrate.loc) }}</span>
-            <span class="cg3d-stat-lbl">Lines of Code</span>
-          </div>
-          <div class="cg3d-stat">
-            <span class="cg3d-stat-val">{{ selectedCrate.tests.toLocaleString() }}</span>
-            <span class="cg3d-stat-lbl">Tests</span>
-          </div>
-          <div class="cg3d-stat">
             <span class="cg3d-stat-val">{{ tierLabel(selectedCrate.tier) }}</span>
             <span class="cg3d-stat-lbl">Tier</span>
           </div>
+          <div class="cg3d-stat" :title="layerTitle">
+            <span class="cg3d-stat-val">{{ selectedCrate.layer ?? 'none' }}</span>
+            <span class="cg3d-stat-lbl">Layer</span>
+          </div>
         </div>
 
-        <div v-if="selectedCrate.chapter" class="cg3d-panel-link">
-          <a :href="selectedCrate.chapter">View documentation &rarr;</a>
+        <div class="cg3d-panel-link">
+          <a :href="withBase(selectedCrate.page)">View documentation &rarr;</a>
         </div>
 
         <div v-if="selectedCrate.deps.length" class="cg3d-panel-deps">
@@ -62,6 +58,8 @@
               v-for="dep in selectedCrate.deps"
               :key="dep"
               class="cg3d-dep-tag"
+              :class="{ 'cg3d-dep-tag--optional': optionalNote(selectedCrate.name, dep) }"
+              :title="optionalNote(selectedCrate.name, dep)"
               :style="{ borderColor: getCrateColor(dep) }"
               @click="selectCrateById(dep)"
             >{{ dep.replace('roko-', '') }}</span>
@@ -75,6 +73,8 @@
               v-for="dep in getDependents(selectedCrate.name)"
               :key="dep"
               class="cg3d-dep-tag cg3d-dep-tag--dependent"
+              :class="{ 'cg3d-dep-tag--optional': optionalNote(dep, selectedCrate.name) }"
+              :title="optionalNote(dep, selectedCrate.name)"
               :style="{ borderColor: getCrateColor(dep) }"
               @click="selectCrateById(dep)"
             >{{ dep.replace('roko-', '') }}</span>
@@ -86,52 +86,36 @@
 </template>
 
 <script setup>
+// The 3D crate graph: a force-directed layout of roko's crates, one edge per dependency.
+//
+// Every crate's tier, docs page, description, layer and dependencies come from crates.json,
+// which tools/docs_integrity/crate_graph.py writes from data/crates.toml and the workspace
+// manifests, and Docs Lint checks; this component only draws them. ArchitectureExplorer.vue
+// draws the same data in 2D.
 import { ref, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { withBase } from 'vitepress'
+import crateGraph from '../data/crates.json'
 
-// ─── Tier definitions (ROSEDUST palette) ───
-const tierDefs = [
-  { id: 'kernel',    label: 'Kernel',    color: '#60a5fa' },
-  { id: 'engine',    label: 'Engine',    color: '#5eead4' },
-  { id: 'agent',     label: 'Agent',     color: '#fbbf24' },
-  { id: 'cognitive', label: 'Cognitive', color: '#a78bfa' },
-  { id: 'surface',   label: 'Surface',   color: '#c77d8f' },
-  { id: 'infra',     label: 'Infra',     color: '#94a3b8' },
-]
+// ─── Tiers: crates.json names and orders them; the colors are this drawing's (ROSEDUST) ───
+const tierPalette = {
+  primitives: '#818cf8',
+  kernel: '#60a5fa',
+  engine: '#5eead4',
+  agent: '#fbbf24',
+  cognitive: '#a78bfa',
+  surface: '#c77d8f',
+  infra: '#94a3b8',
+}
+const otherColor = '#94a3b8'
+const tierDefs = crateGraph.tiers.map(t => ({ ...t, color: tierPalette[t.id] || otherColor }))
 
 const tierColorMap = Object.fromEntries(tierDefs.map(t => [t.id, t.color]))
 
-// ─── Crate data (static, workspace-derived) ───
-const crateDataMap = {
-  'roko-primitives':   { name: 'roko-primitives',   tier: 'kernel',    loc: 5241,   tests: 142,  description: 'HDC vectors, tier routing, and shared mathematical primitives.',              chapter: './01-SIGNAL.html', deps: [] },
-  'roko-core':         { name: 'roko-core',         tier: 'kernel',    loc: 92820,  tests: 1849, description: 'Signal + 8 kernel traits. Config, tools, errors.',                          chapter: './01-SIGNAL.html', deps: ['roko-primitives'] },
-  'roko-fs':           { name: 'roko-fs',           tier: 'kernel',    loc: 11848,  tests: 158,  description: 'Filesystem-backed Substrate: JSONL signal log, GC, layout.',                 chapter: './01-SIGNAL.html', deps: ['roko-core'] },
-  'roko-std':          { name: 'roko-std',          tier: 'kernel',    loc: 9337,   tests: 218,  description: '35 standard tool definitions (16 local + 19 GitHub MCP).',                   chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-graph':        { name: 'roko-graph',        tier: 'engine',    loc: 25686,  tests: 400,  description: 'Sole execution engine: DAG cells, topology, cost state, immune Graph.',       chapter: './03-GRAPH.html', deps: ['roko-core'] },
-  'roko-gate':         { name: 'roko-gate',         tier: 'engine',    loc: 28704,  tests: 546,  description: 'Gates, the 7-rung pipeline, adaptive thresholds.',                            chapter: './07-GATES.html', deps: ['roko-core', 'roko-agent', 'roko-std'] },
-  'roko-plugin':       { name: 'roko-plugin',       tier: 'engine',    loc: 5665,   tests: 92,   description: 'Plugin SDK: signed manifests, WASM hooks, dependency resolution.',            chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-compose':      { name: 'roko-compose',      tier: 'engine',    loc: 32500,  tests: 419,  description: 'Prompt assembly: role identities, 9-layer SystemPromptBuilder.',               chapter: './06-COMPOSITION.html', deps: ['roko-agent', 'roko-core', 'roko-daimon', 'roko-dreams', 'roko-graph', 'roko-learn', 'roko-neuro', 'roko-std'] },
-  'roko-conductor':    { name: 'roko-conductor',    tier: 'engine',    loc: 10665,  tests: 320,  description: 'Attempt watchers, circuit breaker, diagnosis.',                                   chapter: './30-CONDUCTOR.html', deps: ['roko-core', 'roko-learn'] },
-  'roko-runtime':      { name: 'roko-runtime',      tier: 'engine',    loc: 28535,  tests: 285,  description: 'ProcessSupervisor, event bus, cancellation tokens, workflow contracts.',       chapter: './04-EXECUTION.html', deps: ['roko-primitives', 'roko-core', 'roko-compose', 'roko-learn', 'roko-gate'] },
-  'roko-execution':    { name: 'roko-execution',    tier: 'engine',    loc: 12036,  tests: 239,  description: 'Diagnostics (roko doctor, preflight) and the authored-graph controller.',           chapter: './04-EXECUTION.html', deps: ['roko-core', 'roko-agent', 'roko-gate', 'roko-learn', 'roko-compose', 'roko-graph', 'roko-runtime', 'roko-neuro', 'roko-fs'] },
-  'roko-agent':        { name: 'roko-agent',        tier: 'agent',     loc: 107778, tests: 1721, description: '12 LLM provider kinds. Pools, MCP, tool loop, safety.',                     chapter: './05-AGENT.html', deps: ['roko-core', 'roko-fs', 'roko-graph', 'roko-std'] },
-  'roko-daimon':       { name: 'roko-daimon',       tier: 'cognitive', loc: 8446,   tests: 104,  description: 'Affect engine: somatic markers, emotional state, dispatch modulation.',       chapter: './11-AFFECT.html', deps: ['roko-core'] },
-  'roko-learn':        { name: 'roko-learn',        tier: 'cognitive', loc: 72888,  tests: 954,  description: 'Episodes, playbooks, bandits, model routing, A/B experiments.',              chapter: './08-LEARNING.html', deps: ['roko-core', 'roko-agent', 'roko-daimon', 'roko-fs', 'roko-primitives'] },
-  'roko-neuro':        { name: 'roko-neuro',        tier: 'cognitive', loc: 22365,  tests: 243,  description: 'Durable knowledge store: tier progression, distillation, HDC fingerprinting.', chapter: './09-MEMORY.html', deps: ['roko-core', 'roko-fs', 'roko-agent', 'roko-learn'] },
-  'roko-dreams':       { name: 'roko-dreams',       tier: 'cognitive', loc: 14545,  tests: 89,   description: 'Offline consolidation: hypnagogia, imagination cycles, dream journals.',     chapter: './10-DREAMS.html', deps: ['roko-core', 'roko-neuro', 'roko-learn', 'roko-agent', 'roko-primitives'] },
-  'roko-chain':        { name: 'roko-chain',        tier: 'infra',     loc: 29683,  tests: 340,  description: 'Optional chain client: identity, delegation, marketplace, arena, DeFi.',      chapter: './23-PAYMENTS-ECONOMY.html', deps: ['roko-core'] },
-  'roko-index':        { name: 'roko-index',        tier: 'infra',     loc: 5822,   tests: 88,   description: 'Code intelligence: parser, symbol graph, PageRank, HDC fingerprinting.',     chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-primitives'] },
-  'roko-agent-server': { name: 'roko-agent-server', tier: 'surface',   loc: 6308,   tests: 21,   description: 'Per-agent HTTP sidecar: /message, /stream WS, /predictions, /research.',     chapter: './27-ACP.html', deps: ['roko-agent', 'roko-core', 'roko-fs', 'roko-learn', 'roko-neuro'] },
-  'roko-serve':        { name: 'roko-serve',        tier: 'surface',   loc: 101157, tests: 467,  description: 'HTTP control plane: REST routes + SSE + WebSocket.',           chapter: './26-HTTP-API.html', deps: ['roko-core', 'roko-agent', 'roko-agent-server', 'roko-learn', 'roko-neuro', 'roko-dreams', 'roko-gate', 'roko-fs', 'roko-compose', 'roko-std', 'roko-plugin', 'roko-daimon', 'roko-runtime', 'roko-execution'] },
-  'roko-acp':          { name: 'roko-acp',          tier: 'surface',   loc: 20817,  tests: 120,  description: 'Agent Client Protocol for Cursor/editor integration. 180 ACP tests.',        chapter: './27-ACP.html', deps: ['roko-core', 'roko-execution', 'roko-runtime', 'roko-agent', 'roko-gate', 'roko-compose', 'roko-serve', 'roko-learn', 'roko-dreams', 'roko-neuro'] },
-  'roko-cli':          { name: 'roko-cli',          tier: 'surface',   loc: 264660, tests: 3109, description: 'Main binary: plan runner, merge queue, worktree manager, ratatui TUI.',      chapter: './28-CLI.html', deps: ['roko-core', 'roko-std', 'roko-fs', 'roko-learn', 'roko-compose', 'roko-agent', 'roko-agent-server', 'roko-gate', 'roko-dreams', 'roko-daimon', 'roko-neuro', 'roko-conductor', 'roko-plugin', 'roko-runtime', 'roko-serve'] },
-  'roko-mcp-code':     { name: 'roko-mcp-code',     tier: 'infra',     loc: 3120,   tests: 34,   description: 'Code-intelligence MCP server for codebase understanding.',                   chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-index'] },
-  'roko-mcp-github':   { name: 'roko-mcp-github',   tier: 'infra',     loc: 2840,   tests: 22,   description: 'GitHub MCP integration: issues, PRs, actions workflows.',                    chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-mcp-stdio':    { name: 'roko-mcp-stdio',    tier: 'infra',     loc: 960,    tests: 8,    description: 'Stdio MCP transport: subprocess tool communication.',                        chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-lang-rust':    { name: 'roko-lang-rust',    tier: 'infra',     loc: 4200,   tests: 55,   description: 'Rust language support: parsing, symbol extraction, analysis.',                chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-index'] },
-  'roko-lang-typescript': { name: 'roko-lang-typescript', tier: 'infra', loc: 3100,  tests: 38,   description: 'TypeScript language support: parsing, symbol extraction.',                  chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-index'] },
-  'roko-lang-go':      { name: 'roko-lang-go',      tier: 'infra',     loc: 2600,   tests: 30,   description: 'Go language support: parsing, symbol extraction.',                           chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-index'] },
-  'roko-demo':         { name: 'roko-demo',          tier: 'surface',   loc: 3800,   tests: 12,   description: 'Demo binary for showcasing features and example workflows.',                 chapter: './28-CLI.html', deps: ['roko-core', 'roko-agent', 'roko-learn'] },
-}
+const crateDataMap = Object.fromEntries(crateGraph.crates.map(c => [c.name, c]))
+
+const layerTitle =
+  'The layer its Cargo.toml declares ([package.metadata.roko] layer). ' +
+  'The Layer Check fails a dependency on a crate of a higher layer.'
 
 const crateList = Object.values(crateDataMap)
 
@@ -147,11 +131,6 @@ const selectedCrate = ref(null)
 const threeState = shallowRef(null)
 
 // ─── Helpers ───
-function formatLoc(n) {
-  if (n >= 1000) return (n / 1000).toFixed(1) + 'k'
-  return String(n)
-}
-
 function tierLabel(tierId) {
   const tier = tierDefs.find(t => t.id === tierId)
   return tier ? tier.label : tierId
@@ -159,7 +138,13 @@ function tierLabel(tierId) {
 
 function getCrateColor(id) {
   const data = crateDataMap[id]
-  return data ? tierColorMap[data.tier] || '#94a3b8' : '#94a3b8'
+  return data ? tierColorMap[data.tier] || otherColor : otherColor
+}
+
+// For a dependency behind a feature, which features turn it on; null for one that is always on.
+function optionalNote(from, to) {
+  const features = crateDataMap[from]?.optional[to]
+  return features ? `optional (feature ${features.join(' or ')})` : null
 }
 
 function getDependents(name) {
@@ -176,14 +161,10 @@ function selectCrateById(id) {
 // ─── Force-directed layout (simple Fruchterman-Reingold variant) ───
 function computeForceLayout(crates) {
   const nodes = {}
-  const tierYBase = {
-    kernel: -60,
-    engine: -20,
-    agent: 20,
-    cognitive: 50,
-    surface: 80,
-    infra: -90,
-  }
+  // Each tier starts at a height of its own, in the tiers' order from the bottom up.
+  const tierIndex = Object.fromEntries(tierDefs.map((t, i) => [t.id, i]))
+  const tierStep = 180 / Math.max(1, tierDefs.length - 1)
+  const tierYBase = tier => -90 + (tierIndex[tier] ?? 0) * tierStep
 
   // Initialize positions: tier-based Y with jittered X/Z
   let i = 0
@@ -197,7 +178,7 @@ function computeForceLayout(crates) {
 
     nodes[c.name] = {
       x: Math.cos(angle) * radius + (Math.random() - 0.5) * 10,
-      y: (tierYBase[tier] || 0) + (Math.random() - 0.5) * 15,
+      y: tierYBase(tier) + (Math.random() - 0.5) * 15,
       z: Math.sin(angle) * radius + (Math.random() - 0.5) * 10,
       vx: 0, vy: 0, vz: 0,
     }
@@ -209,7 +190,7 @@ function computeForceLayout(crates) {
   for (const c of crates) {
     for (const dep of c.deps) {
       if (crateDataMap[dep]) {
-        edges.push({ from: c.name, to: dep })
+        edges.push({ from: c.name, to: dep, optional: dep in c.optional })
       }
     }
   }
@@ -390,11 +371,11 @@ async function initThreeScene() {
     const pos = layout.nodes[crate.name]
     if (!pos) continue
 
-    const color = new THREE.Color(tierColorMap[crate.tier] || '#94a3b8')
+    const color = new THREE.Color(tierColorMap[crate.tier] || otherColor)
 
-    // Node sphere: size ~ sqrt(LOC), clamped
-    const baseSize = Math.sqrt(crate.loc) * 0.02
-    const sphereSize = Math.max(1.2, Math.min(baseSize, 6))
+    // Node sphere: grows with the crate's direct dependencies and dependents, clamped
+    const connections = crate.deps.length + getDependents(crate.name).length
+    const sphereSize = Math.max(1.2, Math.min(1.2 + Math.sqrt(connections) * 0.9, 6))
 
     // Sphere mesh
     const geometry = new THREE.SphereGeometry(sphereSize, 24, 24)
@@ -429,7 +410,7 @@ async function initThreeScene() {
     const labelDiv = document.createElement('div')
     labelDiv.className = 'cg3d-node-label'
     labelDiv.textContent = crate.name.replace('roko-', '')
-    labelDiv.style.color = tierColorMap[crate.tier] || '#94a3b8'
+    labelDiv.style.color = tierColorMap[crate.tier] || otherColor
     const label = new CSS2DObject(labelDiv)
     label.position.set(0, sphereSize + 1.5, 0)
     mesh.add(label)
@@ -439,7 +420,7 @@ async function initThreeScene() {
   const edgeGroup = new THREE.Group()
   scene.add(edgeGroup)
 
-  const edgeMeshes = []  // { line, from, to }
+  const edgeMeshes = []  // { line, from, to, baseOpacity }
 
   for (const edge of layout.edges) {
     const fromMesh = nodeMeshes[edge.from]
@@ -477,16 +458,27 @@ async function initThreeScene() {
     }
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
 
-    const material = new THREE.LineBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.25,
-      linewidth: 1,
-    })
+    // An optional dependency (behind a feature) is dashed and fainter.
+    const baseOpacity = edge.optional ? 0.18 : 0.25
+    const material = edge.optional
+      ? new THREE.LineDashedMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: baseOpacity,
+          dashSize: 1.5,
+          gapSize: 1,
+        })
+      : new THREE.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: baseOpacity,
+          linewidth: 1,
+        })
     const line = new THREE.Line(geometry, material)
+    if (edge.optional) line.computeLineDistances()
     edgeGroup.add(line)
 
-    edgeMeshes.push({ line, from: edge.from, to: edge.to })
+    edgeMeshes.push({ line, from: edge.from, to: edge.to, baseOpacity })
   }
 
   // ── Ambient particles (background dust) ──
@@ -550,7 +542,7 @@ async function initThreeScene() {
       }
       // Reset edge dimming
       for (const em of edgeMeshes) {
-        em.line.material.opacity = 0.25
+        em.line.material.opacity = em.baseOpacity
       }
       // Reset node dimming
       for (const mesh of meshList) {
@@ -628,8 +620,8 @@ async function initThreeScene() {
     if (intersects.length > 0) {
       const hit = intersects[0].object
       const data = nodeData[hit.uuid]
-      if (data && data.chapter) {
-        window.location.href = data.chapter
+      if (data) {
+        window.location.href = withBase(data.page)
       }
     }
   }
@@ -925,7 +917,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeyDown))
 
 .cg3d-panel-stats {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
   margin-bottom: 12px;
 }
@@ -1016,6 +1008,11 @@ onUnmounted(() => document.removeEventListener('keydown', onKeyDown))
   border-style: dashed;
 }
 
+.cg3d-dep-tag--optional {
+  font-style: italic;
+  opacity: 0.75;
+}
+
 /* ── Panel transitions ── */
 .cg3d-panel-enter-active,
 .cg3d-panel-leave-active {
@@ -1051,10 +1048,6 @@ onUnmounted(() => document.removeEventListener('keydown', onKeyDown))
   .cg3d-panel {
     width: 240px;
     padding: 12px;
-  }
-
-  .cg3d-panel-stats {
-    grid-template-columns: 1fr 1fr;
   }
 
   .cg3d-legend {

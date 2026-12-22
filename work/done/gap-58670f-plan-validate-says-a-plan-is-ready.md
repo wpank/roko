@@ -2,14 +2,15 @@
 id = "gap-58670f"
 kind = "gap"
 title = "plan validate says a plan is ready to run when plan run refuses it for a missing read prerequisite: the lint shows it as a PLAN_031 warning, every refusing layer as PLAN_CONTEXT_MISSING"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/plan_validate"]
 created = 2026-12-17
-updated = 2026-12-17
-last_verified = 2026-12-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "e1c8746b7"
 source = "work/items/gap-9310eb-the-editor-s-save-refuses-a-plan.md"
 discovered_from = "gap-9310eb"
 anchors = ["crates/roko-cli/src/plan_validate.rs::result_line", "crates/roko-cli/src/plan_validate.rs::next_command"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["gap-9310eb"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_plan_with_a_missing_read_prerequisite_is_not_ready' crates/roko-cli/src && cargo test -p roko-cli --lib a_plan_with_a_missing_read_prerequisite_is_not_ready"
+
+[closed]
+at = 2026-12-22
+at_ts = "2026-12-22T20:00:35Z"
+commit = "e1c8746b7"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-22T18:19:57Z"
+forced = false
+evidence = "e1c8746b7, as the lead decided on 2026-12-22 (recorded in the item): plan_validate.rs result_line and next_command go by ValidationReport::ready, the lint passing the plans and no finding keeping one from running (ValidationReport::blocking over PlanDiagnostics::blocking, the errors as_refusal counts). A plan whose only finding is a missing read prerequisite (PLAN_031 warning to the lint, PLAN_CONTEXT_MISSING to a run) now ends with: 1 warning stops a run, fix it in plans/<plan>/tasks.toml, then check again; Next roko plan validate plans/<plan>. Exit code, --strict and --json unchanged (exit 0, 1 with --strict). Red first on main: a_plan_with_a_missing_read_prerequisite_is_not_ready printed Ready to run with 1 warning and Next roko run. At e1c8746b7: cargo test -p roko-cli --lib a_plan_with_a_missing_read_prerequisite_is_not_ready passes (1 passed); tests/plan_validate.rs plan_validate_says_a_missing_read_prerequisite_stops_a_run checks the binary output; rcargo test -p roko-cli --no-fail-fast: 4400 passed, 0 failed; clippy -p roko-cli -D warnings and nightly fmt clean."
 +++
 
 ## Problem

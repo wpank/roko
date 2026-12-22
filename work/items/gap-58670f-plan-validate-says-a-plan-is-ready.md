@@ -59,3 +59,11 @@ plan ready.
 
 `plan validate` on a plan whose only finding is a missing read prerequisite does not print `Ready to run`; the test
 below passes.
+
+## Notes
+
+Decided 2026-12-22 by the lead (refactor round 3), on step 1: yes. `plan validate`'s result line and Next command go
+by whether a run would refuse the plan (`ValidationReport::as_refusal()`, `PlanDiagnostics::blocking`). A plan with a
+finding that blocks a run does not print `Ready to run`: the line names what stops it, and Next points at fixing it
+and validating again. The lint's exit code, `--strict` and `--json` stay its contract and do not change; a field for
+`--json` is a question for later, not part of this item.

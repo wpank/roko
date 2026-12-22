@@ -92,7 +92,9 @@ impl std::fmt::Display for Diagnostic {
 /// One plan's findings, from [`validate_plan_text`] or a directory's
 /// validation, which check each plan the same way.
 ///
-/// The lint (`plan validate`) shows `diagnostics`, each at its own severity.
+/// The lint (`plan validate`) shows `diagnostics`, each at its own severity,
+/// and calls the plan ready to run only when nothing in [`Self::blocking`]
+/// refuses it either ([`ValidationReport::ready`]).
 /// Every layer that refuses a plan, `plan run`'s preflight, serve's run, the
 /// editor's save and the runner's plan loader, refuses it on exactly
 /// [`Self::blocking`], and shows its findings as [`Self::as_refusal`] gives
@@ -223,6 +225,23 @@ impl ValidationReport {
             return 1;
         }
         0
+    }
+
+    /// The findings that keep a plan of the report from running
+    /// ([`PlanDiagnostics::blocking`]): the errors [`Self::as_refusal`]
+    /// counts.
+    pub fn blocking(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.plans.iter().flat_map(PlanDiagnostics::blocking)
+    }
+
+    /// Whether `plan validate` calls the plans ready to run: the lint passes
+    /// them ([`Self::exit_code`] is 0) and a run would take them, no finding
+    /// keeping one from running ([`Self::blocking`]). A missing read
+    /// prerequisite is a warning to the lint, which exits 0 on it, and a run
+    /// refuses the plan on it.
+    #[must_use]
+    pub fn ready(&self, strict: bool) -> bool {
+        self.exit_code(strict) == 0 && self.blocking().next().is_none()
     }
 }
 
@@ -851,11 +870,12 @@ pub fn view_lines(
     out
 }
 
-/// The command `plan validate` ends with: run a plan that is ready, or
-/// check again once its problems are fixed.
+/// The command `plan validate` ends with: run a plan that is ready
+/// ([`ValidationReport::ready`]), or check again once its problems are
+/// fixed.
 #[must_use]
 pub fn next_command(report: &ValidationReport, view: &ValidateView<'_>) -> Option<String> {
-    let stops = report.exit_code(view.strict) != 0;
+    let stops = !report.ready(view.strict);
     let strict = if view.strict { " --strict" } else { "" };
     let dir = view
         .plan
@@ -977,7 +997,12 @@ fn diagnostic_lines(
     out
 }
 
-/// The line the problems add up to: ready to run, or what stops it.
+/// The line the problems add up to: ready to run, or what stops it. The
+/// plans are ready when the lint passes them and a run would take them
+/// ([`ValidationReport::ready`]). Without an error, what stops them is a
+/// warning a run refuses, a missing read prerequisite, named as one that
+/// stops a run although the lint exits 0 on it; or, with `--strict`, any
+/// warning.
 fn result_line(
     report: &ValidationReport,
     view: &ValidateView<'_>,
@@ -998,7 +1023,7 @@ fn result_line(
     let pass = style.paint(Role::Pass, style.glyph(Glyph::Pass));
     let fail = style.paint(Role::Fail, style.glyph(Glyph::Fail));
     let dim = |text: String| style.paint(Role::Dim, text);
-    if report.exit_code(view.strict) == 0 {
+    if report.ready(view.strict) {
         let ready = style.paint_bold(Role::Pass, "Ready to run");
         return match (&view.plan, errors + warnings) {
             (Some(_), 0) => format!("  {pass} {ready}"),
@@ -1008,12 +1033,30 @@ fn result_line(
                 "  {} {}  {}",
                 style.paint(Role::You, style.glyph(Glyph::Warning)),
                 style.bold(format!("{problems} in {plans}")),
-                dim("a warning stops no plan".to_string())
+                dim("none stops a run".to_string())
             ),
         };
     }
-    let it = if errors + warnings == 1 { "it" } else { "them" };
-    let why = if errors == 0 { " (--strict)" } else { "" };
+    // Without an error, the findings that keep a plan from running are
+    // warnings here.
+    let refused = if errors == 0 {
+        report.blocking().count()
+    } else {
+        0
+    };
+    let (problems, count, why) = if refused > 0 {
+        let stop = if refused == 1 { "stops" } else { "stop" };
+        (
+            term_style::plural(refused, "warning", "warnings"),
+            refused,
+            format!(" {stop} a run"),
+        )
+    } else if errors == 0 {
+        (problems, warnings, " (--strict)".to_string())
+    } else {
+        (problems, errors + warnings, String::new())
+    };
+    let it = if count == 1 { "it" } else { "them" };
     match &view.plan {
         Some(plan) => {
             let then = if view.before_run {
@@ -1028,13 +1071,17 @@ fn result_line(
             )
         }
         None => {
+            // The plans a run refuses, and those the lint fails when no
+            // warning stops a run.
             let stopped = report
                 .plans
                 .iter()
                 .filter(|plan| {
-                    plan.diagnostics
-                        .iter()
-                        .any(|diagnostic| diagnostic.severity == Severity::Error || view.strict)
+                    plan.blocking().next().is_some()
+                        || (refused == 0
+                            && plan.diagnostics.iter().any(|diagnostic| {
+                                diagnostic.severity == Severity::Error || view.strict
+                            }))
                 })
                 .count();
             let which = if stopped == report.totals.plans_checked {
@@ -4509,6 +4556,129 @@ depends_on = ["T1"]
   Every task also runs the workspace check: compile (python3 -m compileall -q .)
 
   Next  roko run plans/draft"
+        );
+    }
+
+    /// gap-58670f: a read prerequisite that does not exist, and that nothing
+    /// its task waits for writes, is a PLAN_031 warning to the lint and a
+    /// `PLAN_CONTEXT_MISSING` refusal to a run. So `plan validate` does not
+    /// call the plan ready: it says the warning stops a run, and Next checks
+    /// the plan again. Its exit code, `--strict` and `--json` stay the
+    /// lint's. Once the file is there, the plan is ready.
+    #[test]
+    fn a_plan_with_a_missing_read_prerequisite_is_not_ready() {
+        use roko_cli::term_style::Style;
+
+        let temp = TempDir::new().unwrap();
+        let plans = temp.path().join("plans");
+        let plan = |id: &str, title: &str, file: &str, context: &str| {
+            fs::create_dir_all(plans.join(id)).unwrap();
+            fs::write(
+                plans.join(id).join("tasks.toml"),
+                format!(
+                    "[meta]\nplan = \"{id}\"\n\n[[task]]\nid = \"T1\"\ntitle = \"{title}\"\n\
+                     role = \"implementer\"\nfiles = [\"{file}\"]\n\
+                     verify = [{{ phase = \"usage\", command = \"grep -q . {file}\" }}]\n{context}"
+                ),
+            )
+            .unwrap();
+        };
+        plan(
+            "reads",
+            "Summarize the grammar",
+            "summary.md",
+            "\n[task.context]\nread_files = [{ path = \"docs/grammar.md\", why = \"its input\" }]\n",
+        );
+        plan("clean", "Write the greeting", "greeting.md", "");
+        let validate =
+            |dir: &Path| validate_plans_dir_with_workdir(dir, None, Some(temp.path())).unwrap();
+        let text = |report: &ValidationReport, view: &ValidateView<'_>| {
+            let mut lines = view_lines(report, view, Style::plain());
+            if let Some(next) = next_command(report, view) {
+                lines.extend(roko_cli::term_style::next_lines(Style::plain(), &next));
+            }
+            lines.join("\n")
+        };
+
+        let one = validate(&plans.join("reads"));
+        assert_eq!((one.totals.errors, one.totals.warnings), (0, 1), "{one:#?}");
+        assert_eq!((one.exit_code(false), one.exit_code(true)), (0, 1));
+        let json = render_json(&one).unwrap();
+        assert!(
+            json.contains("\"PLAN_031\"") && !json.contains("PLAN_CONTEXT_MISSING"),
+            "{json}"
+        );
+        let view = ValidateView {
+            shown: "plans/reads".to_string(),
+            plan: Some(CheckedPlan::read(
+                &plans.join("reads/tasks.toml"),
+                temp.path(),
+            )),
+            workdir: Some(temp.path()),
+            ..ValidateView::default()
+        };
+        assert_eq!(
+            text(&one, &view),
+            "\
+◆ roko  validate reads
+  plans/reads/tasks.toml · 1 task · 1 check
+
+  T1  Summarize the grammar
+    ! task 'T1' requires prerequisite 'docs/grammar.md' which does not exist on disk and is not \
+             created by a declared dependency  PLAN_031
+
+  ✗ 1 warning stops a run  fix it in plans/reads/tasks.toml, then check again
+
+  Next  roko plan validate plans/reads"
+        );
+        let strict = ValidateView {
+            strict: true,
+            ..view.clone()
+        };
+        assert!(
+            text(&one, &strict).ends_with(
+                "\n  ✗ 1 warning stops a run  fix it in plans/reads/tasks.toml, then check \
+                 again\n\n  Next  roko plan validate plans/reads --strict"
+            ),
+            "{}",
+            text(&one, &strict)
+        );
+
+        let all = validate(&plans);
+        let several = ValidateView {
+            shown: "plans".to_string(),
+            workdir: Some(temp.path()),
+            ..ValidateView::default()
+        };
+        assert_eq!(
+            text(&all, &several),
+            "\
+◆ roko  validate plans
+  2 plans
+
+  plans/reads/tasks.toml
+    T1  Summarize the grammar
+      ! task 'T1' requires prerequisite 'docs/grammar.md' which does not exist on disk and is \
+             not created by a declared dependency  PLAN_031
+
+  ✗ 1 warning stops a run in 1 of 2 plans  fix it, then check again
+
+  Next  roko plan validate plans"
+        );
+
+        fs::create_dir_all(temp.path().join("docs")).unwrap();
+        fs::write(temp.path().join("docs/grammar.md"), "# Grammar\n").unwrap();
+        let one = validate(&plans.join("reads"));
+        assert!(
+            text(&one, &view).ends_with("\n  ✓ Ready to run\n\n  Next  roko run plans/reads"),
+            "{}",
+            text(&one, &view)
+        );
+        let all = validate(&plans);
+        assert!(
+            text(&all, &several).ends_with("\n  ✓ No problems in 2 plans"),
+            "{}",
+            text(&all, &several)
         );
     }
 }

@@ -208,6 +208,49 @@ read_files = [{ path = "docs/missing.md", why = "required source" }]
     );
 }
 
+/// gap-58670f: `plan run` refuses a plan whose read prerequisite is missing
+/// (PLAN_CONTEXT_MISSING), so `plan validate`, which shows it as a PLAN_031
+/// warning and exits 0 on it, does not call the plan ready: it says the
+/// warning stops a run, and Next checks the plan again.
+#[test]
+fn plan_validate_says_a_missing_read_prerequisite_stops_a_run() {
+    let temp = TempDir::new().unwrap();
+    write_plan(
+        temp.path(),
+        "missing-input",
+        r#"
+[meta]
+plan = "missing-input"
+
+[[task]]
+id = "T1"
+title = "Read a required input"
+role = "implementer"
+files = ["docs/generated.md"]
+depends_on = []
+verify = [{ phase = "compile", command = "echo ok" }]
+
+[task.context]
+read_files = [{ path = "docs/missing.md", why = "required source" }]
+"#,
+    );
+
+    let assert = run_validate(&temp, &["plans/missing-input"]).success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(!stdout.contains("Ready to run"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "\n  ✗ 1 warning stops a run  fix it in plans/missing-input/tasks.toml, then check \
+             again\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("\n  Next  roko plan validate plans/missing-input\n"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn plan_validate_strict_accepts_dependency_created_prerequisite() {
     let temp = TempDir::new().unwrap();

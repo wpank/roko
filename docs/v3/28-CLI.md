@@ -733,7 +733,9 @@ Lint every `tasks.toml` under a plans directory without executing. Run this befo
 It prints:
 - a header naming the plan and what it holds;
 - each problem once, under its task, with `✗` for an error or `!` for a warning and the rule id last;
-- a result line: `✓ Ready to run`, or what stops the plan;
+- a result line: `✓ Ready to run`, or what stops the plan: its errors, a warning that `plan run` refuses the plan on
+  (`✗ 1 warning stops a run`, for a missing read prerequisite, though `plan validate` still exits 0 on it), or, with
+  `--strict`, any warning;
 - the workspace checks every task also runs;
 - **Next**: `roko run <plan>` for a plan that is ready, or the command that checks it again once it is fixed.
 

@@ -2,15 +2,16 @@
 id = "gap-fbb0bc"
 kind = "gap"
 title = "Three held-call tests in failover.rs time their holds on the wall clock, and 35 graph_task_dispatch tests share one 60-calls-a-minute limiter bucket as mock_api, so their results can depend on the runner's speed"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
 size = "M"
 subsystem = ["roko-cli/graph-dispatch"]
 created = 2026-12-18
-updated = 2026-12-18
-last_verified = 2026-12-18
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "94d479679"
 source = "r2-failover-flake: inventory after bug-db046a (2026-12-18)"
 discovered_from = "item:bug-db046a"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::a_held_call_waits_for_a_slot_instead_of_a_substitute", "crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::a_call_held_mid_run_waits_and_continues_its_conversation", "crates/roko-cli/src/graph_task_dispatch/failover.rs::tests::a_held_call_that_then_waits_long_keeps_its_queue_and_its_providers_timeout", "crates/roko-cli/src/graph_task_dispatch.rs::tests::spawn_openai_mock"]
@@ -18,6 +19,19 @@ links = { depends_on = [], blocks = [], related = ["bug-db046a", "gap-fd15bb"], 
 
 [[verify]]
 command = "grep -q 'fn stand_in_base_url' crates/roko-cli/src/graph_task_dispatch.rs && grep -q 'fn probed_ladder_config' crates/roko-cli/src/graph_task_dispatch/failover.rs && grep -c 'held_at_the_limiter(&dispatcher' crates/roko-cli/src/graph_task_dispatch/failover.rs | grep -qx 3 && grep -qw 'fn a_call_held_mid_run_waits_and_continues_its_conversation' crates/roko-cli/src/graph_task_dispatch/failover.rs && cargo test -p roko-cli --lib -- graph_task_dispatch::failover::tests::a_held_call graph_task_dispatch::failover::tests::a_call_held_mid_run"
+
+[closed]
+at = 2026-12-22
+at_ts = "2026-12-22T20:04:59Z"
+commit = "94d479679"
+by = "r3-provider-limits (refactor round 3)"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+claimed_at = "2026-12-22T18:19:44Z"
+model = "claude-opus-5-5"
+forced = false
+evidence = "94d479679: the three held-call tests end the other call a set time after the task's call is held (held_at_the_limiter: the run's limiter gave the call its requests-a-minute slot, the stand-in has not got it, and only the other call is in flight), so the hold lasts that long however late the call comes; test 2 holds 9 s against its 8 s try bound, test 3 holds 8 s against a 10 s provider timeout (13 s silent without the queue, 5 s with it). With gap-fd15bb each run takes its requests a minute from its own factory's limiter, so the mock_api tests share no bucket: a probe of the process-wide limiter over all graph_task_dispatch tests at 6 threads saw 6 calls take a slot there, all rung probes, now one provider id per test (probed_ladder_config). Every stand-in has a base path of its own (stand_in_base_url), so no learned limit carries over a reused port. On an instrumented build: the new tests pass with dispatch 4 s late, a first answer 4 s late, and both with a 5.5 s first answer; the old ones passed with the hold broken when dispatch came 7 s late (test 1), failed with a first answer 5.5 s late (test 2), and passed with the queue unsaid when the first answer came 4 s late (test 3); each new test fails with its behaviour broken (test 1: held calls failing at once and no wait for the run's own calls, a substitute ran; test 2: held calls failing at once, the conversation restarted, or the queue unsaid, stopped at its bound; test 3: the queue unsaid, cut at the timeout). rcargo test -p roko-cli --lib 3614 passed, 0 failed, 8 ignored (graph_task_dispatch 519 passed, 1 ignored); clippy -p roko-cli --no-deps -D warnings clean; nightly fmt."
 +++
 
 ## Problem

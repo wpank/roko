@@ -2,15 +2,16 @@
 id = "gap-b57fd6"
 kind = "gap"
 title = "docs/v3's crate visualizations (ArchitectureExplorer.vue, CrateGraph3D.vue) hold stale per-crate line and test counts and dependency lists"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-17
-updated = 2026-12-17
-last_verified = 2026-12-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "b5aa4bbec"
 source = "refactor round 2 (R2-21 docs4) while fixing gap-2bdfb0, 2026-12-17"
 discovered_from = "gap-2bdfb0"
 anchors = ["docs/v3/.vitepress/components/ArchitectureExplorer.vue", "docs/v3/.vitepress/components/CrateGraph3D.vue"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-2bdfb0"], supersedes = [
 
 [[verify]]
 command = "! grep -qE '(loc|tests): [0-9]|deps: \\[' docs/v3/.vitepress/components/ArchitectureExplorer.vue docs/v3/.vitepress/components/CrateGraph3D.vue && python3 tools/docs_integrity/crate_graph.py --check && python3 -m unittest tools.docs_integrity.test_crate_graph"
+
+[closed]
+at = 2026-12-22
+at_ts = "2026-12-22T19:05:29Z"
+commit = "b5aa4bbec"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-22T18:20:33Z"
+forced = false
+evidence = "b5aa4bbec: ArchitectureExplorer.vue and CrateGraph3D.vue import docs/v3/.vitepress/data/crates.json and hold no crate table, count or dependency list of their own. tools/docs_integrity/crate_graph.py writes crates.json from each member Cargo.toml (layer, normal dependencies on members, optional ones with their features) and the hand-written docs/v3/.vitepress/data/crates.toml (tiers; per crate its tier, page, description); its --check runs in Docs Lint, which now also triggers on crates/*/Cargo.toml and apps/*/Cargo.toml, and fails on stale data, a layered crate with no entry, or an entry with a non-member, unknown field or tier, or missing page. The verify passes (no count or deps literal in either component, crate_graph.py --check, its 6 tests); the docs_integrity and tools suites, the link and member-README checks pass; npm run docs:build passes, and in headless Chromium both drawings render the 29 crates from the data (2D: 113 edges, 9 optional; 3D: 29 spheres) on a scratch build with raw HTML on (bug-acba66 filed: the site config keeps pages from mounting components)"
 +++
 
 ## Problem

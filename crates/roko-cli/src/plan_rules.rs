@@ -712,7 +712,7 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::*;
-    use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+    use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
     use crate::task_parser::TasksFile;
 
     /// A plan that breaks many rules at once; two of its tasks have
@@ -824,6 +824,7 @@ read_files = [{ path = "docs/missing.md" }]
                 workspace.path(),
                 &workspace.path().join("unsaved"),
                 PlanExecutionPolicy::fast(),
+                &PlanOutputs::new(),
             )
             .into_iter()
             .map(|violation| violation.rule.id.to_string()),

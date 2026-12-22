@@ -15,6 +15,7 @@ use roko_gate::AcceptanceContract;
 use serde::Serialize;
 use toml::Value;
 
+use roko_cli::plan_policy::PlanOutputs;
 use roko_cli::plan_rules::{self as rules, PlanRule};
 use roko_cli::task_parser::{
     CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, detect_cycle_nodes,
@@ -301,12 +302,8 @@ fn validate_plans_dir_impl(
     on_this_machine: bool,
 ) -> Result<ValidationReport> {
     let tasks_files = collect_tasks_files(dir)?;
-    let checks = PlanChecks::new(
-        models,
-        workdir,
-        on_this_machine,
-        collect_plan_output_paths(&tasks_files),
-    );
+    let plan_outputs = collect_plan_output_paths(&tasks_files);
+    let checks = PlanChecks::new(models, workdir, on_this_machine, &plan_outputs);
     let mut plans = Vec::with_capacity(tasks_files.len());
     let mut totals = Totals {
         plans_checked: tasks_files.len(),
@@ -338,15 +335,19 @@ fn validate_plans_dir_impl(
 /// resolve against `plan_dir`, and the rules are the ones `roko plan
 /// validate` runs on that one plan, so a source passes here exactly when it
 /// would pass there once saved, and is refused on the same findings
-/// ([`PlanDiagnostics::blocking`]).
+/// ([`PlanDiagnostics::blocking`]). `plan_outputs` holds what the plans of
+/// the plan's set write ([`collect_plan_output_paths`]) when it is checked as
+/// one of a set, as `plan validate` checks a plans directory; a plan checked
+/// on its own has none.
 #[must_use]
 pub fn validate_plan_text(
     plan_dir: &Path,
     content: &str,
     models: Option<&IndexMap<String, ModelProfile>>,
     workdir: Option<&Path>,
+    plan_outputs: &PlanOutputs,
 ) -> PlanDiagnostics {
-    PlanChecks::new(models, workdir, false, HashMap::new())
+    PlanChecks::new(models, workdir, false, plan_outputs)
         .plan(&plan_dir.join("tasks.toml"), content)
 }
 
@@ -364,7 +365,7 @@ struct PlanChecks<'a> {
     portable: roko_cli::plan_generate::Probe,
     /// What this machine can run, when `plan validate --dynamic` asks.
     machine: Option<roko_cli::plan_generate::Probe>,
-    plan_output_paths: HashMap<String, BTreeSet<String>>,
+    plan_outputs: &'a PlanOutputs,
 }
 
 impl<'a> PlanChecks<'a> {
@@ -372,7 +373,7 @@ impl<'a> PlanChecks<'a> {
         models: Option<&'a IndexMap<String, ModelProfile>>,
         workdir: Option<&'a Path>,
         on_this_machine: bool,
-        plan_output_paths: HashMap<String, BTreeSet<String>>,
+        plan_outputs: &'a PlanOutputs,
     ) -> Self {
         Self {
             models,
@@ -383,7 +384,7 @@ impl<'a> PlanChecks<'a> {
                 .unwrap_or_default(),
             portable: roko_cli::plan_generate::Probe::portable(),
             machine: on_this_machine.then(roko_cli::plan_generate::Probe::default),
-            plan_output_paths,
+            plan_outputs,
         }
     }
 
@@ -397,16 +398,24 @@ impl<'a> PlanChecks<'a> {
             workspace_config,
             portable,
             machine,
-            plan_output_paths,
+            plan_outputs,
         } = self;
         let mut plan = validate_tasks_text(tasks_path, content, *models);
         if let Some(workdir) = *workdir {
-            let ref_diagnostics = if plan_output_paths.len() <= 1 {
-                file_reference_diagnostics(tasks_path, content, workdir, &HashMap::new())
+            // Whether a read prerequisite is there: the file-reference pass
+            // and the execution policy answer it from the same outputs, so
+            // the PLAN_030/PLAN_031 warning the lint shows is the
+            // PLAN_CONTEXT_MISSING a run refuses. A plan alone in its set
+            // depends on no other plan of it.
+            let alone = PlanOutputs::new();
+            let plan_outputs = if plan_outputs.len() > 1 {
+                *plan_outputs
             } else {
-                file_reference_diagnostics(tasks_path, content, workdir, plan_output_paths)
+                &alone
             };
-            if let Ok(ref_diagnostics) = ref_diagnostics {
+            if let Ok(ref_diagnostics) =
+                file_reference_diagnostics(tasks_path, content, workdir, plan_outputs)
+            {
                 plan.diagnostics.extend(ref_diagnostics);
             }
 
@@ -417,6 +426,7 @@ impl<'a> PlanChecks<'a> {
                     workdir,
                     plan_dir,
                     roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
+                    plan_outputs,
                 ) {
                     // `content` is the plan's tasks.toml, read from
                     // `tasks_path` or about to be saved there, so whether that
@@ -432,8 +442,7 @@ impl<'a> PlanChecks<'a> {
                     );
                     // A missing read prerequisite is shown once, by the
                     // file-reference pass above as a PLAN_030/PLAN_031
-                    // warning, which knows declared cross-plan outputs; the
-                    // run is still refused on it.
+                    // warning; the run is still refused on it.
                     if issue.rule.lint_reports_as.is_some() {
                         plan.shown_as_other.push(diagnostic);
                     } else {
@@ -2758,8 +2767,13 @@ fn parsed_plan_id(parsed: &Value) -> String {
         .to_string()
 }
 
-fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> HashMap<String, BTreeSet<String>> {
-    let mut outputs = HashMap::<String, BTreeSet<String>>::new();
+/// What the plans of a set, the tasks.toml files `tasks_files`, write
+/// ([`PlanOutputs`]): each task's `files` and `write_files`, by its plan's
+/// `[meta] plan`. A tasks.toml that cannot be read or parsed writes nothing
+/// here.
+#[must_use]
+pub fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> PlanOutputs {
+    let mut outputs = PlanOutputs::new();
 
     for tasks_path in tasks_files {
         let Ok(content) = std::fs::read_to_string(tasks_path) else {
@@ -2780,7 +2794,7 @@ fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> HashMap<String, BTreeSe
 fn dependency_created_paths(
     task: &TaskPathReferences,
     tasks_by_id: &HashMap<String, TaskPathReferences>,
-    plan_output_paths: &HashMap<String, BTreeSet<String>>,
+    plan_output_paths: &PlanOutputs,
 ) -> BTreeSet<String> {
     let mut created = BTreeSet::new();
     let mut visited = HashSet::new();
@@ -2852,7 +2866,7 @@ fn file_reference_diagnostics(
     tasks_path: &Path,
     content: &str,
     workdir: &Path,
-    plan_output_paths: &HashMap<String, BTreeSet<String>>,
+    plan_output_paths: &PlanOutputs,
 ) -> Result<Vec<Diagnostic>> {
     let parsed: Value =
         toml::from_str(content).with_context(|| format!("parse TOML {}", tasks_path.display()))?;

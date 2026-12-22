@@ -810,14 +810,28 @@ fn include_beside_src(source_dir: &Path, header_dir: &Path) -> bool {
     false
 }
 
+/// The files each plan of a set writes (its tasks' `files`), by plan id
+/// (`[meta] plan`): what a task of another plan of the set that depends on
+/// it (`depends_on_plan`) may read before the file exists, since a set runs
+/// a plan only once the plans it depends on have succeeded. A plan checked
+/// on its own has none.
+pub type PlanOutputs = HashMap<String, BTreeSet<String>>;
+
 /// Validate paths, regular-file identity, and explicit symbol anchors before
 /// the plan enters the runner.
+///
+/// A declared read that does not exist yet is no missing prerequisite when
+/// something the task waits for writes it: a task it depends on, or a plan
+/// of `plan_outputs` it depends on. The lint's file-reference pass
+/// (`plan_validate`, PLAN_030/PLAN_031) answers the same question the same
+/// way, so the finding it shows is the one that refuses a run.
 #[must_use]
 pub fn validate_plan_context(
     tasks: &TasksFile,
     workspace_root: &Path,
     plan_dir: &Path,
     policy: PlanExecutionPolicy,
+    plan_outputs: &PlanOutputs,
 ) -> Vec<PlanPolicyViolation> {
     let mut issues = validate_plan_budgets(tasks, policy);
     let canonical_root = match workspace_root.canonicalize() {
@@ -843,7 +857,14 @@ pub fn validate_plan_context(
         let Some(context) = &task.context else {
             continue;
         };
-        let dependency_outputs = transitive_dependency_outputs(task, &task_by_id);
+        let mut dependency_outputs = transitive_dependency_outputs(task, &task_by_id);
+        dependency_outputs.extend(
+            task.depends_on_plan
+                .iter()
+                .filter_map(|plan_id| plan_outputs.get(plan_id))
+                .flatten()
+                .cloned(),
+        );
         let mut readable_contents = Vec::new();
         for read_file in &context.read_files {
             let relative = match validate_repo_relative_path(&read_file.path) {
@@ -1911,6 +1932,7 @@ mod tests {
             root.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
         );
         assert!(
             issues
@@ -1944,7 +1966,13 @@ mod tests {
         let with = TasksFile::parse_str(&toml("source_prd = \"missing-prd\"")).expect("old plan");
         let without = TasksFile::parse_str(&toml("")).expect("plan");
         let validate = |plan: &TasksFile| {
-            validate_plan_context(plan, root.path(), &plan_dir, PlanExecutionPolicy::normal())
+            validate_plan_context(
+                plan,
+                root.path(),
+                &plan_dir,
+                PlanExecutionPolicy::normal(),
+                &PlanOutputs::new(),
+            )
         };
         assert_eq!(validate(&with), validate(&without));
     }
@@ -2116,11 +2144,17 @@ mod tests {
         let mut plan = tasks(writer);
         plan.tasks.push(reader);
         let range_issues = |plan: &TasksFile| {
-            validate_plan_context(plan, root.path(), &plan_dir, PlanExecutionPolicy::normal())
-                .into_iter()
-                .filter(|issue| issue.rule == &rules::PLAN_CONTEXT_RANGE)
-                .map(|issue| issue.message)
-                .collect::<Vec<_>>()
+            validate_plan_context(
+                plan,
+                root.path(),
+                &plan_dir,
+                PlanExecutionPolicy::normal(),
+                &PlanOutputs::new(),
+            )
+            .into_iter()
+            .filter(|issue| issue.rule == &rules::PLAN_CONTEXT_RANGE)
+            .map(|issue| issue.message)
+            .collect::<Vec<_>>()
         };
         assert!(range_issues(&plan).is_empty(), "{:?}", range_issues(&plan));
 

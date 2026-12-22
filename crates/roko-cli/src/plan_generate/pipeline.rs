@@ -6851,7 +6851,7 @@ command = "cargo test -p <crate> -- <test_name>"
     /// a future change to `plan_policy` cannot silently break the auto-fix path.
     #[test]
     fn plan_context_missing_message_is_parseable() {
-        use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+        use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
@@ -6903,6 +6903,7 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
         );
 
         let missing: Vec<_> = violations
@@ -6928,7 +6929,7 @@ command = "true"
     /// starts past the end is left for the check to refuse.
     #[test]
     fn generated_plan_context_range_past_eof_is_clamped() {
-        use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+        use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
@@ -6985,11 +6986,17 @@ command = "true"
         let mut tasks_file =
             crate::task_parser::TasksFile::parse_str(toml_src).expect("test TOML must parse");
         let ranges = |tasks: &crate::task_parser::TasksFile| {
-            validate_plan_context(tasks, dir.path(), &plan_dir, PlanExecutionPolicy::normal())
-                .into_iter()
-                .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_RANGE)
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
+            validate_plan_context(
+                tasks,
+                dir.path(),
+                &plan_dir,
+                PlanExecutionPolicy::normal(),
+                &PlanOutputs::new(),
+            )
+            .into_iter()
+            .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_RANGE)
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
         };
         assert_eq!(ranges(&tasks_file).len(), 2, "{:?}", ranges(&tasks_file));
 
@@ -7015,7 +7022,7 @@ command = "true"
     /// and re-validating, no further PLAN_CONTEXT_MISSING violations remain.
     #[test]
     fn dropping_missing_read_files_clears_context_violations() {
-        use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+        use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
@@ -7063,6 +7070,7 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
         );
         let missing_paths: std::collections::HashSet<String> = violations
             .iter()
@@ -7088,6 +7096,7 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
         );
         let still_missing: Vec<_> = remaining
             .iter()

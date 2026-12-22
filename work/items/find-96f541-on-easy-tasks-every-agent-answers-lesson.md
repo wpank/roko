@@ -9,13 +9,16 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-cli/runtime-feedback", "roko-neuro"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-50"
-anchors = ["crates/roko-cli/src/runtime_feedback/verified_knowledge.rs"]
+anchors = ["crates/roko-cli/src/runtime_feedback/verified_knowledge.rs", "crates/roko-neuro/src/knowledge_store/pending.rs::confirm_by_surfacing"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn retrieved_but_uncited_entry_gains_no_confidence' crates/roko-neuro/ && cargo test -p roko-neuro retrieved_but_uncited_entry_gains_no_confidence"
 +++
 
 ## Problem
@@ -76,3 +79,5 @@ the same two patterns. Evidence: `tmp/hermes-roko-v6/dogfood-will/evidence/run3/
   ADSR and SVF entries, with which it shares no topic.
 
 The knowledge outcome log never credits any of them on Graph runs (bug-0a7ec1).
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. Since the last check, tiers move by one PromotionRule (176b38775, 2f42005af): Transient to Working at transient_confirmations confirmations with confidence >= 0.5, Working to Consolidated at working_contexts distinct contexts with confidence >= 0.6. That slows the minutes-long promotion seen in run 3, but a surfacing pass still counts as a confirmation and raises confidence by 0.03 whether or not the agent cited the entry (crates/roko-neuro/src/knowledge_store/pending.rs:241, confirm_by_surfacing). Neither the decision on change notes (1) nor a bug for (2) has been recorded.

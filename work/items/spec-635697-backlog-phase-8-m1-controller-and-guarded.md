@@ -8,9 +8,9 @@ severity = "p2"
 goal = "cybernetic"
 subsystem = ["unknown"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire/PACKAGES.md"
 anchors = []
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -59,3 +59,5 @@ Every package of this phase is done.
 - Held tasks and deferred decisions are not filed; see the backlog folder.
 
 Checked 2026-10-27: 2026-10-26 sweep: 10/12 packages done. PK68/gap-681741 and PK69/gap-11cec6 (both live ViabilityBench campaign runs) remain open, consistent with the live-run/provider-billing blockers also noted on spec-567e52 and spec-446a41.
+
+Checked 2026-12-22 at 0fce7fe60: unchanged since 2026-10-27. PK68 (gap-681741) and PK69 (gap-11cec6), both live ViabilityBench runs, remain open and are held on Will's deferred decisions 3333, 3346, 3363 and 7101; the other 10 packages are done.

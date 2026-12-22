@@ -9,12 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-19
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-2110e8 worker, 2026-10-19 (budget.rs review on main 050f30ea8)"
 discovered_from = "bug-2110e8"
-anchors = ["crates/roko-cli/src/dispatch/model_routing.rs::RoutingInputs", "crates/roko-cli/src/graph_task_dispatch/budget.rs::effective_routing_budget"]
+anchors = ["crates/roko-cli/src/dispatch/model_routing.rs::RoutingInputs", "crates/roko-cli/src/graph_task_dispatch/budget.rs::effective_routing_budget", "crates/roko-cli/src/graph_task_dispatch/try_run.rs:942"]
 links = { depends_on = [], blocks = [], related = ["bug-4fabd0", "bug-2110e8"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -70,3 +70,5 @@ Written in two places, copied once, read nowhere. Unrelated `budget_remaining` v
 
 - Found by the bug-2110e8 worker (claude-agent, 2026-10-19). bug-2110e8 kept the reservation's size, so this is
   unchanged by it.
+
+Checked 2026-12-22 at 0fce7fe60: still open. The DispatchContext is now built in crates/roko-cli/src/graph_task_dispatch/try_run.rs (:942); graph_task_dispatch/streaming.rs, named under Where, was deleted with the unused streaming dispatch (d45eebd41). RoutingInputs::from_task copies the value at model_routing.rs:165 and nothing reads it.

@@ -9,11 +9,12 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-speed, the lead's ask after gap-dc24dd"
 discovered_from = "agent:roko-speed (round v7)"
-anchors = ["crates/roko-cli/src/commands/plan.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs::deliver_plan_to_batch"]
+anchors = ["crates/roko-cli/src/commands/plan.rs::PlanRunArgs", "crates/roko-cli/src/graph_execution/plan_runner.rs::deliver_plan_to_batch", "crates/roko-cli/src/graph_execution/delivery.rs::with_cold_check"]
 links = { depends_on = [], blocks = [], related = ["gap-dc24dd"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -68,3 +69,5 @@ makes the claim, not an edit to the plan.
   ship run, the one whose check backs 'builds from a clean clone', is where a person would want it without editing
   the plan". Not to be coded yet.
 - Related: gap-dc24dd (the warm regression checkout and `cold_verify`).
+
+2026-12-22 sweep at 0fce7fe60: still open. plan run's flags are now one PlanRunArgs struct (commands/plan.rs:289, b4d8ee639), which has no cold-check switch; deliver_plan_to_batch still reads only plan.tasks.meta.cold_verify (plan_runner.rs:3467), and the warning for cold_verify without per-task worktrees is at plan_runner.rs:3884.

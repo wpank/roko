@@ -9,11 +9,12 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/research", "roko-acp/bridge_events"]
 created = 2026-10-27
-updated = 2026-12-10
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-41e2de worker, 2026-10-27"
 discovered_from = "bug-41e2de"
-anchors = ["crates/roko-cli/src/commands/research.rs::record_research_episode", "crates/roko-acp/src/bridge_events/cost.rs::append_acp_episode"]
+anchors = ["crates/roko-cli/src/commands/research.rs::record_research_episode", "crates/roko-acp/src/bridge_events/cost.rs::append_acp_episode", "crates/roko-acp/src/bridge_events/prompt.rs:370"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-41e2de", "bug-bf7bb8"], supersedes = [], duplicate_of = "" }
 
@@ -87,3 +88,5 @@ duplicate capture builder is deleted; research.rs reads `Utc::now()` beside each
 `agent_exec::persist_capture_episode` via `record_research_episode`, and this item's first `[[verify]]` test,
 `research_capture_episode_starts_before_it_completes`, exists and passes. The ACP half (`append_acp_episode` in
 roko-acp's `bridge_events/cost.rs`) is unchanged and is what keeps this item open.
+
+2026-12-22 sweep (HEAD 0fce7fe60): the research half is fixed (a87c31719, e81fd0b4d). What remains is the ACP half: append_acp_episode (crates/roko-acp/src/bridge_events/cost.rs:85) still calls Episode::new and sets only duration_secs = dispatch_started.elapsed(); its caller takes dispatch_started = Instant::now() at bridge_events/prompt.rs:370 and passes it at prompt.rs:792 and :804, with no wall-clock start beside it. The fix is to read Utc::now() at prompt.rs:370, carry it with the Instant, and call episode.set_timing(started_at, elapsed_ms). The test acp_episode_starts_before_it_completes does not exist yet.

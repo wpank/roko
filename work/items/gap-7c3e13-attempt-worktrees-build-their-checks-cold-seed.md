@@ -9,11 +9,12 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/worktree"]
 created = 2026-10-17
-updated = 2026-10-17
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-be2a53 worker 2026-10-17: the item's plan offered a warm APFS clone per checkout; the fix dropped the shared dir instead"
 discovered_from = "work:bug-be2a53"
-anchors = ["crates/roko-cli/src/orchestrator/worktree/git_ops.rs::give_worktree_dependency_dirs"]
+anchors = ["crates/roko-cli/src/orchestrator/worktree/git_ops.rs::give_worktree_dependency_dirs", "crates/roko-cli/src/orchestrator/worktree/build_trees.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-be2a53"], supersedes = [], duplicate_of = "" }
 
 [[verify]]

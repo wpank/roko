@@ -9,11 +9,12 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-cli/dispatch", "roko-core/config"]
 created = 2026-10-21
-updated = 2026-10-21
-last_verified = 2026-10-21
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-51d2ca (2026-10-21)"
 discovered_from = "gap-51d2ca"
-anchors = ["crates/roko-cli/src/dispatch/factory.rs::SharedAgentFactory::new", "crates/roko-core/src/config/routing.rs::RoutingConfig", "crates/roko-core/src/config/learning.rs::LearningConfig"]
+anchors = ["crates/roko-cli/src/dispatch/factory.rs::SharedAgentFactory::new", "crates/roko-cli/src/dispatch/model_routing.rs::ModelRouter::with_explore_epsilon", "crates/roko-core/src/config/routing.rs::RoutingConfig", "crates/roko-core/src/config/learning.rs::LearningConfig"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-51d2ca"], supersedes = [], duplicate_of = "" }
 
@@ -66,3 +67,5 @@ behaviour for option 2.
 ## Done when
 
 The `[[verify]]` command passes.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. 237536f7f moved the router setup into the factory itself, but the rule is the same: factory.rs:265-275 zeroes epsilon only in maximize mode and stops only rung draws when frozen. The design choice (option 1 or 2) is still open.

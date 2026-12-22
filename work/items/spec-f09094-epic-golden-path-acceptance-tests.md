@@ -9,12 +9,12 @@ goal = "golden-path"
 size = "L"
 subsystem = ["roko-cli/tests", ".github/workflows"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e11"
 discovered_from = "tmp/cybernetic-harness/workstreams/assessment/W8-roko-as-executor.md (canaries C1-C8 and GP)"
-anchors = ["crates/roko-cli/tests/common/mod.rs", ".github/workflows/ci.yml"]
+anchors = ["crates/roko-cli/tests/golden_path_suite.rs::golden_path_suite_covers_c1_to_c8", "crates/roko-cli/tests/golden_path_acceptance.rs", "crates/roko-cli/tests/common/mod.rs", ".github/workflows/ci.yml"]
 doc = "tmp/cybernetic-harness/workstreams/PLAN.md"
 lane = "rust-cold"
 links = { depends_on = ["gap-3aa9cb", "gap-f30b8e"], blocks = [], related = ["gap-cd3529", "gap-0e2c40", "gap-af00b1", "gap-b954ad", "gap-987064", "gap-9eebcb", "gap-e21595"], supersedes = [], duplicate_of = "" }
@@ -90,3 +90,7 @@ This is the implementation plan. These are tests of Roko, not the way the backlo
 - W8 proposed a canary *plan* (`plans/golden-path-canary/`); `PLAN.md` E11 uses Rust integration tests instead.
 
 Checked 2026-10-27: 'Current state' is stale and should say the golden-path suite and fixture plan now exist in CI (crates/roko-cli/tests/golden_path_suite.rs, golden_path_acceptance.rs); the only remaining gap is gap-f30b8e's live pass^3 run, which has not happened.
+
+2026-12-22 sweep (HEAD 0fce7fe60): unchanged. The CI suite (ci.yml golden-path job, :49-93) and both canary tests exist; the epic waits only on gap-f30b8e's live pass^3, which has not been run. Its Current state section, written at 41c7ffbd6, is stale on everything else.
+
+The [[verify]] command is unsound. Proposed replacement, not yet validated: `Both verifies pass today while the epic is open, because its remaining condition is gap-f30b8e's live pass^3; add gap-f30b8e's status as the check, e.g. grep -q '^status = "done"' work/done/gap-f30b8e-*.md && grep -rqw 'fn golden_path_suite_covers_c1_to_c8' crates/roko-cli/tests/ && cargo test -p roko-cli --test golden_path_suite`.

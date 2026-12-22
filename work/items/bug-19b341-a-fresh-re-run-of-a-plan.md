@@ -9,9 +9,9 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/orchestrator", "roko-cli/graph_execution"]
 created = 2026-10-17
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-dogfood-will#R4-4"
 discovered_from = "agent:dogfood-will (round v6 run 4, 2026-10-17)"
 anchors = ["crates/roko-cli/src/orchestrator/worktree/mod.rs::format_attempt_worktree_id", "crates/roko-cli/src/graph_execution/workspaces.rs::WorktreeExecutionWorkspaceProvider"]
@@ -83,3 +83,5 @@ state but not its kept attempt branches.
   two runs' logs (`tmp/hermes-roko-v6/dogfood-will/logs/g4-strong.out`, `g4-top.out`).
 
 Checked 2026-10-27: 2026-10-26 sweep: still open. The three commits since 2026-10-17 that touched workspaces.rs/worktree/mod.rs (warm CMake build-tree copies, build-output filtering, registration-file merge) did not scope attempt checkout ids by run; worktree_id (workspaces.rs:103-104) still hashes only plan_id/task_id/attempt.
+
+2026-12-22 sweep (0fce7fe60): still open. The worktree commits since 2026-10-27 (54f097438, a3f2cd2fb, c3fd2aed5) removed unused manager methods and loosened the umask check but left attempt checkout ids run-free: workspaces.rs:103-104 still hashes plan, task and attempt through format_attempt_worktree_id, and format_attempt_branch_name (worktree/mod.rs:392) names the branch from that id. commands/attempts.rs, named under Where, was deleted in 9ac0084c0 with Runner-v2's run state.

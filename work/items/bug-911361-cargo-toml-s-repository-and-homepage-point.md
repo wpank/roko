@@ -9,12 +9,12 @@ size = "S"
 goal = "release"
 subsystem = ["workspace/cargo"]
 created = 2026-09-28
-updated = 2026-12-10
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
 discovered_from = "audit:tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
-anchors = ["Cargo.toml:106", "Cargo.toml:107", "crates/roko-cli/src/deployment.rs::new_for_roko", "crates/roko-agent/src/provider/openrouter_meta.rs::HTTP_REFERER", "crates/roko-cli/src/daemon/systemd.rs", "crates/roko-cli/src/share.rs", "Dockerfile", "docker/roko.Dockerfile", "docs/v3/.vitepress/config.ts"]
+anchors = ["Cargo.toml:95", "Cargo.toml:96", "chain/Cargo.toml:29", "crates/roko-agent/src/provider/openrouter_meta.rs::HTTP_REFERER", "crates/roko-cli/src/daemon/systemd.rs", "crates/roko-fs/src/observability.rs:673", "Dockerfile", "docker/roko.Dockerfile", "docs/v3/.vitepress/config.ts"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -154,3 +154,5 @@ Checked 2026-10-27: Re-verified 2026-10-26: two files not in the item's original
 2026-12-10 (gap-2339aa): docs/v1 moved to docs/archive/v1 when docs/v3 became the canonical docs tree, so the
 verify's exclusion follows it as `':(exclude)docs/archive/'` (docs/archive/v2-depth has no match). The archived
 trees are not maintained, like docs/v1 before; where the text above says `docs/v1/`, read `docs/archive/v1/`.
+
+Checked 2026-12-22 at 0fce7fe60: still open. Cargo.toml:95-96 and the new chain workspace's chain/Cargo.toml:29-30 still name github.com/nunchi/roko; 26 tracked files (40 lines) outside work/ and docs/archive/ still match. The cosign identity in code is gone: SigstoreVerifier and crates/roko-cli/src/deployment.rs were deleted as unused in 4d4a373f9, so the supply-chain hole no longer exists in code; the cosign certificate-identity examples remain in docs/v3/32-DEPLOYMENT.md:333 and docs/v3/depth/32-deployment/packaging-and-distribution.md:318. The share.rs footer (ed8cb1dbf), docker/gateway.Dockerfile (7923929a9), the demo app's Share page (d1650d37e), roko-primitives' README (bbc00aaeb) and safety/path.rs's link definitions (fc9192317) no longer contain the URL. Add chain/Cargo.toml and crates/roko-fs/src/observability.rs to Plan step 2's file list; benchmarks/viabilitybench/reports/refiner-cost/refine.jsonl still matches too.

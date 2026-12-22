@@ -9,12 +9,16 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-11-13
-updated = 2026-11-18
-last_verified = 2026-11-13
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 lead, on gap-9bfb4e's phase 6 reading (6/6 tasks · 11m 51s · $5.77 · 7/7 checks)"
 discovered_from = "agent:team-lead (round v8)"
-anchors = ["crates/roko-cli/src/commands/diagnose.rs::RunIndex", "crates/roko-learn/src/telemetry/records.rs::RunInvocation"]
+anchors = ["crates/roko-cli/src/commands/diagnose.rs::RunIndex", "crates/roko-cli/src/commands/diagnose.rs::run_readings", "crates/roko-learn/src/telemetry/records.rs::RunInvocation"]
 links = { depends_on = [], blocks = [], related = ["gap-9bfb4e", "gap-1ac9eb", "bug-addd24", "bug-7a62d9"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_resumed_runs_time_counts_every_part' crates/roko-cli/src && cargo test -p roko-cli --lib a_resumed_runs_time_counts_every_part"
 +++
 
 ## Problem
@@ -62,3 +66,5 @@ serve's run handle.
 
 A resumed run's TIME counts every part. While a resume runs, its plan check row and live spend show. The `[[verify]]`
 is to be written with the fix (no fix this round, the lead's call).
+
+2026-12-22 sweep (main 0fce7fe60): the live spend part is fixed (8aba09b6b, bug-80c642: run_readings reads SPENT from the checkpoint). What remains: TIME is still one index's last run_completed.duration_ms (diagnose.rs run_readings, RunIndex::read reads only the checkpoint run id's index; within one index a resume resets it to the last part), so a resumed run's TIME is not the sum of its parts; a serve resume's plan check row is in the index of its own run id, which RunInvocation (records.rs:1864) still does not name (gap-1ac9eb, gap-2cd0ec open).

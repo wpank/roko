@@ -9,8 +9,9 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-learn/self_model"]
 created = 2026-10-17
-updated = 2026-10-20
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-dogfood-will#R3-4"
 discovered_from = "agent:dogfood-will (round v6 run 3, 2026-10-16)"
 anchors = ["crates/roko-learn/src/self_model/cascade.rs::after_failure", "crates/roko-cli/src/graph_task_dispatch/self_model.rs::GraphTaskDispatcher::report_self_model_action"]
@@ -97,3 +98,5 @@ Shadow mode reports the forecast's action as a diagnosis on every attempt it wou
     move down to.
   - Plan step 2 ("`best` taken over the options the policy weighed") covers it. The run's `predictions.jsonl` has the
     rows.
+
+2026-12-22 sweep at 0fce7fe60: still open. Since filing, a909be764 made a forecast-driven abandon also need the prior below P_ABANDON (cascade.rs:256-261), but StepAction::Abandon (cascade.rs:219) still carries no reason and the report's wording and best-over-all-candidates are unchanged (self_model.rs:934-967).

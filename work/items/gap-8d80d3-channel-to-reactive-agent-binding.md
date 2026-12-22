@@ -10,9 +10,9 @@ goal = "features"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-runtime"]
 created = 2026-09-21
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/428-channel-to-reactive-agent-binding.md#428 — Channel-to-Reactive-Agent Binding"
 discovered_from = "audit:tmp/backlog/archive/428-channel-to-reactive-agent-binding.md#428 — Channel-to-Reactive-Agent Binding"
 anchors = ["crates/roko-runtime/src/channel_binding.rs::ChannelBindingRouter", "crates/roko-runtime/src/lib.rs", "crates/roko-runtime/src/reactive_agent.rs::ReactiveAgentSupervisor", "crates/roko-runtime/src/reactive_agent.rs::TriggerCondition", "crates/roko-core/src/config/channels.rs::ChannelConfig", "crates/roko-serve/src/routes/webhooks.rs::slack_webhook", "crates/roko-serve/src/state.rs::AppState"]
@@ -147,3 +147,5 @@ Re-verified 2026-09-29: unchanged. The router, the adapters it would bind (roko-
 2026-10-17 (gap-7ebc4f): parked, still not wired. `crates/roko-runtime/src/lib.rs` now declares `channel_binding`, `platforms` and `adapters` behind roko-runtime's `channels` feature, which is off by default and also turns on roko-core's `channels` (so `config::channels::ChannelConfig` compiles). `ChannelBindingRouter` compiled as it was apart from rustfmt, and its 4 tests pass with `cargo test -p roko-runtime --features channels channel_binding`. A default build still leaves it out, and it still has no caller. The other channel-layer orphans in `src/` (`command_dispatcher.rs`, `delivery.rs`, …) remain undeclared: gap-092d24.
 
 Checked 2026-10-27: 2026-10-26 sweep: unchanged since the 2026-10-17 gap-7ebc4f note. Flagging a verify soundness issue: the suggested verify's cargo test -p roko-runtime channel_message_wakes_bound_reactive_agent would match 0 tests (exit 0, vacuously pass) unless --features channels is added, since the whole module only compiles under that feature; channel_binding.rs's actual tests are named router_starts_empty, add_binding_registers_entry, route_publishes_pulse_on_bus and route_with_no_binding_does_not_panic, not channel_message_wakes_bound_reactive_agent (which still doesn't exist anywhere).
+
+2026-12-22 sweep at 0fce7fe60: still parked and unwired. Since 56202b327 (2026-12-10) roko-runtime's reactive_agent module (ReactiveAgentSupervisor, TriggerCondition at reactive_agent.rs:66) is also behind the channels feature (lib.rs:63-64), so a default build has no reactive-agent supervisor at all; reviving this item means enabling roko-runtime/channels in roko-serve. ChannelBindingRouter and ReactiveAgentSupervisor still have no caller in roko-serve or roko-cli; slack_webhook is at routes/webhooks.rs:455 and AppState.pulse_bus at state.rs:1064.

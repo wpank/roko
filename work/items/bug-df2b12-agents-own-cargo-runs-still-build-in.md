@@ -9,11 +9,12 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-core/child_env"]
 created = 2026-10-17
-updated = 2026-10-17
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-be2a53 worker 2026-10-17: the check-side fix leaves tool commands and provider CLIs on the shared dir"
 discovered_from = "work:bug-be2a53"
-anchors = ["crates/roko-core/src/child_env.rs::apply_gate_env"]
+anchors = ["crates/roko-core/src/child_env.rs::apply_gate_env", "crates/roko-core/src/child_env.rs::CredentialScrub", "crates/roko-core/src/child_env.rs::drop_shared_build_dirs", "crates/roko-std/src/tool/builtin/bash.rs", "crates/roko-std/src/tool/builtin/run_tests.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-be2a53"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -64,3 +65,5 @@ Checks follow the rule since bug-be2a53. Tool commands and provider CLIs do not.
 
 - [ ] A tool command an agent runs in an attempt worktree does not inherit a `CARGO_TARGET_DIR` outside it, and a
   test pins it.
+
+2026-12-22 sweep: still true at 0fce7fe60. apply_gate_env (roko-core child_env.rs:691) keeps any CARGO_TARGET_DIR; drop_shared_build_dirs runs only for check commands (apply_check_env_with). roko-std's bash_tool_keeps_toolchain_env test pins the current behaviour (it expects CARGO_TARGET_DIR=/tmp/tool-target kept with the worktree at temp_dir), so the fix must change that test. The FAST-lane sharing in dispatch_v2.rs is gone (find-30598f); step 2 of the plan no longer applies.

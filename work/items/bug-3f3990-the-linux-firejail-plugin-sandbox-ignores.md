@@ -9,12 +9,12 @@ goal = "release"
 size = "M"
 subsystem = ["roko-cli/runner", "roko-plugin"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
 discovered_from = "tmp/cybernetic-harness/workstreams/PROGRESS.md (wk-ci2's report on find-8cc7ac)"
-anchors = ["crates/roko-cli/src/runner/extension_loader.rs::macos_seatbelt_profile", "crates/roko-cli/src/runner/extension_loader.rs", "crates/roko-plugin/src/manifest.rs"]
+anchors = ["crates/roko-cli/src/runner/extension_loader.rs::macos_seatbelt_profile", "crates/roko-cli/src/runner/extension_loader.rs::seatbelt_allowed_roots", "crates/roko-cli/src/runner/extension_loader.rs:297", "crates/roko-plugin/src/manifest.rs"]
 lane = "rust-cold"
 parent = "spec-ba7bea"
 links = { depends_on = [], blocks = [], related = ["find-8cc7ac", "gap-585bd2"], supersedes = [], duplicate_of = "" }
@@ -60,3 +60,5 @@ At ad391f99a the two platforms differ as described. No test covers the firejail 
 - Check the flag semantics against the firejail version CI installs. `--private=` sets the home directory; it doesn't restrict writes elsewhere.
 
 Checked 2026-10-27: 2026-10-26 sweep: still open; the two touching commits only changed manifest.rs doc comments and the PRD-pipeline removal, not the firejail launcher.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. The firejail arm is now crates/roko-cli/src/runner/extension_loader.rs:297-322 (inside the launcher's command method) and says outright that firejail gets no per-path write rules (`let _ = sandbox;`); the Seatbelt profile is at :332-361 and seatbelt_allowed_roots at :363.

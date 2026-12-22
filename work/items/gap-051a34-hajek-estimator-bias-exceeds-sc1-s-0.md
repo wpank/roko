@@ -9,9 +9,9 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["benchmarks/viabilitybench/audit"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "backlog wave reports 2026-10-02 (PK28 gap-c06ff3)"
 discovered_from = "gap-c06ff3 (backlog task 7107); independently reproduced, see body"
 anchors = ["benchmarks/viabilitybench/audit/estimate.py::estimate", "benchmarks/viabilitybench/audit/lottery.py::tilt", "benchmarks/viabilitybench/audit/tests/test_estimate.py::test_wilson_interval_meets_coverage_in_every_cell"]
@@ -112,3 +112,5 @@ Pick one (or combine):
   rho=0.10 first slice) is what's load-bearing here, not the exact decimal.
 
 Checked 2026-10-27: 2026-10-26 sweep: unrelated commit 9f469522c (gap-a499aa, same day) renamed the anchored test while fixing CI coverage via Wilson-everywhere; the bias-at-small-tilted-window problem this item describes is untouched by that change.
+
+2026-12-22 sweep: still open at 0fce7fe60; the Python reference estimator, replay and tests are unchanged since 2026-10-26. The Rust strictness ladder now holds UCB-based step-ups below min_n_eff (crates/roko-gate/src/audit/feedback.rs:86, 4783dbe91) but still acts on LCB95 evidence at any n_eff, so a small tilted window is not flagged there either.

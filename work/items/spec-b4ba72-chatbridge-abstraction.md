@@ -9,12 +9,12 @@ goal = "features"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-cli"]
 created = 2026-09-21
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/414-chat-bridge-abstraction.md#414 — ChatBridge Abstraction"
 discovered_from = "audit:tmp/backlog/archive/414-chat-bridge-abstraction.md#414 — ChatBridge Abstraction"
-anchors = ["crates/roko-runtime/src/platforms.rs::ChatBridge", "crates/roko-cli/src/chat.rs", "crates/roko-cli/src/chat_session.rs"]
+anchors = ["crates/roko-runtime/src/platforms.rs::ChatBridge", "crates/roko-cli/src/chat_inline/", "crates/roko-cli/src/chat_session.rs", "crates/roko-cli/src/serve_client.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -34,3 +34,5 @@ Re-verified 2026-09-29: unchanged. The trait is at roko-runtime/src/platforms.rs
 2026-10-17 (gap-7ebc4f): `ChatBridge` (`crates/roko-runtime/src/platforms.rs`) now compiles behind roko-runtime's off-by-default `channels` feature, and the 18 tests in `platforms::tests` pass with `cargo test -p roko-runtime --features channels --lib platforms::`. The terminal and portal bridges are still missing, and nothing outside the feature references `ChatBridge`.
 
 Checked 2026-10-27: The batch's 'touched' commits (chat.rs, chat_session.rs: cost rows, provider-health, isolation flags) are general chat-path work unrelated to ChatBridge; none references the trait. Still correctly held per dec-e70592.
+
+2026-12-22 sweep: still as described at 0fce7fe60, and still under its hold. The anchor crates/roko-cli/src/chat.rs is gone: d2453235d (2026-12-16) folded the chat into one front end (crates/roko-cli/src/chat_inline/), one in-process turn engine (chat_session.rs) and one HTTP client (serve_client.rs), with one set of slash commands. A terminal ChatBridge would wrap that front end now. The ChatBridge contract stays parked behind the channels feature in roko-core and roko-runtime.

@@ -9,11 +9,11 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-cli/dispatch_v2"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-23"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-cli/src/dispatch/pricing.rs::usage_is_priced", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-learn/src/costs_log.rs::is_unpriced"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-cli/src/dispatch/pricing.rs::usage_is_priced", "crates/roko-core/src/chat_types.rs::has_known_cost", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-learn/src/costs_log.rs::is_unpriced"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-ceffb3", "dec-55532d", "gap-f548c1", "gap-9e3134", "gap-546e8a", "q-3cae98"], supersedes = [], duplicate_of = "" }
 
@@ -90,3 +90,5 @@ Both `[[verify]]` commands pass, and no cost row a Graph run writes has `cost_so
 
 Don't edit `config/prices/2026-09-28.toml` (snapshots are immutable). The cost-row schema doesn't change. The
 `billing` setting is dec-55532d's follow-through, and the new snapshot rows are gap-ceffb3's.
+
+2026-12-22 sweep at 0fce7fe60: still open. dispatch_v2.rs became dispatch/{provider,cli_provider,pricing}.rs in ca111eb0c; usage_is_priced is now dispatch/pricing.rs:159, called from graph_task_dispatch/feedback.rs:585 and helper_calls.rs:131,168; the Unknown overwrite is attempt.rs:1626.

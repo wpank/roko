@@ -9,11 +9,12 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/plan_validate"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7-hermes-pilot#R-p5-1f677933"
 discovered_from = "agent:hermes-pilot (round v7, phase 5 plan p5-ship and run 1f677933; plancheck rule 12, the lead's ask)"
-anchors = ["crates/roko-cli/src/plan_validate.rs", "crates/roko-cli/src/task_parser.rs"]
+anchors = ["crates/roko-cli/src/plan_rules.rs", "crates/roko-cli/src/plan_validate.rs", "crates/roko-cli/src/task_parser.rs::TaskDef"]
 links = { depends_on = [], blocks = [], related = ["bug-3b3bb6"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -79,3 +80,5 @@ The test in `[[verify]]` passes:
   diagnostic.
 - The same task with "Do not change the renderer's public API." or "Do not add JUCE dependencies to the renderer." gets
   none.
+
+2026-12-22 sweep (0fce7fe60): still open. Since ef37dc66e every plan finding is a rule in plan_rules.rs, so the new warning (for example PLAN_NON_GOAL_OWN_FILE) belongs in that table with its check in plan_validate.rs; neither file reads non_goals today, and spec_quality's SQ09 (roko-gate spec_quality.rs:831) checks only that non-goals exist.

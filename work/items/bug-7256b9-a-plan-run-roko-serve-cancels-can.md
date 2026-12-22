@@ -9,12 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-serve/plans"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "roko-checks, bug-1d09e8 serve verification (tmp/hermes-roko-v5/findings/roko-checks.md), 2026-10-15"
 discovered_from = "bug-1d09e8"
-anchors = ["crates/roko-serve/src/routes/plans/run_control.rs"]
+anchors = ["crates/roko-serve/src/routes/plans/run_control.rs::launch_single_plan_run", "crates/roko-serve/src/routes/plans/run_control.rs::cancel_plan_run"]
 links = { depends_on = [], blocks = [], related = ["bug-1d09e8", "bug-db89d4"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -66,3 +66,5 @@ published regardless of the cancel.
 `[[verify]]` passes: a cancelled run that settles at once publishes no "completed with task-level failures" error.
 
 Checked 2026-10-27: 2026-10-26 sweep: still open. Four touching commits (resumable_run, refusal-before-start, planner questions) did not add a cancel check to the failure-message branch.
+
+2026-12-22 sweep at 0fce7fe60: unchanged. The failure branch is in launch_single_plan_run (run_control.rs:855-868, now also naming a spec-gate refusal) and the 500 ms wait in cancel_plan_run (run_control.rs:1289).

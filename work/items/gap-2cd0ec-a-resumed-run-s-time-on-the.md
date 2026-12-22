@@ -9,12 +9,16 @@ goal = "visibility"
 size = "M"
 subsystem = ["apps/portal"]
 created = 2026-11-18
-updated = 2026-11-18
-last_verified = 2026-11-18
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 portal-v8, agreeing bug-29f52f's definition with roko-recovery (2026-11-13)"
 discovered_from = "agent:portal-v8 (round v8)"
-anchors = ["crates/roko-learn/src/telemetry/records.rs::RunInvocation", "crates/roko-serve/src/routes/plans/reads.rs", "apps/portal/src/lib/runReadings.ts::runClock"]
+anchors = ["crates/roko-learn/src/telemetry/records.rs::RunInvocation", "crates/roko-serve/src/plan_types.rs::LastRunDto", "crates/roko-serve/src/routes/plans/reads.rs", "apps/portal/src/lib/runReadings.ts::runClock"]
 links = { depends_on = [], blocks = [], related = ["bug-29f52f", "gap-1ac9eb", "gap-c1726f"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'carried_ms' crates/roko-serve/src/plan_types.rs && grep -qi 'carried' apps/portal/src/lib/runReadings.ts && cd apps/portal && npx vitest run src/lib/runReadings.test.ts"
 +++
 
 ## Problem
@@ -68,3 +72,5 @@ disagrees with them, and with the other surfaces.
 ## Notes
 
 - Round v8 portal-v8, agreeing bug-29f52f's definition with roko-recovery. bug-29f52f is the terminal's part.
+
+2026-12-22 sweep: still open at 0fce7fe60. The serve changes since 2026-11-18 (run table, RunStatus, typed plan DTOs) moved last_run into LastRunDto in crates/roko-serve/src/plan_types.rs, which still has no carried time; RunInvocation has no end or run time; runClock counts the latest part only.

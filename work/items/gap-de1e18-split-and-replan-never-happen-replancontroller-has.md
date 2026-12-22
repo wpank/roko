@@ -9,11 +9,11 @@ goal = "core"
 size = "L"
 subsystem = ["roko-execution/replan", "roko-cli/graph_task_dispatch", "roko-conductor/circuit_breaker"]
 created = 2026-10-15
-updated = 2026-12-10
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-21"
-anchors = ["crates/roko-execution/src/replan_controller.rs::ReplanController", "crates/roko-cli/src/graph_task_dispatch/ladder.rs", "crates/roko-cli/src/graph_task_dispatch.rs", "crates/roko-conductor/src/circuit_breaker.rs::record_failure"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/ladder.rs", "crates/roko-cli/src/graph_task_dispatch.rs", "crates/roko-graph/src/plan_mutation.rs", "crates/roko-conductor/src/circuit_breaker.rs::record_failure"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-ebd656"], supersedes = [], duplicate_of = "" }
 
@@ -81,3 +81,5 @@ need a controller again: recover it from that commit's parent
 (`git show 192d14d20^:crates/roko-execution/src/replan_controller.rs`, with its roko-gate and blake3 dependencies)
 or build the replan where the audit suggests, next to roko-graph's own plan mutation
 (`crates/roko-graph/src/plan_mutation.rs`). Step 3 (`CircuitBreaker::record_failure`) is unaffected.
+
+2026-12-22 sweep: the title's two causes no longer hold at 0fce7fe60. ReplanController is deleted (192d14d20), and CircuitBreaker::record_failure has a production caller in the conductor (conductor.rs:383), as the 2026-10-27 check said. What remains is the feature gap: no Graph run splits or replans a task (graph_task_dispatch.rs sets split_into: None at :1327, :1819 and :1873). README.md:90-92 (da707bd99) already describes the person-led behaviour, so building automatic replan, or closing this item as wontfix and changing the papers, is Will's call. roko-graph's plan_mutation.rs helpers (build_split_with_rewiring, build_merge_with_rewiring, pending_siblings and others), written for the deleted controller, now have no caller outside roko-graph's re-exports (lib.rs:123-125). Suggested title: "No Graph run splits or replans a task that exhausts its ladder".

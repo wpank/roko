@@ -9,9 +9,9 @@ goal = "release"
 size = "S"
 subsystem = ["roko-agent/live-output"]
 created = 2026-10-17
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "session:reg-d49ed1 worker 2026-10-17 (review of the fix)"
 discovered_from = "reg-d49ed1"
 anchors = ["crates/roko-agent/src/live_output.rs::tool_step_target", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-cli/src/dispatch/prompt_builder.rs::task_topic_terms"]
@@ -90,3 +90,5 @@ unchanged secret no longer reaches a playbook. The two transformations above hap
 
 - A test that installs the process's scrubber should put the previous one back when it ends; see
   `PlantedKeyScrubber` in `crates/roko-serve/src/routes/run.rs`.
+
+2026-12-22 sweep: both defects still present at 0fce7fe60. The drift commits on feedback.rs (1c6d50f1e, 3494ab8e2, ca111eb0c) moved code and rewrote comments but did not change how topic terms are built. bug-944622 has the same redact-after-cut class at the tool audit (818b2d360).

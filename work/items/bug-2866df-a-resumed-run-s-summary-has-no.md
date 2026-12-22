@@ -9,11 +9,12 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-21
-updated = 2026-10-21
-last_verified = 2026-10-21
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7-hermes-pilot#M-p3-resume-dfba45e8"
 discovered_from = "agent:hermes-pilot (round v7 phase 3 resume dfba45e8)"
-anchors = ["crates/roko-serve/src/routes/runs.rs::get_run_summary"]
+anchors = ["crates/roko-serve/src/routes/runs.rs::get_run_summary", "crates/roko-serve/src/routes/runs.rs::summarize_run", "crates/roko-cli/src/graph_execution/plan_runner.rs:2660"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -50,3 +51,5 @@ process's attempts at least. Or record the continued run's id on the serve run, 
 ## Done when
 
 A resumed run's summary shows its own tries in `rungs[]`. Checked by the test in `[[verify]]`.
+
+2026-12-22 sweep at 0fce7fe60: unchanged. The rung readout is built in summarize_run (routes/runs.rs:319-342) from the serve run's own directory only; bug-b7f6a8 added the carried spend of resumed plans to the summary, not their tries.

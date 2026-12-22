@@ -3,17 +3,22 @@ id = "gap-3a5ce8"
 kind = "gap"
 title = "Check commands keep HOME, so git's credential helper (osxkeychain) and ~/.ssh keys still let a check push to GitHub as the person"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-core/child_env"]
 created = 2026-10-16
-updated = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/hermes-roko-v5/findings/roko-credfix.md (roko-credfix, 2026-10-16)"
 discovered_from = "bug-3c4600: gh's login is hidden from checks, git's is not"
-anchors = ["crates/roko-core/src/child_env.rs::apply_check_env"]
+anchors = ["crates/roko-core/src/child_env.rs::apply_check_env", "crates/roko-core/src/child_env.rs::apply_check_env_with"]
 links = { depends_on = [], blocks = [], related = ["bug-3c4600"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'credential.helper' crates/roko-core/src/child_env.rs && grep -q 'GIT_SSH_COMMAND' crates/roko-core/src/child_env.rs && grep -rqw 'fn check_env_disables_git_credentials' crates/roko-core/src/ && cargo test -p roko-core --lib check_env_disables_git_credentials"
 +++
 
 ## Problem

@@ -3,17 +3,22 @@ id = "bug-a0d05b"
 kind = "bug"
 title = "roko-core's resolve_api_key child tests run no test: --exact with a bare test name matches nothing, and the parent checks only the exit status"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-10-16
-updated = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/hermes-roko-v5/findings/roko-credfix.md (roko-credfix, 2026-10-16)"
 discovered_from = "bug-3c4600: roko-core lib test output showed two 'running 0 tests' child runs"
-anchors = ["crates/roko-core/src/config/schema.rs::run_resolve_api_key_child"]
+anchors = ["crates/roko-core/src/config/schema.rs::run_resolve_api_key_child", "crates/roko-core/src/config/schema.rs::resolve_api_key_returns_env_value", "crates/roko-core/src/config/schema.rs::resolve_api_key_returns_none_when_env_missing"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "sed -n '/^fn run_resolve_api_key_child/,/^}/p' crates/roko-core/src/config/schema.rs | grep -qF '1 passed' && cargo test -p roko-core --lib resolve_api_key_returns"
 +++
 
 ## Problem

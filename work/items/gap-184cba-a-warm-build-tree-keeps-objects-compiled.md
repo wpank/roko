@@ -9,12 +9,16 @@ goal = "golden-path"
 size = "M"
 subsystem = ["roko-cli/worktree"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 phase 4.1 rehearsal p41, the lead's follow-up to bug-b7d9ad"
 discovered_from = "agent:roko-ladder (round v7 rehearsal p41)"
 anchors = ["crates/roko-cli/src/orchestrator/worktree/build_trees.rs::relocate", "crates/roko-cli/src/orchestrator/worktree/build_trees.rs::write_keeping_times"]
 links = { depends_on = [], blocks = [], related = ["bug-b7d9ad", "gap-6754ab"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn seeded_worktree_rebuilds_objects_whose_definitions_name_the_checkout' crates/roko-cli/src/ && cargo test -p roko-cli --lib seeded_worktree_rebuilds_objects_whose_definitions_name_the_checkout"
 +++
 
 ## Problem
@@ -63,3 +67,5 @@ as a follow-up.
 An object built with a definition that names the source checkout is rebuilt in a seeded worktree, so a check run there
 writes under the worktree, and a tree without such a definition still rebuilds nothing. Checked by the tests in
 `[[verify]]`.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. relocate (crates/roko-cli/src/orchestrator/worktree/build_trees.rs:452) and write_keeping_times (:610) are unchanged in this respect; d136e9f30 (2026-11-19) only added a copy that keeps file times where Linux makes no clones. The item has no [[verify]] although its Done when refers to one.

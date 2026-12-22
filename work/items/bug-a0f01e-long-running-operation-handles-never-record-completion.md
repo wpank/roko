@@ -8,19 +8,16 @@ severity = "p2"
 goal = "visibility"
 subsystem = ["roko-serve/operations"]
 created = 2026-09-28
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "local-audit-2026-09-26"
 discovered_from = "audit:local-defect-review-2026-09-26 (untracked design notes)"
-anchors = ["crates/roko-serve/src/state.rs::OperationStatus", "crates/roko-serve/src/operations.rs::spawn_operation", "crates/roko-serve/src/operations.rs::finish_operation"]
+anchors = ["crates/roko-serve/src/state.rs::RunStatus", "crates/roko-serve/src/operations.rs::spawn_operation", "crates/roko-serve/src/operations.rs::finish_operation", "crates/roko-serve/src/state.rs::AppState::shutdown"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn every_producer_records_terminal_status' crates/roko-serve/ && cargo test -p roko-serve operations::tests::every_producer_records_terminal_status"
-
-[[verify]]
-command = "grep -rqw 'fn a_finished_operation_survives_collection_and_a_restart' crates/roko-serve/ && cargo test -p roko-serve --lib -- a_finished_operation_survives_collection_and_a_restart"
+command = "grep -rqw 'fn an_operation_running_at_shutdown_reads_ended_after_restart' crates/roko-serve/ && cargo test -p roko-serve --lib -- an_operation_running_at_shutdown_reads_ended_after_restart"
 +++
 
 Nine handlers register an entry in `AppState.operations` (dream `routes/dream.rs:107`, research `:257`, PRDs `prds.rs:534/709/947`, templates `:207`, plans `:948/:1591`, inference batch `gateway.rs:728`), but only the inference batch ever sets `Completed` (`gateway.rs:708`).
@@ -59,3 +56,5 @@ Re-verified 2026-09-29 at d9e79e9d8. Beyond the plan-generation producer, plan 0
   (left on purpose until something does). An operation still running when the server stops keeps no record.
 
 Checked 2026-10-27: 2026-10-26: both [[verify]] commands likely pass today (the tests they name exist), so this item is close to eligible for done, but the title's problem ('handles never record completion') is not 100% gone: a cancelled operation or one in flight at shutdown still gets no terminal record. Frontmatter is stale -- last_verified/last_verified_rev (2026-10-01/ebdc0f5d5) predate the 2026-10-16 note already in the body. Suggest either closing this as done and filing a fresh p3 item for the Cancelled/shutdown-survival gap, or updating [[verify]] to also cover it, e.g. a test that stops the server mid-operation and asserts GET /api/operations/{id} still answers a terminal (not running) status after restart.
+
+2026-12-22 sweep at 0fce7fe60: part (2) is fixed: a cancelled plan write ends as cancelled in its handle and the kept record (0ba44e29e, routes/plans/authoring.rs::end_cancelled_write). b12f0e94e (2026-12-17) replaced OperationStatus with RunStatus/RunState (crates/roko-serve/src/state.rs:370, :438); operations.jsonl keeps its row format. What remains: an operation still running when the server stops keeps no record (AppState::shutdown, state.rs:1856, writes none), so after a restart GET /api/operations/{id} answers 404 for it. Both [[verify]] tests already exist and pass on the fixed parts, so they do not check what remains; close this as done and file the shutdown case as its own p3, or add a verify for it.

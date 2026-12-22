@@ -9,10 +9,11 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench/analysis"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-d9e9fe (vb report --pilot), 2026-10-26"
-anchors = ["benchmarks/viabilitybench/reports/pilot/"]
+anchors = ["benchmarks/viabilitybench/reports/pilot/REPORT.md"]
 lane = "bench"
 parent = "spec-567e52"
 links = { depends_on = ["gap-327242"], blocks = [], related = ["gap-d9e9fe", "gap-f3944c", "bug-ec7f84", "dec-3d5714"], supersedes = [], duplicate_of = "" }
@@ -67,3 +68,5 @@ Checked on 2026-10-26: `reports/pilot/REPORT.md` lists `roko_fixed (pending)`, w
 
 - Filed by gap-d9e9fe's worker on 2026-10-26, which closed gap-d9e9fe on the partial data the lead allowed.
 - If dec-3d5714 changes the bootstrap before the rebuild, the rebuild uses the new method and says so.
+
+2026-12-22 sweep: still open at 0fce7fe60. reports/pilot/REPORT.md still lists roko_fixed as pending; gap-327242 and gap-f3944c (Cerebras 402s) are still open, and bug-ec7f84 still applies if the optional provider-fault block runs first.

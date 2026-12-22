@@ -9,11 +9,12 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-11-12
-updated = 2026-11-12
-last_verified = 2026-11-12
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v8 roko-learnguard after-survey ($V8/roko-learnguard/survey-after, roko b81f8a915, a copy of Undertow's .roko)"
 discovered_from = "agent:roko-learnguard (round v8)"
-anchors = ["crates/roko-cli/src/commands/learn.rs::router_detail_lines", "crates/roko-learn/src/cascade_router.rs::record_confidence_outcome"]
+anchors = ["crates/roko-cli/src/commands/learn.rs::router_detail_lines", "crates/roko-cli/src/commands/learn.rs::router_section", "crates/roko-learn/src/cascade_router.rs::record_confidence_outcome", "crates/roko-cli/src/runtime_feedback/routing.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-ea1576"], supersedes = [], duplicate_of = "" }
 
@@ -69,3 +70,5 @@ A reader sees two totals for one router and no reason for the gap.
 
 - Found by roko-learnguard's round v8 after-survey (`$V8/roko-learnguard/survey-after/`).
 - Follows gap-ea1576.
+
+2026-12-22 sweep (main 0fce7fe60): still open. print_learn_router is gone; the block is now router_section (commands/learn.rs:2041) and router_detail_lines (:2103), which print 'N observations · <stage>' and 'M outcomes: <model> X tries, Y passed · ...' and nothing about the difference. Outcomes without a routing context still come from runtime_feedback/routing.rs:234 and :309 and from the failover in roko-learn cascade_router.rs:2106-2110.

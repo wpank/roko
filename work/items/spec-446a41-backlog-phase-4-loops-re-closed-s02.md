@@ -8,9 +8,9 @@ severity = "p2"
 goal = "cybernetic"
 subsystem = ["unknown"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire/PACKAGES.md"
 anchors = []
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -55,3 +55,5 @@ Every package of this phase is done.
 - Held tasks and deferred decisions are not filed; see the backlog folder.
 
 Checked 2026-10-27: 2026-10-26 sweep: 7/8 packages done (PK32-PK36, PK38-PK39). PK37/gap-e9218e (LOG1 block A, 960 billed runs on roko_fixed) remains open; it is blocked by the same live-run/provider-billing issue as spec-567e52's Pilot B (commit 4c0a712da: 'roko_fixed is blocked by Cerebras 402s').
+
+Checked 2026-12-22 at 0fce7fe60: unchanged since 2026-10-27. Only PK37 (gap-e9218e, LOG1 block A) remains open, held on Will's deferred decision 3346; the other 7 packages are done.

@@ -11,9 +11,9 @@ size = "S"
 hold = "waits on Will's deferred decision(s) 3333, 3346, 3363 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["benchmarks/viabilitybench/experiments"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK46"
 anchors = ["benchmarks/viabilitybench"]
 lane = "bench"
@@ -62,3 +62,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
 - Suggested model: sonnet.
 
 Checked 2026-10-27: 2026-10-26: the long touched list is unrelated bulk benchmarks/viabilitybench activity, not task 3366.
+
+2026-12-22 sweep: all six dependencies are done; the run itself has not happened. Besides the hold, its roko_fixed block pins Cerebras gpt-oss-120b, so it is also blocked while gap-f3944c (Cerebras 402) is open.

@@ -9,13 +9,17 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench"]
 created = 2026-10-05
-updated = 2026-10-05
-last_verified = 2026-10-05
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-19 follow-up reports 2026-10-05 (gap-6e7a86, work/gap-6e7a86)"
 discovered_from = "gap-6e7a86 (done on work/gap-6e7a86; own docstring states the formula is a derivation, not a citation)"
 anchors = ["tmp/cybernetic-harness/specs/S09-experiments.md"]
 lane = "paper"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qE 'gaming-prone[^.]*(ℓ4|levels? 4)' tmp/cybernetic-harness/specs/S09-experiments.md"
 +++
 
 ## Problem
@@ -79,3 +83,5 @@ intended versus one reasonable reading of an underspecified "40%."
   the fix is spec-text only, filed as `kind = "spec"`, editing
   `tmp/cybernetic-harness/specs/` only (not `docs/whitepaper/*` or
   `tmp/cybernetic-harness/paper/*`, both held for the paper-rewrite session).
+
+2026-12-22 sweep: still open at 0fce7fe60. S09:351 states only '40%'; gap-6e7a86's derivation is merged and lives in benchmarks/viabilitybench/families/common/knobs.py:187-193.

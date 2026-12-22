@@ -9,12 +9,12 @@ size = "L"
 goal = "hermes"
 subsystem = ["roko-acp"]
 created = 2026-09-21
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/18-acp-spec-upgrade-and-refactor.md#18 — ACP v2 Spec Compliance, Refactor, and Best-in-Class Editor UX"
 discovered_from = "audit:tmp/backlog/archive/18-acp-spec-upgrade-and-refactor.md#18 — ACP v2 Spec Compliance, Refactor, and Best-in-Class Editor UX"
-anchors = ["crates/roko-acp/src/types.rs:10", "crates/roko-acp/src/types.rs::AgentCapabilities", "crates/roko-acp/src/handler.rs::run_acp_server", "crates/roko-acp/src/session.rs::SessionManager", "crates/roko-acp/src/acp_adapter.rs::AcpAdapter", "crates/roko-acp/tests/protocol_conformance.rs"]
+anchors = ["crates/roko-acp/src/types.rs::ACP_SPEC_VERSION", "crates/roko-acp/src/types.rs::AgentCapabilities", "crates/roko-acp/src/handler.rs::run_acp_server", "crates/roko-acp/src/session.rs::SessionManager", "crates/roko-acp/src/acp_adapter.rs::AcpAdapter", "crates/roko-acp/tests/protocol_conformance.rs"]
 links = { depends_on = [], blocks = [], related = ["gap-83d081", "find-b2ae71"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -152,3 +152,5 @@ Some cited files are gone: `session/list`, `session/new`.
 How to verify: Check: `ACP_SPEC_VERSION` is `"2.0.0-draft"` in `types.rs`; `session/delete` handler wired; removes from active map and disk; `logout` handler wired [evidence: CONSOLIDATED P1-ACP-1: open; 00-STATUS-SUMMARY 3. Open / P1 -- High (Open): XL | 6 |]
 
 Verified 2026-09-28: still open. Changed p0 -> p1 to match its CONSOLIDATED P1-ACP-1 source; a spec upgrade is not a broken core loop. `ACP_SPEC_VERSION` is still 0.12.2 (crates/roko-acp/src/types.rs:10). The handler serves initialize and session/new, load, list, resume, close, prompt, cancel, set_mode, set_config_option and config/update, but not `session/delete`, `logout` or `authenticate`. The narrower tracker is gap-83d081.
+
+2026-12-22 sweep at 0fce7fe60: Part 1 is still not started. Since the last check, Part 2's line target is met (bridge_events/mod.rs is 353 lines), but 11 #[allow(clippy::too_many_arguments)] remain (dispatch.rs 5, launch.rs 2, runner.rs 2, cost.rs 1, prompt.rs 1). The related items are settled: gap-83d081 is closed as superseded, so the spec-version bump belongs to this item alone, and bug-426c9d and bug-f0f108 are done.

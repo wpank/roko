@@ -3,13 +3,15 @@ id = "bug-924386"
 kind = "bug"
 title = "Under a burst past a key's rate limit, roko serve resets connections instead of answering 429, and it rate-limits /health"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p3"
 goal = "hermes"
 size = "S"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-17
-updated = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "hermes-roko round v6, plugin-setup, 2026-10-16: the Hermes desktop page flashed OFFLINE right after a run start (tmp/hermes-roko-v6/findings/plugin-setup.md)"
 anchors = ["crates/roko-serve/src/routes/mod.rs::keyed_rate_limit_middleware", "crates/roko-serve/src/routes/mod.rs::rate_limit_middleware", "crates/roko-serve/src/routes/mod.rs::top_level_health"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -95,3 +97,5 @@ Both `[[verify]]` commands pass: `rate_limited_requests_leave_their_connection_u
   `transport.jsonl` the reset.
 - The plugin's own fix (pacing, a /health look that tolerates one failure) is in hermes-plugin-roko and does not
   wait on this item.
+
+2026-12-22 sweep: still true at 0fce7fe60. build_router (crates/roko-serve/src/routes/mod.rs:446-499) mounts /health and /ready (now only when serve.public_routes lists them) inside the router both limiter layers wrap; rate_limit_middleware (mod.rs:218) and keyed_rate_limit_middleware (mod.rs:250) answer 429 without draining the body or setting Connection: close. Neither test the verify names exists.

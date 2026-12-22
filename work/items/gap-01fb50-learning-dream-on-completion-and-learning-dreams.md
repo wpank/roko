@@ -9,11 +9,12 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-a960a1 (2026-10-16)"
 discovered_from = "agent:gap-a960a1 worker (work/gap-a960a1)"
-anchors = ["crates/roko-core/src/config/learning.rs::DreamsConfig", "crates/roko-core/src/config/learning.rs::LearningConfig"]
+anchors = ["crates/roko-core/src/config/learning.rs::DreamsConfig", "crates/roko-core/src/config/learning.rs::LearningConfig", "crates/roko-core/src/config/loader.rs::REMOVED_CONFIG_KEYS", "roko.toml:423"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-a960a1", "q-6b7cca", "bug-470de8", "dec-e70592", "spec-9a3131", "spec-7a71d6"], supersedes = [], duplicate_of = "" }
 
@@ -76,3 +77,5 @@ Recommended: option 1. It can be undone, and it breaks no existing config.
 
 - Leave `max_concurrent`, `trigger_on_acp_episodes` and `acp_episode_threshold` alone: ACP still reads them.
 - Filed while doing gap-a960a1 (2026-10-16), which kept to roko-cli and left the config surface to this item.
+
+2026-12-22 sweep: still true at 0fce7fe60. f745cea90 (2026-12-10) added REMOVED_CONFIG_KEYS (crates/roko-core/src/config/loader.rs:1504): a listed key still loads, is dropped with a "was removed" warning, and roko config set refuses it. That makes option 2 (remove both fields) safe without a roko config migrate step; f745cea90 left trigger_on_plan_complete in place on purpose for this item.

@@ -10,9 +10,9 @@ size = "S"
 hold = "needs the pilot records: Pilot A (gap-c33709) and Pilot B (gap-327242) haven't run"
 subsystem = ["benchmarks/viabilitybench"]
 created = 2026-10-03
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire 6125 (blocked in wave 8, PK49)"
 discovered_from = "gap-7ec3ef"
 anchors = ["benchmarks/viabilitybench/analysis"]
@@ -58,3 +58,5 @@ The replay and the economics report run on fixtures; the pilots haven't run.
 - Left PK49's package item at gate 8c (2026-10-03).
 
 Checked 2026-10-27: 2026-10-26 sweep: Pilot A (gap-c33709) has since closed done (commit d7c70c0d2, 2026-10-19); Pilot B (gap-327242) remains open. The hold is half-cleared but still blocking; no econ-report.json exists yet.
+
+2026-12-22 sweep: still open and held at 0fce7fe60. Pilot B (gap-327242) is still open and no econ-report.json has been filed; roko learn self-model replay survived the refactor rounds (commands/learn_self_model.rs).

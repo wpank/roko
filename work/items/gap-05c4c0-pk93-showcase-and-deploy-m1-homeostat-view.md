@@ -11,11 +11,11 @@ size = "L"
 hold = "waits on Will's deferred decision(s) 3346, 7101, 9303 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["demo-app/showcase"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK93"
-anchors = ["demo/demo-app/src/main.tsx"]
+anchors = ["demo/demo-app/src/main.tsx", "crates/roko-serve/src/routes/showcase/mod.rs", "crates/roko-serve/src/lib.rs::validate_showcase_mode"]
 lane = "rust-cold"
 parent = "spec-0b3a32"
 links = { depends_on = ["gap-5ddf9b", "gap-85d176", "gap-147c4d", "gap-f7bab8", "gap-099513", "gap-4119fb", "gap-59ebfd", "gap-fcb44c", "gap-93c748", "gap-fbd580", "gap-799698", "gap-ba9965"], blocks = [], related = [], supersedes = [], duplicate_of = "" }

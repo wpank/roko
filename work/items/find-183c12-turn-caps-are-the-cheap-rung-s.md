@@ -9,9 +9,9 @@ goal = "golden-path"
 size = "M"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-49"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/ladder.rs"]
 lane = "rust-cold"
@@ -67,3 +67,5 @@ Evidence: `tmp/status-quo/2026-10-15/live/H-live-run.md:179-181`, `:303-308` (co
 No verify yet: this is an observation that needs data before a fix.
 
 Checked 2026-10-27: 2026-10-26 sweep: no measurement has been recorded on this item and no follow-up gap was filed; unchanged since 2026-10-15.
+
+Checked 2026-12-22 at 0fce7fe60: unchanged; no measurement and no follow-up gap. Related since: bug-83ce35 (the cheap rung's price order with cache reads), which cites this finding's 86% cached input.

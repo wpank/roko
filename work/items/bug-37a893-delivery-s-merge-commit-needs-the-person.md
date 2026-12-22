@@ -9,12 +9,16 @@ goal = "release"
 size = "S"
 subsystem = ["roko-cli"]
 created = 2026-11-19
-updated = 2026-11-19
-last_verified = 2026-11-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 portal-v8, reading CI's portal check evidence (2026-11-19)"
 discovered_from = "agent:portal-v8 (round v8)"
-anchors = ["crates/roko-cli/src/graph_execution/delivery.rs", "crates/roko-cli/src/orchestrator/worktree/acceptance.rs::ACCEPT_IDENTITY"]
+anchors = ["crates/roko-cli/src/graph_execution/delivery.rs::git_merge", "crates/roko-cli/src/orchestrator/worktree/acceptance.rs::ACCEPT_IDENTITY"]
 links = { depends_on = [], blocks = [], related = ["find-8cc7ac"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_two_plan_delivery_without_a_git_identity_delivers_both' crates/roko-cli/src && cargo test -p roko-cli --lib a_two_plan_delivery_without_a_git_identity_delivers_both"
 +++
 
 ## Problem
@@ -53,3 +57,5 @@ roko's own merge, while roko's other commits work there. Most people have an ide
 ## Notes
 
 - Round v8 portal-v8, found reading CI's evidence for bug-044a2d. The CI job works around it with a git identity.
+
+2026-12-22 sweep: still true at 0fce7fe60. The drift commits (8215076a9 layout paths, 583a2bc99 the shared plan-check step runner) did not touch the merge commit's identity. The merge is now in delivery.rs::git_merge.

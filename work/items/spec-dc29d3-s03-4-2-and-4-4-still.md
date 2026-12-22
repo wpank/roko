@@ -9,13 +9,17 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-learn/loop_audit"]
 created = 2026-10-18
-updated = 2026-10-18
-last_verified = 2026-10-18
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "q-beea61 (worker, 2026-10-18)"
 discovered_from = "q-beea61 (closed at b2496bc06): the census measures L-sec on exclusion odds, S03 never updated"
 anchors = ["tmp/cybernetic-harness/specs/S03-loop-liveness-audit.md"]
 lane = "paper"
 links = { depends_on = [], blocks = [], related = ["q-beea61", "gap-6f31c3"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -n '^| L-sec' tmp/cybernetic-harness/specs/S03-loop-liveness-audit.md | grep -q 'exclusion' && ! grep -q 'Jaccard(incl_L, incl_D)' tmp/cybernetic-harness/specs/S03-loop-liveness-audit.md && grep -q 'q-beea61' tmp/cybernetic-harness/specs/S03-loop-liveness-audit.md"
 +++
 
 ## Problem

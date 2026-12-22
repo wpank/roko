@@ -9,11 +9,12 @@ goal = "golden-path"
 size = "M"
 subsystem = ["roko-cli/dispatch", "roko-learn/self_model"]
 created = 2026-11-12
-updated = 2026-11-12
-last_verified = 2026-11-12
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v8-run-analyst-v8#cheap-rung-estimate"
 discovered_from = "agent:run-analyst-v8 (round v8, the lead's ask, 2026-11-12)"
-anchors = ["crates/roko-cli/src/commands/init.rs::MODELS", "crates/roko-cli/src/commands/init.rs::InitModels::ladder", "crates/roko-cli/src/dispatch/model_routing.rs::ladder_report", "crates/roko-learn/src/self_model/cost.rs::TYPICAL_ATTEMPT", "crates/roko-learn/src/telemetry/rung_stats.rs::misordered", "config/prices/2026-10-27.toml"]
+anchors = ["crates/roko-cli/src/init.rs::MODELS", "crates/roko-cli/src/init.rs::InitModels::ladder", "crates/roko-cli/src/dispatch/model_routing.rs::ladder_report", "crates/roko-learn/src/self_model/cost.rs::TYPICAL_ATTEMPT", "crates/roko-learn/src/telemetry/rung_stats.rs::misordered", "config/prices/2026-10-27.toml"]
 links = { depends_on = [], blocks = [], related = ["gap-3217a0", "find-c3da60", "find-183c12", "gap-f3944c", "gap-ceffb3"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -118,3 +119,5 @@ up Cerebras to save money; this finding stopped that.
   - find-183c12: the cheap rung's turn caps, which re-pay the whole cached context each turn;
   - gap-f3944c: Cerebras' 402s;
   - gap-ceffb3: the price snapshot.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged; anchors moved. MODELS and InitModels::ladder are now in crates/roko-cli/src/init.rs (:233, :399) after a5f1b8207 split commands/init.rs. ladder_report still reports reachability only, and TYPICAL_ATTEMPT is not refreshed to round v7's mix.

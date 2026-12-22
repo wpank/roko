@@ -10,9 +10,9 @@ size = "L"
 hold = "Decided 2026-09-29 (spec-ba7bea): no OS sandbox in v1; revisit before any hosted demo"
 subsystem = ["roko-agent/safety"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
 discovered_from = "tmp/cybernetic-harness/workstreams/PROGRESS.md (14:53, wk-wp-matrix); docs/whitepaper/data/mechanisms.toml (row IS6)"
 anchors = ["crates/roko-agent/src/safety/sandbox.rs::SandboxLevel", "crates/roko-agent/src/safety/mod.rs::pre_dispatch_check_with_context", "crates/roko-agent/src/safety/mod.rs::post_dispatch_check", "crates/roko-agent/src/claude_cli_agent.rs::build_settings_json"]
@@ -86,3 +86,5 @@ After v1:
   broader safety differences between dispatch paths.
 
 Checked 2026-10-27: 2026-10-26 sweep: still held; decision 9303 (shared with gap-93c748) remains undecided in DECISIONS.md. Context only, not a fix: post_dispatch_check is now called from the Graph path's red_flags.rs pre-verify screen, unlike the item's claim that only ACP calls it -- but it screens output, it does not isolate the process, so it does not touch this item's gap.
+
+2026-12-22 sweep: still as described at 0fce7fe60, and still under its hold. f1386baaf deleted the warrant, safety budget and temporal monitor beside SandboxLevel but changed nothing about confinement. Two OS-level pieces exist that a future mechanism could build on, though neither is driven by the sandbox level: process/limits.rs NetworkConfinement (macOS Seatbelt or Linux firejail, set per provider) and Codex's own workspace-write sandbox with network off under Isolate and Quarantine.

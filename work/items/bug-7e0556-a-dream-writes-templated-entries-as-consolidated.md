@@ -9,9 +9,9 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-16
-updated = 2026-12-11
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-learning-research#3.6"
 discovered_from = "agent:learning-research (round v6, 2026-10-16)"
 anchors = ["crates/roko-cli/src/dispatch/prompt_builder.rs::scored_knowledge", "crates/roko-dreams/src/imagination.rs::synthesize_hypotheses", "crates/roko-dreams/src/hypnagogia.rs::dali_insight", "crates/roko-dreams/src/runner.rs::consolidate_now", "crates/roko-learn/src/loop_audit/loops.toml"]
@@ -105,3 +105,5 @@ threat entries) instead of becoming Consolidated at confidence 0.9 or four sourc
 checkout's store, 54 of the 95 dream entries would have started a tier lower. Plan step 2's "start dream entries at a
 working tier" holds at ingest now; the confidence the writers hard-code and step 1 (the prompt-side withhold this
 item's verify checks) are unchanged.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged since the 2026-12-11 note. Still open: (1) prompt-side withhold: scored_knowledge (prompt_builder.rs:2743) has no source/provenance filter, and no exposure is logged as withheld; (2) dream writers still write template-only entries (imagination.rs synthesize_hypotheses and hypothetical_entry with confidence 0.78 at :479; hypnagogia.rs dali_insight); (3) neither dream_sourced_knowledge_is_withheld_by_default nor dream_writes_no_templated_entries_without_model_content exists. No roko-dreams commit since 2026-12-11.

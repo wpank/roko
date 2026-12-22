@@ -9,17 +9,17 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-cli/graph-task-dispatch", "roko-gate"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "backlog wave reports 2026-10-02 (PK95 gap-d4a1c1)"
 discovered_from = "gap-d4a1c1 (whitepaper re-read, QA7); flagged as uncovered in bug-d74b6b's Notes"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/retry_budget.rs::for_task", "crates/roko-cli/src/graph_task_dispatch/retry_budget.rs::TaskRetryBudgets", "crates/roko-gate/src/adaptive_threshold.rs::suggested_max_retries"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/retry_budget.rs::TaskRetryBudgets::for_task", "crates/roko-cli/src/graph_task_dispatch/retry_budget.rs::RetryBudgetSource", "crates/roko-gate/src/adaptive_threshold.rs::suggested_max_retries"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-460230", "bug-d74b6b", "find-4b4344"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn adaptive_suggestion_survives_the_ladder_floor' crates/roko-cli/src/graph_task_dispatch/retry_budget.rs && cargo test -p roko-cli --lib adaptive_suggestion_survives_the_ladder_floor"
+command = "grep -q 'Combined' crates/roko-cli/src/graph_task_dispatch/retry_budget.rs && grep -rqw 'fn a_floor_raised_budget_keeps_its_adaptive_rung' crates/roko-cli/src/graph_task_dispatch/retry_budget.rs && cargo test -p roko-cli --lib a_floor_raised_budget_keeps_its_adaptive_rung"
 +++
 
 ## Problem
@@ -126,3 +126,5 @@ that it should dominate the floor instead of being replaced by it.
   numeric room to move; `q-85792e` is a separate decision (raise the default, or amend decision
   8101's clamp for ladder-routed tasks) that should be made alongside, not instead of, this
   item's fix.
+
+Checked 2026-12-22 at 0fce7fe60: the premise needs correcting. for_task (retry_budget.rs:148-163) relabels the budget Ladder only when the adaptive suggestion is strictly below the ladder floor, and has done so since af0cb7f42, so the 'Done when' (an adaptive suggestion at least as large as the floor keeps RetryBudgetSource::Adaptive) already holds, and a test written as Plan step 3 would pass with no code change. What remains is the case the Plan calls the fuller fix: when the floor raises a lower adaptive suggestion, the rung, EMA and observations are lost, because RetryBudgetSource (:50) has no variant carrying both. q-85792e (done, 2026-10-15 decision) already keeps B2 inert on unpinned ladder-routed tasks by design under the 3..5 defaults; rescope this item to the attribution (a Combined source) or close it under the same reasoning.

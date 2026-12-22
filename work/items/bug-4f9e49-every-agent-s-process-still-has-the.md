@@ -9,8 +9,9 @@ goal = "proof"
 size = "M"
 subsystem = ["benchmarks/viabilitybench/driver"]
 created = 2026-10-18
-updated = 2026-10-18
-last_verified = 2026-10-18
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-0fd744 worker (claude-agent), 2026-10-18 (driver/test_secret.py's DRIVER_PROBE, run as the direct loop's agent command inside the sandbox on macOS 26.4, walks up from the trampoline with proc_pidinfo PROC_PIDTBSDINFO and reads the driver's argv and environment with KERN_PROCARGS2: --experiment, --run-id, <repo>/benchmarks/viabilitybench/driver/vb.py and VB_DRIVER_ENV=scrubbed)"
 discovered_from = "bug-0fd744"
 anchors = ["benchmarks/viabilitybench/driver/agent_env.py::exec_scrubbed", "benchmarks/viabilitybench/driver/campaign.py::_run_unit", "benchmarks/viabilitybench/driver/vb.py::cmd_run"]

@@ -9,8 +9,9 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-serve/triggers"]
 created = 2026-11-06
-updated = 2026-11-06
-last_verified = 2026-11-06
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "push to GitHub 2026-11-06: release/2026-11-06 pre-push checks (cargo test --workspace)"
 anchors = ["crates/roko-serve/src/trigger_runtime.rs::cancel_running_and_disable_reload_cancel_active_flow", "crates/roko-serve/src/trigger_runtime.rs::start_disk_reloader"]
 links = { depends_on = [], blocks = [], related = ["bug-904a1c"], supersedes = [], duplicate_of = "" }

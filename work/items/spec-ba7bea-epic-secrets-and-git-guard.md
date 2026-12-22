@@ -9,9 +9,9 @@ goal = "release"
 size = "L"
 subsystem = ["roko-agent/claude_cli_agent", "roko-agent/safety", "roko-gate/shell", "roko-cli/tests"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e3"
 discovered_from = "tmp/cybernetic-harness/tldr/05-GAPS-AND-PROPOSALS.md (P0 #3); workstreams/assessment/W8-roko-as-executor.md (gate G2)"
 anchors = ["crates/roko-agent/src/claude_cli_agent.rs::build_settings_json", "crates/roko-gate/src/shell.rs::ShellGate", "crates/roko-agent/src/safety/path.rs::canonicalize_with_policy", "crates/roko-cli/tests/secrets_and_git_guard_canary.rs"]
@@ -20,7 +20,7 @@ lane = "rust-cold"
 links = { depends_on = ["bug-7d7200", "gap-8be530", "gap-5f4852", "bug-7de5df", "bug-a66941", "gap-0e2c40", "gap-8f8544", "bug-f4e133", "bug-66f5a1", "bug-63327d", "find-570af2", "gap-b7a2d5", "bug-6930e6", "gap-a3fc5b", "gap-585bd2", "bug-3f3990", "bug-62e7e6", "bug-0bc728", "bug-ceab60", "bug-34c16c", "bug-a9a251", "gap-e9660f", "bug-c6ad88", "bug-997c6a", "bug-41bea4", "bug-5a6636", "bug-69a002", "bug-cef888", "bug-77413c", "bug-fa1537", "bug-bb3262", "bug-6af02b", "gap-18d1a7"], blocks = [], related = ["spec-ae5f94"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn secrets_and_git_guard_canary' crates/roko-cli/tests/ && cargo test -p roko-cli --test secrets_and_git_guard_canary"
+command = "test -z \"$(grep -l 'parent = \"spec-ba7bea\"' work/items/*.md)\" && grep -rqw 'fn secrets_and_git_guard_canary' crates/roko-cli/tests/ && cargo test -p roko-cli --test secrets_and_git_guard_canary"
 +++
 
 ## Problem
@@ -130,3 +130,5 @@ This is the implementation plan.
 - **Still open (not accepted on 2026-09-29):** whether the Codex, Cursor and Gemini CLI agents get a command guard (they have none).
 
 Checked 2026-10-27: bug-ae5d22 (created 2026-10-17) is a live open child of this epic (parent = spec-ba7bea) but is entirely missing from this item's 'Done when' checklist (which still only lists 33 entries dated to 2026-09-29's set). Add it. gap-8f8544 and bug-3f3990 remain open as already tracked in the checklist.
+
+2026-12-22 sweep: still open at 0fce7fe60. Three children remain open: gap-8f8544 (held by the 2026-09-29 decision, no OS sandbox in v1), bug-3f3990 and bug-ae5d22. bug-ae5d22 is a child (parent = spec-ba7bea) but is still missing from the Done-when checklist. Test C2 (secrets_and_git_guard_canary) exists, so the epic's verify passes on the test alone while those three children are open.

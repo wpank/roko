@@ -9,9 +9,9 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench/experiments"]
 created = 2026-10-21
-updated = 2026-10-26
-last_verified = 2026-10-26
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-327242 worker (claude-agent), 2026-10-20/21: Pilot B"
 discovered_from = "gap-327242"
 anchors = ["benchmarks/viabilitybench/experiments/pilot_b.toml"]
@@ -20,7 +20,7 @@ parent = "spec-567e52"
 links = { depends_on = [], blocks = ["gap-327242"], related = ["gap-327242", "bug-c6318e", "gap-7ce3ca", "gap-aa60f2"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "ls benchmarks/viabilitybench/reports/pilot_b/ | grep -q '^roko-fixed-'"
+command = "python3 -c \"import json, glob, sys; rs = [json.loads(l) for f in glob.glob('benchmarks/viabilitybench/reports/pilot_b/roko-fixed-*/records.jsonl') for l in open(f) if l.strip()]; sys.exit(0 if any(r['arm'] == 'roko_fixed' and r['execution']['status'] != 'infra_error' for r in rs) else 1)\""
 +++
 
 ## Problem
@@ -87,3 +87,5 @@ redo `roko-fixed-s1`, `-s2` and `-s3` in its order (gap-7ce3ca).
   nonexistent-model probe reads the same whether the account is blocked or has credit; it cannot show whether a
   real (valid-model) call still gets 402, which is what this item needs to close. Left open. No key was read,
   printed or copied, and no header or request/response body beyond what is quoted above was examined.
+
+2026-12-22 sweep: no Cerebras run since 2026-10-21 and no roko_fixed unit in reports/pilot_b/. Besides gap-327242, the 402 also blocks gpt-oss-120b blocks of gap-7c9a9c (LOG1 block B), gap-e9218e (LOG1 block A), gap-50346f (H7 live) and the comparison gap-0ff34c needs.

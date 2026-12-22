@@ -9,11 +9,12 @@ goal = "proof"
 size = "S"
 subsystem = ["config/prices", "benchmarks/viabilitybench/arms"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "task 6107 Codex probes, 2026-10-16 (gap-8c2535, config/prices/2026-09-28.probes.md)"
 discovered_from = "gap-8c2535"
-anchors = ["config/prices/2026-09-28.toml", "benchmarks/viabilitybench/arms/fd_codex.toml", "benchmarks/viabilitybench/driver/run_codex.py::price_turns"]
+anchors = ["config/prices/2026-10-27.toml", "benchmarks/viabilitybench/arms/fd_codex.toml", "benchmarks/viabilitybench/driver/run_codex.py::price_turns"]
 lane = "bench"
 links = { depends_on = [], blocks = [], related = ["gap-8c2535"], supersedes = [], duplicate_of = "" }
 
@@ -76,3 +77,5 @@ missing.
 - Evidence: `config/prices/2026-09-28.probes.md`; raw events (scrubbed) under
   `tmp/status-quo/2026-10-16-live/vb-results/PROBE-6107/probes-6107-20261016T1404Z/raw/`.
 - Never edit `2026-09-28.toml`; it is immutable.
+
+2026-12-22 sweep at 0fce7fe60: the price half is done. prices-2026-10-27 (config/prices/2026-10-27.toml:38-39, 1d99577ad) prices gpt-5.6-terra and gpt-5.6-luna with reasoning_in_output = true. What remains: Will has not picked fd_codex's model (Plan step 1), fd_codex.toml still pins gpt-5.5 unbilled, and no live fd_codex probe on a new pin has run.

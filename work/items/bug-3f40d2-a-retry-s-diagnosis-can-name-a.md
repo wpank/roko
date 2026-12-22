@@ -9,12 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-19
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-f30b8e golden-path rerun review, live run 2 (2026-10-19)"
 discovered_from = "gap-f30b8e"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/verification.rs", "crates/roko-cli/src/dispatch/prompt_builder.rs::GateFeedback"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/verification.rs", "crates/roko-learn/src/error_enrichment.rs::enrich_error_digest", "crates/roko-cli/src/dispatch/prompt_builder.rs::GateFeedback"]
 links = { depends_on = [], blocks = [], related = ["gap-f30b8e"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -54,3 +54,5 @@ place, and it costs a helper call per failed check (8 a run on 2026-10-18).
 - [ ] The `[[verify]]` test passes.
 
 Checked 2026-10-27: 2026-10-26 sweep: still open. Four commits touched verification.rs since filing (best-tree judging, hand-off continuation, retry ranking) but none added grounding to enrich_error_digest/normalize_diagnosis.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. The diagnosis call is at graph_task_dispatch/verification.rs:632-651 and lands through step_ratchet::regression_note and GateFeedback::with_diagnosis (prompt_builder.rs:953) with no path grounding.

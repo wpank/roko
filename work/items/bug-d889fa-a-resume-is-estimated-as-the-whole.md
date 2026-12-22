@@ -9,9 +9,9 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/plan_estimate"]
 created = 2026-11-12
-updated = 2026-11-12
-last_verified = 2026-11-12
-last_verified_rev = "c39fc94bc"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 hermes-pilot-v8 and run-analyst-v8: phase 6 run 23837ede (Undertow 8945b3c, roko e722f0e1f); filed by roko-planner-v8 at the lead's word"
 discovered_from = "agent:hermes-pilot-v8 (round v8)"
 anchors = ["crates/roko-cli/src/plan_estimate.rs::estimate_with", "crates/roko-serve/src/routes/plans/reads.rs::plan_estimate"]
@@ -69,3 +69,5 @@ the run has already spent.
 - Evidence: hermes-pilot-v8's findings ("Phase 6, the window": the rerun's and resume 2's cards); its evidence
   `p6-rerun-status.json` and `p6-resume2-status*.json`.
 - Related: gap-6605f7 (the estimator), bug-d97e01 (phase 6's estimate miss).
+
+2026-12-22 sweep (0fce7fe60): still open. estimate_with (plan_estimate.rs:50-66) still takes the tasks left from their tasks.toml status, not from the resumable run's checkpoint, and reports nothing of the spend the run's cap already carries. The serve commits since c39fc94bc that touched routes/plans/reads.rs (typed DTOs, the run table, layout) did not change plan_estimate (reads.rs:438).

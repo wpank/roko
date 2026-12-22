@@ -11,11 +11,11 @@ size = "S"
 hold = "waits on Will's deferred decision 9302 (private Fly showcase) for 9339; 9304 answered 2026-10-15 (keep deploys guarded; D18: reject Privy mismatches), and 9340 is filed separately as bug-17213a"
 subsystem = ["deploy/fly"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK87"
-anchors = ["crates/roko-serve/src/routes/middleware.rs"]
+anchors = ["deploy/showcase/preflight.sh", "deploy/showcase/README.md", ".github/workflows/deploy-fly.yml"]
 lane = "rust-cold"
 parent = "spec-0b3a32"
 links = { depends_on = ["gap-9ecd37", "gap-fcb44c", "gap-3516d6"], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -70,3 +70,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
 Checked 2026-10-27: 2026-10-26 sweep: this item's second [[verify]] entry checks D18/9340, already done elsewhere as bug-17213a (work/done/) and out of scope here since the 2026-10-15 note; it should be retired rather than re-verified. The remaining scope (task 9339, Fly deploy) is still blocked on decision 9302.
 
 The [[verify]] command is unsound. Proposed replacement, not yet validated: `Drop the second [[verify]] entry (superseded by bug-17213a, done) and keep only the preflight.sh entry for task 9339, still gated on decision 9302.`.
+
+2026-12-22 sweep at 0fce7fe60: task 9340 (Privy role mismatch) is done as bug-17213a (90097ec23; middleware.rs:2398 privy_jwt_role_mismatch_is_rejected), so the second [[verify]] now checks another item's fix. What remains is task 9339 alone: deploy the replay-only showcase to Fly and pass deploy/showcase/preflight.sh against it, still waiting on decision 9302. The middleware.rs anchor no longer covers the remaining scope.

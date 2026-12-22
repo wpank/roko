@@ -9,8 +9,9 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-1bc222 worker, 2026-10-16: found while threading priced into the spend ceilings"
 discovered_from = "bug-1bc222"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::attempt_cost", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs::settle_helper_calls"]
@@ -79,3 +80,5 @@ Both `[[verify]]` commands pass.
 
 Related: bug-1bc222, bug-c67afc. bug-c67afc may change what `usage_is_priced` says for a call with no reported usage.
 Reuse that function rather than adding another judgement.
+
+Checked 2026-12-22 at 0fce7fe60: both defects remain at attempt.rs:1596 and helper_calls.rs:423. dispatch_v2::usage_is_priced, named under Current state, now lives in crates/roko-cli/src/dispatch/ after ca111eb0c split dispatch_v2.rs into the provider, cli_provider and pricing modules.

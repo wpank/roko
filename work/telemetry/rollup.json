@@ -1,7 +1,7 @@
 {
  "schema": "roko.work_rollup/1",
- "date": "2026-12-18",
- "head": "ea5dcbeaa",
+ "date": "2026-12-22",
+ "head": "0fce7fe60",
  "definitions_sha256": "ee0525db5ff09afe9f0b1509cb0d22162b795f2beae153cf859a98b999f86720",
  "price_snapshot": "prices-2026-09-28",
  "labels": [
@@ -9,7 +9,7 @@
   "API-equivalent (subscription)"
  ],
  "inputs": {
-  "live_events": 2502,
+  "live_events": 2508,
   "backfill_events": 705,
   "invalid_events": 0,
   "harvest_calls_rows": 0
@@ -72,13 +72,13 @@
   },
   "escape": {
    "num": 1,
-   "den": 285,
+   "den": 287,
    "share": 0.0035,
-   "pending": 325,
+   "pending": 323,
    "coverage": {
-    "k": 285,
+    "k": 287,
     "n": 610,
-    "share": 0.4672
+    "share": 0.4705
    }
   },
   "interventions": {
@@ -2154,13 +2154,13 @@
     },
     "escape": {
      "num": 0,
-     "den": 0,
-     "share": null,
-     "pending": 2,
+     "den": 2,
+     "share": 0.0,
+     "pending": 0,
      "coverage": {
-      "k": 0,
+      "k": 2,
       "n": 2,
-      "share": 0.0
+      "share": 1.0
      }
     },
     "interventions": {
@@ -2780,13 +2780,13 @@
     },
     "escape": {
      "num": 0,
-     "den": 52,
+     "den": 54,
      "share": 0.0,
-     "pending": 61,
+     "pending": 59,
      "coverage": {
-      "k": 52,
+      "k": 54,
       "n": 113,
-      "share": 0.4602
+      "share": 0.4779
      }
     },
     "interventions": {
@@ -3198,13 +3198,13 @@
     },
     "escape": {
      "num": 0,
-     "den": 108,
+     "den": 110,
      "share": 0.0,
-     "pending": 85,
+     "pending": 83,
      "coverage": {
-      "k": 108,
+      "k": 110,
       "n": 193,
-      "share": 0.5596
+      "share": 0.5699
      }
     },
     "interventions": {
@@ -5384,13 +5384,13 @@
     },
     "escape": {
      "num": 0,
-     "den": 57,
+     "den": 59,
      "share": 0.0,
-     "pending": 14,
+     "pending": 12,
      "coverage": {
-      "k": 57,
+      "k": 59,
       "n": 71,
-      "share": 0.8028
+      "share": 0.831
      }
     },
     "interventions": {
@@ -13066,6 +13066,7 @@
   "bug-e529e3",
   "bug-e5aef1",
   "bug-e7c0be",
+  "bug-e81b32",
   "bug-e998be",
   "bug-ea8c66",
   "bug-ea9959",

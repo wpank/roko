@@ -9,8 +9,9 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-learn/self_model"]
 created = 2026-10-28
-updated = 2026-10-28
-last_verified = 2026-10-28
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v7 lead (bb36bc6f), on the gap-ceffb3 merge, 2026-10-28"
 anchors = ["crates/roko-learn/src/self_model/model.rs::predictor_version", "crates/roko-learn/src/self_model/model.rs::load_or_new"]
 links = { depends_on = [], blocks = [], related = ["gap-ceffb3"], supersedes = [], duplicate_of = "" }

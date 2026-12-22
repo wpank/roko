@@ -8,12 +8,12 @@ severity = "p3"
 goal = "release"
 subsystem = ["workspace"]
 created = 2026-09-28
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
 discovered_from = "audit:tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
-anchors = ["CLAUDE.md", "crates/roko-cli/src/config.rs:2459"]
+anchors = ["CLAUDE.md", "crates/roko-cli/src/config.rs::parses_full_config", "crates/roko-cli/src/inline/primitives/tool_call.rs:197", "crates/roko-cli/examples/inline_demo.rs:352", "crates/roko-learn/tests/fixtures/phase_4_2_layout.txt"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -26,3 +26,5 @@ Fix: use repo-relative paths, or environment variables for external reference tr
 Re-checked 2026-09-29: 54 tracked files now match (was 52). Three of them are work-graph files (this item, work/STATUS.md and work/parked/gap-b040f4), so the old verify command could never pass; it now excludes work/. CLAUDE.md still has 30 matching lines. Code hits are crates/roko-cli/src/config.rs:2670, crates/roko-cli/src/inline/primitives/tool_call.rs:197 and crates/roko-cli/examples/inline_demo.rs:352.
 
 Checked 2026-10-27: 2026-10-26: count is rising (52 -> 54 -> 64), not falling.
+
+Checked 2026-12-22 at 0fce7fe60: still open and growing: 73 tracked files outside work/ (461 lines) contain /Users/will, up from 64 on 2026-10-27; uniswap/bardo appears in 10. CLAUDE.md has 31 matching lines. Code hits are crates/roko-cli/src/config.rs:2504 (test parses_full_config), crates/roko-cli/src/inline/primitives/tool_call.rs:197, crates/roko-cli/examples/inline_demo.rs:352 and the new test fixture crates/roko-learn/tests/fixtures/phase_4_2_layout.txt (189d23bf2). Most of the rest is plans/archive/architecture-core-queue/tasks.toml, the ViabilityBench pilot records under benchmarks/viabilitybench/reports/ and tracked tmp/tui-parity2/ notes.

@@ -9,9 +9,9 @@ goal = "whitepaper"
 size = "L"
 subsystem = ["paper", "companion", "tldr"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e18"
 discovered_from = "tmp/cybernetic-harness/workstreams/assessment/W9-paper-workstream.md"
 anchors = ["tmp/cybernetic-harness/paper/", "tmp/cybernetic-harness/companion-audit/", "tmp/cybernetic-harness/tldr/"]
@@ -109,3 +109,5 @@ This is the implementation plan.
 2026-10-15 (status-quo assessment at 7b6a5af44, finding 41): this epic's verify can never fail: it runs `paperlint --report`, which always exits 0 (`tools/paperlint.py:966`; tmp/status-quo/2026-10-15/work-items/C1-*.md line 197), so it passes while 2 of its 39 children are open. Replace it with a check that can fail, for example `python3 tools/paperlint.py --strict` over the paper's sections (A12 counted 81 strict problems at 7b6a5af44), or the remaining children's own verifies. Will's 2026-10-15 decision 4 drops the companion report (PK97, PK98, 9524), so the epic's Done when should drop those children too.
 
 Checked 2026-10-27: Update dec-536bbd's checkbox to [x] (closed 2026-10-15, commit b883db4e6). gap-85f86a stays open on hold. verify_sound is false (--report always exits 0); already flagged in-body 2026-10-15 and still true today -- no change needed to that note, just confirming it still holds.
+
+2026-12-22 sweep at 0fce7fe60: dec-536bbd is done (b883db4e6); tick its box. The 2026-10-27 remark that the verify cannot fail is out of date: the verify now runs paperlint --strict, which fails at 0fce7fe60 with 288 problems in 18 of 20 section files (81 at 7b6a5af44). Most are identifiers the paper cites that the December refactor rounds deleted or renamed (cascade_router, AttemptCost, max_plan_usd, max_turn_usd, LOOP_AUDIT_FILE, SPEC_RECORDS_FILE, AUDIT_FLOOR), so the sections need re-pinning or (designed) tags before the epic can close, as well as gap-85f86a's submission-week re-run.

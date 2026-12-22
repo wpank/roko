@@ -9,8 +9,9 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-serve/dispatch"]
 created = 2026-10-17
-updated = 2026-10-17
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "hermes-roko round v6, roko-chathost while fixing bug-c7de28, 2026-10-17"
 anchors = ["crates/roko-serve/src/dispatch.rs::dispatch_agent", "crates/roko-serve/src/dispatch.rs::dispatch_template", "crates/roko-serve/src/dispatch.rs::append_dispatch_episode"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -69,3 +70,5 @@ Open at 527ef29e8: all four defaults are there.
 ## Done when
 
 The `[[verify]]` passes. Its static part checks that `dispatch.rs` no longer tags or defaults an agent to "claude".
+
+2026-12-22 sweep at 0fce7fe60: unchanged; the four defaults moved to dispatch.rs:1715, :1826, :1849 and :2378.

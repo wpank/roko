@@ -9,10 +9,11 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-learn", "roko-serve/routes", "roko-cli/tui"]
 created = 2026-10-15
-updated = 2026-12-10
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-42"
-anchors = ["crates/roko-learn/src/post_gate_reflection.rs::generate_post_gate_reflection", "crates/roko-learn/src/retrieval_outcome.rs", "crates/roko-serve/src/routes/neuro.rs", "crates/roko-cli/src/tui/views/learning_view.rs"]
+anchors = ["crates/roko-learn/src/post_gate_reflection.rs::generate_post_gate_reflection", "crates/roko-learn/src/retrieval_outcome.rs::RetrievalOutcomeStore", "crates/roko-serve/src/routes/neuro.rs::retrieval_stats", "crates/roko-cli/src/tui/views/learning_view.rs::load_retrieval_stats", "crates/roko-cli/src/commands/learn.rs::learn_post_gate_reflections_path", "crates/roko-learn/src/playbook_rules.rs:25"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["spec-9a3131", "q-3a1648"], supersedes = [], duplicate_of = "" }
 
@@ -69,3 +70,5 @@ as history; that is fine. Parent: the hygiene epic spec-9a3131.
 L-holdout findings point at its own `HOLDOUT_STATE` reader of a leftover file. Still here: `post_gate_reflection.rs`,
 which `LearningRuntime::record_completed_run` (the capture path, find-e6f156) writes through and `roko learn` reads, so
 its fate follows find-e6f156; and `retrieval_outcome.rs`, which still feeds roko serve's neuro route.
+
+2026-12-22 (sweep at 0fce7fe60): holdout.rs is still deleted (0403958e0). post_gate_reflection.rs now has no writer either: since find-e6f156 closed, a capture leaves post-gate-reflections.json absent (roko-learn runtime_feedback/runtime_feedback_tests.rs:271) and no Graph run keeps a reflection (roko-cli graph_task_dispatch/gate_learning.rs:558). It remains because roko learn reads its store (commands/learn.rs:3049) and playbook_rules.rs:25 imports ReflectionAdmissionStatus, so deleting it means dropping that view and moving or removing the enum. retrieval_outcome.rs still has no writer and still feeds GET /api/retrieval/stats (roko-serve routes/neuro.rs:202) and the TUI learning view (learning_view.rs:1204, 1459); RokoLayout::retrieval_outcomes_path (roko-core layout.rs:1114) and openapi.rs:1080 go with it.

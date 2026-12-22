@@ -9,8 +9,9 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 run-analyst (tmp/hermes-roko-v7/findings/run-analyst.md, section 9, run 3752b8ff), the lead's ask"
 discovered_from = "agent:run-analyst (round v7)"
 anchors = ["crates/roko-cli/src/dispatch/prompt_builder.rs::collect_episode_knowledge_cached", "crates/roko-cli/src/dispatch/prompt_builder.rs::episode_statements"]
@@ -95,3 +96,5 @@ statement is the gate's failure text, so the entries are mostly build progress l
 - **The raw-gate-output part was settled by phase 5's logs, so it stays out of this item.** bug-3e3d08's reader
   leaves no build lines in the raw output, and only the worktree path prefixes remain. Those are a note in the
   run-analyst findings, not an item.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged; collect_episode_knowledge_cached is at prompt_builder.rs:2791 and episode_statements at :2633.

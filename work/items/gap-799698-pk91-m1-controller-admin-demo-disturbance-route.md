@@ -11,11 +11,11 @@ size = "S"
 hold = "waits on Will's deferred decision(s) 9303 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK91"
-anchors = ["crates/roko-serve/src/routes/learning/mod.rs"]
+anchors = ["crates/roko-serve/src/routes/learning/mod.rs", "crates/roko-serve/src/showcase/scope.rs::LIVE_POSTS", "crates/roko-cli/src/graph_task_dispatch/budget.rs::with_ceiling_overlay", "crates/roko-core/src/disturbance.rs::CeilingOverlay"]
 lane = "rust-cold"
 parent = "spec-0b3a32"
 links = { depends_on = ["gap-f7bab8", "gap-099513", "gap-fbd580"], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -71,3 +71,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
   inventing a new ceiling mechanism.
 
 Checked 2026-10-27: 2026-10-26: unchanged since the 2026-10-04 follow-up note; still on hold for decision 9303.
+
+2026-12-22 sweep: unchanged at 0fce7fe60; still held for decision 9303. roko-serve has no disturbance route (routes/learning/ has no disturbances.rs), while crates/roko-serve/src/showcase/scope.rs:17 already allowlists POST /showcase/m1/disturbances for a live session. The overlay handle the 2026-10-04 note names moved: the field is at crates/roko-cli/src/graph_task_dispatch.rs:356 (defaulted at :427), ceiling_overlay() and with_ceiling_overlay() at graph_task_dispatch/budget.rs:1584 and :1590; with_ceiling_overlay still has no caller and ceiling_overlay() only the test at budget.rs:3012.

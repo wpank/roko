@@ -9,9 +9,9 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "backlog wave reports 2026-10-02 (PK01 gap-625195, PK07 gap-f548c1)"
 discovered_from = "gap-f548c1, gap-625195 (found during their work, not a listed backlog task)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/helper_calls.rs::SideCallRows::write"]
@@ -78,3 +78,5 @@ depends on (`graph_task_dispatch.rs`) are excluded from some packages' anchors s
 check for a live claim before working this if it's picked up later.
 
 Checked 2026-10-27: 2026-10-26 sweep: write_side_call_rows was refactored into a SideCallRows struct with a write() method (helper_calls.rs:472-524); the agent_id bug moved with it but was not fixed.
+
+Checked 2026-12-22 at 0fce7fe60: still open. The agent_id is now set only on the efficiency event, at helper_calls.rs:571 inside SideCallRows::write (:523); the cost row has no agent_id field and identifies the call only by plan_id, task_id and role.

@@ -9,11 +9,12 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-core/pricing"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-ceffb3 price research, 2026-10-27 (config/prices/2026-10-27.toml)"
 discovered_from = "gap-ceffb3"
-anchors = ["roko.toml", "crates/roko-core/src/config/model_registry.rs::BUILTIN_PRICING"]
+anchors = ["roko.toml:218", "roko.toml:325", "crates/roko-core/src/config/model_registry.rs::BUILTIN_PRICING"]
 links = { depends_on = [], blocks = [], related = ["gap-ceffb3", "gap-a0043b"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -77,3 +78,5 @@ and output rates (the `[[verify]]`).
 ## Notes
 
 Do not edit `config/prices/*.toml`: a snapshot is immutable, and a new rate needs a new dated file.
+
+2026-12-22 sweep: unchanged at 0fce7fe60; the verify still lists all five models. kimi-k2-5 (kimi-k2.6) is still the first [routing] fallback_models entry (roko.toml:325) and the mid rung's alternate (roko.toml:345), with Moonshot's planned K2 retirement at the end of December 2026 days away.

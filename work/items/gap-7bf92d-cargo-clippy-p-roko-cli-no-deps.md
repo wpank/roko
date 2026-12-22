@@ -7,11 +7,12 @@ triage = "verified"
 severity = "p3"
 subsystem = ["roko-cli/hygiene"]
 created = 2026-10-21
-updated = 2026-10-21
-last_verified = 2026-10-21
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-346498 worker, 2026-10-21"
 discovered_from = "bug-346498"
-anchors = ["crates/roko-cli/src/spec_red_on_base.rs", "crates/roko-cli/src/replay.rs", "crates/roko-cli/src/plan_generate/pipeline.rs::plan_generation_stops_at_its_spend_cap", "crates/roko-cli/src/orchestrator/worktree/tests.rs"]
+anchors = ["crates/roko-cli/src/spec_red_on_base.rs", "crates/roko-cli/src/replay.rs", "crates/roko-cli/src/plan_generate/pipeline.rs::plan_generation_stops_at_its_spend_cap", "crates/roko-cli/src/orchestrator/worktree/tests.rs", ".github/workflows/ci.yml"]
 links = { depends_on = [], blocks = [], related = ["bug-346498"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -71,3 +72,5 @@ immediately on pre-existing, unrelated findings rather than on what that change 
 - Not a duplicate of gap-255493 (DA-11, parked): that item tracks an all-target *test* run never being
   recorded green for CI/release purposes. This one is specifically clippy lint debt in test code that the
   mandated lint command never exercises.
+
+2026-12-22 sweep at 0fce7fe60: still open as far as static reading goes. Clippy in CI, release.yml and the justfile still skips test targets, and the await_holding_lock in plan_generation_stops_at_its_spend_cap is still present (pipeline.rs:3218 guard held across the await at :3240). The refactor rounds deleted or rewrote much of the test code, so the count of 78 is stale; only the [[verify]] run gives the current count.

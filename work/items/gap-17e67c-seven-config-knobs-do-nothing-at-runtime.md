@@ -9,11 +9,11 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-core/config", "roko-cli/inert_settings"]
 created = 2026-10-15
-updated = 2026-12-10
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-42"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-core/src/config/presets.rs", "roko.toml", "crates/roko-core/src/config/learning.rs::LearningConfig"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-core/src/config/learning.rs::LearningConfig", "crates/roko-core/src/config/presets.rs", "crates/roko-cli/src/config.rs", "roko.toml:403"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["spec-9a3131", "spec-1ced1d"], supersedes = [], duplicate_of = "" }
 
@@ -87,3 +87,5 @@ with a "was removed" warning), so they leave this item's list; the other knobs s
 2026-12-10 (refactor round, RE1, find-f8889a): `crates/roko-learn/src/routing_extras.rs` (`LookaheadRouter`,
 `route_with_lookahead`) is deleted: nothing called it. `use_lookahead_router` stays on this item's list, now with no
 code behind it at all; the anchor to routing_extras.rs is dropped.
+
+2026-12-22 sweep: still true at 0fce7fe60 for six knobs: conductor.parallel_enabled (roko.toml:403), learning.knowledge_file_intel, knowledge_warnings, learning_min_occurrences, auto_playbook_refresh and use_lookahead_router. None is in graph_engine_inert_settings and none is in REMOVED_CONFIG_KEYS. The title's "seven" is now six (three removed by f745cea90, two added on 2026-10-16); the named test should cover these six.

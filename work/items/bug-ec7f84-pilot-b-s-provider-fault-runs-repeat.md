@@ -9,8 +9,9 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench/analysis"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-d9e9fe (vb report --pilot), 2026-10-26"
 anchors = ["benchmarks/viabilitybench/analysis/metrics.py::check_unique", "benchmarks/viabilitybench/analysis/metrics.py::cells", "benchmarks/viabilitybench/experiments/pilot_b.toml"]
 lane = "bench"
@@ -75,3 +76,5 @@ Add the offline rehearsal's `vb report --experiment PILOT-B` step to `experiment
 ## Notes
 
 - Found while building `vb report --pilot` (gap-d9e9fe), which merges Pilot B's bundle.
+
+2026-12-22 sweep: still open at 0fce7fe60, unchanged since 2026-10-26; metrics.py and pilot_b.toml have not changed, and the provider-fault block has still not run (Cerebras 402s, gap-f3944c).

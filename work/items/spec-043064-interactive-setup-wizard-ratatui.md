@@ -8,16 +8,16 @@ severity = "p2"
 goal = "features"
 subsystem = ["roko-cli/tui"]
 created = 2026-09-21
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/223-setup-wizard-tui.md#223 — Interactive Setup Wizard (ratatui)"
 discovered_from = "audit:tmp/backlog/archive/223-setup-wizard-tui.md#223 — Interactive Setup Wizard (ratatui)"
-anchors = ["crates/roko-cli/src/commands/setup.rs::cmd_setup_interactive", "crates/roko-cli/src/commands/setup.rs::cmd_setup"]
+anchors = ["crates/roko-cli/src/commands/setup.rs::cmd_setup_interactive", "crates/roko-cli/src/commands/setup.rs::cmd_setup", "crates/roko-cli/src/config_cmd/wizard.rs"]
 links = { depends_on = [], blocks = [], related = ["gap-f57fe5", "gap-db648b"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = 'grep -q ratatui crates/roko-cli/src/commands/setup.rs'
+command = "grep -qE 'use ratatui|ratatui::' crates/roko-cli/src/commands/setup.rs && grep -rqw 'fn setup_wizard_renders_the_providers_phase' crates/roko-cli/ && cargo test -p roko-cli setup_wizard_renders_the_providers_phase"
 +++
 first-run experience and ongoing config management; the single biggest onboarding gap vs Hermes. Hermes has a polished multi-step setup wizard that walks operators through:
 
@@ -36,3 +36,5 @@ Merged 2 mined candidates: m1-060, m1-146.
 Verified 2026-09-28: still unimplemented - `roko setup` (commands/setup.rs:38, cmd_setup_interactive at :140) is a stdin line-prompt wizard (setup.rs:221-222) with no ratatui usage. Severity lowered p1 -> p2: a working stdin wizard exists; gap-f57fe5 / gap-db648b track the same gap at p3.
 
 Re-verified 2026-09-29: still unimplemented. Overlap: parked work/parked/gap-f57fe5 (created 2026-08-31, 'roko setup wizard is stdin-based, not the specified ratatui wizard', UX #223) is the same ratatui-wizard problem, and parked gap-db648b covers #223 together with a `roko undo` verb. This spec is kept as the live item because it also carries the #425 `roko setup channels` flow, which neither parked item covers. When this closes, gap-f57fe5 and the #223 half of gap-db648b should close with it.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still unimplemented; roko setup (and roko setup --global, which config init and config wizard now alias, 3a49471e0) prompts on stdin. The #425 'roko setup channels' half now targets code parked behind the off-by-default channels feature (decision 12: the platform adapters, ChannelBindingRouter and the [[platforms]]/[[channels]] config), so the only part of this spec a default build could use is the ratatui wizard itself, which parked gap-f57fe5 (older) also describes. Worth a decision: drop the channels half and close this as a duplicate of gap-f57fe5, or keep it.

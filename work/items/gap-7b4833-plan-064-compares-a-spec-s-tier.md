@@ -9,12 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-11-13
-updated = 2026-11-13
-last_verified = 2026-11-13
-last_verified_rev = "48fb93ca2"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8: the lead's note on phase 7.1 (plan p7-1-silent-until-played, op 897233c8)"
 discovered_from = "agent:team-lead (round v8)"
-anchors = ["crates/roko-cli/src/plan_generate/sizes.rs::tiers_under_sizes", "crates/roko-cli/src/plan_policy.rs::for_tier"]
+anchors = ["crates/roko-cli/src/plan_generate/sizes.rs::tiers_under_sizes", "crates/roko-cli/src/plan_policy.rs::TierSizeLimits::for_tier", "crates/roko-cli/src/plan_rules.rs::PLAN_064"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-ba3ec4", "gap-29c1e8", "gap-4dd77d"], supersedes = [], duplicate_of = "" }
 
@@ -67,3 +67,5 @@ that tier can hold gets a higher tier with no warning.
 - From the lead's note on phase 7.1 (round v8). Investigated read-only: the plan's T1 has 5 steps, and the plan
   writing status has no tier repair.
 - Related: bug-ba3ec4 (regression steps and the step limit), gap-29c1e8 (PLAN_064), gap-4dd77d (`raise_tiers`).
+
+2026-12-22 sweep (0fce7fe60): still open. PLAN_064 moved into the rule table (plan_rules.rs:400, ef37dc66e) with the same detector: tiers_under_sizes (plan_generate/sizes.rs:355) compares a spec's tier word with its stated lines only, never with the steps or files its notes give the task. Whether regression steps count still waits on bug-ba3ec4.

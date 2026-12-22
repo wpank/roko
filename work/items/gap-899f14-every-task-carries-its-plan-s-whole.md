@@ -9,8 +9,9 @@ goal = "golden-path"
 size = "M"
 subsystem = ["roko-cli/plan_policy"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 run-analyst (tmp/hermes-roko-v7/findings/run-analyst.md, section 10, run 1f677933), the lead's ask"
 discovered_from = "agent:run-analyst (round v7)"
 anchors = ["crates/roko-cli/src/plan_generate/source_reads.rs::repair_source_reads", "crates/roko-cli/src/plan_policy.rs::render_declared_files"]
@@ -94,3 +95,5 @@ Goal: golden-path, cheaper at equal quality.
 - Evidence: `tmp/hermes-roko-v7/findings/run-analyst.md`, section 10, "The retry prompts on 74c3594bc"; Undertow
   `.roko/prompt-logs/p5-ship-*.txt`.
 - Related: bug-a8a787 and bug-60ad88 (why the whole spec is there), gap-744bd0 (a declared file sent twice).
+
+2026-12-22 sweep (0fce7fe60): still open; no per-task excerpt has been built or measured. The commits since 2026-10-26 that touched source_reads.rs and plan_policy.rs (anchors becoming notes, ranges fitted to the checkout, the rule table in plan_rules.rs, FastMode) leave every task reading its plan's sources whole.

@@ -9,11 +9,12 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-466060 (worker, 2026-10-27)"
 discovered_from = "gap-466060: provider_error_kind's copy called these a timeout (P0-16); the shared classifier it now delegates to calls them unknown"
-anchors = ["crates/roko-agent/src/provider/error_classify.rs::classify_failure_text", "crates/roko-acp/src/bridge_events/cost.rs::acp_learning_success"]
+anchors = ["crates/roko-agent/src/provider/error_classify.rs::classify_failure_text", "crates/roko-cli/src/graph_task_dispatch/ladder.rs::infra_failure_class", "crates/roko-learn/src/provider_health.rs::from_kind", "crates/roko-agent/src/model_call_service.rs::provider_error_kind"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-466060"], supersedes = [], duplicate_of = "" }
 
@@ -67,3 +68,5 @@ timeout's cooldown). The boundary delegates to the shared classifier now, and
 
 None of the texts above classifies as `unknown`, ACP learning no longer counts them against the model, and the
 `[[verify]]` passes.
+
+2026-12-22 sweep: still open at 0fce7fe60. One of the three consequences is gone: 4a1d48fd3 deleted crates/roko-acp/src/bridge_events/cost.rs::acp_learning_success (no model call outside a Graph run trains the router), so the Done-when clause about ACP learning no longer applies. The ladder's infra class (graph_task_dispatch/ladder.rs::infra_failure_class, agent:unknown) and provider health's unknown cooldown still read the class. model_call_service.rs:3359 provider_error_kind_delegates_to_the_shared_classifier still pins unknown for these texts.

@@ -9,11 +9,15 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-serve/jwks"]
 created = 2026-10-15
-updated = 2026-10-15
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "hermes-roko round v5, roko-chathost, 2026-10-15"
-anchors = ["crates/roko-serve/src/jwks.rs::proactive_refresh_task_fetches_without_validation_traffic"]
+anchors = ["crates/roko-serve/src/jwks.rs::tests::proactive_refresh_task_fetches_without_validation_traffic", "crates/roko-serve/src/jwks.rs::tests::cache_for"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! sed -n '/fn proactive_refresh_task_fetches_without_validation_traffic/,/^    }/p' crates/roko-serve/src/jwks.rs | grep -q 'hits.load(Ordering::SeqCst) == 0' && cargo test -p roko-serve jwks::tests::proactive_refresh_task_fetches_without_validation_traffic"
 +++
 
 ## Problem

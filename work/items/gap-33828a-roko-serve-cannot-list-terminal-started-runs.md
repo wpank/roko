@@ -3,13 +3,15 @@ id = "gap-33828a"
 kind = "gap"
 title = "roko serve cannot list terminal-started runs with origin, times and cost, so a host's Runs list and today's spend leave them out"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p2"
 goal = "hermes"
 size = "M"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-17
-updated = 2026-12-10
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v6 plugin-runs (P-3) after dogfood-will's Run 4"
 anchors = ["crates/roko-serve/src/routes/runs.rs::get_dashboard_runs", "crates/roko-cli/src/graph_execution/run_manifest.rs::record_origin"]
 links = { depends_on = ["bug-c872f6"], blocks = [], related = ["bug-c872f6"], supersedes = [], duplicate_of = "" }
@@ -64,3 +66,5 @@ Open. The plugin works around it (labels plus the local ledger), see `tmp/hermes
 
 - 2026-12-10 (RE3, work/refactor-services): re-anchored at roko-cli's `graph_execution/run_manifest.rs`. The old
   anchor, roko-runtime's `run_registry.rs::RunManifest`, had no user and is deleted (audit XCUT-04).
+
+2026-12-22 sweep: still open at 0fce7fe60. Plan step 1 is done (bug-c872f6 is closed). The manifest has an origin field, but only serve-started runs record it (crates/roko-cli/src/serve_runtime.rs:166 and :290 call record_origin); a terminal run writes none. GET /api/dashboard/runs (crates/roko-serve/src/routes/runs.rs:243) is still the only list and its rows (runs.rs:1365-1380) carry no origin, times or cost. No run list route with since/origin paging exists.

@@ -9,11 +9,12 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-ba2841 (worker, 2026-10-27)"
 discovered_from = "gap-ba2841"
-anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs::spec_scores"]
+anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs::spec_scores", "crates/roko-cli/src/plan_generate/candidates.rs::try_extract_and_validate"]
 links = { depends_on = [], blocks = [], related = ["gap-ba2841"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -59,3 +60,5 @@ for HF6; generation does not.
 
 Generation retries a plan whose pinned test contradicts itself, with the HF6 line in the retry prompt; the
 `[[verify]]` passes.
+
+2026-12-22 sweep (0fce7fe60): still open. fa8eb8bb0 moved try_extract_and_validate into plan_generate/candidates.rs (:94), which extracts the accept blocks at :106 and then calls spec_scores (pipeline.rs:748) with the tasks.toml text only, so generation's spec check still reads no pinned test and HF6 is still caught only at plan load.

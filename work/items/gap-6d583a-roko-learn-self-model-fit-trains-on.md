@@ -9,12 +9,12 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-learn/self_model"]
 created = 2026-10-17
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-dd89ff worker, 2026-10-17: the offline fit builds features with TaskFeatures::from(unit), which leaves the content group at its default"
 discovered_from = "gap-dd89ff"
-anchors = ["crates/roko-learn/src/self_model/ingest.rs::read_runs", "crates/roko-cli/src/commands/learn_self_model.rs::fit_offline"]
+anchors = ["crates/roko-learn/src/self_model/ingest.rs::read_runs", "crates/roko-cli/src/commands/learn_self_model.rs::fit_offline", "crates/roko-learn/src/self_model/model.rs:361"]
 lane = "rust-cold"
 parent = "spec-7a71d6"
 links = { depends_on = [], blocks = [], related = ["gap-dd89ff", "gap-96547f", "gap-b38ed2"], supersedes = [], duplicate_of = "" }
@@ -77,3 +77,5 @@ Ingest is read-only and must stay so. Exposure rows are capped at 64 per attempt
 whose rows are missing keeps the default group rather than a guess.
 
 Checked 2026-10-27: 2026-10-26: unchanged since 2026-10-17; fit_offline (learn_self_model.rs:270) still calls TaskFeatures::from(unit) at line 294.
+
+2026-12-22 (sweep at 0fce7fe60): unchanged in substance. Since 508b7a5ff (gap-45f6bb, 2026-11-12) roko learn self-model fit runs without --offline and also scores the runs' own live forecasts, which carry the content group, but the offline units it trains and scores on still come from TaskFeatures::from(unit) (learn_self_model.rs:286; model.rs:361-373) with no L-know or L-play arm and no carried lesson.

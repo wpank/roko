@@ -9,12 +9,12 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-core/dashboard_snapshot"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-learning-research#4b.10"
 discovered_from = "agent:learning-research (round v6, 2026-10-16)"
-anchors = ["crates/roko-cli/src/runner/tui_bridge.rs::affect_updated", "crates/roko-cli/src/runner/tui_bridge.rs::cascade_router_updated", "crates/roko-core/src/dashboard_snapshot.rs::AffectUpdated", "crates/roko-cli/src/graph_execution/learning_commit.rs::commit_run_learning"]
+anchors = ["crates/roko-cli/src/runner/tui_bridge.rs::affect_updated", "crates/roko-cli/src/runner/tui_bridge.rs::cascade_router_updated", "crates/roko-core/src/dashboard_snapshot.rs::AffectUpdated", "crates/roko-core/src/dashboard_snapshot.rs::CascadeRouterUpdated", "crates/roko-cli/src/graph_execution/learning_commit.rs::commit_run_learning", "crates/roko-cli/src/graph_task_dispatch/feedback.rs"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 

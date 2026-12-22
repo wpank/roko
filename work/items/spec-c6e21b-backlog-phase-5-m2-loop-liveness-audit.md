@@ -8,15 +8,15 @@ severity = "p2"
 goal = "cybernetic"
 subsystem = ["unknown"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire/PACKAGES.md"
 anchors = []
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "python3 tools/work.py show spec-c6e21b | grep -qE '^  [a-z]+-[0-9a-f]{6}  open ' && exit 1 || exit 0"
+command = "python3 tools/work.py list --parent spec-c6e21b --status open | grep -qx '0 items'"
 +++
 
 ## Problem
@@ -54,3 +54,5 @@ Every package of this phase is done.
 - Held tasks and deferred decisions are not filed; see the backlog folder.
 
 Checked 2026-10-27: Only PK46 (gap-50346f, ViabilityBench Run E-H7-live) remains open.
+
+Checked 2026-12-22 at 0fce7fe60: unchanged since 2026-10-27. Only PK46 (gap-50346f, run E-H7-live) remains open, held on Will's deferred decisions 3333, 3346 and 3363.

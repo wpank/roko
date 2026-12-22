@@ -9,15 +9,16 @@ goal = "visibility"
 size = "S"
 subsystem = ["apps/portal"]
 created = 2026-11-13
-updated = 2026-11-13
-last_verified = 2026-11-13
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 portal-v8, phase 7's capture (2026-11-12); the lead asked for it filed"
 discovered_from = "agent:portal-v8 (round v8)"
 anchors = ["apps/portal/src/lib/runCard.ts::padFoot"]
 links = { depends_on = [], blocks = [], related = ["gap-c1726f"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "cd apps/portal && npx vitest run src/lib/runCard.test.ts"
+command = "grep -q 'passed pads read alike' apps/portal/src/lib/runCard.test.ts && cd apps/portal && npx vitest run src/lib/runCard.test.ts -t 'passed pads read alike'"
 +++
 
 ## Problem
@@ -49,3 +50,5 @@ Give every passed pad the same foot: its time when the run recorded one for ever
 ## Notes
 
 - Round v8 portal-v8, seen in phase 7's capture; the lead asked for it filed as p3.
+
+2026-12-22 sweep: still open at 0fce7fe60; padFoot (runCard.ts:199) is unchanged. The verify runs the whole runCard.test.ts with no filter, so it passes while the bug is present; it needs a named test that the fix adds.

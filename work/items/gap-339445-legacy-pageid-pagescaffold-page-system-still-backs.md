@@ -8,11 +8,11 @@ severity = "p3"
 goal = "tooling"
 subsystem = ["roko-cli/tui"]
 created = 2026-08-31
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gaps-md#partial-10/122"
-anchors = ["crates/roko-cli/src/tui/pages/mod.rs::PageId", "crates/roko-cli/src/tui/pages/mod.rs::PageScaffold", "crates/roko-cli/src/commands/dashboard.rs::render_page_text", "crates/roko-cli/src/tui/app/mod.rs::tab_to_page"]
+anchors = ["crates/roko-cli/src/tui/pages/mod.rs::PageId", "crates/roko-cli/src/tui/pages/mod.rs::PageScaffold", "crates/roko-cli/src/commands/dashboard.rs::render_page_text", "crates/roko-cli/src/main.rs::parse_dashboard_page", "crates/roko-cli/src/tui/app/mod.rs::tab_for_page"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -40,3 +40,5 @@ Re-verified 2026-09-29: still open. PageId/PageScaffold are referenced from 9 ro
   sites, which needs a compiler in the loop. Next step, once (1) and (2) are settled: render text mode through
   the ratatui views the way `roko screenshot` / `roko dashboard --snapshot` already capture tabs headlessly,
   map or drop the old slugs, then delete tui/pages and the App's page state.
+
+2026-12-22 sweep (HEAD 0fce7fe60): the App's legacy page state is gone (06a38f10e): tab_to_page, current_page and the App's DashboardScaffold builds were deleted, and roko dashboard --page opens the matching tab through tab_for_page (crates/roko-cli/src/tui/app/mod.rs:816). What remains is the text view: roko dashboard --text --page and --list-pages still go through PageId and PageScaffold (crates/roko-cli/src/commands/dashboard.rs:243 render_page_text, crates/roko-cli/src/main.rs:1955 parse_dashboard_page, tui/dashboard.rs, tui/dashboard_model.rs, tui/pages/). About 200 references in 13 files; none in roko-serve.

@@ -10,8 +10,9 @@ size = "S"
 hold = "Will sends the request drafted in tmp/status-quo/2026-10-15/licence-request-mirage-rs.md and forwards the reply"
 subsystem = ["apps/mirage-rs"]
 created = 2026-10-15
-updated = 2026-10-15
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#decision-10"
 anchors = ["apps/mirage-rs/src/precompiles/hdc.rs", "LICENSE-MIT"]
 lane = "docs"
@@ -56,3 +57,5 @@ The request is drafted in `tmp/status-quo/2026-10-15/licence-request-mirage-rs.m
 ## Notes
 
 Held until Will has the reply. Never contact the contributor from an agent.
+
+2026-12-22 sweep: still open at 0fce7fe60. No CONTRIBUTORS.md exists, and 839 of hdc.rs's 842 lines are still JaeLeex's. apps/mirage-rs moved out of the default workspace into the chain workspace (Cargo.toml:82, chain/Cargo.toml:22), which does not carve it out of the repo or the release.

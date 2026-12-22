@@ -11,11 +11,11 @@ size = "S"
 hold = "waits on Will's deferred decision(s) 3346, 7101, 9302, 9303 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["roko-serve/showcase"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK94"
-anchors = ["crates/roko-serve/src/routes", "demo/demo-app/src/pages", "docker"]
+anchors = ["crates/roko-serve/src/routes/showcase/mod.rs", "crates/roko-serve/src/showcase/scope.rs::LIVE_POSTS", "crates/roko-serve/src/lib.rs::validate_showcase_mode", "demo/demo-app/src/pages/showcase", "docker/showcase.roko.toml", "fly.showcase.toml"]
 lane = "rust-cold"
 parent = "spec-0b3a32"
 links = { depends_on = ["gap-4a5109", "gap-00e882", "gap-fbd580", "gap-ba9965", "gap-05c4c0"], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -64,3 +64,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
 - Waits on: PK57 (gap-4a5109), PK87 (gap-00e882), PK90 (gap-fbd580), PK92 (gap-ba9965), PK93 (gap-05c4c0).
 - On hold until Will takes the deferred decision(s) 3346, 7101, 9302, 9303 (spend or a public release); see `DECISIONS.md`.
 - Suggested model: sonnet.
+
+2026-12-22 sweep: unchanged at 0fce7fe60; still held. No spec-duel route exists (crates/roko-serve/src/routes/showcase/ has no actions.rs) and the demo app's showcase pages have no SpecQuality.tsx, though crates/roko-serve/src/showcase/scope.rs:19 allowlists POST /showcase/p1/spec-duel. Task 9361 now also needs gap-05c4c0's live run route: since 3d0e0c31a a showcase serve refuses [showcase] live_enabled = true (validate_showcase_mode, crates/roko-serve/src/lib.rs:1090; LIVE_SLICES_REFUSAL at :1074) until that route enforces [showcase.caps].

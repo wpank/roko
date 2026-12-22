@@ -9,15 +9,16 @@ goal = "visibility"
 size = "M"
 subsystem = ["roko-cli/commands", "roko-serve/runs"]
 created = 2026-10-26
-updated = 2026-10-27
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask"
 discovered_from = "agent:roko-recovery (round v7, 4d22b94e8)"
-anchors = ["crates/roko-serve/src/interrupted_runs.rs::settle", "crates/roko-cli/src/commands/diagnose.rs::build_report", "crates/roko-cli/src/commands/plan.rs::plan_status_label", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan"]
+anchors = ["crates/roko-serve/src/interrupted_runs.rs::settle", "crates/roko-cli/src/commands/diagnose.rs::build_report", "crates/roko-cli/src/commands/plan.rs::plan_status", "crates/roko-cli/src/commands/plan.rs::plan_status_label", "crates/roko-cli/src/graph_checkpoint/inspect.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan"]
 links = { depends_on = ["bug-c872f6"], blocks = [], related = ["bug-dceafd"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn plan_status_reports_a_dead_runs_interruption' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- plan_status_reports_a_dead_runs_interruption"
+command = "grep -rqw 'fn a_resume_records_the_dead_invocations_interruption' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- plan_status_reports_a_dead_runs_interruption && cargo test -p roko-cli -- a_resume_records_the_dead_invocations_interruption"
 +++
 
 ## Problem
@@ -104,3 +105,5 @@ What's left:
   - bug-dceafd: serve's settle.
   - bug-c872f6: the second id.
   - The roko-recovery p1: what a resume does after a kill.
+
+2026-12-22 sweep (main 0fce7fe60): 167ddf269 (bug-c872f6) landed after the progress note: a single-plan terminal run now takes one id for its records, events and status.json, so serve's settle closes the manifest and the run index under that id. The kill matrix's E4 still has to be rerun to confirm serve's summary reads interrupted (a multi-plan run's plan records keep another id). What remains: (1) the global `roko plan status` (commands/plan.rs plan_status, about line 1379) prints status.json's phase and active agents without checking whether its pid is alive; (2) a resume does not settle the dead invocation first: nothing in roko-cli calls roko_serve::interrupted_runs::settle (graph_checkpoint/inspect.rs:50 only asks run_has_stopped), so a CLI resume still records no interruption.

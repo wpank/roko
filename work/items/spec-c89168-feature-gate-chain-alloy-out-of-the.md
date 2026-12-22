@@ -8,16 +8,16 @@ severity = "p2"
 size = "M"
 subsystem = ["workspace/build"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/230-chain-alloy-default-build-feature-gating.md"
-anchors = ["crates/roko-cli/Cargo.toml::alloy-backend", "crates/roko-serve/Cargo.toml::alloy-backend", "crates/roko-chain/Cargo.toml::alloy-backend", ".github/workflows/ci.yml::cli-feature-matrix", ".github/workflows/release.yml", "crates/roko-serve/src/routes/chain_disabled.rs::disabled", "crates/roko-cli/tests/chain_integration.rs"]
+anchors = ["crates/roko-cli/Cargo.toml::alloy-backend", "crates/roko-serve/Cargo.toml::alloy-backend", "crates/roko-chain/Cargo.toml::alloy-backend", ".github/workflows/ci.yml::cli-feature-matrix", ".github/workflows/release.yml:105", "crates/roko-serve/src/routes/chain_disabled.rs::disabled", "crates/roko-serve/tests/parked_routes.rs", "crates/roko-cli/tests/chain_integration.rs", "benchmarks/park/2026-10-03-5535ba81e.json"]
 goal = "tooling"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn chain_routes_return_501_without_alloy_backend' crates/roko-serve/ && grep -q -- '--all-features' .github/workflows/ci.yml && grep -Eq 'cargo test .*alloy-backend' .github/workflows/ci.yml && grep -q 'ROKO_CLI_MAX_NORMAL_DEPS' .github/workflows/ci.yml && ls benchmarks/feature-split/*.json >/dev/null 2>&1 && cargo test -p roko-serve chain_routes_return_501_without_alloy_backend"
+command = "grep -rqw 'fn chain_routes_return_501_without_alloy_backend' crates/roko-serve/ && grep -Eq 'cargo clippy --workspace.*--all-features' .github/workflows/ci.yml && grep -Eq 'cargo test .*alloy-backend' .github/workflows/ci.yml && grep -q 'ROKO_CLI_MAX_NORMAL_DEPS' .github/workflows/ci.yml && ls benchmarks/feature-split/*.json >/dev/null 2>&1 && cargo test -p roko-serve chain_routes_return_501_without_alloy_backend"
 +++
 
 ## Problem
@@ -442,3 +442,5 @@ These are measurement and execution tasks that require running builds, not sourc
 verification.
 
 Checked 2026-10-27: The batch's 'touched' commits (Cargo.toml edits for serve admin/fault routes, screenshot --format ansi, release.yml's portal-export build) are unrelated to this item's specific measurement/CI asks; none of them is the item's fix.
+
+Checked 2026-12-22 at 0fce7fe60: still open, but the context changed. Decision 9201 parked chain itself, so a default roko-cli build no longer compiles roko-chain (default = ["acp", "hdc"]) and ci.yml's cli-feature-matrix asserts that (line 150), cargo-checks alloy-backend,acp and the parked features (lines 154-176), and runs the separate chain workspace's tests with --all-features (line 168, after e96f9562f). The tui-png feature is gone (c611bc655); otlp (roko-serve) and chaos (roko-gate) are still never compiled in CI. Still missing: before/after measurements (benchmarks/park/2026-10-03-5535ba81e.json has null dependency counts and cold-build times for roko-cli), the ROKO_CLI_MAX_NORMAL_DEPS ceiling, a workspace all-features clippy job, a cargo test step with alloy-backend for roko-chain and roko-serve, a test that the seven /chain/* RPC routes answer 501 with required_feature alloy-backend (tests/parked_routes.rs covers only the chain-family routes), the lean smoke results and a release build (release.yml:105; no v* tag exists). The verify's --all-features grep now matches the chain-workspace test step, so it no longer checks for an all-features clippy job.

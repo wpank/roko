@@ -9,8 +9,9 @@ goal = "proof"
 size = "M"
 subsystem = ["benchmarks/viabilitybench/driver"]
 created = 2026-10-17
-updated = 2026-10-18
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-d308f7 worker (claude-agent), 2026-10-17 (a toy run's agent under the agents' sandbox on macOS 26.4: cat <run_dir>/private/F1-l1-0001.s1, its own key, says Operation not permitted; cat <run_dir>/private/F1-l1-0002.s1, a task not yet run, says No such file or directory)"
 discovered_from = "bug-d308f7"
 anchors = ["benchmarks/viabilitybench/driver/vb.py::_run_one", "benchmarks/viabilitybench/families/common/sandbox.py::profile"]
@@ -83,3 +84,5 @@ nothing that differs between keys.
 ## Decision (2026-10-18, Will)
 
 Stays held (Will, 2026-10-18).
+
+2026-12-22 sweep: still as described. The results root has been denied to every agent since bug-935cfa (1f781d315, 2026-10-17), the precondition the Plan's option 1 named; the run directory itself is still results_root/<experiment>/<run_id> with per-task entries named by key. Will's 2026-10-18 decision keeps it held.

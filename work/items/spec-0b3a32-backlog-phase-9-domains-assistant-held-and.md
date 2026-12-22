@@ -8,15 +8,15 @@ severity = "p2"
 goal = "tooling"
 subsystem = ["unknown"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire/PACKAGES.md"
 anchors = []
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "[ -z \"$(python3 tools/work.py list --parent spec-0b3a32 --status open)\" ]"
+command = "python3 tools/work.py list --parent spec-0b3a32 --status open | grep -qx '0 items'"
 +++
 
 ## Problem
@@ -69,3 +69,5 @@ Every package of this phase is done.
 - Held tasks and deferred decisions are not filed; see the backlog folder.
 
 Checked 2026-10-27: 2026-10-26 sweep: 16 of 23 child packages done (PK73-PK86, PK88). 7 remain open: PK87 (gap-00e882), PK89 (gap-93c748), PK90 (gap-fbd580, on hold), PK91 (gap-799698), PK92 (gap-ba9965), PK93 (gap-05c4c0), PK94 (gap-31e1b0).
+
+Checked 2026-12-22 at 0fce7fe60: unchanged since 2026-10-27. 16 of 23 packages are closed; PK87 (gap-00e882), PK89 (gap-93c748), PK90 (gap-fbd580), PK91 (gap-799698), PK92 (gap-ba9965), PK93 (gap-05c4c0) and PK94 (gap-31e1b0) remain open, all held on Will's deferred decisions 3346, 7101, 9302 or 9303. The verify can never pass: work.py list always prints an "N items" line, so its output is never empty; it should test for "0 items" instead.

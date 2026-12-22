@@ -9,10 +9,11 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-10-15
-updated = 2026-10-15
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-59ed90 (tmp/hermes-roko-v5/findings/fresh-guide.md item 28, 2026-10-15)"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/verification.rs::run_verify_steps", "crates/roko-gate/src/spec_quality/shell.rs::hidden_runner_output"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/verification.rs::run_verify_steps", "crates/roko-cli/src/graph_task_dispatch/verification.rs::hidden_output_note", "crates/roko-gate/src/spec_quality/shell.rs::hidden_runner_output"]
 links = { depends_on = ["bug-59ed90"], blocks = [], related = ["bug-59ed90", "bug-11901c"], supersedes = [], duplicate_of = "" }
 
 [[verify]]

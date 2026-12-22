@@ -9,10 +9,11 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/diagnose"]
 created = 2026-10-15
-updated = 2026-10-15
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#decision-9:q-63c19f"
-anchors = ["crates/roko-cli/src/commands/diagnose.rs::run_gaming_alerts"]
+anchors = ["crates/roko-cli/src/commands/diagnose.rs::run_gaming_alerts", "crates/roko-learn/src/gate_gaming.rs"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["q-63c19f", "gap-54b2b2"], supersedes = [], duplicate_of = "" }
 
@@ -64,3 +65,5 @@ passes.
 - From q-63c19f (decision 9, T1). Revisit a redacted mirror only when an operator needs gaming alerts in
   `diagnose` and S05's owner agrees the fields leak nothing about audit selection.
 - Never weaken `is_vault_path` or add a vault reader to an agent-reachable command.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. run_gaming_alerts moved to diagnose.rs:1026 and the text report prints its list at :2307; the JSON field still has no source label. diagnose now also shows each task's gaming-screen flag read from the run's attempts.jsonl (find-2ba86d), which is a live source, but the legacy file is still presented unlabeled.

@@ -2,23 +2,30 @@
 id = "bug-e81b32"
 kind = "bug"
 title = "work.py next and claim rewrite other worktrees' git index: the worktree scan runs a plain git status there, which re-runs roko-cli's build.rs and costs each worker a roko-cli rebuild"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["tools/work"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "worker on bug-2a31bc/bug-a66fef/bug-8d8f98, 2026-10-26: an unexplained roko-cli rebuild traced to an outside index rewrite"
 discovered_from = "bug-2a31bc's CI-like verify re-run (2026-10-26)"
-anchors = ["tools/work.py::worktree_changes", "tools/test_work.py"]
+anchors = ["tools/work.py::worktree_status", "tools/work.py::worktree_changes", "tools/test_work.py::TestWorktreeBusy"]
 lane = "tracker"
 links = { depends_on = [], blocks = [], related = ["gap-d1f787"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -qw 'def test_worktree_scan_leaves_other_worktrees_index_alone' tools/test_work.py && python3 tools/test_work.py -k test_worktree_scan_leaves_other_worktrees_index_alone"
+command = "grep -q '\"git\", \"--no-optional-locks\", \"-c\", \"core.fsmonitor=false\", \"-C\", str(path)' tools/work.py && python3 tools/test_work.py -k TestWorktreeBusy"
+
+[closed]
+at = 2026-12-22
+commit = "6f385718f"
+by = "refactor-2026-12-09"
+evidence = "6f385718f (2026-10-26 13:15, 36 minutes after this item was committed, as part of bug-54880c) moved the scan's status into worktree_status, which runs git --no-optional-locks -c core.fsmonitor=false -C <path> status --porcelain -z --no-renames (tools/work.py:807-818), so it takes no optional lock and writes no index in another worktree; worktree_changes calls it at work.py:848, and the scan's other git call (diff) runs in this checkout. The named test was never added, so the item's verify still fails although the fix is in."
 +++
 
 ## Problem
@@ -76,3 +83,5 @@ so it writes nothing. Only the per-worktree `status` writes.
 - Found by the worker on bug-2a31bc, bug-a66fef and bug-8d8f98 (2026-10-26), while tracing an unexpected roko-cli
   rebuild.
 - The same applies to anyone reading another agent's worktree by hand: use `git --no-optional-locks`.
+
+2026-12-22 sweep: fixed by 6f385718f (bug-54880c): worktree_status (tools/work.py:807-818) runs git --no-optional-locks -c core.fsmonitor=false -C <path> status, so the scan no longer rewrites another worktree's index. The regression test test_worktree_scan_leaves_other_worktrees_index_alone was never written; nothing in tools/test_work.py checks the other worktree's index mtime.

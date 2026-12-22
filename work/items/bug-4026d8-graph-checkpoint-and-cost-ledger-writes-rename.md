@@ -9,15 +9,16 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask"
 discovered_from = "agent:roko-recovery (round v7, 4d22b94e8)"
-anchors = ["crates/roko-cli/src/graph_checkpoint.rs::write_manifest_atomic", "crates/roko-cli/src/graph_checkpoint.rs::write_cost_ledger_atomic"]
+anchors = ["crates/roko-cli/src/graph_checkpoint/commit.rs::write_manifest_atomic"]
 links = { depends_on = [], blocks = [], related = ["gap-36f3fb"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "awk '/^fn write_cost_ledger_atomic/,/^}/' crates/roko-cli/src/graph_checkpoint.rs | grep -qE 'sync_all|sync_data|synced' && awk '/^fn write_manifest_atomic/,/^}/' crates/roko-cli/src/graph_checkpoint.rs | grep -qE 'sync_all|sync_data|synced'"
+command = "awk '/fn write_manifest_atomic/,/^}/' crates/roko-cli/src/graph_checkpoint/commit.rs | grep -qE 'sync_all|sync_data|sync_directory|write_new_synced_file'"
 +++
 
 ## Problem
@@ -68,3 +69,5 @@ This can't be shown by SIGKILL; the fix is by inspection. Related: the roko-reco
 2026-12-10 (104109cd7, find-b6a2af): checkpoints are schema v5 now and write no `costs.json`; the plan's cost is in
 the manifest's committed generation. What remains is the manifest write (`write_manifest_atomic`), whose temp file is
 still renamed unsynced.
+
+Checked 2026-12-22 at 0fce7fe60: write_manifest_atomic moved to crates/roko-cli/src/graph_checkpoint/commit.rs:120 (1c6d50f1e) and still renames an unsynced temp file into checkpoint.json with no directory sync. The cost ledger write went with schema v5 (104109cd7), so only the manifest write remains. The [[verify]] reads graph_checkpoint.rs and matches only `^fn`, so it can never pass; point it at commit.rs and drop the cost-ledger half.

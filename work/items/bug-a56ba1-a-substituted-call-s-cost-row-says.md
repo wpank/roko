@@ -9,8 +9,9 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-1bc222 worker, 2026-10-16: found while threading priced into the spend ceilings"
 discovered_from = "bug-1bc222"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/feedback.rs::emit_feedback", "crates/roko-cli/src/graph_task_dispatch/served_model.rs::dispatch_priced"]
@@ -87,3 +88,5 @@ made it.
 - Related: bug-1bc222 (ceilings), bug-c67afc (two other ways a cost row contradicts itself). Read bug-c67afc's plan
   before changing `usage_is_priced` itself.
 - `feedback.rs` is a hot file; keep the change to the one `priced` expression.
+
+Checked 2026-12-22 at 0fce7fe60: still open at feedback.rs:585-590. The judgement is now crate::dispatch::pricing::usage_is_priced (ca111eb0c moved it out of dispatch_v2.rs).

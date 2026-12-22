@@ -9,12 +9,12 @@ goal = "learning"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-serve/neuro", "roko-neuro/knowledge"]
 created = 2026-09-28
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "local-audit-2026-09-26"
 discovered_from = "audit:local-defect-review-2026-09-26 (untracked design notes)"
-anchors = ["crates/roko-serve/src/lib.rs:578", "crates/roko-serve/src/lib.rs::start_demurrage_timer", "crates/roko-serve/src/lib.rs:2866", "crates/roko-neuro/src/knowledge_store/crud.rs::record_access"]
+anchors = ["crates/roko-serve/src/lib.rs::start_knowledge_decay", "crates/roko-serve/src/lib.rs::start_demurrage_timer", "crates/roko-serve/src/lib.rs:2699", "crates/roko-neuro/src/knowledge_store/crud.rs::record_access"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[repro]]
@@ -35,3 +35,5 @@ Re-checked 2026-09-29: unchanged. The hardcoded fields moved to crates/roko-serv
 2026-10-15 (status-quo decision 12, tmp/status-quo/2026-10-15/DECISIONS-2026-10-15.md): this bug stays held, but Will released backlog 9231 alone so a default `roko serve` stops running it: gap-8752ce puts start_demurrage_timer (crates/roko-serve/src/lib.rs:2632, spawned unconditionally at :469 at b42578bab) behind an off-by-default knowledge-decay feature. Once gap-8752ce is done, this bug only runs in a build with that feature. Will's decision 12 (2026-10-15) turns the timer off by default: gap-8752ce.
 
 2026-11-12 (gap-8752ce, f94014685): `roko serve`'s demurrage timer is parked behind the `knowledge-decay` feature, off by default, so a default build no longer runs this bug. It stays held (dec-e70592); a build with `--features knowledge-decay` still runs it.
+
+2026-12-22 sweep at 0fce7fe60: unchanged in the parked code. The hard-coded DemurrageEntry fields are at roko-serve/src/lib.rs:2699-2700 inside start_demurrage_timer (:2654, cfg(feature = "knowledge-decay")); the timer is started from start_knowledge_decay (:2626) at :539, which is a no-op in a default build. record_access (roko-neuro knowledge_store/crud.rs:624) is still never called.

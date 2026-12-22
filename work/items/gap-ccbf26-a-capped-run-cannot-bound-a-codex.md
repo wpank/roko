@@ -9,12 +9,12 @@ goal = "hermes"
 size = "M"
 subsystem = ["roko-cli/budget"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/hermes-roko-v5/findings/roko-caps.md (roko-caps, 2026-10-16, at the lead's request)"
 discovered_from = "gap-ca1c92 and gap-e14344 cover the Claude CLI only"
-anchors = ["crates/roko-agent/src/provider/codex_cli/stream.rs", "crates/roko-agent/src/provider/gemini_cli.rs", "crates/roko-agent/src/provider/cursor_cli.rs", "crates/roko-agent/src/provider/mod.rs::TurnCapEnforcement", "crates/roko-cli/src/graph_task_dispatch/watchdog.rs::run_watched"]
+anchors = ["crates/roko-agent/src/provider/codex_cli/stream.rs", "crates/roko-agent/src/provider/gemini_cli.rs", "crates/roko-agent/src/provider/cursor_cli.rs", "crates/roko-agent/src/provider/cursor_acp.rs", "crates/roko-agent/src/provider/mod.rs::TurnCapEnforcement", "crates/roko-agent/src/exec.rs::codex_stream_broker", "crates/roko-cli/src/graph_task_dispatch/watchdog.rs::run_watched"]
 links = { depends_on = [], blocks = [], related = ["gap-ca1c92", "gap-e14344", "gap-8548e3", "bug-4fabd0"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -86,3 +86,5 @@ Filed by roko-caps at the lead's request, after gap-ca1c92 and gap-e14344 covere
 options were checked on this machine on 2026-10-16 (`--help`; Gemini's settings schema in its bundle).
 
 Checked 2026-10-27: 2026-10-26 recheck at 15335e2f9: unchanged from the item's own last note; only the already-credited Gemini turn-cap step (gap-130413) is done. Codex and Cursor attempts still have no spend bound besides the attempt timeout.
+
+2026-12-22 sweep (main 0fce7fe60): still open. Codex: usage only on turn.completed (codex_cli/stream.rs:185), turn cap Advisory (provider/mod.rs:2416). Gemini: turn cap Native through model.maxSessionTurns (gemini_cli.rs:384, gap-130413), still no streamed usage or spend limit. Cursor: CursorCli counts tool calls (cursor_cli.rs:81), CursorAcp is Advisory (cursor_acp.rs:71). Only the Claude CLI gets max_budget_usd (claude_cli.rs:116). The verify's test a_capped_cli_attempt_without_streamed_usage_is_bounded_by_its_budget does not exist yet.

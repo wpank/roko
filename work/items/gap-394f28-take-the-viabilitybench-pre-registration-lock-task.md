@@ -10,9 +10,9 @@ size = "S"
 hold = "waits on q-ab27d3 (fd_claude_lite's model), dec-3d5714 (S09's bootstrap coverage) and Will's go-ahead; the shakedown, the hash list and frozen learning are done (gates 8b and 13b-c)"
 subsystem = ["benchmarks/viabilitybench"]
 created = 2026-10-03
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire 3345 (held in wave 8, PK30)"
 discovered_from = "gap-2ca903"
 anchors = ["benchmarks/viabilitybench/analysis", "benchmarks/viabilitybench/experiments"]
@@ -97,3 +97,5 @@ Then run 3345 as its spec says.
   action needed on this lock item itself, since the behavior is correct; whoever takes the lock
   should know the bench prompts changed shape immediately before it, in case a baseline needs
   re-capturing.
+
+2026-12-22 sweep: still open and held at 0fce7fe60. No lock file or PREREG.md exists, and q-ab27d3, dec-3d5714 and q-55c52f are all still open.

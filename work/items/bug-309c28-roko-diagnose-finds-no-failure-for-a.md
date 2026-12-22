@@ -9,10 +9,10 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/diagnose"]
 created = 2026-10-13
-updated = 2026-10-27
+updated = 2026-12-22
 last_verified = 2026-10-13
 source = "hermes-plugin-roko docs walkthrough 2026-10-13 (roko 5de43f9ab)"
-anchors = ["crates/roko-cli/src/commands/diagnose.rs::build_report", "crates/roko-cli/src/commands/diagnose.rs::diagnose_tasks", "crates/roko-cli/src/commands/diagnose.rs::RunRecords::load"]
+anchors = ["crates/roko-cli/src/commands/diagnose.rs::build_report", "crates/roko-cli/src/commands/diagnose.rs::diagnose_tasks", "crates/roko-cli/src/commands/diagnose.rs::RunRecords::load", "crates/roko-cli/src/commands/diagnose.rs::last_error"]
 links = { depends_on = [], blocks = [], related = ["bug-103bce"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -47,3 +47,5 @@ reads the wrong place and finds nothing.
 `diagnose_names_a_prompt_runs_failed_task` passes (the `[[verify]]` command).
 
 Checked 2026-10-27: 2026-10-26 sweep: likely reworked substantially since filing (RunRecords reads global learn/run logs, not plans/), but settle by running `roko diagnose <run>` on a prompt run with no plan directory whose only attempt failed with verdict provider_error and no gate-failure/episode row, and checking whether the failed task is still reported.
+
+2026-12-22 sweep (main 0fce7fe60): 337914fb3 made diagnose read the run's attempts.jsonl verdicts, so a prompt run's failed task (plan id = run id) should now be listed as failed rather than 'no task failure recorded'. Not proven: a task's reason (last_error, diagnose.rs:1713) still comes only from episodes and gate-failures.jsonl. Settle with the guarded test diagnose_names_a_prompt_runs_failed_task over a fixture: a Failed checkpoint for plan id = run id, one attempts.jsonl verdict with outcome provider_error, no episode and no gate-failure row, no plans/ directory; it must name the task and provider_error.

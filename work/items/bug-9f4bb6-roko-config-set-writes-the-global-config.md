@@ -9,11 +9,11 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/config"]
 created = 2026-10-13
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "hermes-plugin-roko docs walkthrough 2026-10-13 (roko 5de43f9ab)"
-anchors = ["crates/roko-cli/src/config_cmd.rs"]
+anchors = ["crates/roko-cli/src/config_cmd/set.rs::set_config_key", "crates/roko-cli/src/config_cmd/validate.rs::check_config_text", "crates/roko-cli/src/commands/config_cmd.rs", "crates/roko-cli/src/commands/server.rs::ServeArgs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -55,3 +55,5 @@ workspace can use, or do nothing for served runs.
 `config_set_project_accepts_a_globally_defined_model` passes (the `[[verify]]` command).
 
 Checked 2026-10-27: Re-verified 2026-10-26: zero commits have touched crates/roko-cli/src/config_cmd.rs since the item's creation (2026-10-13), consistent with all three symptoms being unchanged.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged in behaviour; the code moved. config_cmd.rs is now the config_cmd/ module (8de909797): set_config_key in config_cmd/set.rs:177 (project writes go through toml::Value and to_string_pretty, so comments are lost), check_config_text in config_cmd/validate.rs:187 (semantic errors from the project file alone, so a globally defined model is unresolved). `roko config set` still defaults to the global config (commands/config_cmd.rs:117-119). `roko serve` has no --model of its own; the global --model only sets config.agent.model in main.rs:1846, and nothing in commands/server.rs reads it.

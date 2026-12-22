@@ -9,11 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/plan-run"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-d2b605 (2026-10-27)"
 discovered_from = "gap-d2b605"
-anchors = ["crates/roko-cli/src/commands/plan.rs::cmd_plan", "crates/roko-cli/src/serve_client.rs::run_plan_via_server"]
+anchors = ["crates/roko-cli/src/commands/plan.rs::cmd_plan_run", "crates/roko-cli/src/serve_client.rs::run_plan_via_server"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-d60281", "gap-d2b605"], supersedes = [], duplicate_of = "" }
 
@@ -83,3 +84,5 @@ three, as it has to in order to refuse or forward them.
 ## Notes
 
 Found while doing gap-d2b605 (28-CLI.md's `plan run` flags).
+
+2026-12-22 sweep (0fce7fe60): still open. cfe23a3fc and b4d8ee639 moved `plan run` into its own function, cmd_plan_run (commands/plan.rs:2776), over one PlanRunArgs struct; its server branch (plan.rs:2851-2900) still neither refuses nor forwards --fail-fast, --promote or --force, which only the local run uses (plan.rs:2993-2999). run_plan_via_server's refused_* parameters (serve_client.rs:1072-1082) are unchanged. The server-side defaults (promote None, fail_fast false, force_disk_check false) are in graph_execution/run_params.rs:149-156.

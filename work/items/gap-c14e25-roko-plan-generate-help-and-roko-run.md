@@ -9,16 +9,17 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/plan-run"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-d2b605 (2026-10-27)"
 discovered_from = "gap-d2b605"
-anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/main.rs::RunComplexity"]
+anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/commands/run_cmd.rs::RunArgs", "crates/roko-cli/src/main.rs::RunComplexity"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-d2b605", "bug-f12b2d"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -qF 'free-text prompt, or path to a file' crates/roko-cli/src/commands/plan.rs && ! grep -qF 'Treat source as a file path' crates/roko-cli/src/commands/plan.rs && ! grep -qF 'standard and complex write a plan first' crates/roko-cli/src/main.rs"
+command = "! grep -qF 'free-text prompt, or path to a file' crates/roko-cli/src/commands/plan.rs && ! grep -qF 'Treat source as a file path' crates/roko-cli/src/commands/plan.rs && ! grep -rqF 'standard and complex write a plan first' crates/roko-cli/src/main.rs crates/roko-cli/src/commands/run_cmd.rs"
 +++
 
 ## Problem
@@ -68,3 +69,5 @@ new text against the code.
 
 Found while doing gap-d2b605. No behaviour changes: doc comments only. `--force-resume`'s stale help
 text is bug-f12b2d, so it is left out here.
+
+2026-12-22 sweep (0fce7fe60): still open. The two PlanCmd::Generate doc comments are unchanged at commands/plan.rs:162 and :164. 3153a3b81 moved roko run's options into RunArgs (commands/run_cmd.rs:130), and the stale --complexity sentence moved with them to run_cmd.rs:144-145; RunComplexity is still main.rs:146 (trivial, simple, medium with alias standard, complex). The verify's third clause still greps main.rs, which no longer holds that sentence, so it passes whatever run_cmd.rs says; it should grep run_cmd.rs.

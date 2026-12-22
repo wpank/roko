@@ -9,11 +9,12 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-neuro/lifecycle"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-learning-research#4c.16"
 discovered_from = "agent:learning-research (round v6, 2026-10-16)"
-anchors = ["crates/roko-neuro/src/lifecycle.rs::RuntimeKnowledgeLifecycle::admit_runtime_candidate", "crates/roko-neuro/src/lifecycle.rs::RUNTIME_DUPLICATE_SIMILARITY", "crates/roko-neuro/src/knowledge_store/query.rs::find_similar_entry"]
+anchors = ["crates/roko-neuro/src/lifecycle.rs::RuntimeKnowledgeLifecycle::admit_runtime_candidate", "crates/roko-neuro/src/lifecycle.rs::RUNTIME_DUPLICATE_SIMILARITY", "crates/roko-neuro/src/knowledge_store/query.rs::find_similar_entry", "crates/roko-neuro/src/knowledge_store/scoring.rs::entry_similarity"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-7e0556", "bug-dee062"], supersedes = [], duplicate_of = "" }
 
@@ -75,3 +76,5 @@ three.
 
 Don't lower the threshold globally: unrelated rules that share a domain's vocabulary must stay separate (bug-dee062 is
 the cautionary tale).
+
+2026-12-22 sweep at 0fce7fe60: unchanged. The similarity the duplicate check uses is entry_similarity in crates/roko-neuro/src/knowledge_store/scoring.rs:246 (not query.rs): exact match scores 1.0, otherwise 0.4 tag Jaccard + 0.6 keyword Jaccard, so paraphrases still fall under 0.8 and are light-admitted.

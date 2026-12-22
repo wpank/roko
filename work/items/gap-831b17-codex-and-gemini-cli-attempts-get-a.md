@@ -9,9 +9,9 @@ goal = "release"
 size = "M"
 subsystem = ["roko-agent/codex-cli", "roko-agent/gemini-cli", "roko-agent/safety"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-5"
 anchors = ["crates/roko-agent/src/exec.rs::guarded_command_violation", "crates/roko-agent/src/provider/gemini_cli.rs", "crates/roko-cli/src/graph_task_dispatch/failover.rs::UNGUARDED_CLI_KINDS"]
 lane = "rust-cold"
@@ -83,3 +83,5 @@ file: `tmp/backlog/2026-10-02-complete-and-wire/1214-decide-command-guard-for-co
 half is the item filed first from finding 5.
 
 Checked 2026-10-27: 2026-10-26: unchanged since 2026-10-15 filing; the two touched commits in drift (822e06461, 4f647ebd5) are about failover queueing and the gemini turn cap, not the pre-execution guard this item asks for.
+
+2026-12-22 sweep: still open at 0fce7fe60. The Gemini CLI changes since the last check do not add a pre-execution command guard. 209af05ea runs it under the caller's role-scoped safety layer, which can refuse the whole CLI process. b774635a3 (gap-499894) gives a run under a restricting contract the CLI's own tools.core allowlist, with MCP shut out and widening flags refused. A shell tool the contract permits still runs any command with no check against roko's shell policy (check_shell_command). Codex is unchanged: its broker acts on item.started.

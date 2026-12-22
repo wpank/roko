@@ -8,11 +8,11 @@ severity = "p3"
 goal = "tooling"
 subsystem = ["workspace/logging"]
 created = 2026-08-13
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gaps-md#batch-2026-08-1213/eprintln-expect"
-anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs", "crates/roko-cli/src/main.rs", "crates/roko-cli/src/runner/output_sink.rs"]
+anchors = ["crates/roko-cli/src/main.rs", "crates/roko-cli/src/commands/plan.rs", "crates/roko-cli/src/auth_detect.rs", "crates/roko-cli/src/unified.rs", "Cargo.toml:196"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -69,3 +69,5 @@ Re-checked 2026-09-29: unchanged; 174 non-test calls by a stricter count than th
 - 2026-10-02 (roko-7d): the workflow-audit migration (merge bfd36512f) removed the PRD pipeline, `roko do` and `roko develop`; `roko run` is the one entry point and plans come from a prompt. `prd.rs` moved to `crates/roko-cli/src/plan_generate/pipeline.rs` (`prd/dry_run_fs.rs` to `plan_generate/dry_run_fs.rs`), and the PRD-only sites (draft, promote and PRD validation output, `commands/prd.rs`, `commands/develop.rs`) were deleted, so the counts and line numbers above are stale: recount before starting.
 
 Checked 2026-10-27: 2026-10-26 sweep: the count regressed from 174 to 182 non-test eprintln! sites since 2026-10-01; no print_stderr lint was added. The item's own 2026-10-02 note already says a recount is needed after the PRD-pipeline removal moved files; that recount still hasn't happened.
+
+Checked 2026-12-22 at 0fce7fe60: still open. 133 non-test eprintln! lines remain by the verify's count (129 in roko-cli); the drop from 182 comes from deleted code (runner/output_sink.rs went in be05d29e0, and the PRD and develop commands earlier), not from conversions. Top files: main.rs 14, commands/plan.rs 13, auth_detect.rs 13, unified.rs 11, chat_inline/event_loop.rs 8, commands/util.rs 7, commands/server.rs 7, agent_exec.rs 6. Cargo.toml's [workspace.lints.clippy] still has no print_stderr lint. The table above predates both refactor rounds; recount before starting. gap-556ffe (parked) is still the newer duplicate.

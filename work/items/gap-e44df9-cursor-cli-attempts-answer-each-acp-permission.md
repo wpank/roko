@@ -9,9 +9,9 @@ goal = "release"
 size = "M"
 subsystem = ["roko-agent/cursor-cli", "roko-agent/safety"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-5"
 anchors = ["crates/roko-agent/src/cursor_cli_agent.rs::parse_cursor_notification", "crates/roko-agent/src/exec.rs::guarded_command_violation", "crates/roko-cli/src/graph_task_dispatch/failover.rs::UNGUARDED_CLI_KINDS"]
 lane = "rust-cold"
@@ -84,3 +84,5 @@ for `git stash` and for `cat ~/.roko/.env`, roko rejects both and allows `ls`. T
 The paper claim is the PK101 review's to correct (gap-ac1aed, decision 4, 2026-10-15). It is related to q-c423b6
 (Codex `deny_read`) and gap-8f8544 (no OS sandbox; held). The Codex and Gemini half is filed separately (finding 5's
 second item).
+
+2026-12-22 sweep: still open at 0fce7fe60. Two things have changed around it. The Claude CLI's guard is now the Rust hook (roko hook pre-tool-use, check_shell_command, ec66a29f0), not claude_cli_guard.py. dc31b5b2a added AcpStdioClient::answer_server_request and server_request_reply (crates/roko-agent/src/harness/acp_client.rs), which answer session/request_permission with the allow or reject option; step 2 could reuse them with the allow decision taken from guarded_command_violation. AcpStdioClient::cursor (acp_client.rs:504) also passes --force but is used only by tests.

@@ -9,12 +9,12 @@ size = "M"
 goal = "release"
 subsystem = ["ci"]
 created = 2026-09-28
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "local-audit-2026-09-26"
 discovered_from = "audit:local-defect-review-2026-09-26 (untracked design notes)"
-anchors = ["Cargo.toml", "demo/speed-test/Cargo.toml", ".github/workflows/ci.yml", ".github/workflows/msrv.yml", ".github/workflows/deny.yml", ".github/workflows/coverage.yml", ".github/workflows/docs-lint.yml", ".github/workflows/plan-validate.yml", ".github/workflows/docker-publish.yml", ".github/workflows/deploy-fly.yml", "deny.toml"]
+anchors = [".github/workflows/ci.yml", ".github/workflows/msrv.yml", ".github/workflows/deny.yml", ".github/workflows/coverage.yml", ".github/workflows/docs-lint.yml", ".github/workflows/plan-validate.yml", "CONTRIBUTING.md"]
 links = { depends_on = ["bug-f279ea"], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -251,3 +251,5 @@ Re-checked 2026-09-29 (static, no GitHub API): main is still 244f564e1 and still
 2026-10-15 (Will, 2026-10-15; tmp/status-quo/2026-10-15/DECISIONS-2026-10-15.md), decision 11: after the route-snapshot fix, push a branch and open a PR so CI runs on HEAD; merge when green apart from the filed CI-hidden failures, which the PR lists; then require checks on main.
 
 Checked 2026-10-27: 2026-10-26 sweep: the Rust fixes from 2026-09-29 (6e98eb87b, 641a030ff) remain in place. Still open: a published required-checks doc, branch protection, the 2 doctor tests, the 4 stale plan anchors, and confirming a green main (decision 11's push-PR-merge step); none of these can be checked without gh/network under this sweep's static-only rule.
+
+2026-12-22 sweep at 0fce7fe60: the 2026-10-27 note's remaining doctor tests and stale plan anchors were already fixed before it (doctor.rs takes CredentialProbe::Fixed in tests, f3221c8d5; plans re-anchored or archived in 14d00c600), and CONTRIBUTING.md's CI section (4865f6926) now documents every job. What remains: CONTRIBUTING.md:531 says main has no branch protection and no required checks (Will's decision 11 and the recommended list in Notes are not applied), and a green run set on main's head (0fce7fe60, after the CI-flake merges for bug-acfa17 and bug-db046a) has to be confirmed with gh.

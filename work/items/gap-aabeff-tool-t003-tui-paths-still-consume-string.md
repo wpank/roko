@@ -9,12 +9,12 @@ size = "L"
 goal = "visibility"
 subsystem = ["roko-cli/tui"]
 created = 2026-09-14
-updated = 2026-12-16
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/archive/tool-audit-2026-09-21/10-FINDINGS-REGISTER.md#register"
 discovered_from = "audit:tmp/archive/tool-audit-2026-09-21/10-FINDINGS-REGISTER.md#register"
-anchors = ["crates/roko-cli/src/tui/state/signals.rs::TuiState::ingest_agent_output", "crates/roko-cli/src/tui/views/agents_view.rs::render_output_body", "crates/roko-cli/src/tui/views/dashboard_view.rs::render_output_panel", "crates/roko-cli/src/tui/widgets/stream_output.rs::parse_stream_line", "crates/roko-cli/src/transcript/convert.rs::blocks_from_records", "crates/roko-core/src/transcript_store.rs::TranscriptStore", "crates/roko-cli/tests/tui_terminal_size.rs"]
+anchors = ["crates/roko-cli/src/tui/state/signals.rs::TuiState::ingest_agent_output", "crates/roko-cli/src/tui/views/agents_view.rs::render_output_body", "crates/roko-cli/src/tui/views/dashboard_view.rs::render_output_panel", "crates/roko-cli/src/tui/widgets/stream_output.rs::parse_stream_line", "crates/roko-cli/src/transcript/convert.rs::blocks_from_records", "crates/roko-core/src/tool/transcript.rs::TranscriptRecord", "crates/roko-cli/tests/tui_terminal_size.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -168,3 +168,5 @@ Verified 2026-09-28: No file under crates/roko-cli/src/tui references Transcript
 Re-verified 2026-09-29: still open. Since the last check the TUI renders live tool steps as single lines from typed roko.stream.v1 records (c41e78c7a; tests renders_live_tool_steps in widgets/stream_output.rs and settle_screened_transcript_keeps_tool_steps in tui/state/tests.rs). Those records are still carried as output_lines strings and re-parsed. The shared TranscriptBlock renderer (transcript/convert.rs::blocks_from_records) is still unused by the TUI, and tui/app/channels.rs:663 still pushes '[tool_call] {json}' chunks. Live-vs-replay equivalence is still unverified. tests/tui_terminal_size.rs checks only overflow of a default App at 80x24/120x40/200x60.
 
 Checked 2026-10-27: 2026-10-26 recheck at 15335e2f9: unchanged since the 2026-10-01 note. Dashboard and Agents panes still render from output_lines/AgentOutputRecord string tails, not from TranscriptStore/TranscriptBlock; the shared transcript module (crates/roko-cli/src/transcript/) remains unused by any TUI file.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. roko_core::transcript_store::TranscriptStore was deleted on 2026-12-10 (1c7fd345d, find-96f789) because nothing wrote or read it; roko_core::tool::transcript::TranscriptRecord and roko-cli's transcript module (blocks_from_records, TranscriptBlock) remain, still unused by the TUI. Option A now needs a per-agent bounded store of its own (or the existing AgentOutputHistory) feeding blocks_from_records. The '[tool_call] {json}' strings are gone and the TUI has one ingestion path (TuiState::ingest_agent_output, per the 2026-12-16 note); the Dashboard pane still renders string lines (crates/roko-cli/src/tui/views/dashboard_view.rs:948).

@@ -9,8 +9,9 @@ goal = "truth"
 size = "M"
 subsystem = ["roko-serve/runs", "roko-cli/graph_task_dispatch", "roko-core/dashboard_snapshot"]
 created = 2026-11-12
-updated = 2026-11-12
-last_verified = 2026-11-12
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v8-run-analyst-v8#dispatch-v2-diagnosis"
 discovered_from = "agent:run-analyst-v8 (round v8, the lead's ask, 2026-11-12)"
 anchors = ["crates/roko-serve/src/routes/runs.rs::summarize_events", "crates/roko-serve/src/routes/runs.rs::Efficiency", "crates/roko-cli/src/graph_task_dispatch/feedback.rs::emit_feedback", "crates/roko-cli/src/runner/tui_bridge.rs::try_efficiency_event", "crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot"]
@@ -99,3 +100,5 @@ excess helper calls.
 - **The plugin's half,** what its card counts, is the plugin's own work, and its author has been told.
 - **Evidence:** round v8's run-analyst-v8 (`tmp/hermes-roko-v8/findings/run-analyst-v8.md`). All of it is $0, read
   from the rehearsal workspace's records.
+
+2026-12-22 sweep: plan step 1 is done in ad8558c15 (bug-80c642): the try's cost row names its attempt and goes out before attempt_settled (crates/roko-cli/src/graph_task_dispatch/feedback.rs:424-430). What remains: summarize_events still sums every cost_usd efficiency row (Efficiency::add, crates/roko-serve/src/routes/runs.rs:2395-2401; run cost at runs.rs:2293-2299) instead of one per (plan, task, attempt), so a doubled row still doubles the run's cost_usd; DashboardSnapshot::apply (crates/roko-core/src/dashboard_snapshot.rs:3448-3477) still adds each cost_usd row to the agent, plan and stats.cost_usd_total instead of replacing the try's earlier row; the second publish's source is still not found; and the test a_graph_runs_summary_counts_each_try_once does not exist.

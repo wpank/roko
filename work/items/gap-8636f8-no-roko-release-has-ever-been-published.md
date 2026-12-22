@@ -10,12 +10,16 @@ size = "M"
 hold = "Publishing (pushing main and a v* tag) needs Will's go"
 subsystem = ["release"]
 created = 2026-10-19
-updated = 2026-10-19
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "roko-autostart round research, 2026-10-19 (roko 3b34aed92)"
-anchors = [".github/workflows/release.yml"]
+anchors = [".github/workflows/release.yml", "Cargo.toml"]
 parent = "spec-13c7ba"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'SHA256SUMS' .github/workflows/release.yml && grep -q 'roko-latest.json' .github/workflows/release.yml && grep -qE 'roko-\\$\\{\\{ *(env|needs)[^}]*version[^}]*\\}\\}-\\$\\{\\{ *matrix.target *\\}\\}\\.tar\\.gz' .github/workflows/release.yml"
 +++
 
 ## Problem
@@ -52,3 +56,5 @@ This is the parent spec's phase 3. Will's answer on 2026-10-19 was that roko sho
 ## Notes
 
 Held: publishing needs Will's decision (main has never been pushed).
+
+2026-12-22 sweep at 0fce7fe60: still no tag, no checksum file, no manifest and no Homebrew formula; release.yml changed only for time limits (515c6b654). Main is no longer unpushed (release PRs #89-#91 merged on GitHub), so publishing now needs only a v* tag and Will's go. The item still has no [[verify]].

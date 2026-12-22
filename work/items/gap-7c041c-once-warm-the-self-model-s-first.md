@@ -9,12 +9,12 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-learn/self_model"]
 created = 2026-10-17
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-learning-research#5.2"
 discovered_from = "agent:learning-research (round v6, 2026-10-17, lessons-on start-rung demo on roko-92cc56-3f36a6-merged at 5ca1cb3ac)"
-anchors = ["crates/roko-learn/src/self_model/logit.rs::OnlineLogit", "crates/roko-learn/src/self_model/model.rs::N_MIN", "crates/roko-learn/src/self_model/features.rs::feature_vector", "crates/roko-learn/src/self_model/recal.rs::Recalibrator"]
+anchors = ["crates/roko-learn/src/self_model/logit.rs::OnlineLogit::update", "crates/roko-learn/src/self_model/model.rs::N_MIN", "crates/roko-learn/src/self_model/features.rs::feature_vector", "crates/roko-learn/src/self_model/recal.rs::Recalibrator"]
 lane = "rust-cold"
 parent = "spec-7a71d6"
 links = { depends_on = ["gap-e464e6"], blocks = [], related = ["gap-3f36a6", "bug-92cc56", "gap-dd89ff"], supersedes = [], duplicate_of = "" }
@@ -149,3 +149,5 @@ Goal: cybernetic (S04, M3).
   - gap-dd89ff: the content features.
 
 Checked 2026-10-27: 2026-10-26: unchanged since 2026-10-17; still blocked on gap-e464e6 landing first.
+
+2026-12-22 (sweep at 0fce7fe60): fb7136729 (bug-bce0ed) made L1's update implicit (logit.rs:115-140), so a forecast moves toward the outcome and never past it; gap-e464e6's Böhning bound was not adopted. In the item's replica (tmp/hermes-roko-v6/learning-research/replica/l1_handover.py, 30 always-on features, first 16 warm tasks x 5 seeds) with the implicit update swapped in: saturated 9/80 (was 73/80), Brier 0.143 against L0's 0.278 (was 0.333), right side of 0.5 62/80 (was 52/80), follows the last first try 67/80 (was 77/80). So the forecasts now beat L0 on Brier but still mostly follow the last outcome, and 62/80 is below the plan's 80% bar. What remains: first_warm_forecasts_beat_l0_on_a_deciding_feature (the verify), and, if it fails on the right-side bar, the plan's step 3 handover (L1 forecasts first tries only while its recent Brier beats L0's, as recal.rs::Recalibrator does).

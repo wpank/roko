@@ -9,10 +9,11 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-learn/efficiency"]
 created = 2026-10-15
-updated = 2026-11-12
-last_verified = 2026-11-12
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-48"
-anchors = ["crates/roko-learn/src/efficiency.rs", "crates/roko-learn/src/feedback_service.rs::model_call_cost_record"]
+anchors = ["crates/roko-learn/src/efficiency.rs", "crates/roko-learn/src/feedback_service.rs::model_call_cost_record", "crates/roko-cli/src/graph_task_dispatch/feedback.rs:466"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-6fddf2"], supersedes = [], duplicate_of = "" }
 
@@ -83,3 +84,5 @@ Checked on 2026-11-12 (round v8, run-analyst-v8, at 8e92a7dfb): no in-tree reade
 
 Evidence: `tmp/status-quo/2026-10-15/live/H-live-run.md:334` (learning-data table) and `:351` (N6). Old rows stay
 as written; readers that sum across both kinds should take one kind only.
+
+2026-12-22 (sweep at 0fce7fe60): both writers confirmed. The settled row is written in crates/roko-cli/src/graph_task_dispatch/feedback.rs:466 with the try's cost_usd and cost_usd_without_cache (:483-484); the model_call row is built in FeedbackService's flush (crates/roko-learn/src/feedback_service.rs:204-237) with the call's cost_usd. graph_task_dispatch/attempt.rs::graph_feedback_records_share_attempt_key shows one try writing one row of each kind. dispatch_v2.rs::record_agent_dispatch_feedback now lives at crates/roko-cli/src/dispatch/provider.rs:815.

@@ -9,11 +9,12 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-learning-research#4c.13"
 discovered_from = "agent:learning-research (round v6, 2026-10-16)"
-anchors = ["crates/roko-cli/src/commands/learn.rs::cmd_learn_sections", "crates/roko-learn/src/section_effect.rs::SectionBandit"]
+anchors = ["crates/roko-cli/src/commands/learn.rs::cmd_learn_sections", "crates/roko-learn/src/section_effect.rs::SectionBandit", "crates/roko-serve/src/routes/learning/mod.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-ad9e03"], supersedes = [], duplicate_of = "" }
 
@@ -59,3 +60,5 @@ The bandit is saved at each run's end. Nothing prints it.
 ## Done when
 
 The `[[verify]]` command passes, and the command prints the bandit's state for a workspace that ran Graph plans.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. cmd_learn_sections is at commands/learn.rs:2948 and still reads section-outcomes.jsonl, which nothing writes; serve's GET /api/learn/section-outcomes (roko-serve routes/learning/mod.rs:622) reads the same unwritten file. The bandit (section_effect.rs:377, exclusion_probability :408) is saved by graph_task_dispatch/feedback.rs:132 and decision_log.rs:1182.

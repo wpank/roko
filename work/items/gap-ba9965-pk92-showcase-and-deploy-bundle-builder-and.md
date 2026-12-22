@@ -11,11 +11,11 @@ size = "L"
 hold = "waits on Will's deferred decision(s) 3346, 7101, 9303 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["demo-app/showcase"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK92"
-anchors = ["demo/demo-app/src/main.tsx"]
+anchors = ["demo/demo-app/src/main.tsx", "benchmarks/viabilitybench/showcase/build_bundle.py", "benchmarks/viabilitybench/showcase/verify_bundle.py"]
 lane = "frontend"
 parent = "spec-0b3a32"
 links = { depends_on = ["gap-2ca903", "gap-85d176", "gap-7ec3ef", "gap-63fd4c", "gap-4a5109", "gap-ed1a08", "gap-099513", "gap-a63e3c", "gap-9ecd37", "gap-59ebfd", "gap-fcb44c", "gap-799698"], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -78,3 +78,7 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
 Checked 2026-10-27: 2026-10-26 recheck at 15335e2f9: no R2 work has landed; correctly still on hold. Verify table 1 remains weak as the 2026-10-15 status-quo finding already flagged.
 
 The [[verify]] command is unsound. Proposed replacement, not yet validated: `Table 1: add 'test -f demo/demo-app/src/pages/showcase/Routing.tsx && test -f demo/demo-app/src/pages/showcase/SpecQuality.tsx &&' before the existing p1-routing/timeline greps, so it fails until an R2 page actually exists.`.
+
+2026-12-22 sweep at 0fce7fe60: still not started and on hold. Verify table 1 is still unsound (its greps match R1 code); tables 2-4 are sound because they test -f files that do not exist yet.
+
+The [[verify]] command is unsound. Proposed replacement, not yet validated: `Table 1: grep -qw 'def test_bundle_builds_r2_views_and_timeline' benchmarks/viabilitybench/showcase/test_bundle.py && test -f demo/demo-app/src/pages/showcase/Routing.tsx && benchmarks/viabilitybench/.venv/bin/python -m pytest -q benchmarks/viabilitybench/showcase/test_bundle.py -k test_bundle_builds_r2_views_and_timeline`.

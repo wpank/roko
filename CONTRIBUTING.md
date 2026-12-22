@@ -184,8 +184,8 @@ Each part has a reason:
 | `tests/` | The `roko-tests` crate: end-to-end tests across the workspace |
 | `demo/` | `demo/demo-app` (the dashboard `roko serve` embeds at `/demo`), `demo/speed-test` (a workspace member), and what demo plans write |
 | `plans/` | Plans, each a `tasks.toml` and a `plan.md`: roko's own work, `plans/demos/` (examples) and `plans/archive/` (finished plans, which broad runs don't load) |
-| `work/` | The work tracker ([`work/README.md`](work/README.md)) |
-| `tools/` | Python tooling (`work.py`, `http_route_inventory.py`, `docs_integrity/`, `paperlint.py`) and its tests (`test_*.py`) |
+| `work/` | The work tracker ([`work/README.md`](work/README.md)), and the CI failure ledger `work/ci-failures.jsonl` (see [CI](#ci)) |
+| `tools/` | Python tooling (`work.py`, `http_route_inventory.py`, `docs_integrity/`, `paperlint.py`, `ci_failures.py`) and its tests (`test_*.py`) |
 | `scripts/` | Helper scripts |
 | `docs/` | Design documents and the whitepaper; [`docs/README.md`](docs/README.md) describes each one |
 | `examples/` | Sample provider configs (`roko-*.toml`), graph definitions (`examples/graphs/`) and walkthroughs |
@@ -527,6 +527,16 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
 | Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |
 | Docker Publish, Deploy to Fly.io | | pushes to `main` (plus tags or manual runs) | 90 min, 60 min | Skipped unless the repository variable `ALLOW_PUBLIC_DEPLOY` is `true`. It stays unset until the maintainer approves publishing (gap-8636f8). |
+
+**After a red run.** Run `python3 tools/ci_failures.py` (it reads the runs through a signed-in `gh`). It appends
+each failing test of the test workflows to `work/ci-failures.jsonl`, with its run id, commit, date and panic
+location, so the record outlives GitHub's logs (about 90 days). It then prints the last two weeks' failures and the
+flake candidates: tests that failed and then passed in a later run of the same job, with the file they failed in
+unchanged. A test that fails in CI and then passes with no change to it gets a `bug-` item the same day, naming the
+test and citing the run id, even when the next run is green. bug-118d35 first failed CI on 2026-11-19 (run
+44574043691), passed on the following runs, and was diagnosed from nothing a month later. Commit the ledger's new
+lines; on a merge conflict in it, keep both sides' lines. In a job cancelled at its time limit, the last "has been
+running for over 60 seconds" line names whatever test was running when the clock ran out, not a hang.
 
 **Required checks.** `main` has no branch protection and no required checks yet. find-8cc7ac recommends
 requiring the jobs that always run, and never the path-filtered ones: a required check that never starts would

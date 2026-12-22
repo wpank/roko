@@ -57,8 +57,10 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   SIGKILL, resource limits, the provider-credential scrub, and a PID registry that finds orphans after a crash.
 - Immune screening: `ImmuneScreenedAgent` (`src/immune_boundary.rs`) screens a provider's final output, and
   `src/tool_immune.rs` screens tool results and keeps durable per-tool controls.
-- `ProviderRateLimiter` (`src/rate_limit.rs`): per-provider request and token throttling that consults provider
-  health.
+- `ProviderRateLimiter` (`src/rate_limit.rs`): per-provider requests and tokens a minute, which a plan run builds
+  from `[providers.<id>.limits]` and passes to its agents (`AgentOptions::rate_limiter`), and the calls at once each
+  endpoint's rate limits showed it takes, which every OpenAI-compatible call learns on one process-wide limiter
+  (`openai_compat_backend::shared_rate_limiter`). It consults provider health.
 
 ## Invariants and files
 

@@ -8,9 +8,13 @@
 //! One client means one URL rule, [`chat_endpoint`]: a provider's `base_url`
 //! names the API's version path (`https://api.openai.com/v1`, z.ai's
 //! `.../paas/v4`) and the client adds `/chat/completions` (gap-38e879). It
-//! also means every call shares the process-wide rate limiter
-//! ([`shared_rate_limiter`]), the provider's `max_concurrent` permits and the
-//! one HTTP failure classifier (`error_classify::classify_http_failure`).
+//! also means every call waits the same way before it goes out: for one of
+//! the provider's `max_concurrent` permits when the run caps them, for one of
+//! its requests a minute (the run's `[providers.<id>.limits]`, else the
+//! default), and for a place among the calls at once its rate limits showed
+//! it takes, which every call in the process shares
+//! ([`shared_rate_limiter`]); and that every failure goes through the one
+//! HTTP failure classifier (`error_classify::classify_http_failure`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -56,10 +60,15 @@ pub const REASONING_HEARTBEAT: Duration = Duration::from_secs(30);
 /// (gap-1ba0ac). The stream's own ceiling still holds.
 pub const REASONING_SILENCE: Duration = Duration::from_secs(10 * 60);
 
-/// The process-wide rate limiter every OpenAI-compatible backend shares,
-/// unless given its own ([`OpenAiCompatLlmBackend::with_rate_limiter`]): it
-/// learns per endpoint ([`chat_endpoint`]) how many calls at once a provider
-/// takes, so parallel tasks share a provider's rate limit (bug-4b6844).
+/// The process-wide rate limiter of OpenAI-compatible calls. Every backend
+/// learns on it, per endpoint ([`chat_endpoint`]), how many calls at once a
+/// provider takes, so parallel tasks, tries and runs share a provider's rate
+/// limit (bug-4b6844) and failover can wait for the run's own calls
+/// ([`own_calls`](crate::provider::openai_compat::own_calls), bug-62ae1e).
+/// A backend given no limiter of its own
+/// ([`OpenAiCompatLlmBackend::with_rate_limiter`]), one built outside a run,
+/// also takes its requests a minute from it: [`DEFAULT_PROVIDER_RPM`] per
+/// provider id.
 #[must_use]
 pub fn shared_rate_limiter() -> Arc<ProviderRateLimiter> {
     static SHARED_RATE_LIMITER: OnceLock<Arc<ProviderRateLimiter>> = OnceLock::new();
@@ -67,6 +76,13 @@ pub fn shared_rate_limiter() -> Arc<ProviderRateLimiter> {
         SHARED_RATE_LIMITER
             .get_or_init(|| Arc::new(ProviderRateLimiter::new(DEFAULT_PROVIDER_RPM))),
     )
+}
+
+/// Count `usage`, the tokens a call to `provider` reported, toward its
+/// tokens a minute on `limiter` ([`ProviderRateLimiter::record_tokens`]).
+async fn count_tokens(limiter: &ProviderRateLimiter, provider: &str, usage: &roko_core::Usage) {
+    let tokens = u64::from(usage.input_tokens) + u64::from(usage.output_tokens);
+    limiter.record_tokens(provider, tokens).await;
 }
 
 /// The turn error an [`HttpPostError`] from `provider` becomes: an error
@@ -271,7 +287,14 @@ pub struct OpenAiCompatLlmBackend {
     max_tokens: Option<u32>,
     extra_headers: Vec<(String, String)>,
     extra_body_params: Map<String, Value>,
+    /// The provider's requests and tokens a minute, keyed by `provider_id`:
+    /// the run's limiter ([`Self::with_rate_limiter`]), else
+    /// [`shared_rate_limiter`]'s default.
     rate_limiter: Arc<ProviderRateLimiter>,
+    /// What rate limits taught about the calls at once each endpoint takes:
+    /// [`shared_rate_limiter`] always, never a run's, so every call in the
+    /// process holds and is held by one count of the calls in flight.
+    calls_at_once: Arc<ProviderRateLimiter>,
     /// The run's `max_concurrent` permits per provider, keyed by
     /// `provider_id`: each call holds one until its answer or stream ends.
     provider_semaphores: Option<Arc<ProviderSemaphores>>,
@@ -341,6 +364,7 @@ impl OpenAiCompatLlmBackend {
             extra_headers: Vec::new(),
             extra_body_params: Map::new(),
             rate_limiter: shared_rate_limiter(),
+            calls_at_once: shared_rate_limiter(),
             provider_semaphores: None,
             poster: Box::new(ReqwestPoster::new()),
             computed_headers,
@@ -425,7 +449,11 @@ impl OpenAiCompatLlmBackend {
         self
     }
 
-    /// Override the shared provider rate limiter.
+    /// Take the provider's requests and tokens a minute from `rate_limiter`,
+    /// the run's limiter of each provider's `[providers.<id>.limits]`
+    /// (`ProviderRateLimiter::from_provider_configs`), instead of
+    /// [`shared_rate_limiter`]'s default. What the provider's rate limits
+    /// taught about its calls at once stays on [`shared_rate_limiter`].
     #[must_use]
     pub fn with_rate_limiter(mut self, rate_limiter: Arc<ProviderRateLimiter>) -> Self {
         self.rate_limiter = rate_limiter;
@@ -618,6 +646,44 @@ impl OpenAiCompatLlmBackend {
         semaphores.acquire(&self.provider_id).await.ok()
     }
 
+    /// Wait for one of the requests a minute the provider's limits allow
+    /// ([`Self::with_rate_limiter`]). A call that has to wait says so on the
+    /// live output as queued, on every look as a held call does
+    /// ([`Self::admit`]), so the stall watchdog and the try's time bound skip
+    /// the wait.
+    async fn requests_a_minute_slot(&self) {
+        use std::future::Future as _;
+
+        let slot = self.rate_limiter.acquire(&self.provider_id);
+        tokio::pin!(slot);
+        let free =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(slot.as_mut().poll(cx).is_ready()))
+                .await;
+        if free {
+            return;
+        }
+        let since = std::time::Instant::now();
+        tracing::info!(
+            provider = %self.provider_id,
+            "a call waits for a slot: its provider's requests a minute are used up"
+        );
+        loop {
+            self.say_queued(true);
+            if tokio::time::timeout(HELD_CALL_POLL, slot.as_mut())
+                .await
+                .is_ok()
+            {
+                break;
+            }
+        }
+        self.say_queued(false);
+        tracing::info!(
+            provider = %self.provider_id,
+            waited_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "a call got its slot of its provider's requests a minute"
+        );
+    }
+
     /// Admit a call to the endpoint. While the provider is at the calls at
     /// once it showed it takes, parallel tasks do not all call a provider that
     /// refuses them (bug-4b6844): the call waits for a slot, without calling,
@@ -631,7 +697,7 @@ impl OpenAiCompatLlmBackend {
         let endpoint = self.limiter_key();
         let mut held_since: Option<std::time::Instant> = None;
         let admitted = loop {
-            let held = match self.rate_limiter.admit(&endpoint) {
+            let held = match self.calls_at_once.admit(&endpoint) {
                 Ok(call) => break Ok(call),
                 Err(held) => held,
             };
@@ -691,11 +757,12 @@ impl OpenAiCompatLlmBackend {
         }
     }
 
-    /// Note a refusal `error` that is a rate limit with the run's limiter,
-    /// which learns from it how many calls at once the provider takes.
+    /// Note a refusal `error` that is a rate limit with the process-wide
+    /// limiter, which learns from it how many calls at once the provider
+    /// takes.
     fn note_refusal(&self, error: &LlmError) {
         if matches!(error, LlmError::Provider(ProviderError::RateLimit { .. })) {
-            self.rate_limiter.note_rate_limited(&self.limiter_key());
+            self.calls_at_once.note_rate_limited(&self.limiter_key());
         }
     }
 
@@ -900,7 +967,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
     ) -> Result<BackendResponse, LlmError> {
         let body_bytes = self.build_body(messages, tools, session, false)?;
         let _permit = self.concurrency_permit().await;
-        self.rate_limiter.acquire(&self.provider_id).await;
+        self.requests_a_minute_slot().await;
         let _admitted = self.admit().await?;
 
         let raw = match self
@@ -950,7 +1017,14 @@ impl LlmBackend for OpenAiCompatLlmBackend {
         if let Some(recorder) = &self.outcome_recorder {
             recorder.record_provider_success(&self.provider_id);
         }
-        Ok(BackendResponse::Json(json))
+        let response = BackendResponse::Json(json);
+        count_tokens(
+            &self.rate_limiter,
+            &self.provider_id,
+            &response.extract_usage(),
+        )
+        .await;
+        Ok(response)
     }
 
     async fn stream_turn(
@@ -965,7 +1039,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
     > {
         let body_bytes = self.build_body(messages, tools, session, true)?;
         let permit = self.concurrency_permit().await;
-        self.rate_limiter.acquire(&self.provider_id).await;
+        self.requests_a_minute_slot().await;
         let admitted = self.admit().await?;
 
         let mut req = crate::provider::shared_http_client().post(self.endpoint());
@@ -1036,6 +1110,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
         };
         let heartbeat = self.reasoning_heartbeat;
         let reasoning_silence = self.reasoning_silence;
+        let rate_limiter = Arc::clone(&self.rate_limiter);
 
         tokio::spawn(async move {
             // The call is in flight until its stream ends.
@@ -1045,6 +1120,8 @@ impl LlmBackend for OpenAiCompatLlmBackend {
             let mut pending = Vec::new();
             let mut first_chunk = true;
             let mut ttft_recorded = false;
+            // The last usage the stream reported is the call's.
+            let mut usage = None;
 
             loop {
                 let chunk_fut = response.chunk();
@@ -1172,6 +1249,9 @@ impl LlmBackend for OpenAiCompatLlmBackend {
                                 }
                             }
                         }
+                        if let StreamEventKind::Usage(reported) = &event.kind {
+                            usage = Some(*reported);
+                        }
                         if tx.send(Ok(event)).await.is_err() {
                             return; // consumer dropped
                         }
@@ -1205,11 +1285,21 @@ impl LlmBackend for OpenAiCompatLlmBackend {
                 let line_str = line_str.trim_end_matches(['\r', '\n']);
                 for item in sse_turn.line(line_str, &metrics_provider, &metrics_model) {
                     let failed = item.is_err();
+                    if let Ok(StreamEvent {
+                        kind: StreamEventKind::Usage(reported),
+                        ..
+                    }) = &item
+                    {
+                        usage = Some(*reported);
+                    }
                     let _ = tx.send(item).await;
                     if failed {
                         return;
                     }
                 }
+            }
+            if let Some(usage) = usage {
+                count_tokens(&rate_limiter, &metrics_provider, &usage).await;
             }
 
             // Every turn ends with exactly one Done. A stream that named no
@@ -1799,12 +1889,16 @@ mod tests {
         })
         .to_string())]);
 
+        // An endpoint of its own: what a refusal teaches is process-wide.
+        let base_url = "http://spreads-requests.invalid/v1";
         let backend_a = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
             .with_provider_id("zai")
+            .with_base_url(base_url)
             .with_rate_limiter(limiter.clone())
             .with_poster(Box::new(poster_a));
         let backend_b = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
             .with_provider_id("zai")
+            .with_base_url(base_url)
             .with_rate_limiter(limiter)
             .with_poster(Box::new(poster_b));
         let messages = [serde_json::json!({ "role": "user", "content": "hi" })];
@@ -3372,21 +3466,26 @@ mod tests {
     }
 
     /// bug-4b6844, bug-33a61f: parallel calls to one provider share what its
-    /// rate limits taught. With one call in flight the provider refused a
-    /// second (HTTP 429), so it takes one at a time. A call held past its
-    /// wait fails as rate-limited without reaching the provider. The second
-    /// caller's next call waits for its slot, said on its live output as
-    /// queued, and goes out once the first call has ended.
+    /// rate limits taught, though each comes from a run of its own, with the
+    /// run's limiter of requests a minute (gap-fd15bb). With one call in
+    /// flight the provider refused a second (HTTP 429), so it takes one at a
+    /// time. A call held past its wait fails as rate-limited without reaching
+    /// the provider. The second caller's next call waits for its slot, said
+    /// on its live output as queued, and goes out once the first call has
+    /// ended. The provider's endpoint is the test's own: what a refusal
+    /// teaches is process-wide.
     #[tokio::test]
     async fn parallel_calls_share_a_providers_rate_limit() {
         let answer = serde_json::json!({
             "choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]
         })
         .to_string();
-        let limiter = Arc::new(ProviderRateLimiter::new(6_000));
+        let base_url = "http://parallel-calls-share.invalid/v1";
+        let run_limiter = || Arc::new(ProviderRateLimiter::new(6_000));
         let gate = Arc::new(tokio::sync::Notify::new());
         let first = OpenAiCompatLlmBackend::new("test-key", "model")
-            .with_rate_limiter(Arc::clone(&limiter))
+            .with_base_url(base_url)
+            .with_rate_limiter(run_limiter())
             .with_poster(Box::new(GatedPoster {
                 gate: Arc::clone(&gate),
                 answer: answer.clone(),
@@ -3401,14 +3500,16 @@ mod tests {
         ]);
         let (sink, mut events) = tokio::sync::mpsc::channel(64);
         let second = OpenAiCompatLlmBackend::new("test-key", "model")
-            .with_rate_limiter(Arc::clone(&limiter))
+            .with_base_url(base_url)
+            .with_rate_limiter(run_limiter())
             .with_poster(Box::new(poster))
             .with_live_output(Some(crate::live_output::LiveOutput {
                 sink,
                 trusted: true,
             }));
         let impatient = OpenAiCompatLlmBackend::new("test-key", "model")
-            .with_rate_limiter(Arc::clone(&limiter))
+            .with_base_url(base_url)
+            .with_rate_limiter(run_limiter())
             .with_poster(Box::new(MockPoster::new(Vec::new()).0))
             .with_held_call_wait(Duration::from_millis(300));
         let messages = [serde_json::json!({"role": "user", "content": "hi"})];
@@ -3507,8 +3608,11 @@ mod tests {
         let semaphores = Some(Arc::new(ProviderSemaphores::new(&configs)));
         let limiter = Arc::new(ProviderRateLimiter::new(6_000));
         let gate = Arc::new(tokio::sync::Notify::new());
+        // An endpoint of its own: what a refusal teaches is process-wide.
+        let base_url = "http://concurrency-permit.invalid/v1";
         let first = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
             .with_provider_id("zai")
+            .with_base_url(base_url)
             .with_rate_limiter(Arc::clone(&limiter))
             .with_provider_semaphores(semaphores.clone())
             .with_poster(Box::new(GatedPoster {
@@ -3518,6 +3622,7 @@ mod tests {
         let (poster, requests) = MockPoster::new(vec![Ok(answer)]);
         let second = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
             .with_provider_id("zai")
+            .with_base_url(base_url)
             .with_rate_limiter(limiter)
             .with_provider_semaphores(semaphores)
             .with_poster(Box::new(poster));

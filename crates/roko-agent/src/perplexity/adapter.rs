@@ -19,7 +19,7 @@ use crate::provider::{
     TurnCapEnforcement, build_provider_tool_dispatcher, tool_loop_max_iterations_for_options,
 };
 use crate::tool_loop::ToolLoop;
-use crate::tool_loop::backends::openai_compat_client;
+use crate::tool_loop::backends::{observed_client, openai_compat_client};
 use crate::translate::{OpenAiTranslator, Translator};
 use async_trait::async_trait;
 use roko_core::agent::ProviderKind;
@@ -165,7 +165,8 @@ fn perplexity_search_options(model: &ModelProfile, options: &AgentOptions) -> Se
 
 /// The OpenAI-compatible client a Perplexity model's calls go through: the
 /// client every OpenAI-compatible provider's calls go through, configured from
-/// `provider` and `model` the same way, at the timeout `options` give.
+/// `provider` and `model` the same way, at the timeout `options` give, and
+/// calling as an agent built from `options` does ([`observed_client`]).
 fn perplexity_client(
     provider: &ProviderConfig,
     model: &ModelProfile,
@@ -175,9 +176,7 @@ fn perplexity_client(
     provider.timeout_ms = Some(options.effective_timeout_ms(provider.timeout_ms));
     let client = openai_compat_client(&provider, model, Arc::new(ReqwestPoster::new()))?
         .ok_or(AgentCreationError::InvalidKind(provider.kind))?;
-    Ok(client
-        .with_live_output(options.live_output.clone())
-        .with_provider_semaphores(options.provider_semaphores.clone()))
+    Ok(observed_client(client, options))
 }
 
 fn perplexity_tool_loop_agent(

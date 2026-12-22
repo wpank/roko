@@ -33,6 +33,11 @@
 //! many are in flight, so parallel tasks queue for the provider instead of
 //! all calling it and being refused again (bug-4b6844). The limit holds for
 //! [`LEARNED_LIMIT_HOLDS_FOR`] after the last refusal.
+//!
+//! An OpenAI-compatible call takes its requests a minute from its run's
+//! limiter, but learns and is held on one limiter only, the process-wide
+//! `openai_compat_backend::shared_rate_limiter`: every run's calls to a
+//! provider share one count of the calls in flight.
 
 use std::collections::HashMap;
 use std::fmt;

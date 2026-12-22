@@ -67,11 +67,9 @@ pub struct SharedAgentFactory {
     cli_plugin_mcp_error: Option<String>,
     dispatcher: Dispatcher,
     resolver: ProviderDispatchResolver,
-    /// Runtime-scoped per-provider rate limiter built from `[providers.<name>].limits`.
-    ///
-    /// Shared across all concurrent agent dispatches for the duration of the run.
-    /// Passed to `AgentOptions.rate_limiter` so HTTP-backed provider adapters
-    /// call `acquire(provider_id)` before each live LLM request.
+    /// The run's limiter of each provider's requests and tokens a minute,
+    /// built from `[providers.<name>.limits]` and shared by all its
+    /// concurrent dispatches ([`ProviderDispatcher::with_rate_limiter`]).
     rate_limiter: Arc<ProviderRateLimiter>,
     /// Runtime-scoped provider health registry shared across routing and outcome recording.
     ///
@@ -203,11 +201,11 @@ impl SharedAgentFactory {
             ModelRouter::new(cascade_router).with_configured_models(configured_models.clone());
         let resolver = ProviderDispatchResolver::new(Arc::clone(&config));
 
-        // Build one shared rate limiter from the provider limits declared in roko.toml.
-        // Every concurrent agent dispatch shares this budget so the collective request
-        // rate across all spawned agents respects the per-provider RPM/TPM config.
+        // One limiter of the providers' `[providers.<name>.limits]` for the
+        // run: its concurrent agents' calls to a provider share its requests
+        // and tokens a minute. A provider without limits gets the default.
         let rate_limiter = Arc::new(ProviderRateLimiter::from_provider_configs(
-            60, // default RPM when no provider-level limit is configured
+            roko_core::defaults::DEFAULT_PROVIDER_RPM,
             config.effective_providers().iter(),
         ));
 

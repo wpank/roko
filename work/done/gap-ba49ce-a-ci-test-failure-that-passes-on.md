@@ -2,15 +2,16 @@
 id = "gap-ba49ce"
 kind = "gap"
 title = "A CI test failure that passes on the next run leaves no record: nothing kept which test failed in which run once GitHub dropped the logs, so bug-118d35's first failure (run 44574043691) went unrecognised for a month"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
 size = "M"
 subsystem = ["tools/ci"]
 created = 2026-12-22
-updated = 2026-12-22
-last_verified = 2026-12-22
+updated = 2026-12-23
+last_verified = 2026-12-23
+last_verified_rev = "4f09bc6e8"
 source = "audit flaky-tests FLK-03 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-03"
 anchors = ["tools/ci_failures.py::flake_candidates", "tools/ci_failures.py::parse_log", "work/ci-failures.jsonl", "CONTRIBUTING.md", "work/README.md"]
@@ -18,6 +19,14 @@ links = { depends_on = [], blocks = [], related = ["bug-118d35", "bug-b589fe"], 
 
 [[verify]]
 command = "test -s work/ci-failures.jsonl && grep -q '\"run_id\": 44574043691, \"attempt\": 2' work/ci-failures.jsonl && grep -q 'plan_runner.rs:11670' work/ci-failures.jsonl && grep -q 'tools/ci_failures.py' CONTRIBUTING.md && grep -q 'tools/ci_failures.py' work/README.md && python3 -m unittest tools.test_ci_failures.TestParseLog tools.test_ci_failures.TestClassify tools.test_ci_failures.TestLedgerFile && python3 tools/ci_failures.py --offline --since 2026-11-19 | grep -q 'run 44574043691 attempt 2'"
+
+[closed]
+at = 2026-12-23
+at_ts = "2026-12-23T00:37:13Z"
+commit = "4f09bc6e8"
+executor = "claude-agent"
+forced = true
+evidence = "9d7e45481 and 4f09bc6e8: tools/ci_failures.py records every failing test of the test workflows (libtest with its panic location and message, doctest, unittest, pytest, vitest and the portal check harness) in the append-only work/ci-failures.jsonl through read-only gh calls, classifies a job cancelled at its time limit from its check-run annotation and a log GitHub dropped (HTTP 410) as expired, and reports flake candidates (failed, then passed in a later run of the same job with the file it failed in the same blob) with the items that track them. Seeded from all the history GitHub lists: 498 run attempts, 543 failed or cancelled jobs, 493 test failures; its 2026-09-22 to 12-22 totals match the FLK-03 audit table (CI 32 failed, 3 cancelled, 6 green; coverage 29/9). The rule is in CONTRIBUTING.md (CI) and work/README.md (rule 8), and bug-118d35 cites run 44574043691 as its first occurrence. Checks: the verify passes when run in full (exit 0; 1.2 s of CPU: the ledger and docs greps, the test file's in-process classes, and ci_failures.py --offline --since 2026-11-19 listing run 44574043691 attempt 2 at plan_runner.rs:11670); tools/test_ci_failures.py passes (35 tests); work.py check and check_markdown_links pass. Forced only because close runs the static part under a 60-second limit and this machine's load (180 to 490 for hours, other workers' builds) starved it to about 2 minutes of wall time in four tries; re-run the verify after merging."
 +++
 
 ## Problem

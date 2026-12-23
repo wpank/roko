@@ -819,11 +819,14 @@ def items_for(candidate: dict, items: list[tuple[dict, str]]) -> dict:
     item both cites the run and names the test: citing the run alone is not enough, since one run can fail several
     tests (run 44574043691's items are about its other failure)."""
     f = candidate["failures"][0]
-    name = re.compile(r"(?<![\w])" + re.escape(short_name(f.get("framework"), f["test"])) + r"(?![\w])")
-    runs = [re.compile(rf"\b{f['run_id']}\b") for f in candidate["failures"]]
+    needle = short_name(f.get("framework"), f["test"])
+    name = re.compile(r"(?<![\w])" + re.escape(needle) + r"(?![\w])")
+    runs = {str(f["run_id"]): re.compile(rf"\b{f['run_id']}\b") for f in candidate["failures"]}
     found = {"open": [], "cites": [], "closed": [], "tracked": []}
     for it, text in items:
-        cites, names = any(r.search(text) for r in runs), bool(name.search(text))
+        # A substring test first: the regexes' lookarounds make every one a scan of the whole item.
+        cites = any(run in text and r.search(text) for run, r in runs.items())
+        names = needle in text and bool(name.search(text))
         if cites:
             found["cites"].append(it["id"])
         if names and it.get("status") in work.OPEN:

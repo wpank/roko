@@ -17,7 +17,7 @@ anchors = ["tools/ci_failures.py::flake_candidates", "tools/ci_failures.py::pars
 links = { depends_on = [], blocks = [], related = ["bug-118d35", "bug-b589fe"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "test -s work/ci-failures.jsonl && grep -q '\"run_id\": 44574043691, \"attempt\": 2' work/ci-failures.jsonl && grep -q 'plan_runner.rs:11670' work/ci-failures.jsonl && grep -q 'tools/ci_failures.py' CONTRIBUTING.md && grep -q 'tools/ci_failures.py' work/README.md && python3 tools/test_ci_failures.py && python3 tools/ci_failures.py --offline --since 2026-11-19 | grep -q 'run 44574043691 attempt 2'"
+command = "test -s work/ci-failures.jsonl && grep -q '\"run_id\": 44574043691, \"attempt\": 2' work/ci-failures.jsonl && grep -q 'plan_runner.rs:11670' work/ci-failures.jsonl && grep -q 'tools/ci_failures.py' CONTRIBUTING.md && grep -q 'tools/ci_failures.py' work/README.md && python3 -m unittest tools.test_ci_failures.TestParseLog tools.test_ci_failures.TestClassify tools.test_ci_failures.TestLedgerFile && python3 tools/ci_failures.py --offline --since 2026-11-19 | grep -q 'run 44574043691 attempt 2'"
 +++
 
 ## Problem
@@ -68,7 +68,9 @@ Done on branch `work/r3-ci-failures` (2026-12-22). The ledger is seeded from eve
 
 `python3 tools/ci_failures.py --offline --since 2026-11-19` lists run 44574043691 attempt 2 with
 plan_runner.rs:11670. `tools/test_ci_failures.py` passes. CONTRIBUTING.md and work/README.md state the rule. The
-`[[verify]]` checks all three.
+`[[verify]]` checks all three. It runs the test file's in-process classes (log parsing, classification, the ledger
+file), because `close`, `sync` and the commit hook run a verify's static part under a 60-second limit. The end-to-end
+classes, which start a fake `gh` many times, run with the rest of `tools/test_*.py` in CI's Repository checks.
 
 ## Notes
 

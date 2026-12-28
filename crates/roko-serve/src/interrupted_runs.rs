@@ -169,13 +169,15 @@ pub fn settle(workdir: &Path, run_id: &str) -> Option<Interrupted> {
     })
 }
 
-/// How the last invocation of the run whose manifest is `manifest`, in the
-/// workspace at `workdir`, ended, when the manifest is open and that
-/// invocation's process is certainly gone: interrupted, at the run's last
-/// sign of life, with [`INTERRUPTED_REASON`]. [`settle`] records it as it
-/// ends the run, and a resume as it takes the run over (bug-df0e79). `None`
-/// when the manifest is closed, or names no invocation or one whose process
-/// may still run. It only reads.
+/// How the last invocation of a run ended, when its process is certainly
+/// gone (bug-df0e79).
+///
+/// The run is the one whose manifest is `manifest`, in the workspace at
+/// `workdir`. When the manifest is open and its last invocation's process is
+/// gone, that invocation ended interrupted, at the run's last sign of life,
+/// with [`INTERRUPTED_REASON`]: [`settle`] records that as it ends the run,
+/// and a resume as it takes the run over. `None` when the manifest is closed,
+/// or names no invocation or one whose process may still run. It only reads.
 #[must_use]
 pub fn dead_invocation(
     workdir: &Path,

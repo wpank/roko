@@ -29,7 +29,6 @@
 //! of §36.9 in spirit.
 
 pub mod builtin;
-pub mod expand_pointer;
 pub mod handlers;
 pub mod registry;
 pub mod sandbox_config;

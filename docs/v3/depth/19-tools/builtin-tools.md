@@ -208,7 +208,6 @@ crates/roko-std/src/tool/
   registry.rs         -- StaticToolRegistry, DynamicToolRegistry, validate_tool_catalog
   handlers.rs         -- handler dispatch
   sandbox_config.rs   -- SandboxConfig per tier
-  expand_pointer.rs   -- the expand_pointer meta-tool for stored large results
 ```
 
 ---

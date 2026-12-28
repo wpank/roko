@@ -118,7 +118,7 @@ ACT       -> Agent.execute() [submit transaction, invoke tools]
 VERIFY    -> VerifyChainGate + TxSimGate + WalletGate
 PERSIST   -> FileSubstrate.put() + ChainSubstrate.put()
 BROADCAST -> Bus.publish() + ChainBus.publish()
-REACT     -> EpisodePolicy + DaimonPolicy + PredictionPolicy + CFactorPolicy
+REACT     -> EpisodePolicy + DaimonPolicy + PredictionPolicy
 ```
 
 ### 4.3 Research Agent

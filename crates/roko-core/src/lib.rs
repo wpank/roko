@@ -212,8 +212,8 @@ pub mod temperament;
 pub mod todo_dag;
 pub mod tool;
 pub mod traits;
-/// Trigger protocol types — TriggerProtocol, TriggerBinding, TriggerEvent, TriggerHandle,
-/// TriggerState, TriggerSource, and related configuration types.
+/// Trigger types: TriggerBinding, TriggerEvent, TriggerSource, and related
+/// configuration types.
 pub mod trigger;
 pub mod usage;
 pub mod verdict;
@@ -242,7 +242,6 @@ pub use capabilities::{
 };
 pub use cell::*;
 pub use cell_payloads::{GateResult, RungResult};
-pub use cfactor::{CFactorPolicy, CFactorSource, CFactorSummary};
 pub use chat_types::{
     ChatMessage, ChatRequest, ChatResponse, ContentBlock, FinishReason, ImageUrl, MessageContent,
     RequestOptions, ResponseFormat, ResponseMetadata, SessionState, ToolCallFunction,
@@ -291,13 +290,13 @@ pub use feeds::{
     ProviderHealthSample, ProviderHealthSnapshot,
 };
 pub use foundation::{
-    BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
-    EventConsumer, FeedbackEvent, FeedbackSink, GateClassification, GateConfig, GateReport,
-    GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
-    ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputImage, ModelInputMessage,
-    ModelStreamEvent, SharedGateError, SharedGateEvaluator, SharedGateRequest, SharedGateVerdict,
-    ShellGateCommand, TokenUsage, model_call_failure_to_stream, model_call_response_to_stream,
-    validate_model_input_images, validate_model_input_messages,
+    BoxModelStream, ChatMessage as FoundationChatMessage, EventConsumer, FeedbackEvent,
+    FeedbackSink, GateClassification, GateConfig, GateReport, GateVerdict, GenerationSettings,
+    KnowledgeQuery, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ModelInputBlock,
+    ModelInputImage, ModelInputMessage, ModelStreamEvent, SharedGateError, SharedGateEvaluator,
+    SharedGateRequest, SharedGateVerdict, ShellGateCommand, TokenUsage,
+    model_call_failure_to_stream, model_call_response_to_stream, validate_model_input_images,
+    validate_model_input_messages,
 };
 pub use groups::{
     AssignmentStrategy, CoordinationMode, Group, GroupConfig, GroupContextBidder, GroupEvent,
@@ -361,8 +360,7 @@ pub use recipe::{Recipe, RecipeEdge, RecipeNode, ScoreOp};
 pub use recipe_store::RecipeStore;
 pub use roko_primitives::HdcVector;
 pub use runtime_event::{
-    RuntimeEvent, RuntimeEventDelivery, RuntimeEventMode, RuntimeEventProjector,
-    RuntimeEventPublishDisposition, RuntimeEventPublisher, ToolCallSummary, WorkflowOutcome,
+    RuntimeEvent, RuntimeEventDelivery, RuntimeEventMode, ToolCallSummary, WorkflowOutcome,
 };
 pub use score::Score;
 pub use signal::{ArtifactKind, ArtifactLineage, ArtifactRef};
@@ -424,9 +422,8 @@ pub use trigger::{
     SecretRef, SignalPatternTrigger, SignalRef, SpaceId, TRIGGER_AUTH_FAILED, TRIGGER_CREATED,
     TRIGGER_DELETED, TRIGGER_FIRED, TRIGGER_RATE_LIMITED, TraceId as TriggerTraceId, TriggerAuth,
     TriggerBinding, TriggerEvent, TriggerEventKind, TriggerFilter, TriggerGraduationPolicy,
-    TriggerHandle, TriggerHistory, TriggerHistoryRecord, TriggerId, TriggerInputMapping,
-    TriggerKind, TriggerProtocol, TriggerSource, TriggerState, WebhookTrigger,
-    load_trigger_history, trigger_topic,
+    TriggerHistory, TriggerHistoryRecord, TriggerId, TriggerInputMapping, TriggerKind,
+    TriggerSource, WebhookTrigger, load_trigger_history, trigger_topic,
 };
 // Note: The `Score` protocol trait (formerly `Scorer`) is NOT re-exported at
 // the crate root to avoid colliding with the `Score` value struct. Access it

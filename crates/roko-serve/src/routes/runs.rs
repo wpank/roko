@@ -32,6 +32,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use super::blocking::blocking_io;
 use crate::error::ApiError;
 use crate::state::{AppState, RunState};
 
@@ -1166,16 +1167,6 @@ async fn get_run_bundle(
         "download_available": false,
         "note": "manifest only; arbitrary archive and file serving are intentionally disabled",
     })))
-}
-
-async fn blocking_io<T, F>(operation: F) -> Result<T, ApiError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
-{
-    tokio::task::spawn_blocking(operation)
-        .await
-        .map_err(|error| ApiError::internal(format!("run observability worker failed: {error}")))?
 }
 
 fn ensure_observability_allowed(state: &AppState) -> Result<(), ApiError> {

@@ -229,6 +229,23 @@ impl RequestPayload for GenerateRequest {
 /// The largest spec a `spec_path` may name, in bytes.
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
 
+/// [`plan_request_text`] on the blocking pool, which reads the spec file.
+pub(crate) async fn plan_request(
+    workdir: &std::path::Path,
+    prompt: Option<&str>,
+    spec_path: Option<&str>,
+) -> Result<String, ApiError> {
+    let (workdir, prompt, spec_path) = (
+        workdir.to_path_buf(),
+        prompt.map(str::to_string),
+        spec_path.map(str::to_string),
+    );
+    crate::routes::blocking::blocking_io(move || {
+        plan_request_text(&workdir, prompt.as_deref(), spec_path.as_deref())
+    })
+    .await
+}
+
 /// The text a plan is generated from (gap-fe4225): `prompt`, or the exact
 /// text of the workspace file at `spec_path`, with `prompt`'s instructions
 /// after it. A chat that copied a spec into `prompt` by hand reworded or
@@ -236,7 +253,7 @@ const MAX_SPEC_BYTES: u64 = 1024 * 1024;
 /// `|| …`); serve reads the file instead, as `roko plan generate
 /// --from-file` does. The path must name a file of at most 1 MiB inside the
 /// workspace `workdir`.
-pub(crate) fn plan_request_text(
+fn plan_request_text(
     workdir: &std::path::Path,
     prompt: Option<&str>,
     spec_path: Option<&str>,
@@ -298,11 +315,12 @@ pub(super) async fn generate_plan(
     ValidJson(body): ValidJson<GenerateRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     // `validate_payload` guarantees a prompt or a spec path.
-    let prompt_text = plan_request_text(
+    let prompt_text = plan_request(
         &state.workdir,
         body.prompt.as_deref(),
         body.spec_path.as_deref(),
-    )?;
+    )
+    .await?;
     let cap = GenerationCap::resolve(&state, body.max_usd);
     let (op_id, slug) = start_plan_generation(
         &state,
@@ -692,7 +710,7 @@ pub(crate) async fn cancel_plan_write(
     };
     let Some((op_id, plan_id, cancel, run_state, progress)) = found else {
         // A write whose handle was collected is in the kept record.
-        let finished = crate::operations::finished_operation(state, id)?;
+        let finished = crate::operations::finished_operation(state, id).await?;
         let plan_id = finished.kind.strip_prefix("plan_generate:")?;
         return Some(write_ended(
             id,
@@ -718,6 +736,7 @@ pub(crate) async fn cancel_plan_write(
         let (run_state, progress) = match held {
             Some(held) => held,
             None => crate::operations::finished_operation(state, &op_id)
+                .await
                 .map_or((RunState::Cancelled, None), |finished| {
                     (finished.status.state, finished.progress)
                 }),

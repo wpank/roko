@@ -756,9 +756,12 @@ it starts (`crates/roko-serve/src/state.rs`).
 - **Events.** A plan run publishes `DashboardEvent`s on its StateHub (`crates/roko-runtime/src/state_hub.rs`). The hub
   keeps a watch channel of the folded `DashboardSnapshot` and a broadcast channel of events with a replay ring.
   `GET /api/events` streams those events as SSE (`routes/sse.rs`). serve's REST handlers publish `ServerEvent`s, and
-  the two event kinds are bridged both ways.
+  the two event kinds are bridged both ways. serve's hub also keeps `.roko/events.jsonl`, written by a thread of its
+  own (`event_log.rs`), so a publish never waits for the disk. `/api/events` and `/ws` hand a new client the replay
+  and the live stream from one point of their bus, so nothing published meanwhile is lost.
 - **Run observability.** `routes/runs.rs` reads the per-run indexes in `.roko/events-by-run/`, never the global logs on
-  a request path, and within explicit size bounds.
+  a request path, and within explicit size bounds. Handlers that read or write files do it on tokio's blocking pool
+  (`routes/blocking.rs`), not on the workers that serve every request.
 - **Portal.** The portal (`apps/portal/`) is a static Next.js export that serve embeds
   (`crates/roko-serve/src/embedded.rs`). On load, `lib/bootstrap.ts` trades a `#token=` fragment for a session cookie,
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript

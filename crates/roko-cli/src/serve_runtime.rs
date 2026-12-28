@@ -359,24 +359,29 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &Path,
         plan_dir: &Path,
     ) -> anyhow::Result<Option<CheckpointRun>> {
-        let plans = crate::runner::plan_loader::load_plans(plan_dir)?;
-        let [plan] = plans.as_slice() else {
-            return Ok(None);
-        };
-        let options = crate::graph_checkpoint::ResumeOptions {
-            force_resume: true,
-            ..crate::graph_checkpoint::ResumeOptions::default()
-        };
-        let preview = crate::graph_checkpoint::preview_plan_resume(workdir, plan, 1, &options)?;
-        // A checkpoint still `running` is its run's while that run's process
-        // lives; one whose process died stopped (bug-693bb3).
-        let running =
-            preview.status == Some(crate::graph_checkpoint::GraphCheckpointStatus::Running);
-        let stopped = running
-            && preview.run_id.as_deref().is_some_and(|run_id| {
-                crate::graph_checkpoint::running_checkpoint_has_stopped(workdir, run_id)
-            });
-        Ok(checkpoint_run_of(&preview, stopped))
+        let (workdir, plan_dir) = (workdir.to_path_buf(), plan_dir.to_path_buf());
+        on_blocking_pool(move || {
+            let plans = crate::runner::plan_loader::load_plans(&plan_dir)?;
+            let [plan] = plans.as_slice() else {
+                return Ok(None);
+            };
+            let options = crate::graph_checkpoint::ResumeOptions {
+                force_resume: true,
+                ..crate::graph_checkpoint::ResumeOptions::default()
+            };
+            let preview =
+                crate::graph_checkpoint::preview_plan_resume(&workdir, plan, 1, &options)?;
+            // A checkpoint still `running` is its run's while that run's
+            // process lives; one whose process died stopped (bug-693bb3).
+            let running =
+                preview.status == Some(crate::graph_checkpoint::GraphCheckpointStatus::Running);
+            let stopped = running
+                && preview.run_id.as_deref().is_some_and(|run_id| {
+                    crate::graph_checkpoint::running_checkpoint_has_stopped(&workdir, run_id)
+                });
+            Ok(checkpoint_run_of(&preview, stopped))
+        })
+        .await
     }
 
     async fn restore_checkpoint_run(
@@ -503,19 +508,23 @@ impl CliRuntime for RokoCliRuntime {
     }
 
     async fn list_plans(&self, workdir: &std::path::Path) -> anyhow::Result<Vec<PlanSummaryDto>> {
-        // A workspace with no plans directory is empty, not broken: report an empty
-        // list rather than a 500. Every other discovery failure is a real error and
-        // must stay visible to the operator.
-        let mut summaries = match crate::plan::summarize_discovered_plans(workdir) {
-            Ok(summaries) => summaries,
-            Err(crate::orchestrator::DiscoveryError::DirMissing(_)) => Vec::new(),
-            Err(error) => {
-                return Err(anyhow::Error::new(error)
-                    .context(format!("failed to discover plans in {}", workdir.display())));
-            }
-        };
-        summaries.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(summaries.into_iter().map(plan_summary_to_dto).collect())
+        let workdir = workdir.to_path_buf();
+        on_blocking_pool(move || {
+            // A workspace with no plans directory is empty, not broken: report
+            // an empty list rather than a 500. Every other discovery failure is
+            // a real error and must stay visible to the operator.
+            let mut summaries = match crate::plan::summarize_discovered_plans(&workdir) {
+                Ok(summaries) => summaries,
+                Err(crate::orchestrator::DiscoveryError::DirMissing(_)) => Vec::new(),
+                Err(error) => {
+                    return Err(anyhow::Error::new(error)
+                        .context(format!("failed to discover plans in {}", workdir.display())));
+                }
+            };
+            summaries.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(summaries.into_iter().map(plan_summary_to_dto).collect())
+        })
+        .await
     }
 
     async fn load_plan_summary(
@@ -523,31 +532,38 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &std::path::Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<PlanSummaryDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
-        let mut summary = crate::plan::summarize_plan_info(&plan_info);
-        crate::plan::overlay_graph_checkpoint_status(workdir, std::slice::from_mut(&mut summary));
-        let mut dto = plan_summary_to_dto(summary);
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
+            let mut summary = crate::plan::summarize_plan_info(&plan_info);
+            crate::plan::overlay_graph_checkpoint_status(
+                &workdir,
+                std::slice::from_mut(&mut summary),
+            );
+            let mut dto = plan_summary_to_dto(summary);
 
-        // Enrich estimated_minutes from tasks.toml when available.
-        if let Some(tasks_path) = crate::plan::tasks_path(&plan_info) {
-            if tasks_path.is_file() {
-                if let Ok(tasks_file) = crate::task_parser::TasksFile::parse(&tasks_path) {
-                    dto.estimated_minutes = plan_estimated_minutes(&tasks_file);
+            // Enrich estimated_minutes from tasks.toml when available.
+            if let Some(tasks_path) = crate::plan::tasks_path(&plan_info) {
+                if tasks_path.is_file() {
+                    if let Ok(tasks_file) = crate::task_parser::TasksFile::parse(&tasks_path) {
+                        dto.estimated_minutes = plan_estimated_minutes(&tasks_file);
+                    }
                 }
             }
-        }
 
-        Ok(Some(dto))
+            Ok(Some(dto))
+        })
+        .await
     }
 
     async fn load_plan_tasks(
@@ -555,46 +571,51 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &std::path::Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<PlanTasksDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
 
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
 
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
+            if !tasks_path.is_file() {
+                return Ok(None);
+            }
 
-        let tasks_file = crate::task_parser::TasksFile::parse(&tasks_path)
-            .with_context(|| format!("failed to parse tasks at {}", tasks_path.display()))?;
+            let tasks_file = crate::task_parser::TasksFile::parse(&tasks_path)
+                .with_context(|| format!("failed to parse tasks at {}", tasks_path.display()))?;
 
-        let task_count = tasks_file.tasks.len();
-        let tasks: Vec<PlanTaskDto> = tasks_file.tasks.iter().map(task_to_dto).collect();
+            let task_count = tasks_file.tasks.len();
+            let tasks: Vec<PlanTaskDto> = tasks_file.tasks.iter().map(task_to_dto).collect();
 
-        Ok(Some(PlanTasksDto {
-            plan_id: plan_id.to_string(),
-            task_count,
-            tasks,
-            // The listing's title, not `[meta].plan`, which is the plan id (bug-e0624e).
-            title: Some(crate::plan::plan_title(&plan_info)),
-            max_parallel: crate::plan_policy::plan_max_parallel(&tasks_file),
-            // What else roko checks, so a surface counts every check from the
-            // start (gap-c1726f).
-            plan_checks: tasks_file.meta.verify.iter().map(verify_to_dto).collect(),
-            workspace_rungs: tasks_file.meta.runs_workspace_rungs(),
-            // The tasks route names them from serve's config (PORT-08).
-            workspace_rung_names: Vec::new(),
-        }))
+            Ok(Some(PlanTasksDto {
+                plan_id,
+                task_count,
+                tasks,
+                // The listing's title, not `[meta].plan`, which is the plan id
+                // (bug-e0624e).
+                title: Some(crate::plan::plan_title(&plan_info)),
+                max_parallel: crate::plan_policy::plan_max_parallel(&tasks_file),
+                // What else roko checks, so a surface counts every check from
+                // the start (gap-c1726f).
+                plan_checks: tasks_file.meta.verify.iter().map(verify_to_dto).collect(),
+                workspace_rungs: tasks_file.meta.runs_workspace_rungs(),
+                // The tasks route names them from serve's config (PORT-08).
+                workspace_rung_names: Vec::new(),
+            }))
+        })
+        .await
     }
 
     /// The plan's remaining tasks priced where dispatch would run them, from
@@ -633,40 +654,45 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<PlanSourceDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
 
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
 
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
+            if !tasks_path.is_file() {
+                return Ok(None);
+            }
 
-        let toml = std::fs::read_to_string(&tasks_path)
-            .with_context(|| format!("failed to read tasks.toml at {}", tasks_path.display()))?;
+            let toml = std::fs::read_to_string(&tasks_path).with_context(|| {
+                format!("failed to read tasks.toml at {}", tasks_path.display())
+            })?;
 
-        let rel_path = tasks_path
-            .strip_prefix(workdir)
-            .unwrap_or(&tasks_path)
-            .to_string_lossy()
-            .into_owned();
+            let rel_path = tasks_path
+                .strip_prefix(&workdir)
+                .unwrap_or(&tasks_path)
+                .to_string_lossy()
+                .into_owned();
 
-        Ok(Some(PlanSourceDto {
-            id: plan_id.to_string(),
-            path: rel_path,
-            toml,
-        }))
+            Ok(Some(PlanSourceDto {
+                id: plan_id,
+                path: rel_path,
+                toml,
+            }))
+        })
+        .await
     }
 
     async fn validate_plan_source(
@@ -839,7 +865,14 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &Path,
         run_id: Option<&str>,
     ) -> anyhow::Result<serde_json::Value> {
-        Ok(crate::effects_apply::effects_report(workdir, run_id))
+        let (workdir, run_id) = (workdir.to_path_buf(), run_id.map(str::to_string));
+        on_blocking_pool(move || {
+            Ok(crate::effects_apply::effects_report(
+                &workdir,
+                run_id.as_deref(),
+            ))
+        })
+        .await
     }
 
     async fn decide_effect(
@@ -977,6 +1010,18 @@ impl RokoCliRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(chains.entry(key).or_insert_with(|| chain).clone())
     }
+}
+
+/// Run `read` on tokio's blocking pool and await it. Serve awaits the
+/// runtime's plan, checkpoint and effect reads on its worker threads, and
+/// these walk directories and parse files: on a worker they stalled every
+/// other request while the disk answered (ASYNC-08).
+async fn on_blocking_pool<T: Send + 'static>(
+    read: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|error| anyhow::anyhow!("a blocking read failed: {error}"))?
 }
 
 fn load_serve_extension_chain(
@@ -1147,6 +1192,11 @@ fn run_plan_on_local_runtime(
         let roko_config = load_effective_roko_config(&workdir, &repo_registry)?;
         let dangerously_skip_permissions = roko_config.runner.dangerously_skip_permissions;
 
+        // The hub writes `.roko/events.jsonl` on a thread of its own, so the
+        // run's gate results are read from it once the lines published before
+        // each read are written.
+        let event_log = state_hub.clone();
+        event_log.flush_event_log(EVENT_LOG_FLUSH_WAIT);
         let events_offset = runner_events_offset(&workdir);
 
         // Create the interrupt handle shared between the cancel bridge and the
@@ -1205,6 +1255,7 @@ fn run_plan_on_local_runtime(
 
         let success = exit_code == crate::exit_codes::EXIT_SUCCESS;
 
+        event_log.flush_event_log(EVENT_LOG_FLUSH_WAIT);
         let gate_results = collect_runner_gate_results(&workdir, events_offset, &plan_ids)
             .unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "failed to collect runner gate evidence");
@@ -1746,6 +1797,11 @@ pub(crate) struct BenchDispatchResult {
     /// The model the provider reported serving the call.
     pub(crate) model: String,
 }
+
+/// How long a serve plan run waits for the hub's event log to catch up
+/// before it reads the log: the lines are usually written within
+/// milliseconds, unless another process holds the log's lock.
+const EVENT_LOG_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn runner_events_offset(workdir: &Path) -> u64 {
     std::fs::metadata(runner_events_path(workdir))

@@ -11,6 +11,7 @@ use roko_neuro::KnowledgeTier;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::blocking::blocking_io;
 use crate::error::ApiError;
 use crate::extract::{RequestPayload, ValidJson};
 use crate::state::AppState;
@@ -81,23 +82,27 @@ async fn neuro_query(
     State(state): State<Arc<AppState>>,
     ValidJson(body): ValidJson<NeuroQueryRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let layout = &state.layout;
-    let store = roko_neuro::knowledge_store::KnowledgeStore::for_layout(layout);
-
     let started = Instant::now();
     let min_rank = body.min_tier.as_deref().and_then(tier_rank_by_name);
-    let results = match min_rank {
-        // Rank every match before filtering, so lower tiers cannot crowd out `limit`.
-        Some(min_rank) => store.query(&body.query, usize::MAX).map(|entries| {
-            entries
-                .into_iter()
-                .filter(|entry| tier_rank(entry.tier) >= min_rank)
-                .take(body.limit)
-                .collect::<Vec<_>>()
-        }),
-        None => store.query(&body.query, body.limit),
-    }
-    .map_err(|e| ApiError::internal(format!("neuro query failed: {e}")))?;
+    let (layout, topic, limit) = (state.layout.clone(), body.query.clone(), body.limit);
+    // A query reads the whole store: on the blocking pool.
+    let results = blocking_io(move || {
+        let store = roko_neuro::knowledge_store::KnowledgeStore::for_layout(&layout);
+        match min_rank {
+            // Rank every match before filtering, so lower tiers cannot crowd
+            // out `limit`.
+            Some(min_rank) => store.query(&topic, usize::MAX).map(|entries| {
+                entries
+                    .into_iter()
+                    .filter(|entry| tier_rank(entry.tier) >= min_rank)
+                    .take(limit)
+                    .collect::<Vec<_>>()
+            }),
+            None => store.query(&topic, limit),
+        }
+        .map_err(|e| ApiError::internal(format!("neuro query failed: {e}")))
+    })
+    .await?;
 
     let total = results.len();
     crate::emit_lens_observation(
@@ -142,13 +147,16 @@ async fn knowledge_query(
     State(state): State<Arc<AppState>>,
     Query(params): Query<KnowledgeQueryParams>,
 ) -> Result<Json<Value>, ApiError> {
-    query_knowledge(&state, &params.q, params.limit).map(Json)
+    query_knowledge(&state, &params.q, params.limit)
+        .await
+        .map(Json)
 }
 
 /// What the knowledge store holds on `query`: at most `limit` entries, most
 /// relevant first, as `{ "results", "total" }`. A blank query finds nothing.
-/// The MCP `recall` tool answers with it too.
-pub(super) fn query_knowledge(
+/// The MCP `recall` tool answers with it too. A query reads the whole store,
+/// so it runs on the blocking pool.
+pub(super) async fn query_knowledge(
     state: &AppState,
     query: &str,
     limit: usize,
@@ -157,13 +165,14 @@ pub(super) fn query_knowledge(
         return Ok(json!({ "results": [], "total": 0 }));
     }
 
-    let layout = &state.layout;
-    let store = roko_neuro::knowledge_store::KnowledgeStore::for_layout(layout);
-
     let started = Instant::now();
-    let results = store
-        .query(query, limit)
-        .map_err(|e| ApiError::internal(format!("knowledge query failed: {e}")))?;
+    let (layout, topic) = (state.layout.clone(), query.to_string());
+    let results = blocking_io(move || {
+        roko_neuro::knowledge_store::KnowledgeStore::for_layout(&layout)
+            .query(&topic, limit)
+            .map_err(|e| ApiError::internal(format!("knowledge query failed: {e}")))
+    })
+    .await?;
 
     let total = results.len();
     crate::emit_lens_observation(

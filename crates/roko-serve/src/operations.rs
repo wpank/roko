@@ -229,14 +229,21 @@ pub(crate) async fn finish_operation(state: &AppState, id: &str, status: RunStat
 }
 
 /// The kept record of finished operation `id`: the latest, should it have
-/// ended twice. `None` when none is kept.
-pub(crate) fn finished_operation(state: &AppState, id: &str) -> Option<FinishedOperation> {
-    let text = std::fs::read_to_string(finished_operations_path(state)).ok()?;
-    text.lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<OperationRow>(line).ok())
-        .find(|row| row.id == id)
-        .map(FinishedOperation::from)
+/// ended twice. `None` when none is kept. The record is read on the blocking
+/// pool: `run_status` asks for it on every poll of a collected operation.
+pub(crate) async fn finished_operation(state: &AppState, id: &str) -> Option<FinishedOperation> {
+    let (path, id) = (finished_operations_path(state), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        let text = std::fs::read_to_string(path).ok()?;
+        text.lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<OperationRow>(line).ok())
+            .find(|row| row.id == id)
+            .map(FinishedOperation::from)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The latest progress `operation`'s producer reported, when it reports any.

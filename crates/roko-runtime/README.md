@@ -14,8 +14,10 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 ## Main types and functions
 
 - `EventBus` (`src/event_bus.rs`): a typed, bounded broadcast channel with a replay ring and monotonic sequence
-  numbers. `global_event_bus` and `runtime_event_bus` are process-wide buses; `emit_runtime_event_with_cursor`
-  publishes a runtime event with the per-run cursor its durable consumer returned.
+  numbers. An event takes its number, enters the ring and is broadcast under one lock, so the three orders agree;
+  `subscribe_from` takes the retained events and a live receiver at one point, so a late subscriber misses nothing
+  and sees nothing twice. `global_event_bus` and `runtime_event_bus` are process-wide buses;
+  `emit_runtime_event_with_cursor` publishes a runtime event with the per-run cursor its durable consumer returned.
 - `PulseBus` (`src/pulse_bus.rs`): the kernel `Bus` implementation, an `EventBus` of `Pulse`s with topic filters.
 - `CancelToken` (`src/cancel.rs`): cooperative, hierarchical cancellation; cancelling a parent cancels its children.
 - `ProcessSupervisor` and `ProcessHandle` (`src/process.rs`): spawn, track, stop with a grace period, and reap child
@@ -24,10 +26,11 @@ here rather than in roko-serve because it needs the event bus and only roko-core
   (`crates/roko-cli/src/graph_execution/control_adapter.rs`) and dashboard hold one to stop agents.
 - `StateHub`, `SharedStateHub` and `StateHubSender` (`src/state_hub.rs`): `DashboardEvent`s go in; a `watch` channel
   of the folded `DashboardSnapshot`, a broadcast channel of events and a replay ring for late subscribers come out.
-  `StateHub::with_event_log` also appends each event to a JSONL log. A plan run's hub feeds the run view and the
-  dashboard; serve's feeds `GET /api/events`. `SharedStateHub::bootstrap_from_workdir` seeds a hub from the durable
-  stores a dashboard shows before its first live event (roko-core's `DashboardSnapshot::load_from_workdir`); run
-  state reaches a hub only as events.
+  `StateHub::with_event_log` also appends each event to a JSONL log, written by a thread of the log's own
+  (`src/event_log.rs`): publishing only queues the line, and `StateHub::flush_event_log` waits until the lines
+  queued so far are written. A plan run's hub feeds the run view and the dashboard; serve's feeds `GET /api/events`.
+  `SharedStateHub::bootstrap_from_workdir` seeds a hub from the durable stores a dashboard shows before its first
+  live event (roko-core's `DashboardSnapshot::load_from_workdir`); run state reaches a hub only as events.
 - `RuntimeEventDashboardProjector` (`src/runtime_event_dashboard.rs`): the one mapping from a runtime-event envelope
   to dashboard events, deduplicated by event id.
 - `JsonlLogger` (`src/jsonl_logger.rs`): serve's runtime-event log, with a per-run index. `HttpEventSink`
@@ -54,6 +57,11 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `JsonlLogger` opens its log, its writer lease and each run's index without following a link, in directories that
   `roko_core::roko_dir` creates and judges.
 - Compacting a StateHub event log rewrites a window of whole lines atomically, so a replay never reads half a line.
+- Publishing into a StateHub never does file I/O and never waits for another process: the line is queued under the
+  publish lock (so the log is in publish order), and the log's thread takes the file's `.lock` sibling, the one every
+  writer of the file takes, for each batch. A queue that holds more than 8 MiB of lines drops lines, counted and
+  logged; the log is best-effort. The thread counts the file's lines incrementally and reads the whole file only to
+  compact it.
 - `ProcessSupervisor` keeps the handles of its cancellation watchers and reaps them, so a watcher that panics is
   logged rather than lost.
 

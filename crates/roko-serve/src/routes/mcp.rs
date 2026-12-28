@@ -568,7 +568,7 @@ async fn call_tool(
         }
         "recall" => {
             let (query, limit) = recall_args(&arguments)?;
-            super::neuro::query_knowledge(state, &query, limit)
+            super::neuro::query_knowledge(state, &query, limit).await
         }
         "run_prompt" => {
             let prompt = required_str(&arguments, name, "prompt")?.to_string();
@@ -592,7 +592,8 @@ async fn call_tool(
             // gap-fe4225: a spec path is read by serve, exactly as written.
             let prompt = arguments.get("prompt").and_then(Value::as_str);
             let spec_path = arguments.get("spec_path").and_then(Value::as_str);
-            let request = super::plans::plan_request_text(&state.workdir, prompt, spec_path)
+            let request = super::plans::plan_request(&state.workdir, prompt, spec_path)
+                .await
                 .map_err(|error| JsonRpcError::invalid_params(error.message))?;
             let title = optional_title(&arguments)?;
             // gap-33d458: a cap the call names, under the run tools' ceiling.
@@ -606,7 +607,9 @@ async fn call_tool(
         }
         "confirm_pending" => {
             let run_id = required_str(&arguments, name, "run_id")?;
-            Ok(json!({ "pending": confirm_holds(&state.workdir, run_id) }))
+            pending_confirmations(state, run_id)
+                .await
+                .map(|pending| json!({ "pending": pending }))
         }
         "confirm_answer" => {
             let run_id = required_str(&arguments, name, "run_id")?;
@@ -657,6 +660,13 @@ async fn call_tool(
         Ok(value) => tool_result(&value),
         Err(error) => tool_failure(&error),
     })
+}
+
+/// [`confirm_holds`] on the blocking pool: it reads every review hold of
+/// every plan, and a host polls it while a run waits on a confirm rung.
+async fn pending_confirmations(state: &AppState, run_id: &str) -> Result<Vec<Value>, ApiError> {
+    let (workdir, run_id) = (state.workdir.clone(), run_id.to_string());
+    super::blocking::blocking_io(move || Ok(confirm_holds(&workdir, &run_id))).await
 }
 
 /// The confirmations (9137) the tasks of run `run_id` wait for: their review
@@ -729,7 +739,8 @@ async fn confirm_answer(
     state: &Arc<AppState>,
     answer: &ConfirmAnswer<'_>,
 ) -> Result<Value, ApiError> {
-    let held = confirm_holds(&state.workdir, answer.run_id)
+    let held = pending_confirmations(state, answer.run_id)
+        .await?
         .into_iter()
         .find(|hold| hold["task_id"] == answer.task_id && hold["attempt_key"] == answer.attempt_key)
         .ok_or_else(|| {
@@ -968,7 +979,7 @@ async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
     let (kind, run_state, status, elapsed_secs, progress) = match held {
         Some(held) => held,
         None => {
-            let finished = crate::operations::finished_operation(state, id)?;
+            let finished = crate::operations::finished_operation(state, id).await?;
             let run_state = finished.status.state;
             (
                 finished.kind,
@@ -2761,6 +2772,58 @@ mod tests {
         );
         let untimed = item("T2");
         assert!(untimed["deadline_at"].is_null(), "{body}");
+    }
+
+    /// ASYNC-08: `confirm_pending` reads the review holds on the blocking
+    /// pool, not on the thread that serves the call. A hold that is a FIFO
+    /// blocks its read until another thread writes it; meanwhile the same
+    /// single-threaded runtime keeps running its other tasks.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn confirm_pending_reads_the_holds_off_the_runtime_thread() {
+        let (dir, open) = router(no_auth());
+        let holds = roko_fs::RokoLayout::for_project(dir.path())
+            .state_dir()
+            .join("review-holds")
+            .join("p1");
+        std::fs::create_dir_all(&holds).expect("the holds directory");
+        let fifo = holds.join("T1.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo {}", fifo.display());
+        // The hold's writer answers the read a second from now. It is not
+        // joined: if nothing ever reads the FIFO, it waits until the test
+        // binary exits.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            let hold = json!({
+                "kind": "confirm",
+                "plan_id": "p1",
+                "task_id": "T1",
+                "run_id": "run-1",
+                "attempt_key": "run-1:p1:T1:1",
+                "held_at": "2026-10-13T14:28:53+00:00",
+            });
+            std::fs::write(&fifo, hold.to_string()).expect("write the hold");
+        });
+
+        let pending = call(1, "confirm_pending", json!({ "run_id": "run-1" }));
+        let reply = tokio::spawn(async move { post_mcp(&open, &pending, &[]).await });
+        let started = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let ticked = started.elapsed();
+        let (_, body) = reply.await.expect("the call");
+
+        assert!(
+            ticked < Duration::from_millis(500),
+            "the runtime stalled {ticked:?} while the call read the holds"
+        );
+        assert_eq!(
+            body["result"]["structuredContent"]["pending"][0]["task_id"], "T1",
+            "{body}"
+        );
     }
 
     /// A runtime that holds one staged effect, `effect-1`, until it is

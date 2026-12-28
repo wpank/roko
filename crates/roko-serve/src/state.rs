@@ -2026,21 +2026,16 @@ impl AppState {
         roko_fs::RokoLayout::for_project(&self.workdir).server_state_path()
     }
 
-    /// Persist the discovered agents to disk (atomic write).
+    /// Persist the discovered agents to disk, replacing the snapshot file
+    /// atomically ([`roko_core::io::atomic_write_bytes_async`]).
     pub async fn save_snapshot(&self) -> anyhow::Result<()> {
         let agents: HashMap<String, DiscoveredAgent> = self.discovered_agents.read().await.clone();
         let snapshot = ServerStateSnapshot {
             discovered_agents: agents,
         };
-        let json = serde_json::to_string_pretty(&snapshot)?;
+        let json = serde_json::to_vec_pretty(&snapshot)?;
         let target = self.snapshot_path();
-        let parent = target
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("invalid snapshot path"))?;
-        tokio::fs::create_dir_all(parent).await?;
-        let tmp = target.with_extension("json.tmp");
-        tokio::fs::write(&tmp, json).await?;
-        tokio::fs::rename(&tmp, &target).await?;
+        roko_core::io::atomic_write_bytes_async(&target, &json).await?;
         tracing::debug!(path = %target.display(), "server state snapshot saved");
         Ok(())
     }

@@ -552,24 +552,16 @@ async fn receive_callback(
 
 // ── Persistence ─────────────────────────────────────────────────────
 
-/// Save all deployments to `.roko/deployments.json`.
+/// Save all deployments to `.roko/deployments.json`, replacing the file
+/// atomically ([`roko_core::io::atomic_write_bytes_async`]).
 async fn persist_deployments(state: &Arc<AppState>) {
     let deps = state.deployments.read().await;
     let entries: Vec<_> = deps.values().collect();
     let path = roko_fs::RokoLayout::for_project(&state.workdir).deployments_path();
-    if let Err(err) = tokio::fs::create_dir_all(path.parent().unwrap_or(&state.workdir)).await {
-        tracing::warn!(path = %path.display(), error = %err, "failed to create deployments directory");
-        return;
-    }
-    match serde_json::to_string_pretty(&entries) {
+    match serde_json::to_vec_pretty(&entries) {
         Ok(json) => {
-            let tmp = path.with_extension("json.tmp");
-            if let Err(err) = tokio::fs::write(&tmp, &json).await {
-                tracing::warn!(path = %tmp.display(), error = %err, "failed to write deployments temp file");
-                return;
-            }
-            if let Err(err) = tokio::fs::rename(&tmp, &path).await {
-                tracing::warn!(path = %path.display(), error = %err, "failed to rename deployments temp file");
+            if let Err(err) = roko_core::io::atomic_write_bytes_async(&path, &json).await {
+                tracing::warn!(path = %path.display(), error = %err, "failed to persist deployments");
             }
         }
         Err(err) => {

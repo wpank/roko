@@ -1601,13 +1601,13 @@ impl TriggerCoordinator {
         let Some(state) = self.state.upgrade() else {
             anyhow::bail!("server state dropped");
         };
-        let directory = state.layout.triggers_dir().join("events");
-        tokio::fs::create_dir_all(&directory).await?;
-        let path = directory.join(event_file_name(&binding.name, &event.trace_id));
-        let temporary = path.with_extension("json.tmp");
+        let path = state
+            .layout
+            .triggers_dir()
+            .join("events")
+            .join(event_file_name(&binding.name, &event.trace_id));
         let bytes = serde_json::to_vec_pretty(event)?;
-        tokio::fs::write(&temporary, bytes).await?;
-        tokio::fs::rename(&temporary, &path).await?;
+        roko_core::io::atomic_write_bytes_async(&path, &bytes).await?;
         Ok(())
     }
 

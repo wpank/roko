@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use roko_agent::{GatewayEventWriter, InferenceObserver, ModelCallService, ProviderRateLimiter};
+use roko_agent::{InferenceObserver, ModelCallService, ProviderRateLimiter};
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
 use roko_core::foundation::{FeedbackEvent, FeedbackSink};
@@ -282,7 +282,6 @@ impl ServiceFactory {
             .with_immune_root(&config.workdir)
             .with_cost_table(cost_table)
             .with_feedback_sink(Arc::clone(&feedback_sink))
-            .with_gateway_event_writer(Arc::new(GatewayEventWriter::for_workdir(&config.workdir)))
             .with_event_consumer(Arc::new(JsonlLogger::from_roko_dir(&config.roko_dir)))
             .with_knowledge_store(gateway_knowledge_query)
             .with_provider_outcome_recorder(Arc::clone(&provider_health_registry))

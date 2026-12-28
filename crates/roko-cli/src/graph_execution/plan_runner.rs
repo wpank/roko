@@ -6825,8 +6825,6 @@ max_retries = 0
         "learn/run-metrics.jsonl",
         // Gate-gaming alerts: `roko diagnose`.
         "learn/gate-gaming-alerts.jsonl",
-        // The inference gateway's per-call log: serve's gateway routes.
-        "learn/gateway.jsonl",
         // The run's failed verify steps: `roko diagnose`, and a revision of
         // the same plan, which reads its last run as it reads its checkpoint.
         "learn/gate-failures.jsonl",

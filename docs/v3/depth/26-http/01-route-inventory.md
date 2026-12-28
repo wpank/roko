@@ -219,7 +219,6 @@ knowledge store.
 
 - `POST /api/neuro/query` -- Query the knowledge store
 - `GET /api/knowledge` -- The same query (`?q=&limit=`)
-- `GET /api/retrieval/stats` -- Retrieval outcome stats
 - `GET /api/retrieval/query` -- Search the knowledge store (`?q=&limit=`)
 
 #### Learning

@@ -4,13 +4,11 @@
 //! resolution, cost tracking, event emission, and feedback recording.
 
 use crate::cost_table::CostTable;
-use crate::gateway_events::{GatewayEvent, GatewayEventWriter};
 use crate::multimodal::contains_images;
 use crate::observer::InferenceObserver;
 use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model_async};
 use crate::rate_limit::ProviderRateLimiter;
 use async_trait::async_trait;
-use chrono::Utc;
 use roko_core::config::schema::RokoConfig;
 use roko_core::foundation::{
     CachePolicy, ChatMessage, FeedbackEvent, FeedbackSink, GatewayError, MessageRole,
@@ -112,8 +110,6 @@ pub struct ModelCallService {
     inference_observer: Option<Arc<dyn InferenceObserver>>,
     /// Optional sink for model-call feedback.
     feedback_sink: Option<Arc<dyn FeedbackSink>>,
-    /// Optional durable gateway event writer.
-    gateway_event_writer: Option<Arc<GatewayEventWriter>>,
     /// Optional knowledge store for knowledge-informed model routing.
     ///
     /// Uses the canonical `roko_core::KnowledgeQuery` trait object, which any
@@ -186,7 +182,6 @@ impl ModelCallService {
             event_consumers: Vec::new(),
             inference_observer: None,
             feedback_sink: None,
-            gateway_event_writer: None,
             knowledge_store: None,
             model_router: None,
             cascade_router: None,
@@ -267,13 +262,6 @@ impl ModelCallService {
     #[must_use]
     pub fn with_feedback_sink(mut self, feedback_sink: Arc<dyn FeedbackSink>) -> Self {
         self.feedback_sink = Some(feedback_sink);
-        self
-    }
-
-    /// Attach a durable gateway event writer.
-    #[must_use]
-    pub fn with_gateway_event_writer(mut self, writer: Arc<GatewayEventWriter>) -> Self {
-        self.gateway_event_writer = Some(writer);
         self
     }
 
@@ -837,45 +825,6 @@ impl ModelCallService {
             .or_else(|| models.values().find(|profile| profile.slug == model))
             .map(|profile| profile.provider.clone())
             .filter(|provider| !provider.trim().is_empty())
-    }
-
-    fn write_gateway_event(
-        &self,
-        req: &ModelCallRequest,
-        request_id: &str,
-        model: &str,
-        usage: &TokenUsage,
-        latency_ms: u64,
-        cache_hit: bool,
-        error: Option<String>,
-    ) -> Result<()> {
-        let Some(writer) = &self.gateway_event_writer else {
-            return Ok(());
-        };
-
-        let caller = req
-            .caller
-            .clone()
-            .or_else(|| req.role.clone())
-            .unwrap_or_else(|| "model_call".to_string());
-        let provider = self.provider_for_model(model);
-        let success = error.is_none();
-        writer
-            .write(&GatewayEvent {
-                request_id: request_id.to_string(),
-                caller,
-                model: model.to_string(),
-                provider,
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cost_usd: usage.cost_usd,
-                latency_ms,
-                cache_hit,
-                success,
-                error,
-                timestamp: Utc::now().to_rfc3339(),
-            })
-            .map_err(|err| RokoError::invalid(format!("write gateway event: {err}")))
     }
 
     fn record_force_backend_override(
@@ -2234,15 +2183,6 @@ impl ModelCaller for ModelCallService {
                 if let Some(cached) = self.cache.lookup(cache_key) {
                     let latency_ms = start.elapsed().as_millis() as u64;
                     let cached_provider = self.provider_for_model(&cached.model);
-                    self.write_gateway_event(
-                        &req,
-                        &request_id,
-                        &cached.model,
-                        &cached.usage,
-                        latency_ms,
-                        true,
-                        None,
-                    )?;
                     self.record_feedback(
                         &req,
                         &request_id,
@@ -2458,15 +2398,6 @@ impl ModelCaller for ModelCallService {
                         error: message.clone(),
                     });
                 }
-                self.write_gateway_event(
-                    &req,
-                    &request_id,
-                    &model,
-                    &usage,
-                    latency_ms,
-                    false,
-                    Some(message.clone()),
-                )?;
                 self.record_force_backend_override(
                     &req.model,
                     &model,
@@ -2539,15 +2470,6 @@ impl ModelCaller for ModelCallService {
                 latency_ms,
             );
             let output_provider = self.provider_for_model(&output.model_used);
-            self.write_gateway_event(
-                &req,
-                &request_id,
-                &output.model_used,
-                &usage,
-                latency_ms,
-                false,
-                Some(error.to_string()),
-            )?;
             self.record_feedback(
                 &req,
                 &request_id,
@@ -2608,15 +2530,6 @@ impl ModelCaller for ModelCallService {
             output.latency_ms,
         );
         let output_provider = self.provider_for_model(&output.model_used);
-        self.write_gateway_event(
-            &req,
-            &request_id,
-            &output.model_used,
-            &usage,
-            output.latency_ms,
-            false,
-            None,
-        )?;
         self.record_feedback(
             &req,
             &request_id,

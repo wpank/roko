@@ -1,8 +1,9 @@
-//! Phase 2 sleep-time compute and dream budget allocation.
+//! The dream cycle's compute budget, split across its phases (DREAM-12).
+//!
+//! [`crate::DreamCycle::configure_compute_budget`] gives a cycle a
+//! [`DreamBudgetTracker`], and the cycle records each phase's spend in it.
+//! Only the tests configure one so far (gap-fadf83).
 
-#![allow(dead_code)]
-
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 // ── Dream compute budget (DREAM-12) ─────────────────────────────────────
@@ -161,160 +162,6 @@ impl DreamBudgetTracker {
     }
 }
 
-/// Sleepwalker mode: reduced-capability state during dreaming (DREAM-12).
-///
-/// When active, the agent responds only to urgent interrupts (process
-/// supervisor events, critical errors) via a minimal perception-decision loop.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SleepwalkerMode {
-    /// Normal operation — full agent capabilities.
-    Awake,
-    /// Dreaming — only urgent signals processed.
-    Dreaming {
-        /// Types of signals that can wake the agent from dreaming.
-        urgent_signal_types: Vec<String>,
-    },
-}
-
-impl Default for SleepwalkerMode {
-    fn default() -> Self {
-        Self::Awake
-    }
-}
-
-impl SleepwalkerMode {
-    /// Create a dreaming state with default urgent signal types.
-    #[must_use]
-    pub fn dreaming() -> Self {
-        Self::Dreaming {
-            urgent_signal_types: vec![
-                "process_crash".to_string(),
-                "critical_error".to_string(),
-                "operator_interrupt".to_string(),
-            ],
-        }
-    }
-
-    /// Check if a signal type is urgent enough to interrupt dreaming.
-    #[must_use]
-    pub fn is_urgent(&self, signal_type: &str) -> bool {
-        match self {
-            Self::Awake => true,
-            Self::Dreaming {
-                urgent_signal_types,
-            } => urgent_signal_types
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(signal_type)),
-        }
-    }
-
-    /// Whether the agent is currently dreaming.
-    #[must_use]
-    pub const fn is_dreaming(&self) -> bool {
-        matches!(self, Self::Dreaming { .. })
-    }
-}
-
-/// Sleep-time pre-computation settings for predictable query patterns.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SleepTimePrecompute {
-    /// Whether to generate pre-computed summaries during NREM.
-    pub enable_precompute: bool,
-    /// Maximum summary token count per cached chunk.
-    pub max_summary_tokens: usize,
-    /// Minimum predictability required before pre-computing.
-    pub predictability_threshold: f64,
-    /// Maximum cached summaries to retain.
-    pub max_cached_summaries: usize,
-    /// Cache time-to-live in hours.
-    pub cache_ttl_hours: u64,
-    /// Whether savings should be measured and logged.
-    pub measure_savings: bool,
-}
-
-impl Default for SleepTimePrecompute {
-    fn default() -> Self {
-        Self {
-            enable_precompute: true,
-            max_summary_tokens: 512,
-            predictability_threshold: 0.60,
-            max_cached_summaries: 100,
-            cache_ttl_hours: 24,
-            measure_savings: true,
-        }
-    }
-}
-
-impl SleepTimePrecompute {
-    /// Construct the documented default pre-compute settings.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            enable_precompute: true,
-            max_summary_tokens: 512,
-            predictability_threshold: 0.60,
-            max_cached_summaries: 100,
-            cache_ttl_hours: 24,
-            measure_savings: true,
-        }
-    }
-}
-
-/// Pre-computed summary for a recurring query pattern.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PrecomputedSummary {
-    /// Stable summary identifier.
-    pub id: String,
-    /// Recurring query pattern that triggered the summary.
-    pub query_pattern: String,
-    /// Cached summary content.
-    pub summary_content: String,
-    /// Token count of the cached summary.
-    pub token_count: usize,
-    /// Predictability score for the query pattern.
-    pub predictability_score: f64,
-    /// Time at which the summary was created.
-    pub created_at: DateTime<Utc>,
-    /// Expiration time for the summary.
-    pub expires_at: DateTime<Utc>,
-    /// Number of times the summary has been used.
-    pub times_used: usize,
-    /// Estimated tokens saved by caching the summary.
-    pub estimated_tokens_saved: usize,
-}
-
-impl PrecomputedSummary {
-    /// Construct a pre-computed summary record with neutral stub metadata.
-    #[must_use]
-    pub fn new(
-        id: impl Into<String>,
-        query_pattern: impl Into<String>,
-        summary_content: impl Into<String>,
-        created_at: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
-    ) -> Self {
-        let summary_content = summary_content.into();
-        Self {
-            id: id.into(),
-            query_pattern: query_pattern.into(),
-            token_count: summary_content.split_whitespace().count(),
-            summary_content,
-            predictability_score: 0.0,
-            created_at,
-            expires_at,
-            times_used: 0,
-            estimated_tokens_saved: 0,
-        }
-    }
-
-    /// Check whether the summary has expired at the supplied time.
-    #[must_use]
-    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
-        now >= self.expires_at
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,19 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn sleepwalker_mode_filters_urgent_signals() {
-        let dreaming = SleepwalkerMode::dreaming();
-        assert!(dreaming.is_dreaming());
-        assert!(dreaming.is_urgent("critical_error"));
-        assert!(dreaming.is_urgent("CRITICAL_ERROR"));
-        assert!(!dreaming.is_urgent("normal_task"));
-
-        let awake = SleepwalkerMode::Awake;
-        assert!(!awake.is_dreaming());
-        assert!(awake.is_urgent("anything"));
-    }
-
-    #[test]
     fn phase_kind_model_tier_mapping() {
         use roko_core::agent::ModelTier;
 
@@ -377,19 +211,5 @@ mod tests {
             Some(ModelTier::Fast)
         );
         assert_eq!(DreamPhaseKind::Integration.model_tier(), None);
-    }
-
-    #[test]
-    fn precomputed_summary_expiry() {
-        let now = Utc::now();
-        let future = now + chrono::Duration::hours(1);
-        let past = now - chrono::Duration::hours(1);
-
-        let summary = PrecomputedSummary::new("s1", "pattern", "content", now, future);
-        assert!(!summary.is_expired(now));
-        assert!(summary.is_expired(future));
-
-        let expired = PrecomputedSummary::new("s2", "pattern", "content", past, now);
-        assert!(expired.is_expired(now));
     }
 }

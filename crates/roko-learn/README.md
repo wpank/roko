@@ -73,4 +73,4 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
 | `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` (`refresh_cfactor_snapshot`) | a snapshot appended on request |
-| `skills.json`, `playbook-rules.toml`, `post-gate-reflections.json`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
+| `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |

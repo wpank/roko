@@ -34,7 +34,7 @@ that names the watcher. `[conductor] supervise = false` turns supervision off.
 - `ThresholdLearner` (`src/threshold_learner.rs`): moves a watcher's thresholds by whether its interventions
   helped. `PatternDetector` (`src/pattern_detector.rs`): compound patterns across watcher families, with hysteresis.
 - Exported, but nothing outside the crate calls them: `diagnosis` (`DiagnosisEngine`), `health` (`HealthMonitor`),
-  `self_healing`, `state_machine`, `stuck_detection` (`StuckDetector`) and `yerkes_dodson`.
+  `state_machine` and `stuck_detection` (`StuckDetector`).
 
 ## Invariants and files
 

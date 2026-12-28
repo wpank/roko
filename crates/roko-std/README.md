@@ -1,7 +1,7 @@
 # roko-std
 
-roko's built-in agent tools, the path sandbox that guards them and the per-role tool profiles, plus the in-memory
-and no-op implementations of the kernel traits.
+roko's built-in agent tools, the path sandbox that guards them and the per-role tool profiles, plus an in-memory
+store and two no-op test doubles.
 
 ## What it is
 
@@ -30,10 +30,9 @@ registry.
   parser's role defaults, the Claude CLI tool menu and Graph dispatch.
 - `SandboxConfig` (`src/tool/sandbox_config.rs`): declarative limits for plugin-declared tools, by plugin tier.
 - `MemorySubstrate` (`src/memory.rs`): an in-memory `Store` for tests and ephemeral state.
-- `NoOpScorer`, `NoOpGate`, `NoOpComposer` and `NoOpPolicy` (`src/noop.rs`): do-nothing implementations of the
-  kernel's `Score`, `Verify`, `Compose` and `React`. `SumScorer`, `MulScorer` and `ConstScorer` (`src/scorer.rs`)
-  combine scorers.
-- `MockToolDispatcher` (`src/tool/mock_dispatcher.rs`): records tool calls and returns canned results.
+- `NoOpScorer` and `NoOpGate` (`src/noop.rs`): a `Score` that rates every signal neutral and a `Verify` that passes
+  everything. Only tests use them (roko-compose's, roko-gate's and roko-tests'); gap-a55376 moves them out of the
+  normal build.
 
 ```rust
 use roko_core::{Context, Query, Store};

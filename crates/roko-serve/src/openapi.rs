@@ -229,7 +229,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         cancel_job_endpoint,
         neuro_query,
         knowledge_query,
-        retrieval_stats,
         retrieval_query,
         create_auth_session,
         end_auth_session,
@@ -1077,7 +1076,6 @@ doc_post_value!(cancel_job_endpoint, "/jobs/{id}/cancel", "jobs");
 // ── Neuro ─────────────────────────────────────────────────────────────────
 doc_post_value!(neuro_query, "/neuro/query", "neuro");
 doc_get!(knowledge_query, "/knowledge", "neuro");
-doc_get!(retrieval_stats, "/retrieval/stats", "neuro");
 doc_get!(retrieval_query, "/retrieval/query", "neuro");
 
 // ── Session exchange (mounted at `/api/auth/session`, outside the API key layer) ──

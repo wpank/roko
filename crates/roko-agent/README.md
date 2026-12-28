@@ -98,7 +98,6 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   - `.roko/runtime/agent-pids/<owner_pid>-<owner_start>.json`: one PID record file per roko process
     (`src/process/registry.rs`). roko-cli keys the registry to the workspace and cleans up orphans at startup.
   - `.roko/state/tool-loop-<task>.json` in the agent's worktree: the tool loop's resumable checkpoint.
-  - `.roko/learn/gateway.jsonl`: gateway events, written through `GatewayEventWriter` by roko-serve.
 
 ## Cargo features
 

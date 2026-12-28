@@ -67,9 +67,6 @@
 | State machine | `crates/roko-conductor/src/state_machine.rs` | `PhaseTransition`, `phase_timeout()` |
 | Pattern detector | `crates/roko-conductor/src/pattern_detector.rs` | `PatternDetector`, `CompoundPattern`, `WatcherFamily` |
 | Threshold learner | `crates/roko-conductor/src/threshold_learner.rs` | `ThresholdLearner`, `AdaptiveThreshold`, `InterventionOutcome` |
-| Yerkes-Dodson | `crates/roko-conductor/src/yerkes_dodson.rs` | `YerkesDodson` pressure-performance framework |
-| Self-healing | `crates/roko-conductor/src/self_healing.rs` | `SelfHealingPolicy`, `SelfHealingState`, `HealingAction` |
-| Adapter | `crates/roko-conductor/src/adapter.rs` | Conductor adapter for runtime integration |
 | Core types | `crates/roko-core/` | `ConductorDecision`, `ConductorEvaluation`, `CognitiveSignal`, `PlanPhase`, `PhaseKind` |
 | Anomaly detector | `crates/roko-learn/src/anomaly.rs` | `AnomalyDetector`, EWMA, prompt loop, cost spike |
 | Conductor bandit | `crates/roko-learn/src/conductor.rs` | `ConductorBandit` (built, not wired into evaluate path) |

@@ -19,8 +19,7 @@
 //! episode there, when `[learning] distill_ungated` allows it.
 //!
 //! A capture updates no learned state. The cascade router, the prompt
-//! experiments, skills, playbooks and their rules, post-gate reflections,
-//! section effectiveness and latency stats are written from settled verdicts
+//! experiments, skills, playbooks and their rules, section effectiveness and latency stats are written from settled verdicts
 //! on the Graph path, or by nothing (find-e6f156, the lead's decision of
 //! 2026-12-11). The crate doc names each `.roko/learn` store's writer.
 //!

@@ -11,7 +11,10 @@ pub mod config;
 pub mod gateway_service;
 pub mod http_adapter;
 pub mod probe;
-pub mod tool_progress_inspector;
+// Only http_adapter's fixture test uses the inspector: production drops
+// Hermes' `hermes.tool.progress` SSE events.
+#[cfg(test)]
+mod tool_progress_inspector;
 
 // PR-5: oneshot + ACP adapters
 pub mod acp_agent;
@@ -22,7 +25,6 @@ pub use config::{CrashRecoveryConfig, HermesConfig};
 pub use gateway_service::HermesGatewayService;
 pub use http_adapter::HermesHttpAgent;
 pub use probe::probe_hermes;
-pub use tool_progress_inspector::{HERMES_TOOL_PROGRESS_EVENT, ToolProgressInspector};
 
 // PR-5 re-exports
 pub use acp_agent::{HermesAcpAgent, HermesAcpConfig};

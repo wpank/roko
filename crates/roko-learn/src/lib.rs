@@ -31,8 +31,7 @@
 //!
 //! Views and roko serve: [`aggregate`], [`anomaly`],
 //! [`cfactor`], [`cost_projection`], [`cost_table`], [`events`], [`feedback_service`],
-//! [`gate_gaming`], [`post_gate_reflection`],
-//! [`provider_model_outcome`], [`retrieval_outcome`], [`section_outcome`].
+//! [`gate_gaming`], [`provider_model_outcome`], [`section_outcome`].
 //!
 //! Every path that calls a paid model (plan runs, chat, ACP, research, plan
 //! writing, the vision loop, roko serve, distillation): [`spend_ceilings`],
@@ -71,7 +70,7 @@
 //! | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 //! | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
 //! | `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` ([`runtime_feedback::refresh_cfactor_snapshot`]) | a snapshot appended on request |
-//! | `skills.json`, `playbook-rules.toml`, `post-gate-reflections.json`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
+//! | `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
 
 #![deny(missing_docs)]
 // Learning crate: numerics/telemetry-heavy with many trait impls returning literal &str,
@@ -160,8 +159,6 @@ pub mod pareto;
 pub mod pattern_discovery;
 pub mod playbook;
 pub mod playbook_rules;
-/// Structured post-gate reflections and reflection-derived playbook candidates.
-pub mod post_gate_reflection;
 pub mod prediction;
 pub mod prompt_experiment;
 /// Provider failover, the policy every dispatch path shares (gap-28ceb9).
@@ -171,8 +168,6 @@ pub mod provider_health;
 pub mod provider_model_outcome;
 /// T0 reflex store — condition-action pairs learned from T2 episode promotions.
 pub mod reflex_store;
-/// RAG-10: Retrieval outcome JSONL telemetry with gate-pass correlation.
-pub mod retrieval_outcome;
 /// Guarded commit for the cascade router: held-out and anchor checks before
 /// its snapshot is replaced (P21, 8136).
 pub mod router_commit;

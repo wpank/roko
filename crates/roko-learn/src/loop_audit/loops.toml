@@ -116,6 +116,7 @@ receipt = "artifact_hash_in_request"
 lifecycle = { retired = { by = "4105" } }
 notes = [
     "Retired by 4105 (S02.P1-8): the label-only arm is deleted, and S02's placebo loop replaces the A/A test.",
+    "Its outcome log's code, roko-learn's retrieval_outcome.rs, is deleted (gap-c332f6, 2026-12-28): nothing wrote retrieval-outcomes.jsonl after 4129. A file an older run left on disk is read only by the census.",
 ]
 
 [[loop.static_findings]]
@@ -125,9 +126,9 @@ verified_at = "e9f81ad1ec8ba8f4ed8a719033e18d3a1c8cdd7c"
 reason = "dormant:label_only"
 
 [[loop.static_findings]]
-claim = "Knowledge retrieval runs the keyword strategy whatever arm the experiment drew."
-pointer = "crates/roko-learn/src/retrieval_outcome.rs::STRATEGY_KEYWORD"
-verified_at = "e9f81ad1ec8ba8f4ed8a719033e18d3a1c8cdd7c"
+claim = "Knowledge retrieval ran the keyword strategy whatever arm the experiment drew. The census counts a leftover retrieval-outcomes.jsonl; nothing writes the file."
+pointer = "crates/roko-learn/src/loop_audit/census.rs::RETRIEVAL_OUTCOMES"
+verified_at = "c8bb82d10072a644d5ace012acb4875ce6c4c6cd"
 reason = "dormant:label_only"
 
 [[loop]]

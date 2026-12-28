@@ -276,7 +276,6 @@ DELETE  /api/relay-tokens/{token_id}                             guarded   admin
 GET     /api/relay/health                                        guarded   read               -              -
 GET     /api/retention                                           guarded   read               -              -
 GET     /api/retrieval/query                                     guarded   read               -              -
-GET     /api/retrieval/stats                                     guarded   read               -              -
 GET     /api/routing/explain                                     guarded   read               -              -
 DELETE  /api/rpc                                                 guarded   write              plan:execute   -
 GET     /api/rpc                                                 guarded   read               -              -

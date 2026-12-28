@@ -2,16 +2,16 @@
 id = "gap-c332f6"
 kind = "gap"
 title = "Dead learning modules remain after their callers went: roko-learn's holdout.rs, post_gate_reflection.rs, and retrieval_outcome.rs (which still feeds a serve route and a TUI view from a file nothing writes)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-learn", "roko-serve/routes", "roko-cli/tui"]
 created = 2026-10-15
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "02ba6a9aa"
 source = "status-quo-2026-10-15#finding-42"
 anchors = ["crates/roko-learn/src/post_gate_reflection.rs::generate_post_gate_reflection", "crates/roko-learn/src/retrieval_outcome.rs::RetrievalOutcomeStore", "crates/roko-serve/src/routes/neuro.rs::retrieval_stats", "crates/roko-cli/src/tui/views/learning_view.rs::load_retrieval_stats", "crates/roko-cli/src/commands/learn.rs::learn_post_gate_reflections_path", "crates/roko-learn/src/playbook_rules.rs:25"]
 lane = "rust-cold"
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["spec-9a3131", "q-3a1648"], s
 
 [[verify]]
 command = "test ! -e crates/roko-learn/src/holdout.rs && test ! -e crates/roko-learn/src/post_gate_reflection.rs && test ! -e crates/roko-learn/src/retrieval_outcome.rs && python3 tools/http_route_inventory.py --check-snapshot"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:22:32Z"
+commit = "02ba6a9aa"
+forced = false
+evidence = "02ba6a9aa: deleted roko-learn src/retrieval_outcome.rs (no writer of retrieval-outcomes.jsonl since 4129) and src/post_gate_reflection.rs (no writer of post-gate-reflections.json since find-e6f156 and decision 4108) with every surface that showed their files: GET /api/retrieval/stats (no client: rg over apps/portal and ../hermes-plugin-roko-wt-v9 found none, so the route goes; OpenAPI entry, route_guard.snapshot row and inventory entry follow, 344 registrations), the F9 dashboard RAG Stats and RAG Exp sub-views, roko learn reflections (ORPH-30 added it to this item), and playbook_rules.rs reflection-candidate admission that only post_gate_reflection.rs fed (ReflectionAdmissionStatus went with it; holdout.rs was already gone, 0403958e0). The loop census keeps L-rag11 retired; its static finding now points at census.rs::RETRIEVAL_OUTCOMES. 2,277 lines out of crates/, 19 in. ORPH-30 context-pack-cache scan (roko-fs/roko-core) and RokoLayout::retrieval_outcomes_path left to gap-cd657c. rcargo check --workspace --all-targets: 0 warnings; route inventory --check-snapshot OK; rcargo test -p roko-learn (lib 1190, 10 integration binaries), -p roko-serve (lib 957, 15 binaries), -p roko-cli (4,423 tests in 80 binaries incl. learning_wiring_census, loop_audit_census_run, tui_tabs): 0 failed."
 +++
 
 ## Problem

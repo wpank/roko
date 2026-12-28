@@ -137,10 +137,10 @@ Conductor has no context-window watcher.
 
 ## Yerkes-Dodson Dynamics
 
-`roko-conductor`'s `yerkes_dodson` module models Yerkes-Dodson pressure
-dynamics [Yerkes, R.M. & Dodson, J.D. "The Relation of Strength of Stimulus to
-Rapidity of Habit-Formation." *J. Comparative Neurology and Psychology*,
-18(5):459-482, 1908] as a Gaussian curve; nothing outside the crate calls it:
+The design models Yerkes-Dodson pressure dynamics [Yerkes, R.M. & Dodson, J.D.
+"The Relation of Strength of Stimulus to Rapidity of Habit-Formation." *J.
+Comparative Neurology and Psychology*, 18(5):459-482, 1908] as a Gaussian curve;
+no code implements it (`roko-conductor`'s unused curve was deleted, ORPH-06):
 
 > Moderate pressure maximizes multi-agent cooperation; extreme pressure
 > collapses it.

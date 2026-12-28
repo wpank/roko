@@ -50,7 +50,7 @@ Analyzed all trait implementations found across the workspace:
 | Trait | Implementations | Representative examples |
 |---|---|---|
 | Store | 4+ | MemorySubstrate, FileSubstrate, HdcSubstrate, ChainSubstrate |
-| Score | 7+ | SumScorer, RelevanceScorer, ReputationScorer, NoOpScorer |
+| Score | 7+ | SectionScorer, GoalDirectedHeuristicScorer, VerdictAwareScorer, NoOpScorer |
 | Verify (Gate) | 19+ | ShellGate, PropertyTestGate, LlmJudgeGate, FactCheckGate, WalletGate |
 | Route | 7+ | CascadeRouter, LinUCBRouter, WeightedRouter, RoundRobinRouter |
 | Compose | 5+ | PromptComposer, ContextPackComposer, SystemPromptBuilder |

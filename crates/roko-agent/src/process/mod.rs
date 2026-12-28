@@ -11,8 +11,6 @@
 //!   disk-persisted records of spawned PIDs for orphan cleanup across restarts.
 //! - **Process identity** ([`identity`]): kernel start fingerprints that tell a
 //!   live process apart from a recycled PID.
-//! - **MCP discovery** ([`mcp`]): walk-up config search for MCP server launch
-//!   specifications.
 //! - **Agent environment** ([`env`]): structured env-var configuration for
 //!   child processes, and the provider-credential scrub for provider CLIs.
 //! - **Stderr suppression** ([`stderr`]): classify and deduplicate benign
@@ -31,7 +29,6 @@ pub mod group;
 pub mod identity;
 pub mod kill;
 pub mod limits;
-pub mod mcp;
 pub mod registry;
 pub mod stderr;
 pub mod stdin;
@@ -47,7 +44,6 @@ pub use group::{
 pub use identity::{ProcessIdentity, process_identity};
 pub use kill::{GRACE_SIGTERM_MS, GRACE_STDIN_CLOSE_MS, KillTreeOnDrop, kill_tree};
 pub use limits::{ResourceLimits, apply_resource_limits, confined_command};
-pub use mcp::{McpLaunch, find_mcp_launch, normalize_mcp_launch};
 pub use registry::{
     SpawnScopeGuard, cleanup_orphaned_agents, current_spawn_scope, enter_spawn_scope,
     new_spawn_scope, reap_orphaned_children, register_spawned_pid, registered_pids,

@@ -24,7 +24,6 @@
 | SystemPromptBuilder | `crates/roko-compose/src/system_prompt_builder.rs` | 9 layers, cache alignment markers, PAD affect guidance, budget profiles, section-effectiveness learning |
 | Role identities | `crates/roko-compose/src/role_identity.rs` | The opening text of each built-in role's system prompt; `RoleSystemPromptSpec` (`role_prompts.rs`) builds the rest |
 | VCG auction | `crates/roko-compose/src/auction.rs` | `vcg_allocate`, `LearningBidder`, `AuctionDiagnostics`, `FairnessConfig`, Pareto check |
-| Cost attribution | `crates/roko-compose/src/cost_attribution.rs` | Per-section token cost tracking |
 | Budget system | `crates/roko-compose/src/budget.rs` | `PromptBudget`, `budget_for`, `adaptive_budget_for` |
 
 ---
@@ -1213,7 +1212,6 @@ cargo test -p roko-compose -- prompt
 cargo test -p roko-compose -- system_prompt_builder
 cargo test -p roko-compose -- auction
 cargo test -p roko-compose -- role_prompts
-cargo test -p roko-compose -- cost_attribution
 
 # Full compose crate
 cargo test -p roko-compose

@@ -35,7 +35,6 @@ pub mod budget;
 pub mod budget_predictor;
 pub mod context_assembler;
 pub mod conventions;
-pub mod cost_attribution;
 #[cfg(feature = "cross-cut-functors")]
 pub mod cross_cut;
 #[cfg(feature = "cross-cut-functors")]
@@ -74,7 +73,6 @@ pub use budget::{
 pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
 pub use context_assembler::{ContextAssembler, ContextChunk, ContextSource, PadState, TaskInput};
 pub use conventions::{ProjectConventions, detect_conventions};
-pub use cost_attribution::{CostAttribution, SectionCost};
 #[cfg(feature = "cross-cut-functors")]
 pub use cross_cut::{CrossCutContext, CrossCutFunctor, CrossCutResult, EnrichedCell, LoopStep};
 #[cfg(feature = "cross-cut-functors")]

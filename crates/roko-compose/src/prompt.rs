@@ -524,22 +524,6 @@ impl CompositionManifest {
     pub fn from_tag_value(value: &str) -> Option<Self> {
         serde_json::from_str(value).ok()
     }
-
-    /// Included sections in the shape expected by [`crate::CostAttribution`].
-    #[must_use]
-    pub fn included_for_cost_attribution(&self) -> Vec<(String, String, AttentionBidder, usize)> {
-        self.included
-            .iter()
-            .map(|section| {
-                (
-                    section.section_id.clone(),
-                    section.name.clone(),
-                    section.bidder,
-                    section.estimated_tokens,
-                )
-            })
-            .collect()
-    }
 }
 
 /// Included section metadata for composition learning and attribution.

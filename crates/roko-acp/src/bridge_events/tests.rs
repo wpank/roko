@@ -1615,7 +1615,7 @@ async fn append_acp_episode_records_single_dispatch_episode() {
             cached_write_tokens: Some(1),
         }),
     };
-    let dispatch_started = Instant::now();
+    let dispatch_started = DispatchStart::now();
     let cascade_selection = AcpCascadeSelection {
         model_key: "claude-sonnet-4-6".to_owned(),
         stage: "confidence".to_owned(),
@@ -1689,7 +1689,7 @@ async fn append_acp_episode_records_pipeline_kind() {
         assistant_text: "pipeline complete".to_string(),
         usage: None,
     };
-    let dispatch_started = Instant::now();
+    let dispatch_started = DispatchStart::now();
 
     tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 
@@ -1720,6 +1720,57 @@ async fn append_acp_episode_records_pipeline_kind() {
     assert_eq!(episode.kind, "acp-pipeline-express");
     assert_eq!(episode.extra.get("workflow"), Some(&json!("express")));
     assert!(episode.success);
+}
+
+/// bug-232a67: an ACP dispatch's episode starts at the wall clock read as
+/// its dispatch began and completes its duration later, not at one instant.
+#[tokio::test]
+async fn acp_episode_starts_before_it_completes() {
+    let tmp = tempfile::tempdir().expect("create tmpdir");
+    let workdir = tmp.path();
+    let session = test_session("claude-sonnet-4-6", "none");
+    let roko_config = RokoConfig::default();
+    let stream_result = StreamResult {
+        prompt_result: SessionPromptResult {
+            stop_reason: StopReason::EndTurn,
+        },
+        assistant_text: "trimmed".to_string(),
+        usage: None,
+    };
+    let dispatch_started = DispatchStart::now();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    append_acp_episode(
+        &roko_config,
+        workdir,
+        &session,
+        &session.config_state.model,
+        "trim a file",
+        &session.config_state.workflow,
+        false,
+        dispatch_started,
+        Some(&stream_result),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    let episodes = EpisodeLogger::read_all(&workdir.join(".roko").join("episodes.jsonl"))
+        .await
+        .expect("read episodes");
+    let episode = &episodes[0];
+    assert!(episode.duration_secs >= 0.025, "{}", episode.duration_secs);
+    let lasted_ms = (episode.completed_at - episode.started_at).num_milliseconds();
+    assert_eq!(
+        lasted_ms,
+        (episode.duration_secs * 1000.0).round() as i64,
+        "started {} completed {}",
+        episode.started_at,
+        episode.completed_at
+    );
+    assert_eq!(episode.started_at, dispatch_started.at);
 }
 
 #[test]

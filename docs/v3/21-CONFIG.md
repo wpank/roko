@@ -183,11 +183,13 @@ The v1->v2 migration performs these transformations:
 - `agent.model` -> `agent.default_model`
 - `agent.backend` -> `agent.default_backend`
 - `agent.effort` -> `agent.default_effort`
-- `budget.max_session_usd` -> `budget.max_plan_usd`
 - `budget.max_agent_usd` -> `budget.max_turn_usd`
 - Legacy `[[gate]]` array -> `[[gates.rungs]]` (with build_system-aware command synthesis for cargo/npm/go)
 - Dead `[isfr]` section -> removed
 - Both `schema_version` and `config_version` set to 2
+
+`budget.max_session_usd` is not renamed: schema v2 names the ACP and chat session cap so, and a file without
+`schema_version` loads as v1, so renaming it would turn a session cap into a plan cap.
 
 ### 3.2 Mori Format Conversion
 

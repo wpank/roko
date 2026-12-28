@@ -40,6 +40,7 @@ use roko_learn::episode_logger::{
 };
 use roko_learn::events::{AgentEvent, EventBus as LearningEventBus};
 use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
+use roko_learn::spend_ceilings::{DailyCeiling, PlanCapScope, Unlogged, warn_plan_cap_scope_once};
 use roko_neuro::spawn_episode_distillation;
 use roko_std::tool::StaticToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -368,11 +369,6 @@ fn apply_pending_anomalies(
                     repeated_count
                 ));
             }
-            Anomaly::BudgetExhausted { used, limit } => {
-                return Err(anyhow::anyhow!(
-                    "session budget exhausted: ${used:.2} >= ${limit:.2}"
-                ));
-            }
         }
     }
 
@@ -408,17 +404,16 @@ async fn run_anomaly_preflight(
         ));
     }
 
-    let budget_limit = f64::from(effective_config.budget.max_plan_usd);
-    if let Some(Anomaly::BudgetExhausted { used, limit }) =
-        with_dispatch_anomaly_session(session_root, |session| {
-            session.detector.check_budget(budget_limit)
-        })
-    {
-        let _ = (used, limit);
-        return Err(anyhow::anyhow!(
-            "session budget exhausted: ${used:.2} >= ${limit:.2}"
-        ));
-    }
+    // A subscription dispatch is held to the day's ceiling, over the costs
+    // log its row goes to (bug-219ca7). The plan ceiling caps plan runs
+    // alone; a config that relied on it here is told so once (gap-027d52).
+    warn_plan_cap_scope_once(&effective_config.budget, PlanCapScope::Session);
+    let costs_path =
+        repo_ctx.map_or_else(|| state.layout.costs_path(), |ctx| ctx.layout.costs_path());
+    DailyCeiling::shared(costs_path, effective_config.budget.max_daily_usd)
+        .admit_async(Unlogged::default())
+        .await
+        .map_err(|stop| anyhow::anyhow!("the dispatch was refused: {stop}"))?;
 
     Ok(())
 }
@@ -428,7 +423,6 @@ fn record_post_turn_anomalies(
     model_slug: &str,
     cost_usd: f64,
     quality_score: f64,
-    budget_limit: f64,
 ) {
     let anomalies = with_dispatch_anomaly_session(session_root, |session| {
         let mut observed = Vec::new();
@@ -436,9 +430,6 @@ fn record_post_turn_anomalies(
             observed.push(anomaly);
         }
         if let Some(anomaly) = session.detector.check_quality(quality_score) {
-            observed.push(anomaly);
-        }
-        if let Some(anomaly) = session.detector.check_budget(budget_limit) {
             observed.push(anomaly);
         }
         observed
@@ -1873,16 +1864,11 @@ async fn dispatch_template(
     let session_root = repo_ctx
         .map(|ctx| ctx.repo_workdir.as_path())
         .unwrap_or_else(|| state.workdir.as_path());
-    let budget_limit = {
-        let roko_config = state.load_roko_config();
-        f64::from(roko_config.budget.max_plan_usd)
-    };
     record_post_turn_anomalies(
         session_root,
         &model_used,
         f64::from(dispatch_result.usage.cost_usd),
         if success { 1.0 } else { 0.0 },
-        budget_limit,
     );
     let state_config = state.load_roko_config();
     let feedback_config = repo_ctx
@@ -3536,6 +3522,82 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let counts = counts.get("claude-sonnet-4-6");
         assert!(counts.is_none_or(|counts| *counts == (0, 0)), "{counts:?}");
         assert!(!state.layout.cascade_router_path().exists());
+    }
+
+    /// bug-219ca7, gap-027d52: a subscription dispatch is held to the day's
+    /// ceiling, read from the costs log before it, and no longer to the plan
+    /// ceiling as a session cap.
+    #[tokio::test]
+    async fn a_spent_day_refuses_a_subscription_dispatch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut config = RokoConfig::default();
+        config.budget.max_plan_usd = 0.01;
+        let deploy_backend =
+            Arc::from(create_backend("manual", None, None, None).expect("manual backend"));
+        let state = Arc::new(
+            AppState::new(
+                tmp.path().to_path_buf(),
+                Arc::new(NoOpRuntime),
+                config.clone(),
+                deploy_backend,
+            )
+            .expect("AppState::new"),
+        );
+        let template = AgentTemplate {
+            name: "daily-template".into(),
+            description: "Test template under a daily ceiling".into(),
+            model: "template-model".into(),
+            role: "implementer".into(),
+            system_prompt: "You are the template role.".into(),
+            max_turns: 4,
+            output_format: crate::templates::TemplateOutputFormat::Markdown,
+            mcp_servers: Vec::new(),
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
+            provider: None,
+        };
+        let signal = Signal::builder(Kind::Prompt)
+            .body(Body::text("dispatch this"))
+            .provenance(Provenance::trusted("test"))
+            .build();
+        // A spent plan ceiling stops no dispatch.
+        record_post_turn_anomalies(&state.workdir, "template-model", 1.0, 1.0);
+        let mut routed_model = "template-model".to_string();
+        run_anomaly_preflight(&state, &template, &signal, None, &mut routed_model)
+            .await
+            .expect("the plan ceiling caps plans only");
+
+        // Today's and tomorrow's rows: the preflight reads the clock's day
+        // (CONTRIBUTING, "The clock").
+        let now = Utc::now();
+        let rows = [now, now + chrono::Duration::days(1)]
+            .iter()
+            .map(|at| {
+                serde_json::json!({
+                    "timestamp": at.to_rfc3339(),
+                    "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                    "role": "implementer", "plan_id": "", "task_id": "",
+                    "complexity_band": "standard", "input_tokens": 1000, "output_tokens": 200,
+                    "cached_tokens": 0, "cost_usd": 2.0, "duration_ms": 1000, "success": true,
+                    "session_id": "", "priced": true,
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        let costs = state.layout.costs_path();
+        std::fs::create_dir_all(costs.parent().expect("learn dir")).expect("learn dir");
+        std::fs::write(&costs, rows).expect("costs log");
+        let mut spent = config;
+        spent.budget.max_daily_usd = 2.0;
+        state.store_roko_config(spent);
+        let refused = run_anomaly_preflight(&state, &template, &signal, None, &mut routed_model)
+            .await
+            .expect_err("the day is spent");
+        assert!(
+            refused.to_string().contains("budget.max_daily_usd"),
+            "{refused:#}"
+        );
     }
 
     #[test]

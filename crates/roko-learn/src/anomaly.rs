@@ -21,7 +21,6 @@ pub struct AnomalyDetector {
     prompt_hash_window: VecDeque<u64>,
     cost_ewma: EwmaState,
     quality_history: VecDeque<f64>,
-    session_cost_usd: f64,
     session_start_ms: i64,
 }
 
@@ -33,7 +32,6 @@ impl AnomalyDetector {
             prompt_hash_window: VecDeque::with_capacity(PROMPT_LOOP_WINDOW),
             cost_ewma: EwmaState::default(),
             quality_history: VecDeque::with_capacity(QUALITY_WINDOW),
-            session_cost_usd: 0.0,
             session_start_ms,
         }
     }
@@ -77,7 +75,6 @@ impl AnomalyDetector {
     pub fn check_cost(&mut self, cost_usd: f64) -> Option<Anomaly> {
         let z_score = self.cost_ewma.z_score(cost_usd);
         self.cost_ewma.update(cost_usd);
-        self.session_cost_usd += cost_usd;
 
         if z_score > COST_SPIKE_Z_THRESHOLD {
             Some(Anomaly::CostSpike { z_score })
@@ -112,25 +109,6 @@ impl AnomalyDetector {
 
         if recent_avg < earlier_avg - 0.15 && recent_avg < 0.5 {
             Some(Anomaly::QualityDegradation { avg_drop })
-        } else {
-            None
-        }
-    }
-
-    /// Check whether the accumulated session cost has exhausted a budget.
-    ///
-    /// A `limit_usd` of `0.0` (or negative) is treated as **unlimited** and
-    /// always returns `None`.
-    #[must_use]
-    pub fn check_budget(&self, limit_usd: f64) -> Option<Anomaly> {
-        if limit_usd <= 0.0 {
-            return None;
-        }
-        if self.session_cost_usd >= limit_usd {
-            Some(Anomaly::BudgetExhausted {
-                used: self.session_cost_usd,
-                limit: limit_usd,
-            })
         } else {
             None
         }
@@ -224,13 +202,6 @@ pub enum Anomaly {
     QualityDegradation {
         /// Average drop between the earlier and recent windows.
         avg_drop: f64,
-    },
-    /// The running session cost has exhausted the configured budget.
-    BudgetExhausted {
-        /// Total cost used so far.
-        used: f64,
-        /// Budget limit that was exceeded.
-        limit: f64,
     },
 }
 
@@ -377,17 +348,6 @@ mod tests {
         assert!(detector.check_cost(1000.0).is_none());
     }
 
-    #[test]
-    fn cost_accumulates_session_total() {
-        let mut detector = AnomalyDetector::new(0);
-        let _ = detector.check_cost(1.5);
-        let _ = detector.check_cost(2.5);
-        let _ = detector.check_cost(1.0);
-        // Total should be 5.0.
-        assert!(detector.check_budget(5.0).is_some());
-        assert!(detector.check_budget(5.01).is_none());
-    }
-
     // ---------------------------------------------------------------
     // Quality degradation detection
     // ---------------------------------------------------------------
@@ -492,64 +452,6 @@ mod tests {
             }
             other => panic!("expected QualityDegradation, got {other:?}"),
         }
-    }
-
-    // ---------------------------------------------------------------
-    // Budget exhaustion
-    // ---------------------------------------------------------------
-
-    #[test]
-    fn anomaly_detector_budget_exhaustion_triggers_when_cost_exceeds_limit() {
-        let mut detector = AnomalyDetector::new(1_700_000_000_000);
-
-        assert!(detector.check_cost(3.0).is_none());
-        assert!(detector.check_budget(5.0).is_none());
-
-        assert!(detector.check_cost(2.5).is_none());
-
-        match detector
-            .check_budget(5.0)
-            .expect("expected budget exhaustion")
-        {
-            Anomaly::BudgetExhausted { used, limit } => {
-                assert!(used >= limit);
-                assert_eq!(limit, 5.0);
-            }
-            other => panic!("expected budget exhaustion, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn budget_no_anomaly_when_under_limit() {
-        let mut detector = AnomalyDetector::new(0);
-        let _ = detector.check_cost(1.0);
-        let _ = detector.check_cost(1.0);
-        assert!(detector.check_budget(10.0).is_none());
-    }
-
-    #[test]
-    fn budget_triggers_at_exact_limit() {
-        let mut detector = AnomalyDetector::new(0);
-        let _ = detector.check_cost(5.0);
-        let result = detector.check_budget(5.0);
-        assert!(result.is_some(), "should trigger when used == limit");
-        match result.unwrap() {
-            Anomaly::BudgetExhausted { used, limit } => {
-                assert!((used - 5.0).abs() < f64::EPSILON);
-                assert!((limit - 5.0).abs() < f64::EPSILON);
-            }
-            other => panic!("expected BudgetExhausted, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn budget_zero_limit_means_unlimited() {
-        let mut detector = AnomalyDetector::new(0);
-        let _ = detector.check_cost(0.001);
-        assert!(
-            detector.check_budget(0.0).is_none(),
-            "zero limit means unlimited — should not trigger"
-        );
     }
 
     // ---------------------------------------------------------------
@@ -707,13 +609,6 @@ mod tests {
     // ---------------------------------------------------------------
 
     #[test]
-    fn fresh_detector_reports_no_anomalies() {
-        let detector = AnomalyDetector::new(0);
-        // No observations have been made — budget check with a high limit is fine.
-        assert!(detector.check_budget(1000.0).is_none());
-    }
-
-    #[test]
     fn fresh_detector_quality_single_point_no_anomaly() {
         let mut detector = AnomalyDetector::new(0);
         // A single terrible quality score should not trigger (not enough samples).
@@ -773,12 +668,6 @@ mod tests {
             "expected CostSpike, got {cost_result:?}"
         );
 
-        // Trigger budget exhaustion (we've been accumulating cost).
-        assert!(matches!(
-            detector.check_budget(1.0),
-            Some(Anomaly::BudgetExhausted { .. })
-        ));
-
         // Trigger quality degradation.
         for _ in 0..10 {
             let _ = detector.check_quality(0.9);
@@ -806,11 +695,5 @@ mod tests {
 
         let d = Anomaly::QualityDegradation { avg_drop: 0.3 };
         let _ = format!("{d:?}");
-
-        let e = Anomaly::BudgetExhausted {
-            used: 10.0,
-            limit: 5.0,
-        };
-        let _ = format!("{e:?}");
     }
 }

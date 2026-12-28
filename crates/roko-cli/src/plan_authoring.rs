@@ -857,7 +857,10 @@ impl AuthoringSpend {
             api_equiv_usd: call.api_equiv_usd,
             price_snapshot_id: call.price_snapshot_id.clone(),
         };
-        self.append("costs.jsonl", &cost_record).await;
+        let costs = roko_learn::costs_log::CostsLog::at(self.learn_dir.join("costs.jsonl"));
+        if let Err(error) = costs.append(&cost_record).await {
+            self.warn_unwritten(costs.path(), &error);
+        }
 
         let efficiency_event = AgentEfficiencyEvent {
             agent_id: scope.clone(),
@@ -897,7 +900,7 @@ impl AuthoringSpend {
             strategy_attempted: String::new(),
             timestamp,
         };
-        self.append("efficiency.jsonl", &efficiency_event).await;
+        self.append_efficiency(&efficiency_event).await;
 
         if let Some(live) = &self.live {
             live.token_usage(
@@ -934,9 +937,10 @@ impl AuthoringSpend {
         }
     }
 
-    async fn append(&self, file_name: &str, record: &impl serde::Serialize) {
-        let path = self.learn_dir.join(file_name);
-        let line = match serde_json::to_string(record) {
+    /// Append `event` to `efficiency.jsonl`.
+    async fn append_efficiency(&self, event: &impl serde::Serialize) {
+        let path = self.learn_dir.join("efficiency.jsonl");
+        let line = match serde_json::to_string(event) {
             Ok(line) => line,
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "authoring spend serialization failed");
@@ -953,14 +957,18 @@ impl AuthoringSpend {
             .map_err(std::io::Error::other)
             .and_then(|result| result.map(|_| ()))
         {
-            tracing::warn!(
-                path = %path.display(),
-                plan_id = %self.plan_id,
-                task_id = %self.task_id,
-                %error,
-                "authoring spend write failed (best-effort)"
-            );
+            self.warn_unwritten(&path, &error);
         }
+    }
+
+    fn warn_unwritten(&self, path: &Path, error: &std::io::Error) {
+        tracing::warn!(
+            path = %path.display(),
+            plan_id = %self.plan_id,
+            task_id = %self.task_id,
+            %error,
+            "authoring spend write failed (best-effort)"
+        );
     }
 }
 

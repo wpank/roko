@@ -34,8 +34,9 @@ pub(crate) use context::{
 };
 pub use cost::calculate_cost_for_model_slug;
 pub(crate) use cost::{
-    acp_dispatch_succeeded, acp_efficiency_event, append_acp_episode, derive_acp_tool_capabilities,
-    emit_acp_efficiency_event, truncate_assistant_history, truncate_to_title,
+    acp_cost_is_priced, acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row,
+    append_acp_episode, derive_acp_tool_capabilities, emit_acp_efficiency_event,
+    truncate_assistant_history, truncate_to_title,
 };
 pub(crate) use dispatch::{run_anthropic_cognitive_task, run_openai_compat_cognitive_task};
 pub(crate) use helpers::{

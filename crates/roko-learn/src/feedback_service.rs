@@ -929,23 +929,7 @@ fn model_call_cost_record(event: &FeedbackEvent) -> Option<CostRecord> {
 /// Append `record` to the cost log at `path`. Best-effort: a failed write is
 /// logged and never fails the feedback.
 async fn append_cost_record(path: &Path, record: &CostRecord) {
-    let line = match serde_json::to_string(record) {
-        Ok(line) => line,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "cost record serialization failed");
-            return;
-        }
-    };
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
-    let written = tokio::task::spawn_blocking({
-        let path = path.to_path_buf();
-        move || roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)
-    })
-    .await;
-    if let Err(error) = written
-        .map_err(std::io::Error::other)
-        .and_then(|result| result.map(|_| ()))
-    {
+    if let Err(error) = crate::costs_log::CostsLog::at(path).append(record).await {
         tracing::warn!(path = %path.display(), %error, "cost record write failed (best-effort)");
     }
 }

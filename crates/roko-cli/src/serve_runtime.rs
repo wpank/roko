@@ -1659,10 +1659,11 @@ pub(crate) async fn dispatch_bench_prompt(
         model_config.agent.default_model = model.clone();
     }
     // `[routing]` names the fallback models, the disabled providers and the
-    // exhaustion cooldown the failover follows.
-    model_config.routing = roko_core::config::loader::load_config_unified(workdir)
-        .unwrap_or_default()
-        .routing;
+    // exhaustion cooldown the failover follows; `[budget]` the day's
+    // ceiling, which is the workspace's whatever config the caller passed.
+    let workspace_config =
+        roko_core::config::loader::load_config_unified(workdir).unwrap_or_default();
+    model_config.routing = workspace_config.routing;
 
     let model_key = model_override
         .map(ToString::to_string)
@@ -1689,7 +1690,15 @@ pub(crate) async fn dispatch_bench_prompt(
             );
         }
     };
+    // The day's ceiling, before each call, a failover's included
+    // (bug-219ca7); each call's cost row counts toward it. A refusal is no
+    // provider's failure.
+    let day =
+        roko_learn::spend_ceilings::DailyCeiling::for_workspace(workdir, &workspace_config.budget);
     loop {
+        day.admit_async(roko_learn::spend_ceilings::Unlogged::default())
+            .await
+            .map_err(|stop| anyhow::anyhow!("the call was refused: {stop}"))?;
         let call_config = candidate
             .config
             .clone()
@@ -1778,14 +1787,16 @@ async fn call_bench_model(
     service.call(request).await.map_err(anyhow::Error::from)
 }
 
-/// The feedback a bench call records: its efficiency row and cost, and no
+/// The feedback a bench call records: its efficiency row and its cost row,
+/// where `roko status` and the daily ceiling read spend (bug-219ca7), and no
 /// router observation. A bench call is a capture, which no check settles, and
-/// Graph runs own the router (find-c4e0f8).
+/// Graph runs own the router (find-c4e0f8). Nothing else costs its call.
 fn bench_feedback_sink(workdir: &Path) -> Arc<dyn roko_core::foundation::FeedbackSink> {
     Arc::new(
         roko_learn::feedback_service::FeedbackService::from_roko_dir(
             roko_fs::RokoLayout::for_project(workdir).root(),
-        ),
+        )
+        .with_cost_records(),
     )
 }
 

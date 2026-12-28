@@ -1,17 +1,29 @@
 //! Spend / token budget configuration section.
 //!
+//! ## What each ceiling caps
+//!
+//! * `max_plan_usd`: one plan run, and nothing else.
+//! * `max_task_usd` (scaled by tier) and `max_task_retry_usd`: one task of a
+//!   plan run, across its attempts.
+//! * `max_turn_usd`: one model call of a plan run.
+//! * `max_session_usd`: one ACP or chat session, across its prompts or turns.
+//! * `max_daily_usd`: one UTC day of a workspace, across the runs and
+//!   commands that record to `.roko/learn/costs.jsonl`; checked before each
+//!   of their model calls (the field lists them).
+//!
+//! The session and daily ceilings are enforced by roko-learn's
+//! `spend_ceilings`, the plan, task and turn ceilings by a plan run's
+//! dispatcher.
+//!
 //! ## Ceiling semantics
 //!
-//! `max_plan_usd`, `max_turn_usd`, and `max_task_retry_usd` use **0.0 = unlimited**:
+//! Every ceiling uses **0.0 = unlimited**:
 //!
 //! * When the field is absent from `roko.toml` the default is `0.0` (no cap),
 //!   except for `max_task_retry_usd` which defaults to `5.0` ($5 per task).
-//! * When set to a positive value the runner enforces that ceiling.
-//! * Negative, `NaN`, and `Inf` values are rejected at pre-flight validation
-//!   (see `event_loop::validate_budget_ceilings`).
-//!
-//! Previous defaults were 25.0 / 3.0 which silently capped every run even
-//! when the user never configured a budget.
+//! * When set to a positive value it is enforced.
+//! * A negative, `NaN` or infinite value is malformed: the session and daily
+//!   ceilings then refuse every call.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +39,8 @@ use crate::task::TaskTier;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetConfig {
-    /// Per-plan cost ceiling in USD. `0.0` means unlimited.
+    /// Per-plan cost ceiling in USD: what one plan run may spend, and nothing
+    /// else. `0.0` means unlimited.
     #[serde(default)]
     pub max_plan_usd: f32,
     /// Base per-task cost ceiling in USD. `0.0` means unlimited.
@@ -45,13 +58,22 @@ pub struct BudgetConfig {
     #[serde(default = "default_max_task_retry_usd")]
     pub max_task_retry_usd: f32,
     /// Per-calendar-day (UTC) cost ceiling in USD, across every run and
-    /// command that records to `.roko/learn/costs.jsonl`. `0.0` means
-    /// unlimited. Once the day's spend reaches it, `roko plan run` starts no
-    /// further task and refuses provider dispatches. A call whose cost was
-    /// never priced makes the day's spend unknown, which counts as reaching
-    /// it. `--budget-override` only warns; `--no-budget` disables it.
+    /// command that records to `.roko/learn/costs.jsonl`: plan runs, chat,
+    /// ACP, research, plan generation, the vision loop, roko serve's
+    /// dispatch and distillation. `0.0` means unlimited. The day's spend is
+    /// read again before every model call, and once it reaches the ceiling
+    /// no further call starts: a plan run starts no further task, and
+    /// distillation is skipped. A call whose cost was never priced, or a
+    /// costs log that cannot be read, makes the day's spend unknown, which
+    /// counts as reaching it. `--no-budget` lifts it for a plan run.
     #[serde(default)]
     pub max_daily_usd: f32,
+    /// Per-session cost ceiling in USD: what one ACP or chat session may
+    /// spend across its prompts or turns, checked before each model call.
+    /// `0.0` means unlimited. A call whose cost was never priced makes the
+    /// session's spend unknown, which counts as reaching it.
+    #[serde(default)]
+    pub max_session_usd: f32,
     /// Token budget for prompt composition.
     #[serde(default = "default_prompt_token_budget")]
     pub prompt_token_budget: usize,
@@ -143,6 +165,7 @@ impl Default for BudgetConfig {
             max_turn_usd: 0.0,
             max_task_retry_usd: default_max_task_retry_usd(),
             max_daily_usd: 0.0,
+            max_session_usd: 0.0,
             prompt_token_budget: default_prompt_token_budget(),
             tier_multipliers: TaskBudgetMultipliers::default(),
             max_agent_lifetime_usd: 0.0,
@@ -235,6 +258,16 @@ mod tests {
             BudgetConfig::default().task_limit_usd("architectural", None),
             0.0
         );
+    }
+
+    /// gap-027d52: `max_session_usd` caps an ACP or chat session: off by default,
+    /// and its own key, apart from the plan ceiling.
+    #[test]
+    fn the_session_cap_defaults_off_and_is_its_own_key() {
+        assert_eq!(BudgetConfig::default().max_session_usd, 0.0);
+        let set: BudgetConfig = toml::from_str("max_session_usd = 2.5").expect("parse");
+        assert_eq!(set.max_session_usd, 2.5);
+        assert_eq!(set.max_plan_usd, 0.0);
     }
 
     /// Backlog 2116: plan budget alerts default to 50% and 80% of the

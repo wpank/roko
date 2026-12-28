@@ -733,7 +733,9 @@ Lint every `tasks.toml` under a plans directory without executing. Run this befo
 It prints:
 - a header naming the plan and what it holds;
 - each problem once, under its task, with `✗` for an error or `!` for a warning and the rule id last;
-- a result line: `✓ Ready to run`, or what stops the plan;
+- a result line: `✓ Ready to run`, or what stops the plan: its errors, a warning that `plan run` refuses the plan on
+  (`✗ 1 warning stops a run`, for a missing read prerequisite, though `plan validate` still exits 0 on it), or, with
+  `--strict`, any warning;
 - the workspace checks every task also runs;
 - **Next**: `roko run <plan>` for a plan that is ready, or the command that checks it again once it is fixed.
 
@@ -773,8 +775,10 @@ the editor's save (`POST /api/plans/{id}/validate`, `PUT /api/plans/{id}/source`
 Every other finding, a warning or an error of a rule that does not block (`PLAN_CONCURRENT_OVERLAP`: such tasks run one
 after the other), is shown and refuses nothing: the save writes the plan and returns it as a warning, and the portal's
 Run button stays on. A read prerequisite that is missing is refused as `PLAN_CONTEXT_MISSING`, which the lint shows as
-its `PLAN_030` or `PLAN_031` warning. `plan validate` itself exits 1 on any error, and with `--strict` on any warning,
-whatever the rule. A test keeps this table equal to the code's:
+its `PLAN_030` or `PLAN_031` warning. A file that a plan the task depends on (`depends_on_plan`) writes is not missing
+when the two plans are checked, loaded or run as one set (`plan validate plans`, `plan run plans`), since the set runs
+that plan first; checked on its own, the task's plan has nothing that writes it. `plan validate` itself exits 1 on any
+error, and with `--strict` on any warning, whatever the rule. A test keeps this table equal to the code's:
 
 <!-- plan-rules: generated from crates/roko-cli/src/plan_rules.rs -->
 | Rule | Severity | Blocks a run | Layer | What it finds |

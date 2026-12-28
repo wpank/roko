@@ -2,14 +2,15 @@
 id = "gap-4f0538"
 kind = "gap"
 title = "A plan that reads a file another plan of its set creates cannot run: the execution policy's PLAN_CONTEXT_MISSING knows only the plan's own tasks' outputs, not its depends_on_plan plans'"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "M"
 subsystem = ["roko-cli/plan_validate"]
 created = 2026-12-17
-updated = 2026-12-17
-last_verified = 2026-12-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "f0e3dc0f3"
 source = "work/items/gap-9310eb-the-editor-s-save-refuses-a-plan.md"
 discovered_from = "gap-9310eb"
 anchors = ["crates/roko-cli/src/plan_policy.rs::validate_plan_context", "crates/roko-cli/src/plan_policy.rs::transitive_dependency_outputs", "crates/roko-cli/src/runner/plan_loader.rs::load_plans"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["gap-9310eb"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_read_prerequisite_another_plan_creates_runs' crates/roko-cli/src && cargo test -p roko-cli --lib a_read_prerequisite_another_plan_creates_runs"
+
+[closed]
+at = 2026-12-22
+at_ts = "2026-12-22T19:56:11Z"
+commit = "f0e3dc0f3"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-22T18:20:10Z"
+forced = false
+evidence = "f0e3dc0f3: plan_policy::validate_plan_context takes the set outputs (PlanOutputs, by plan id) and lets a task read what a plan it depends on (depends_on_plan) writes; plan_validate passes it the outputs its file-reference pass uses (collect_plan_output_paths), so the PLAN_031 the lint shows and the PLAN_CONTEXT_MISSING a run refuses agree; runner/plan_loader.rs::load_plans checks each plan of a set with them. Red first on main: a_read_prerequisite_another_plan_creates_runs failed (the set refusal held plan b PLAN_CONTEXT_MISSING). At f0e3dc0f3: cargo test -p roko-cli --lib a_read_prerequisite_another_plan_creates_runs passes (1 passed); the plan module lib tests (284) and tests/plan_validate.rs (29, with a_plan_set_runs_a_plan_that_reads_what_the_plan_it_depends_on_writes: plan validate plans prints No problems in 2 plans, plan run plans --dry-run loads 2 plans) and tests/plan_validation.rs (42) pass; with the next commit, rcargo test -p roko-cli: 4400 passed, 0 failed."
 +++
 
 ## Problem

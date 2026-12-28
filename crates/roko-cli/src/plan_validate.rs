@@ -15,6 +15,7 @@ use roko_gate::AcceptanceContract;
 use serde::Serialize;
 use toml::Value;
 
+use roko_cli::plan_policy::PlanOutputs;
 use roko_cli::plan_rules::{self as rules, PlanRule};
 use roko_cli::task_parser::{
     CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, detect_cycle_nodes,
@@ -91,7 +92,9 @@ impl std::fmt::Display for Diagnostic {
 /// One plan's findings, from [`validate_plan_text`] or a directory's
 /// validation, which check each plan the same way.
 ///
-/// The lint (`plan validate`) shows `diagnostics`, each at its own severity.
+/// The lint (`plan validate`) shows `diagnostics`, each at its own severity,
+/// and calls the plan ready to run only when nothing in [`Self::blocking`]
+/// refuses it either ([`ValidationReport::ready`]).
 /// Every layer that refuses a plan, `plan run`'s preflight, serve's run, the
 /// editor's save and the runner's plan loader, refuses it on exactly
 /// [`Self::blocking`], and shows its findings as [`Self::as_refusal`] gives
@@ -223,6 +226,23 @@ impl ValidationReport {
         }
         0
     }
+
+    /// The findings that keep a plan of the report from running
+    /// ([`PlanDiagnostics::blocking`]): the errors [`Self::as_refusal`]
+    /// counts.
+    pub fn blocking(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.plans.iter().flat_map(PlanDiagnostics::blocking)
+    }
+
+    /// Whether `plan validate` calls the plans ready to run: the lint passes
+    /// them ([`Self::exit_code`] is 0) and a run would take them, no finding
+    /// keeping one from running ([`Self::blocking`]). A missing read
+    /// prerequisite is a warning to the lint, which exits 0 on it, and a run
+    /// refuses the plan on it.
+    #[must_use]
+    pub fn ready(&self, strict: bool) -> bool {
+        self.exit_code(strict) == 0 && self.blocking().next().is_none()
+    }
 }
 
 /// Render the validation report as pretty-printed JSON.
@@ -301,12 +321,8 @@ fn validate_plans_dir_impl(
     on_this_machine: bool,
 ) -> Result<ValidationReport> {
     let tasks_files = collect_tasks_files(dir)?;
-    let checks = PlanChecks::new(
-        models,
-        workdir,
-        on_this_machine,
-        collect_plan_output_paths(&tasks_files),
-    );
+    let plan_outputs = collect_plan_output_paths(&tasks_files);
+    let checks = PlanChecks::new(models, workdir, on_this_machine, &plan_outputs);
     let mut plans = Vec::with_capacity(tasks_files.len());
     let mut totals = Totals {
         plans_checked: tasks_files.len(),
@@ -338,15 +354,19 @@ fn validate_plans_dir_impl(
 /// resolve against `plan_dir`, and the rules are the ones `roko plan
 /// validate` runs on that one plan, so a source passes here exactly when it
 /// would pass there once saved, and is refused on the same findings
-/// ([`PlanDiagnostics::blocking`]).
+/// ([`PlanDiagnostics::blocking`]). `plan_outputs` holds what the plans of
+/// the plan's set write ([`collect_plan_output_paths`]) when it is checked as
+/// one of a set, as `plan validate` checks a plans directory; a plan checked
+/// on its own has none.
 #[must_use]
 pub fn validate_plan_text(
     plan_dir: &Path,
     content: &str,
     models: Option<&IndexMap<String, ModelProfile>>,
     workdir: Option<&Path>,
+    plan_outputs: &PlanOutputs,
 ) -> PlanDiagnostics {
-    PlanChecks::new(models, workdir, false, HashMap::new())
+    PlanChecks::new(models, workdir, false, plan_outputs)
         .plan(&plan_dir.join("tasks.toml"), content)
 }
 
@@ -364,7 +384,7 @@ struct PlanChecks<'a> {
     portable: roko_cli::plan_generate::Probe,
     /// What this machine can run, when `plan validate --dynamic` asks.
     machine: Option<roko_cli::plan_generate::Probe>,
-    plan_output_paths: HashMap<String, BTreeSet<String>>,
+    plan_outputs: &'a PlanOutputs,
 }
 
 impl<'a> PlanChecks<'a> {
@@ -372,7 +392,7 @@ impl<'a> PlanChecks<'a> {
         models: Option<&'a IndexMap<String, ModelProfile>>,
         workdir: Option<&'a Path>,
         on_this_machine: bool,
-        plan_output_paths: HashMap<String, BTreeSet<String>>,
+        plan_outputs: &'a PlanOutputs,
     ) -> Self {
         Self {
             models,
@@ -383,7 +403,7 @@ impl<'a> PlanChecks<'a> {
                 .unwrap_or_default(),
             portable: roko_cli::plan_generate::Probe::portable(),
             machine: on_this_machine.then(roko_cli::plan_generate::Probe::default),
-            plan_output_paths,
+            plan_outputs,
         }
     }
 
@@ -397,16 +417,24 @@ impl<'a> PlanChecks<'a> {
             workspace_config,
             portable,
             machine,
-            plan_output_paths,
+            plan_outputs,
         } = self;
         let mut plan = validate_tasks_text(tasks_path, content, *models);
         if let Some(workdir) = *workdir {
-            let ref_diagnostics = if plan_output_paths.len() <= 1 {
-                file_reference_diagnostics(tasks_path, content, workdir, &HashMap::new())
+            // Whether a read prerequisite is there: the file-reference pass
+            // and the execution policy answer it from the same outputs, so
+            // the PLAN_030/PLAN_031 warning the lint shows is the
+            // PLAN_CONTEXT_MISSING a run refuses. A plan alone in its set
+            // depends on no other plan of it.
+            let alone = PlanOutputs::new();
+            let plan_outputs = if plan_outputs.len() > 1 {
+                *plan_outputs
             } else {
-                file_reference_diagnostics(tasks_path, content, workdir, plan_output_paths)
+                &alone
             };
-            if let Ok(ref_diagnostics) = ref_diagnostics {
+            if let Ok(ref_diagnostics) =
+                file_reference_diagnostics(tasks_path, content, workdir, plan_outputs)
+            {
                 plan.diagnostics.extend(ref_diagnostics);
             }
 
@@ -417,6 +445,7 @@ impl<'a> PlanChecks<'a> {
                     workdir,
                     plan_dir,
                     roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
+                    plan_outputs,
                 ) {
                     // `content` is the plan's tasks.toml, read from
                     // `tasks_path` or about to be saved there, so whether that
@@ -432,8 +461,7 @@ impl<'a> PlanChecks<'a> {
                     );
                     // A missing read prerequisite is shown once, by the
                     // file-reference pass above as a PLAN_030/PLAN_031
-                    // warning, which knows declared cross-plan outputs; the
-                    // run is still refused on it.
+                    // warning; the run is still refused on it.
                     if issue.rule.lint_reports_as.is_some() {
                         plan.shown_as_other.push(diagnostic);
                     } else {
@@ -842,11 +870,12 @@ pub fn view_lines(
     out
 }
 
-/// The command `plan validate` ends with: run a plan that is ready, or
-/// check again once its problems are fixed.
+/// The command `plan validate` ends with: run a plan that is ready
+/// ([`ValidationReport::ready`]), or check again once its problems are
+/// fixed.
 #[must_use]
 pub fn next_command(report: &ValidationReport, view: &ValidateView<'_>) -> Option<String> {
-    let stops = report.exit_code(view.strict) != 0;
+    let stops = !report.ready(view.strict);
     let strict = if view.strict { " --strict" } else { "" };
     let dir = view
         .plan
@@ -968,7 +997,12 @@ fn diagnostic_lines(
     out
 }
 
-/// The line the problems add up to: ready to run, or what stops it.
+/// The line the problems add up to: ready to run, or what stops it. The
+/// plans are ready when the lint passes them and a run would take them
+/// ([`ValidationReport::ready`]). Without an error, what stops them is a
+/// warning a run refuses, a missing read prerequisite, named as one that
+/// stops a run although the lint exits 0 on it; or, with `--strict`, any
+/// warning.
 fn result_line(
     report: &ValidationReport,
     view: &ValidateView<'_>,
@@ -989,7 +1023,7 @@ fn result_line(
     let pass = style.paint(Role::Pass, style.glyph(Glyph::Pass));
     let fail = style.paint(Role::Fail, style.glyph(Glyph::Fail));
     let dim = |text: String| style.paint(Role::Dim, text);
-    if report.exit_code(view.strict) == 0 {
+    if report.ready(view.strict) {
         let ready = style.paint_bold(Role::Pass, "Ready to run");
         return match (&view.plan, errors + warnings) {
             (Some(_), 0) => format!("  {pass} {ready}"),
@@ -999,12 +1033,30 @@ fn result_line(
                 "  {} {}  {}",
                 style.paint(Role::You, style.glyph(Glyph::Warning)),
                 style.bold(format!("{problems} in {plans}")),
-                dim("a warning stops no plan".to_string())
+                dim("none stops a run".to_string())
             ),
         };
     }
-    let it = if errors + warnings == 1 { "it" } else { "them" };
-    let why = if errors == 0 { " (--strict)" } else { "" };
+    // Without an error, the findings that keep a plan from running are
+    // warnings here.
+    let refused = if errors == 0 {
+        report.blocking().count()
+    } else {
+        0
+    };
+    let (problems, count, why) = if refused > 0 {
+        let stop = if refused == 1 { "stops" } else { "stop" };
+        (
+            term_style::plural(refused, "warning", "warnings"),
+            refused,
+            format!(" {stop} a run"),
+        )
+    } else if errors == 0 {
+        (problems, warnings, " (--strict)".to_string())
+    } else {
+        (problems, errors + warnings, String::new())
+    };
+    let it = if count == 1 { "it" } else { "them" };
     match &view.plan {
         Some(plan) => {
             let then = if view.before_run {
@@ -1019,13 +1071,17 @@ fn result_line(
             )
         }
         None => {
+            // The plans a run refuses, and those the lint fails when no
+            // warning stops a run.
             let stopped = report
                 .plans
                 .iter()
                 .filter(|plan| {
-                    plan.diagnostics
-                        .iter()
-                        .any(|diagnostic| diagnostic.severity == Severity::Error || view.strict)
+                    plan.blocking().next().is_some()
+                        || (refused == 0
+                            && plan.diagnostics.iter().any(|diagnostic| {
+                                diagnostic.severity == Severity::Error || view.strict
+                            }))
                 })
                 .count();
             let which = if stopped == report.totals.plans_checked {
@@ -2758,8 +2814,13 @@ fn parsed_plan_id(parsed: &Value) -> String {
         .to_string()
 }
 
-fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> HashMap<String, BTreeSet<String>> {
-    let mut outputs = HashMap::<String, BTreeSet<String>>::new();
+/// What the plans of a set, the tasks.toml files `tasks_files`, write
+/// ([`PlanOutputs`]): each task's `files` and `write_files`, by its plan's
+/// `[meta] plan`. A tasks.toml that cannot be read or parsed writes nothing
+/// here.
+#[must_use]
+pub fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> PlanOutputs {
+    let mut outputs = PlanOutputs::new();
 
     for tasks_path in tasks_files {
         let Ok(content) = std::fs::read_to_string(tasks_path) else {
@@ -2780,7 +2841,7 @@ fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> HashMap<String, BTreeSe
 fn dependency_created_paths(
     task: &TaskPathReferences,
     tasks_by_id: &HashMap<String, TaskPathReferences>,
-    plan_output_paths: &HashMap<String, BTreeSet<String>>,
+    plan_output_paths: &PlanOutputs,
 ) -> BTreeSet<String> {
     let mut created = BTreeSet::new();
     let mut visited = HashSet::new();
@@ -2852,7 +2913,7 @@ fn file_reference_diagnostics(
     tasks_path: &Path,
     content: &str,
     workdir: &Path,
-    plan_output_paths: &HashMap<String, BTreeSet<String>>,
+    plan_output_paths: &PlanOutputs,
 ) -> Result<Vec<Diagnostic>> {
     let parsed: Value =
         toml::from_str(content).with_context(|| format!("parse TOML {}", tasks_path.display()))?;
@@ -4495,6 +4556,129 @@ depends_on = ["T1"]
   Every task also runs the workspace check: compile (python3 -m compileall -q .)
 
   Next  roko run plans/draft"
+        );
+    }
+
+    /// gap-58670f: a read prerequisite that does not exist, and that nothing
+    /// its task waits for writes, is a PLAN_031 warning to the lint and a
+    /// `PLAN_CONTEXT_MISSING` refusal to a run. So `plan validate` does not
+    /// call the plan ready: it says the warning stops a run, and Next checks
+    /// the plan again. Its exit code, `--strict` and `--json` stay the
+    /// lint's. Once the file is there, the plan is ready.
+    #[test]
+    fn a_plan_with_a_missing_read_prerequisite_is_not_ready() {
+        use roko_cli::term_style::Style;
+
+        let temp = TempDir::new().unwrap();
+        let plans = temp.path().join("plans");
+        let plan = |id: &str, title: &str, file: &str, context: &str| {
+            fs::create_dir_all(plans.join(id)).unwrap();
+            fs::write(
+                plans.join(id).join("tasks.toml"),
+                format!(
+                    "[meta]\nplan = \"{id}\"\n\n[[task]]\nid = \"T1\"\ntitle = \"{title}\"\n\
+                     role = \"implementer\"\nfiles = [\"{file}\"]\n\
+                     verify = [{{ phase = \"usage\", command = \"grep -q . {file}\" }}]\n{context}"
+                ),
+            )
+            .unwrap();
+        };
+        plan(
+            "reads",
+            "Summarize the grammar",
+            "summary.md",
+            "\n[task.context]\nread_files = [{ path = \"docs/grammar.md\", why = \"its input\" }]\n",
+        );
+        plan("clean", "Write the greeting", "greeting.md", "");
+        let validate =
+            |dir: &Path| validate_plans_dir_with_workdir(dir, None, Some(temp.path())).unwrap();
+        let text = |report: &ValidationReport, view: &ValidateView<'_>| {
+            let mut lines = view_lines(report, view, Style::plain());
+            if let Some(next) = next_command(report, view) {
+                lines.extend(roko_cli::term_style::next_lines(Style::plain(), &next));
+            }
+            lines.join("\n")
+        };
+
+        let one = validate(&plans.join("reads"));
+        assert_eq!((one.totals.errors, one.totals.warnings), (0, 1), "{one:#?}");
+        assert_eq!((one.exit_code(false), one.exit_code(true)), (0, 1));
+        let json = render_json(&one).unwrap();
+        assert!(
+            json.contains("\"PLAN_031\"") && !json.contains("PLAN_CONTEXT_MISSING"),
+            "{json}"
+        );
+        let view = ValidateView {
+            shown: "plans/reads".to_string(),
+            plan: Some(CheckedPlan::read(
+                &plans.join("reads/tasks.toml"),
+                temp.path(),
+            )),
+            workdir: Some(temp.path()),
+            ..ValidateView::default()
+        };
+        assert_eq!(
+            text(&one, &view),
+            "\
+◆ roko  validate reads
+  plans/reads/tasks.toml · 1 task · 1 check
+
+  T1  Summarize the grammar
+    ! task 'T1' requires prerequisite 'docs/grammar.md' which does not exist on disk and is not \
+             created by a declared dependency  PLAN_031
+
+  ✗ 1 warning stops a run  fix it in plans/reads/tasks.toml, then check again
+
+  Next  roko plan validate plans/reads"
+        );
+        let strict = ValidateView {
+            strict: true,
+            ..view.clone()
+        };
+        assert!(
+            text(&one, &strict).ends_with(
+                "\n  ✗ 1 warning stops a run  fix it in plans/reads/tasks.toml, then check \
+                 again\n\n  Next  roko plan validate plans/reads --strict"
+            ),
+            "{}",
+            text(&one, &strict)
+        );
+
+        let all = validate(&plans);
+        let several = ValidateView {
+            shown: "plans".to_string(),
+            workdir: Some(temp.path()),
+            ..ValidateView::default()
+        };
+        assert_eq!(
+            text(&all, &several),
+            "\
+◆ roko  validate plans
+  2 plans
+
+  plans/reads/tasks.toml
+    T1  Summarize the grammar
+      ! task 'T1' requires prerequisite 'docs/grammar.md' which does not exist on disk and is \
+             not created by a declared dependency  PLAN_031
+
+  ✗ 1 warning stops a run in 1 of 2 plans  fix it, then check again
+
+  Next  roko plan validate plans"
+        );
+
+        fs::create_dir_all(temp.path().join("docs")).unwrap();
+        fs::write(temp.path().join("docs/grammar.md"), "# Grammar\n").unwrap();
+        let one = validate(&plans.join("reads"));
+        assert!(
+            text(&one, &view).ends_with("\n  ✓ Ready to run\n\n  Next  roko run plans/reads"),
+            "{}",
+            text(&one, &view)
+        );
+        let all = validate(&plans);
+        assert!(
+            text(&all, &several).ends_with("\n  ✓ No problems in 2 plans"),
+            "{}",
+            text(&all, &several)
         );
     }
 }

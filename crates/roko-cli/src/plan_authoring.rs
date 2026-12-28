@@ -102,12 +102,12 @@ impl PlanSourceReport {
 ///
 /// `plan_dir` is where the plan lives or is about to: its plan-relative files
 /// (a `[task.accept]` test) resolve there, so a plan validates here exactly
-/// as `roko plan validate` checks it once saved ([`validate_plan_text`]),
-/// and is refused on what `plan run` and the runner's plan loader refuse it
-/// on ([`PlanDiagnostics::blocking`]): a source that does not parse
-/// (PLAN_001, PLAN_034), and a missing read prerequisite, which the lint
-/// shows as a PLAN_030/031 warning and a run refuses as `PLAN_CONTEXT_MISSING`,
-/// among them.
+/// as `roko plan validate` checks it on its own once saved
+/// ([`validate_plan_text`]), and is refused on what `plan run` and the
+/// runner's plan loader refuse it on ([`PlanDiagnostics::blocking`]): a
+/// source that does not parse (PLAN_001, PLAN_034), and a missing read
+/// prerequisite, which the lint shows as a PLAN_030/031 warning and a run
+/// refuses as `PLAN_CONTEXT_MISSING`, among them.
 pub fn validate_plan_source(
     workdir: &Path,
     plan_dir: &Path,
@@ -119,6 +119,7 @@ pub fn validate_plan_source(
         toml,
         Some(models),
         Some(workdir),
+        &crate::plan_policy::PlanOutputs::new(),
     ))
 }
 

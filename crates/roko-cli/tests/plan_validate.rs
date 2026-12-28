@@ -208,6 +208,49 @@ read_files = [{ path = "docs/missing.md", why = "required source" }]
     );
 }
 
+/// gap-58670f: `plan run` refuses a plan whose read prerequisite is missing
+/// (PLAN_CONTEXT_MISSING), so `plan validate`, which shows it as a PLAN_031
+/// warning and exits 0 on it, does not call the plan ready: it says the
+/// warning stops a run, and Next checks the plan again.
+#[test]
+fn plan_validate_says_a_missing_read_prerequisite_stops_a_run() {
+    let temp = TempDir::new().unwrap();
+    write_plan(
+        temp.path(),
+        "missing-input",
+        r#"
+[meta]
+plan = "missing-input"
+
+[[task]]
+id = "T1"
+title = "Read a required input"
+role = "implementer"
+files = ["docs/generated.md"]
+depends_on = []
+verify = [{ phase = "compile", command = "echo ok" }]
+
+[task.context]
+read_files = [{ path = "docs/missing.md", why = "required source" }]
+"#,
+    );
+
+    let assert = run_validate(&temp, &["plans/missing-input"]).success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(!stdout.contains("Ready to run"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "\n  ✗ 1 warning stops a run  fix it in plans/missing-input/tasks.toml, then check \
+             again\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("\n  Next  roko plan validate plans/missing-input\n"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn plan_validate_strict_accepts_dependency_created_prerequisite() {
     let temp = TempDir::new().unwrap();
@@ -1385,6 +1428,64 @@ fn run_plan(temp: &TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
         .arg("run")
         .args(args)
         .assert()
+}
+
+/// gap-4f0538: in a set, plan `b` reads `b-input.md`, which plan `a`, the
+/// plan `b` depends on (`depends_on_plan`), writes. `plan validate` finds
+/// nothing wrong with the set, and `plan run` gets past its checks and loads
+/// both plans, as its dry run shows.
+#[test]
+fn a_plan_set_runs_a_plan_that_reads_what_the_plan_it_depends_on_writes() {
+    let temp = TempDir::new().unwrap();
+    write_plan(
+        temp.path(),
+        "a",
+        r#"
+[meta]
+plan = "a"
+
+[[task]]
+id = "T1"
+title = "Write the input"
+role = "implementer"
+files = ["b-input.md"]
+verify = [{ phase = "structural", command = "test -f b-input.md" }]
+"#,
+    );
+    write_plan(
+        temp.path(),
+        "b",
+        r#"
+[meta]
+plan = "b"
+
+[[task]]
+id = "T1"
+title = "Summarize the input"
+role = "implementer"
+files = ["b-summary.md"]
+depends_on_plan = ["a"]
+verify = [{ phase = "structural", command = "test -f b-summary.md" }]
+
+[task.context]
+read_files = [{ path = "b-input.md", why = "plan a writes it" }]
+"#,
+    );
+
+    let validated = run_validate(&temp, &["plans"]).success();
+    let stdout = String::from_utf8_lossy(&validated.get_output().stdout);
+    assert!(
+        stdout.contains("\n  ✓ No problems in 2 plans\n"),
+        "{stdout}"
+    );
+
+    let dry_run = run_plan(&temp, &["plans", "--dry-run"]).success();
+    let stdout = String::from_utf8_lossy(&dry_run.get_output().stdout);
+    let stderr = String::from_utf8_lossy(&dry_run.get_output().stderr);
+    assert!(
+        stdout.contains("Dry run: 2 plan(s), 2 task(s)"),
+        "{stdout}\n{stderr}"
+    );
 }
 
 /// The small Python project the specs epics' exit checks plan work in:

@@ -1424,7 +1424,9 @@ fn latest_run_status(status_path: &std::path::Path) -> Result<serde_json::Value>
                 "reason": roko_serve::interrupted_runs::INTERRUPTED_REASON,
             }),
         );
-        fields.insert("phase".to_string(), "interrupted".into());
+        for phase in ["phase", "current_phase"] {
+            fields.insert(phase.to_string(), "interrupted".into());
+        }
         for running in ["active_agents", "active_plans", "running_tasks"] {
             fields.insert(running.to_string(), 0.into());
         }
@@ -3267,6 +3269,7 @@ mod tests {
         write_status(dead_pid);
         let dead = latest_run_status(&status_path).expect("read status.json");
         assert_eq!(dead["phase"], "interrupted", "{dead}");
+        assert_eq!(dead["current_phase"], "interrupted", "{dead}");
         assert_eq!(dead["active_agents"], 0, "{dead}");
         assert_eq!(dead["interrupted"]["pid"], dead_pid, "{dead}");
         assert_eq!(dead["interrupted"]["phase"], "dispatch", "{dead}");

@@ -11,7 +11,7 @@
 
 ## 1. Overview
 
-`roko-std` ships 19 GitHub MCP tool catalog entries alongside the 16 standard
+`roko-std` ships 19 GitHub MCP tool catalog entries alongside the 15 standard
 built-in tools. These entries are defined in
 `crates/roko-std/src/tool/builtin/github.rs` and describe tools that are
 dispatched through a `roko-mcp-github` MCP server process rather than executed
@@ -100,7 +100,7 @@ LazyLock:
 // crates/roko-std/src/tool/builtin/mod.rs
 pub static ROKO_BUILTIN_TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
     let mut tools = vec![
-        // ... 16 standard tools ...
+        // ... 15 standard tools ...
     ];
     tools.extend(github::all_tool_defs());
     tools

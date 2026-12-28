@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_to_claude_covers_16_tools() {
+    fn canonical_to_claude_covers_15_tools() {
         // Every ALIASES entry with Some(claude) must round-trip back via
         // canonical_of_claude to its original canonical name.
         for alias in ALIASES {

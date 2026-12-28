@@ -9,7 +9,7 @@
 //!
 //! Tool *registration* (mapping names to [`ToolDef`]s) lives in the
 //! [`crate::tool::ToolRegistry`] trait; a concrete registry with the
-//! built-in 16 tools is built in `roko-std` (see §36.9 of the parity
+//! built-in 15 tools is built in `roko-std` (see §36.9 of the parity
 //! checklist).
 
 use serde::{Deserialize, Serialize};
@@ -303,7 +303,7 @@ pub enum ToolSource {
     /// from, since this is the default ([`ToolDef::new`] sets it).
     #[default]
     Builtin,
-    /// One of roko-std's own sixteen tools, which roko-std's definitions mark
+    /// One of roko-std's own fifteen tools, which roko-std's definitions mark
     /// as its own. The role profiles are written in these tools' names, so
     /// roko-agent's tool policy holds them to a role's name rules alone, and
     /// every other tool, a [`Self::Builtin`] under one of their names

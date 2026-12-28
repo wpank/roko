@@ -19,7 +19,7 @@
 //! 2. a list that narrows the role's tools does not name it;
 //! 3. it needs a capability that is not granted. The tool loop's grant
 //!    applies to every tool. A tool that is not one of roko-std's own
-//!    sixteen, the tools the role profiles are written in (an MCP server's, a
+//!    fifteen, the tools the role profiles are written in (an MCP server's, a
 //!    plugin's), needs the role's grant as well, unless the role's contract
 //!    (its own `allowed_tools`) or the operator (`[agent.roles.<role>]
 //!    tools`) names it exactly. A glob never lifts the role's grant, and

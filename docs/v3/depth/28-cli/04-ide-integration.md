@@ -83,11 +83,11 @@ args = ["mcp", "code-intel"]
 
 ## Tool Definitions
 
-Roko exposes 52 tool definitions through its tool registry (`roko-std`):
+Roko exposes 34 tool definitions through its tool registry (`roko-std`), 51 with the parked `chain` feature:
 
-- 16 executable local tools
+- 15 executable local tools
 - 19 GitHub MCP tools
-- 17 typed optional-chain placeholders
+- 17 typed optional-chain placeholders, with `chain`
 
 Tools are defined with JSON Schema input specifications and made available
 to agents through the MCP protocol or direct API dispatch.

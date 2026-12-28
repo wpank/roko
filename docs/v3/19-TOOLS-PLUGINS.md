@@ -5,8 +5,8 @@
 > typed, described, trust-tiered functions that an agent invokes during the ACT step
 > of the cognitive loop. Plugins extend the tool surface without forking core code.
 
-> **Implementation status:** COMPLETE against the E32 manifest (8/8). 35 builtin tool
-> definitions ship by default (16 local executables + 19 GitHub MCP). Signed semantic-version
+> **Implementation status:** COMPLETE against the E32 manifest (8/8). 34 builtin tool
+> definitions ship by default (15 local executables + 19 GitHub MCP). Signed semantic-version
 > dependency graphs, range-aware relay/CLI graph validation, strict admission, kernel
 > confinement, verified registry install/publish, fail-fast required-extension startup,
 > Claude CLI MCP (roko's servers in Claude Code's shape), the per-call MCP endpoint for
@@ -138,7 +138,7 @@ A tool sets the flags it needs; `ToolPermission::satisfied_by` checks them again
 | Constructor | Flags set | roko's tools |
 |---|---|---|
 | `read_only()` | `read` | `read_file`, `glob`, `grep`, `ls` |
-| `writes()` | `read`, `write` | `write_file`, `edit_file`, `multi_edit`, `apply_patch`, `notebook_edit`, `task` |
+| `writes()` | `read`, `write` | `write_file`, `edit_file`, `multi_edit`, `apply_patch`, `notebook_edit` |
 | `executes()` | `read`, `exec` | `bash`, `run_tests` |
 | `writes_and_executes()` | `read`, `write`, `exec` | none |
 | `git_ops()` | `read`, `write`, `exec`, `git` | none |
@@ -158,7 +158,7 @@ the category, decide what it may do
 | `Exec` | Runs shell commands or subprocesses | `bash`, `run_tests`, a plugin's declarative tools |
 | `Git` | Git operations | none |
 | `Network` | Outbound network requests | `web_fetch`, `web_search`, the `chain.*` tools |
-| `Meta` | Task delegation, plan mode, the agent's todo list | `task`, `todo_write`, `exit_plan_mode` |
+| `Meta` | Plan mode, the agent's todo list | `todo_write`, `exit_plan_mode` |
 | `Notebook` | Notebook (`.ipynb`) cells | `notebook_edit` |
 | `Mcp` | Served by an MCP server | the `github.*` tools, an MCP server's tools |
 
@@ -168,7 +168,7 @@ the category, decide what it may do
 pub enum ToolSource {
     /// Compiled into roko (the default `ToolDef::new` sets): a chain tool, ACP's `retrieve`.
     Builtin,
-    /// One of roko-std's own sixteen, which roko-std's definitions mark as its own.
+    /// One of roko-std's own fifteen, which roko-std's definitions mark as its own.
     Std,
     /// Discovered from an MCP server.
     Mcp { server: String },
@@ -195,12 +195,12 @@ that says `builtin` still reads as `Builtin`.
 
 ## 3. Builtin Tool Catalog
 
-Roko ships 35 builtin tool definitions by default: 16 local executables and 19 GitHub MCP
+Roko ships 34 builtin tool definitions by default: 15 local executables and 19 GitHub MCP
 catalog entries. With the `chain` cargo feature enabled, 17 chain-domain tools are added
-for a total of 52. (The 17 chain tools are feature-gated and slated for deprecation as the
+for a total of 51. (The 17 chain tools are feature-gated and slated for deprecation as the
 chain domain migrates to a standalone crate; see CLAUDE.md for current status.)
 
-### 3.1 The 16 Local Tools
+### 3.1 The 15 Local Tools
 
 Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 `roko_core::tool::aliases::ALIASES`.
@@ -219,10 +219,13 @@ Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 | 10 | `web_search` | `Network` | `read`, `network` | Query a configured web search provider |
 | 11 | `notebook_edit` | `Notebook` | `read`, `write` | Edit, insert or delete a Jupyter notebook cell |
 | 12 | `todo_write` | `Meta` | none | Manage the agent's todo list |
-| 13 | `task` | `Meta` | `read`, `write` | Launch a sub-agent for a focused task and return its result |
-| 14 | `exit_plan_mode` | `Meta` | none | Leave plan mode and submit the drafted plan for approval |
-| 15 | `apply_patch` | `Write` | `read`, `write` | Apply a unified diff (or a `*** Begin Patch` envelope) to one existing file |
-| 16 | `run_tests` | `Exec` | `read`, `exec` | Run the project's tests, or with `"build": "checks"` the task's own verify steps |
+| 13 | `exit_plan_mode` | `Meta` | none | Leave plan mode and submit the drafted plan for approval |
+| 14 | `apply_patch` | `Write` | `read`, `write` | Apply a unified diff (or a `*** Begin Patch` envelope) to one existing file |
+| 15 | `run_tests` | `Exec` | `read`, `exec` | Run the project's tests, or with `"build": "checks"` the task's own verify steps |
+
+roko has no sub-agent tool. Its `task` tool never had a sub-agent dispatcher, so every
+call failed, and it was deleted (ORPH-60): a plan fans work out as its tasks. Claude
+Code's own `Agent` tool belongs to Claude Code, which roko leaves alone.
 
 Each module (`crates/roko-std/src/tool/builtin/<name>.rs`) exports:
 
@@ -279,10 +282,10 @@ for boundaries.
 // crates/roko-std/src/tool/builtin/mod.rs
 
 #[cfg(not(feature = "chain"))]
-pub const TOOL_COUNT: usize = 35;  // 16 std + 19 GitHub MCP
+pub const TOOL_COUNT: usize = 34;  // 15 std + 19 GitHub MCP
 
 #[cfg(feature = "chain")]
-pub const TOOL_COUNT: usize = 52;  // 16 std + 17 chain + 19 GitHub MCP
+pub const TOOL_COUNT: usize = 51;  // 15 std + 17 chain + 19 GitHub MCP
 ```
 
 ---

@@ -77,7 +77,7 @@ computation engines.
 | roko-fs | `crates/roko-fs/` | ~12,000 | 158 | Stable | FileSubstrate (JSONL), GC, layout, rotation-bounded generations |
 | roko-graph | `crates/roko-graph/` | ~27,000 | 400 | Sole engine | Graph engine (#260 default, #276 retired WorkflowEngine), DAG cells, topology, cost state, bounded parallel waves, conditional routing, immune decision Graph, resume-durable schema-v2 |
 | roko-plugin | `crates/roko-plugin/` | ~5,800 | 92 | 8/8 (E32) | Plugin manifests, signed dependency graphs, bounded typed WASM hooks, strict admission, verified relay/install, canonical tier/capability policy |
-| roko-std | `crates/roko-std/` | ~11,000 | 218 | Partial | 35 default tool definitions (16 executable local + 19 GitHub MCP); 52 with typed optional-chain placeholders |
+| roko-std | `crates/roko-std/` | ~11,000 | 218 | Partial | 34 default tool definitions (15 executable local + 19 GitHub MCP); 51 with typed optional-chain placeholders |
 | roko-index | `crates/roko-index/` | ~5,800 | 88 | Built | Parser + graph + HDC indexing for code intelligence |
 
 ### 3.4 T3 -- Integration Crates

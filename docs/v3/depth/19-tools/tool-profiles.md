@@ -8,7 +8,7 @@
 
 ## 1. Overview
 
-No profile loads tools for a role. roko-std's registry holds its sixteen local tools, the 19
+No profile loads tools for a role. roko-std's registry holds its fifteen local tools, the 19
 `github.*` definitions and, in a build with `--features chain`, the 17 `chain.*` tools; a run
 adds the tools of the MCP servers and plugins it loads. What a role's agent may run is decided
 call by call: roko-agent's tool policy (`EffectiveToolPolicy`,
@@ -94,10 +94,10 @@ A tool is refused when
 2. a list that narrows the role's tools (the contract's or the task's allowlist, or
    `[agent.roles.<role>] tools`) does not name it;
 3. it needs a capability that is not granted. The tool loop's grant applies to every tool. A
-   tool that is not one of roko-std's sixteen (an MCP server's, a plugin's) needs the role's
+   tool that is not one of roko-std's fifteen (an MCP server's, a plugin's) needs the role's
    grant as well, unless the contract's own `allowed_tools` or `[agent.roles.<role>] tools`
    names it exactly. A glob never lifts the grant, and neither does the task's list, which a
-   model writes into the plan: both only narrow. roko-std's sixteen are the definitions
+   model writes into the plan: both only narrow. roko-std's fifteen are the definitions
    roko-std marks as its own (`ToolSource::Std`), not any tool under one of their names.
 
 The role grants a capability when its name rules let it run every one of roko-std's tools that

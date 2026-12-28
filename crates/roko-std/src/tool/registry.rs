@@ -541,8 +541,8 @@ mod tests {
         // Assert the invariant between the constant and the runtime slices.
         assert_eq!(ROKO_BUILTIN_TOOLS.len(), TOOL_COUNT);
         assert_eq!(BUILTIN_TOOL_NAMES.len(), TOOL_COUNT);
-        // The canonical standard-tool surface always contributes 16 tools.
-        assert!(TOOL_COUNT >= 16, "TOOL_COUNT must be at least 16");
+        // The canonical standard-tool surface always contributes 15 tools.
+        assert!(TOOL_COUNT >= 15, "TOOL_COUNT must be at least 15");
     }
 
     #[test]
@@ -599,7 +599,6 @@ mod tests {
         let reg = StaticToolRegistry::new();
         assert!(reg.get("read_file").is_some());
         assert!(reg.get("bash").is_some());
-        assert!(reg.get("task").is_some());
     }
 
     #[test]
@@ -1046,7 +1045,7 @@ mod tests {
             .filter(|i| matches!(i, ToolValidationIssue::MissingHandler { .. }))
             .collect();
         // One MissingHandler issue is reported for each unconditional local
-        // handler (currently the 16 standard tools).
+        // handler (currently the 15 standard tools).
         assert_eq!(
             missing.len(),
             super::super::handlers::HandlerRegistry::new()

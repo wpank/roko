@@ -673,7 +673,7 @@ execute a tool call against a definition-only MCP server.
 
 ### Tool definitions
 
-Roko ships 35 tool definitions by default (16 executable local + 19 GitHub
+Roko ships 34 tool definitions by default (15 executable local + 19 GitHub
 MCP); 52 total with typed optional-chain placeholders. The `roko-std` crate
 (`crates/roko-std/`) provides the canonical built-in handlers. The dispatcher
 resolves handlers through a `HandlerResolver` trait, keeping `roko-agent` free

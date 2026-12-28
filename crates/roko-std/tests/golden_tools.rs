@@ -103,11 +103,6 @@ fn golden_todo_write() {
 }
 
 #[test]
-fn golden_task() {
-    assert_golden("task");
-}
-
-#[test]
 fn golden_exit_plan_mode() {
     assert_golden("exit_plan_mode");
 }
@@ -130,7 +125,7 @@ fn golden_all_shipped_tools_present() {
     // that reflects the active feature set).
     assert_eq!(ROKO_BUILTIN_TOOLS.len(), TOOL_COUNT);
 
-    // The 16 standard tools are always present.
+    // The 15 standard tools are always present.
     let std_tools = [
         "read_file",
         "write_file",
@@ -144,7 +139,6 @@ fn golden_all_shipped_tools_present() {
         "web_search",
         "notebook_edit",
         "todo_write",
-        "task",
         "exit_plan_mode",
         "apply_patch",
         "run_tests",

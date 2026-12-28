@@ -413,7 +413,7 @@ Concrete implementations of the 9 protocol traits.
 
 | Crate | Path | What | Status |
 |---|---|---|---|
-| `roko-std` | `crates/roko-std/` | 35 default tool definitions (16 executable local + 19 GitHub MCP); 52 with typed optional-chain placeholders | Stable |
+| `roko-std` | `crates/roko-std/` | 34 default tool definitions (15 executable local + 19 GitHub MCP); 51 with typed optional-chain placeholders | Stable |
 | `roko-gate` | `crates/roko-gate/` | Gates, the 7-rung pipeline, adaptive thresholds; its README says which gates run where | Partial: plan runs use `ShellGate` for authored verify commands and `[[gates.rungs]]`; the rung ladder runs only under `--rich-topology` and audit re-runs; the SPC ensemble is parked (`spc`) |
 | `roko-fs` | `crates/roko-fs/` | FileSubstrate (JSONL), GC, layout | Stable |
 | `roko-compose` | `crates/roko-compose/` | Prompt assembly: 9-layer SystemPromptBuilder, role identities, `RoleSystemPromptSpec`, budget-fitted composition | Wired; the cross-cut functors are parked (`cross-cut-functors`) |
@@ -849,7 +849,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | **[16](16-COORDINATION.md)** | Coordination | Stigmergy (Dorigo 1992). Digital pheromones. Morphogenetic specialization. Collective intelligence metrics. c-factor. | WIRED |
 | **[17](17-GROUPS.md)** | Groups | Persisted invitations/membership. 4 coordination modes. Knowledge/pheromone/message/event flows. Privacy filtering. | COMPLETE (E28 8/8) |
 | **[18](18-CONNECTIVITY.md)** | Connectivity and Relay | 5-method relay contract. HTTP JSON adapter. Bounded envelope delivery. Atomic cursor restore. Fail-closed reconciliation. | SCOPED COMPLETE (E29+R01/R02) |
-| **[19](19-TOOLS-PLUGINS.md)** | Tools and Plugins | 35+ shipped tool definitions. Plugin manifests. Signed dep graphs. 23-hook WASM validation (no hook runtime). Strict admission. Verified relay/install. | PARTIAL (E32 manifest 8/8) |
+| **[19](19-TOOLS-PLUGINS.md)** | Tools and Plugins | 34+ shipped tool definitions. Plugin manifests. Signed dep graphs. 23-hook WASM validation (no hook runtime). Strict admission. Verified relay/install. | PARTIAL (E32 manifest 8/8) |
 | **[20](20-GATEWAY.md)** | Inference Gateway | 9-stage Pipeline. Routing/fallback. Exact + semantic caches. Tool/output/thinking controls. 3-level backpressure. Key rotation. | DELETED (E26 12/12): no run went through it; the chapter keeps its design |
 
 ### Configuration and surfaces

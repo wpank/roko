@@ -73,6 +73,6 @@ cargo test -p roko-plugin --test sdk
   module of its own: those had no caller and were deleted (find-2acc74, `f1386baaf`).
 - `wasm_sha256` is parsed but not enforced: installation does not set it and the loader does not check it
   (gap-f36019).
-- The SDK had a `FeedbackCollector` trait for polling external services for the outcome of past work. Nothing
-  implemented or ran one, and a plugin can only reach roko as a `plugin.toml` or a WASM package, never as Rust
+- The SDK has no feedback collectors: its trait for polling external services for the outcome of past work had no
+  implementation and no runner, and a plugin can only reach roko as a `plugin.toml` or a WASM package, never as Rust
   code, so it was deleted (find-03841b).

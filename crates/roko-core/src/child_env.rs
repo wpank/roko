@@ -17,7 +17,10 @@
 //!   do not own: provider keys, names that look like a credential
 //!   (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `PGPASSWORD`), values that are
 //!   URLs with credentials (`DATABASE_URL=postgres://user:pass@host/db`) and
-//!   names roko loaded from a `.env` file. See [`CredentialScrub`].
+//!   names roko loaded from a `.env` file. git's environment config
+//!   (`GIT_CONFIG_COUNT` and its entries) reaches them whole, less the
+//!   entries that carry a credential: git refuses to run on a count whose
+//!   entries are not all there. See [`CredentialScrub`].
 //!
 //! What looks like a credential is one rule for every policy here, the log
 //! scrubber and the config loader: [`is_secret_env_name`] for a variable's
@@ -80,6 +83,7 @@ use parking_lot::Mutex;
 
 use crate::agent::ProviderKind;
 use crate::config::loader::config_text_holds_secrets;
+use crate::obs::scrub::holds_secret_shape;
 use crate::provider_catalog;
 
 // ---- .env names ------------------------------------------------------------
@@ -231,7 +235,10 @@ const SECRET_CONFIG_PAIRS: &[(&str, &str)] =
 /// `ROKO_SECRET_LLM_ANTHROPIC`, `npm_config__authToken`, `PGPASSWORD`,
 /// `MYSQL_PWD`, `GITHUB_PAT`), or one is one of [`QUALIFIER_SEGMENTS`] and the
 /// name does not end in one of [`SETTING_WORDS`] (`NPM_CONFIG__AUTH`, but not
-/// `SSH_AUTH_SOCK`). [`NOT_SECRET_NAMES`] never do.
+/// `SSH_AUTH_SOCK`). [`NOT_SECRET_NAMES`] never do, nor does git's
+/// `GIT_CONFIG_KEY_<i>`, whose `KEY` is git's word for the config key it
+/// names (`safe.directory`); what it names is judged as git config is
+/// ([`CredentialScrub::git_config_env`]).
 ///
 /// The value counts too: a variable holding a URL with credentials is kept
 /// from children as well ([`is_secret_env_value`]).
@@ -240,6 +247,7 @@ pub fn is_secret_env_name(name: &str) -> bool {
     if NOT_SECRET_NAMES
         .iter()
         .any(|exempt| name.eq_ignore_ascii_case(exempt))
+        || is_git_config_entry(name, GIT_CONFIG_KEY)
     {
         return false;
     }
@@ -605,6 +613,8 @@ const fn native_credentials(kind: ProviderKind) -> &'static [&'static str] {
 ///   such as a serve admin key,
 /// - every variable whose value is a URL with credentials
 ///   ([`is_secret_env_value`]): `DATABASE_URL=postgres://user:pass@host/db`,
+/// - every entry of git's environment config that carries a credential, and
+///   whatever of that config git would not read ([`Self::git_config_env`]),
 ///   and
 /// - every name roko loaded from a `.env` file.
 ///
@@ -659,12 +669,15 @@ impl CredentialScrub {
     }
 
     /// Whether the subprocess loses the inherited variable `name`, holding
-    /// `value`.
+    /// `value`, for what it holds. One of git's environment config variables
+    /// it gets only as part of that config ([`Self::git_config_env`]).
     #[must_use]
     pub fn strips(&self, name: &str, value: impl AsRef<OsStr>, dotenv: &DotenvNames) -> bool {
+        let value = value.as_ref();
         let credential = is_provider_key_var(name)
             || is_secret_env_name(name)
-            || is_secret_env_value(name, value.as_ref())
+            || is_secret_env_value(name, value)
+            || (is_git_config_var(name) && git_config_holds_credential(value))
             || dotenv.is_listed(name);
         if !credential || matches_any(name, &self.keep) {
             return false;
@@ -674,6 +687,111 @@ impl CredentialScrub {
             .is_some_and(|kind| native_credentials(kind).contains(&name));
         !(own_credential && !dotenv.supplied_value(name))
     }
+
+    /// git's environment config as a subprocess of this policy gets it from
+    /// `inherited`, and the names of the entries it loses for what they hold.
+    ///
+    /// git (2.31 and later) reads `GIT_CONFIG_COUNT` config entries from the
+    /// environment, entry `i` the key `GIT_CONFIG_KEY_<i>` names and the
+    /// value `GIT_CONFIG_VALUE_<i>` holds, and refuses to run, every command,
+    /// while an entry it counts is missing ("missing config key"). CI systems,
+    /// containers and wrappers set `safe.directory`, `url.<base>.insteadOf`
+    /// or `http.extraHeader` this way, and the last two may carry a
+    /// credential. So the subprocess gets the config whole or not at all:
+    /// the entries neither of whose variables this policy strips
+    /// ([`Self::strips`]), numbered again from 0 in their order, with their
+    /// count (bug-adf799). It gets none of it when the count is stripped
+    /// itself or git could not read it (no number, or an entry it counts is
+    /// missing), and never a variable git would not read: an entry at or
+    /// past the count, or one with no count.
+    fn git_config_env(
+        &self,
+        inherited: &[(String, OsString)],
+        dotenv: &DotenvNames,
+    ) -> (Vec<(String, OsString)>, Vec<String>) {
+        let lookup = |name: &str| {
+            inherited
+                .iter()
+                .find_map(|(inherited, value)| (inherited == name).then_some(value))
+        };
+        let Some(count) = lookup(GIT_CONFIG_COUNT) else {
+            return (Vec::new(), Vec::new());
+        };
+        if self.strips(GIT_CONFIG_COUNT, count, dotenv) {
+            return (Vec::new(), vec![GIT_CONFIG_COUNT.to_string()]);
+        }
+        let Some(count) = count.to_str().and_then(|count| count.parse::<usize>().ok()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut entries = Vec::new();
+        let mut lost = Vec::new();
+        for index in 0..count {
+            let key_name = format!("{GIT_CONFIG_KEY}{index}");
+            let value_name = format!("{GIT_CONFIG_VALUE}{index}");
+            let (Some(key), Some(value)) = (lookup(&key_name), lookup(&value_name)) else {
+                return (Vec::new(), Vec::new());
+            };
+            if self.strips(&key_name, key, dotenv) || self.strips(&value_name, value, dotenv) {
+                lost.extend([key_name, value_name]);
+            } else {
+                entries.push((key, value));
+            }
+        }
+        let mut env = Vec::with_capacity(2 * entries.len() + 1);
+        if !entries.is_empty() {
+            env.push((
+                GIT_CONFIG_COUNT.to_string(),
+                entries.len().to_string().into(),
+            ));
+        }
+        for (index, (key, value)) in entries.into_iter().enumerate() {
+            env.push((format!("{GIT_CONFIG_KEY}{index}"), key.clone()));
+            env.push((format!("{GIT_CONFIG_VALUE}{index}"), value.clone()));
+        }
+        (env, lost)
+    }
+}
+
+/// The variable that counts the config entries git reads from the
+/// environment ([`CredentialScrub::git_config_env`]).
+const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+/// The prefix of the variable that names entry `i`'s key: `GIT_CONFIG_KEY_<i>`.
+const GIT_CONFIG_KEY: &str = "GIT_CONFIG_KEY_";
+/// The prefix of the variable that holds entry `i`'s value: `GIT_CONFIG_VALUE_<i>`.
+const GIT_CONFIG_VALUE: &str = "GIT_CONFIG_VALUE_";
+
+/// Whether `name` is `prefix` and a decimal index, as git names an entry's
+/// variables.
+fn is_git_config_entry(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Whether `name` is one of git's environment config variables: the count,
+/// or an entry's key or value.
+fn is_git_config_var(name: &str) -> bool {
+    name == GIT_CONFIG_COUNT
+        || is_git_config_entry(name, GIT_CONFIG_KEY)
+        || is_git_config_entry(name, GIT_CONFIG_VALUE)
+}
+
+/// Whether `text`, a key or a value of git's environment config, carries a
+/// credential other than a URL's ([`is_secret_env_value`] finds those): one
+/// of roko's credential formats ([`holds_secret_shape`]: `ghp_…`, a JWT, a
+/// PEM key), or an HTTP header whose name is a credential's
+/// ([`is_secret_config_key`]: `Authorization`, `X-Api-Key`), the way
+/// `http.extraHeader` carries one (`AUTHORIZATION: basic …`).
+fn git_config_holds_credential(text: &OsStr) -> bool {
+    let text = text.to_string_lossy();
+    holds_secret_shape(&text)
+        || text.split_once(':').is_some_and(|(header, _)| {
+            let header = header.trim();
+            !header.is_empty()
+                && header
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                && is_secret_config_key(header)
+        })
 }
 
 // ---- Commands --------------------------------------------------------------
@@ -828,24 +946,39 @@ pub fn apply_gate_env(
 
 impl CredentialScrub {
     /// Remove from `cmd` the variables of roko's own environment this policy
-    /// strips. Variables set explicitly on `cmd` stay.
+    /// strips, and give it git's environment config whole
+    /// ([`Self::git_config_env`]). Variables set or removed explicitly on
+    /// `cmd` stay as they are.
     pub fn apply(&self, cmd: &mut Command) {
         let explicit: BTreeSet<OsString> = cmd
             .get_envs()
-            .filter(|(_, value)| value.is_some())
             .map(|(name, _)| name.to_os_string())
             .collect();
+        let inherited = |name: &str| !explicit.contains(OsStr::new(name));
         let dotenv = startup_dotenv();
-        let stripped: Vec<String> = process_env()
-            .into_iter()
-            .filter(|(name, value)| {
-                !explicit.contains(OsStr::new(name)) && self.strips(name, value, dotenv)
-            })
-            .map(|(name, _)| name)
-            .collect();
-        log_stripped(stripped.iter().map(String::as_str));
-        for name in stripped {
-            cmd.env_remove(name);
+        let parent = process_env();
+        let (git_config, git_lost) = self.git_config_env(&parent, dotenv);
+        let mut stripped = Vec::new();
+        for (name, value) in &parent {
+            if !inherited(name) {
+                continue;
+            }
+            if is_git_config_var(name) {
+                cmd.env_remove(name);
+            } else if self.strips(name, value, dotenv) {
+                cmd.env_remove(name);
+                stripped.push(name.as_str());
+            }
+        }
+        log_stripped(
+            stripped
+                .into_iter()
+                .chain(git_lost.iter().map(String::as_str)),
+        );
+        for (name, value) in git_config {
+            if inherited(&name) {
+                cmd.env(name, value);
+            }
         }
     }
 }
@@ -869,8 +1002,9 @@ fn log_stripped<'a>(names: impl IntoIterator<Item = &'a str>) {
     }
 }
 
-/// Give `cmd` the variables of `inherited` that `scrub` keeps, in place of
-/// the environment it would inherit. Variables already set on `cmd` stay,
+/// Give `cmd` the variables of `inherited` that `scrub` keeps, and git's
+/// environment config whole ([`CredentialScrub::git_config_env`]), in place
+/// of the environment it would inherit. Variables already set on `cmd` stay,
 /// a credential too: the caller chose to pass it.
 ///
 /// `inherited` is roko's own environment ([`process_env`]) in production;
@@ -882,12 +1016,21 @@ pub fn apply_credential_scrub_from(
 ) {
     let explicit = explicit_env(cmd);
     let dotenv = startup_dotenv();
+    let inherited: Vec<(String, OsString)> = inherited.into_iter().collect();
+    let (git_config, git_lost) = scrub.git_config_env(&inherited, dotenv);
     let (stripped, kept): (Vec<_>, Vec<_>) = inherited
         .into_iter()
+        .filter(|(name, _)| !is_git_config_var(name))
         .partition(|(name, value)| scrub.strips(name, value, dotenv));
-    log_stripped(stripped.iter().map(|(name, _)| name.as_str()));
+    log_stripped(
+        stripped
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .chain(git_lost.iter().map(String::as_str)),
+    );
     cmd.env_clear();
     cmd.envs(kept);
+    cmd.envs(git_config);
     restore_env(cmd, explicit);
 }
 
@@ -2256,6 +2399,148 @@ mod tests {
                 set("PERPLEXITY_API_KEY", "named-in-the-config"),
             ]
         );
+    }
+
+    /// bug-adf799: git reads `GIT_CONFIG_COUNT` config entries from the
+    /// environment, entry `i` a `GIT_CONFIG_KEY_<i>` and a
+    /// `GIT_CONFIG_VALUE_<i>`, and refuses to run while one it counts is
+    /// missing. A provider CLI or an MCP server gets them whole: here it
+    /// loses the entry that carries an authorization header and keeps the
+    /// other two, numbered again with their count, and git, run in the
+    /// child's environment, reads them.
+    #[test]
+    fn git_environment_config_stays_whole_in_a_child() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let home = std::env::temp_dir().display().to_string();
+        let mut git = Command::new("git");
+        git.args(["config", "--get-regexp", r"^(safe|http|roko)\."]);
+        apply_credential_scrub_from(
+            &mut git,
+            &CredentialScrub::for_kind(ProviderKind::ClaudeCli),
+            os_parent(&[
+                ("PATH", path.as_str()),
+                ("HOME", home.as_str()),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ("GIT_CONFIG_COUNT", "3"),
+                ("GIT_CONFIG_KEY_0", "safe.directory"),
+                ("GIT_CONFIG_VALUE_0", "*"),
+                (
+                    "GIT_CONFIG_KEY_1",
+                    "http.https://git.example.test/.extraheader",
+                ),
+                (
+                    "GIT_CONFIG_VALUE_1",
+                    "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46bm90LXJlYWw=",
+                ),
+                ("GIT_CONFIG_KEY_2", "roko.adf799"),
+                ("GIT_CONFIG_VALUE_2", "kept"),
+            ]),
+        );
+
+        let output = git.output().expect("run git");
+        assert!(
+            output.status.success(),
+            "git refused the child's environment: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "safe.directory *\nroko.adf799 kept\n"
+        );
+        let entries: Vec<_> = command_env(&git)
+            .into_iter()
+            .filter(|(name, _)| {
+                ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
+                    .iter()
+                    .any(|part| name.starts_with(part))
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                set("GIT_CONFIG_COUNT", "2"),
+                set("GIT_CONFIG_KEY_0", "safe.directory"),
+                set("GIT_CONFIG_KEY_1", "roko.adf799"),
+                set("GIT_CONFIG_VALUE_0", "*"),
+                set("GIT_CONFIG_VALUE_1", "kept"),
+            ]
+        );
+    }
+
+    /// bug-adf799: a child gets what git would read of its environment
+    /// config and no more, less the entries that carry a credential: none of
+    /// it when there is no count, the count is no number, an entry it counts
+    /// is missing, or every entry carries one (a URL with credentials in the
+    /// key, as an `insteadOf` rewrite has it, or a token in the value), and
+    /// never an entry past the count. `GIT_CONFIG_KEY_<i>`'s `KEY` is git's
+    /// word for the config key it names, not a credential's.
+    #[test]
+    fn a_child_gets_git_s_environment_config_as_git_reads_it() {
+        let child = |parent: &[(&str, &str)]| {
+            let mut cmd = Command::new("true");
+            apply_credential_scrub_from(&mut cmd, &CredentialScrub::default(), os_parent(parent));
+            command_env(&cmd)
+        };
+        let safe = [
+            ("GIT_CONFIG_KEY_0", "safe.directory"),
+            ("GIT_CONFIG_VALUE_0", "*"),
+        ];
+        let none: Vec<(String, Option<String>)> = Vec::new();
+        assert_eq!(child(&safe), none, "no count");
+        assert_eq!(
+            child(&[&[("GIT_CONFIG_COUNT", "one")][..], &safe[..]].concat()),
+            none,
+            "no number"
+        );
+        assert_eq!(
+            child(&[&[("GIT_CONFIG_COUNT", "2")][..], &safe[..]].concat()),
+            none,
+            "an entry missing"
+        );
+        for (key, value) in [
+            (
+                "url.https://x-access-token:ghs_notreal@github.com/.insteadof",
+                "https://github.com/",
+            ),
+            (
+                "credential.helper",
+                "!echo password=ghp_notarealtokenbutlongenough",
+            ),
+            ("http.extraheader", "X-Api-Key: not-a-real-key"),
+        ] {
+            assert_eq!(
+                child(&[
+                    ("GIT_CONFIG_COUNT", "1"),
+                    ("GIT_CONFIG_KEY_0", key),
+                    ("GIT_CONFIG_VALUE_0", value),
+                ]),
+                none,
+                "{key} = {value}"
+            );
+        }
+        assert_eq!(
+            child(
+                &[
+                    &[("GIT_CONFIG_COUNT", "1")][..],
+                    &safe[..],
+                    &[
+                        ("GIT_CONFIG_KEY_1", "user.name"),
+                        ("GIT_CONFIG_VALUE_1", "x")
+                    ],
+                ]
+                .concat()
+            ),
+            vec![
+                set("GIT_CONFIG_COUNT", "1"),
+                set("GIT_CONFIG_KEY_0", "safe.directory"),
+                set("GIT_CONFIG_VALUE_0", "*"),
+            ],
+            "an entry past the count"
+        );
+        for name in ["GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_12", "GIT_CONFIG_COUNT"] {
+            assert!(!is_secret_env_name(name), "{name}");
+        }
     }
 
     /// gap-31e8a7: an agent's process carries `ROKO_AGENT_ID`, set to its

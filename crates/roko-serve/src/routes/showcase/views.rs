@@ -83,6 +83,9 @@ pub fn summary(bundle: &LoadedBundle) -> Value {
 }
 
 /// `GET /api/showcase/manifest`: the bundles this deployment can replay (S10 §5.2).
+///
+/// Its `live_enabled` says whether the live slices are in force: the config's key only while
+/// the live posts are open ([`crate::showcase::scope::live_in_force`]).
 pub async fn manifest(State(state): State<Arc<AppState>>) -> Response {
     off_worker(state, |state| {
         let (config, catalog) = catalog(state);
@@ -91,7 +94,7 @@ pub async fn manifest(State(state): State<Arc<AppState>>) -> Response {
         Json(json!({
             "schema": MANIFEST_SCHEMA,
             "showcase_mode": config.showcase.enabled,
-            "live_enabled": config.showcase.live_enabled,
+            "live_enabled": crate::showcase::scope::live_in_force(config.showcase.live_enabled),
             "featured_bundle": featured.map(|bundle| bundle.id.clone()),
             "bundles": bundles,
             "harness_commit": featured.and_then(|bundle| bundle.harness_commit.clone()),
@@ -410,6 +413,28 @@ mod tests {
         let (status, view) = get(&app, "/showcase/overview?source=live").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(view["error"], "live_disabled");
+    }
+
+    /// The manifest says whether the live slices are in force, not what
+    /// `[showcase] live_enabled` says: a session may post no live action
+    /// whatever the key (`showcase::scope`, bug-a49f41), so after a reload
+    /// turns it on the manifest still says `false`, and the showcase offers
+    /// no live control that would be refused.
+    #[tokio::test]
+    async fn showcase_manifest_reports_the_live_slices_in_force() {
+        let root = tempfile::tempdir().expect("bundle root");
+        write_bundle(root.path(), "b-good", METRICS, RECORDS);
+        let (_workdir, state, app) = app(root.path());
+        let (_, manifest) = get(&app, "/showcase/manifest").await;
+        assert_eq!(manifest["live_enabled"], false, "{manifest}");
+
+        let mut reloaded = state.load_roko_config().as_ref().clone();
+        reloaded.showcase.live_enabled = true;
+        state.store_roko_config(reloaded);
+        assert!(state.load_roko_config().showcase.live_enabled);
+        let (status, manifest) = get(&app, "/showcase/manifest").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(manifest["live_enabled"], false, "{manifest}");
     }
 
     #[tokio::test]

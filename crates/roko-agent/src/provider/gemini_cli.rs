@@ -50,7 +50,7 @@ use crate::Agent;
 use crate::exec::ExecAgent;
 use crate::provider::pre_flight::binary_on_path;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ContractEnforcement, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use crate::safety::contract::AgentContract;
@@ -387,6 +387,13 @@ impl ProviderAdapter for GeminiCliAdapter {
     /// turn-cap hit.
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::Native
+    }
+
+    /// The run's settings give the CLI only the built-in tools the contract
+    /// permits, the web tools only to a role that may reach the network, and
+    /// no MCP server ([`permitted_gemini_tools`]).
+    fn contract_enforcement(&self, _provider: &ProviderConfig) -> ContractEnforcement {
+        ContractEnforcement::ALL
     }
 }
 

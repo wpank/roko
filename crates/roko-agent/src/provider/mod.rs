@@ -78,6 +78,7 @@ pub mod anthropic_api;
 pub mod cerebras;
 pub mod claude_cli;
 pub mod codex_cli;
+pub mod contract_support;
 pub mod cursor_acp;
 pub mod cursor_cli;
 pub mod error_classify;
@@ -91,6 +92,7 @@ pub mod pre_flight;
 pub use anthropic_api::AnthropicApiAdapter;
 pub use cerebras::CerebrasAdapter;
 pub use claude_cli::{ClaudeCliAdapter, CodexCliAdapter};
+pub use contract_support::{ContractEnforcement, ContractRestriction, unenforced_restriction};
 pub use cursor_acp::CursorAcpAdapter;
 pub use cursor_cli::CursorCliAdapter;
 pub use gemini_cli::GeminiCliAdapter;
@@ -395,6 +397,10 @@ pub fn create_agent_for_model(
     }
 
     let adapter = adapter_for_kind(provider_config.kind);
+    // An agent its adapter cannot hold to the run's contract is never built
+    // (`contract_support`): the run fails closed instead of running the
+    // agent without the restriction.
+    contract_support::refuse_unenforced_contract(adapter, &provider_config, &options)?;
 
     // Every Graph task carries its tier's turn cap. Say so when this
     // provider cannot bound its own loop, instead of dropping the cap.
@@ -960,6 +966,22 @@ pub trait ProviderAdapter: Send + Sync {
     /// [`create_agent_for_model`] reports a setting the adapter ignores.
     fn honours_thinking_config(&self, _model: &ModelProfile) -> bool {
         false
+    }
+
+    /// Which of a contract's restrictions this adapter's agent for
+    /// `provider` is held to ([`contract_support`]); a contract that
+    /// restricts one it is not held to is refused.
+    ///
+    /// Defaults to all of them for an adapter whose agents run roko's own
+    /// tool loop ([`Self::supports_local_tool_runtime`]), which holds every
+    /// call to the run's contract, and to none for one whose agent runs its
+    /// own tools, so that a newly added adapter fails closed.
+    fn contract_enforcement(&self, _provider: &ProviderConfig) -> ContractEnforcement {
+        if self.supports_local_tool_runtime() {
+            ContractEnforcement::ALL
+        } else {
+            ContractEnforcement::NONE
+        }
     }
 }
 
@@ -1537,9 +1559,17 @@ pub enum AgentCreationError {
     )]
     LocalToolsUnsupported(ProviderKind),
     #[error(
-        "Provider {0:?} cannot enforce a tool allowlist: its built-in tools have no binding allowlist"
+        "Provider {provider:?} cannot hold its agent to {}, so roko does not run it there: a \
+         provider that cannot enforce a contract fails closed",
+        contract_support::contract_restriction_text(.role, .restriction)
     )]
-    ToolAllowlistUnsupported(ProviderKind),
+    ContractUnenforceable {
+        provider: ProviderKind,
+        /// The contract's role.
+        role: String,
+        /// What the contract restricts that the provider cannot enforce.
+        restriction: ContractRestriction,
+    },
     #[error(
         "Provider {provider:?} cannot take the argument {argument:?} under a contract that \
          restricts its tools: it would widen what the agent may call"

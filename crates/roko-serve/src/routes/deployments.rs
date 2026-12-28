@@ -457,18 +457,6 @@ async fn proxy_task(
     Ok(Json(resp_body))
 }
 
-/// Constant-time byte-slice equality to prevent timing-side-channel attacks.
-fn token_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (lhs, rhs) in a.iter().zip(b.iter()) {
-        diff |= lhs ^ rhs;
-    }
-    core::hint::black_box(diff) == 0
-}
-
 fn callback_token_hash(token: &str) -> String {
     crate::routes::middleware::hash_api_key(token)
 }
@@ -511,7 +499,8 @@ pub(crate) async fn authenticate_worker_callback_token(
 
     let expected_hash = expected_hash?;
     let supplied_hash = callback_token_hash(supplied);
-    token_eq(supplied_hash.as_bytes(), expected_hash.as_bytes()).then_some(canonical_id)
+    crate::routes::middleware::constant_time_eq(supplied_hash.as_bytes(), expected_hash.as_bytes())
+        .then_some(canonical_id)
 }
 
 /// `POST /api/deployments/:id/callback` — receive results from a worker callback.

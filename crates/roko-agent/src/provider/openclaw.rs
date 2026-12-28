@@ -1,7 +1,22 @@
+//! Adapter for the OpenClaw harness, on its two transports.
+//!
+//! # A contract
+//!
+//! `openclaw infer model run` is one model call: no agent loop, no tool,
+//! no MCP server, so every restriction of a contract holds for it as it is.
+//! An ACP session runs the OpenClaw gateway's own agent loop, with the MCP
+//! servers the gateway configures and the permission requests roko approves
+//! wholesale (`require_confirmation` refuses them wholesale), so roko holds
+//! it to no restriction: a contract that restricts the agent at all is
+//! refused for it before OpenClaw starts
+//! ([`crate::provider::contract_support`]), and failover moves the task to a
+//! provider that can enforce it.
+
 use crate::Agent;
 use crate::openclaw::{
     OpenClawAcpAgent, OpenClawAcpConfig, OpenClawInferAgent, OpenClawInferConfig,
 };
+use crate::provider::contract_support::{ContractEnforcement, refuse_unenforced_contract};
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
@@ -33,6 +48,9 @@ impl ProviderAdapter for OpenClawProviderAdapter {
         if provider.kind != self.kind() {
             return Err(AgentCreationError::InvalidKind(provider.kind));
         }
+        // An ACP session is held to no contract restriction (see the module
+        // doc).
+        refuse_unenforced_contract(self, provider, options)?;
 
         let timeout_ms = options.effective_timeout_ms(provider.timeout_ms);
         let timeout = Duration::from_millis(timeout_ms);
@@ -106,6 +124,16 @@ impl ProviderAdapter for OpenClawProviderAdapter {
             TurnCapEnforcement::Advisory
         } else {
             TurnCapEnforcement::SingleTurn
+        }
+    }
+
+    /// An `infer` run calls no tool, so it holds every restriction; an ACP
+    /// session holds none (see the module doc).
+    fn contract_enforcement(&self, provider: &ProviderConfig) -> ContractEnforcement {
+        if matches!(provider.transport(), ProviderTransport::Acp { .. }) {
+            ContractEnforcement::NONE
+        } else {
+            ContractEnforcement::ALL
         }
     }
 }
@@ -208,5 +236,54 @@ mod tests {
         let options = AgentOptions::default();
         let result = OpenClawProviderAdapter.create_agent(&provider, &model, &options);
         assert!(result.is_err());
+    }
+
+    /// An ACP session runs the OpenClaw gateway's own agent loop, with the
+    /// MCP servers the gateway configures and permission requests roko
+    /// approves wholesale, so a contract that forbids tools or keeps its role
+    /// off the network is refused for it, naming the restriction. A one-shot
+    /// `openclaw infer model run` is one model call that calls no tool, so
+    /// every contract holds for it as it is built.
+    #[test]
+    fn openclaw_adapter_refuses_a_contract_only_its_acp_session_cannot_enforce() {
+        use crate::provider::ContractRestriction;
+        use crate::safety::contract::AgentContract;
+
+        let infer = ProviderConfig {
+            kind: ProviderKind::OpenClaw,
+            command: Some("openclaw".to_string()),
+            timeout_ms: Some(5_000),
+            ..ProviderConfig::default()
+        };
+        let acp = ProviderConfig {
+            args: Some(vec!["acp".to_string()]),
+            ..infer.clone()
+        };
+        let model = ModelProfile {
+            provider: "openclaw".to_string(),
+            slug: "openai/gpt-5.5".to_string(),
+            ..Default::default()
+        };
+        let options = AgentOptions {
+            agent_contract: Some(AgentContract::load_for_role("implementer").expect("contract")),
+            ..Default::default()
+        };
+        let refused = OpenClawProviderAdapter.create_agent(&acp, &model, &options);
+        assert!(
+            matches!(
+                &refused,
+                Err(AgentCreationError::ContractUnenforceable {
+                    provider: ProviderKind::OpenClaw,
+                    restriction: ContractRestriction::ForbiddenTools(tools),
+                    ..
+                }) if tools == &["web_fetch", "web_search"]
+            ),
+            "{:?}",
+            refused.err()
+        );
+        let built = OpenClawProviderAdapter
+            .create_agent(&infer, &model, &options)
+            .expect("an infer run calls no tool, so it holds every contract");
+        assert_eq!(built.backend_id(), "openclaw-infer");
     }
 }

@@ -1,5 +1,16 @@
+//! Adapter for Cursor's ACP-over-HTTP fallback ([`CursorAgent`]).
+//!
+//! # A contract
+//!
+//! One `/v1/prompt` request runs Cursor's whole remote agent loop, and the
+//! request names no tool and no network setting, so roko cannot hold that
+//! loop to a run's contract. A contract that restricts the agent at all is
+//! refused before any request ([`crate::provider::contract_support`]), and
+//! failover moves the task to a provider that can enforce it.
+
 use crate::Agent;
 use crate::cursor_agent::{CursorAgent, DEFAULT_BASE_URL};
+use crate::provider::contract_support::refuse_unenforced_contract;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement, current_safety_layer,
 };
@@ -38,6 +49,9 @@ impl ProviderAdapter for CursorAcpAdapter {
         if provider.kind != self.kind() {
             return Err(AgentCreationError::InvalidKind(provider.kind));
         }
+        // The remote loop is held to no contract restriction (see the
+        // module doc).
+        refuse_unenforced_contract(self, provider, options)?;
 
         let api_key = provider.resolve_api_key().ok_or_else(|| {
             AgentCreationError::MissingApiKey(provider.api_key_env.clone().unwrap_or_default())
@@ -255,5 +269,60 @@ mod tests {
         assert_eq!(body["prompt"]["content"], "hello");
 
         handle.join().expect("server thread");
+    }
+
+    /// One `/v1/prompt` request runs Cursor's remote agent loop, and the
+    /// request names no tool, so roko cannot hold that loop to a contract: a
+    /// contract that restricts its tools or its network is refused, naming
+    /// the restriction, before any request, and one that restricts nothing
+    /// is built as before.
+    #[test]
+    fn cursor_acp_adapter_refuses_a_contract_it_cannot_enforce() {
+        use crate::provider::ContractRestriction;
+        use crate::safety::contract::AgentContract;
+
+        let provider = ProviderConfig {
+            kind: ProviderKind::CursorAcp,
+            base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            api_key_env: Some("PATH".to_string()),
+            ..ProviderConfig::default()
+        };
+        let build = |contract: AgentContract| {
+            let options = AgentOptions {
+                agent_contract: Some(contract),
+                ..Default::default()
+            };
+            CursorAcpAdapter.create_agent(&provider, &cursor_model(), &options)
+        };
+        let refused = build(AgentContract::load_for_role("implementer").expect("contract"));
+        assert!(
+            matches!(
+                &refused,
+                Err(AgentCreationError::ContractUnenforceable {
+                    provider: ProviderKind::CursorAcp,
+                    restriction: ContractRestriction::ForbiddenTools(tools),
+                    ..
+                }) if tools == &["web_fetch", "web_search"]
+            ),
+            "{:?}",
+            refused.err()
+        );
+        let refused = build(AgentContract::restricted("unknown-role"));
+        assert!(
+            matches!(
+                &refused,
+                Err(AgentCreationError::ContractUnenforceable {
+                    restriction: ContractRestriction::ToolAllowlist(tools),
+                    ..
+                }) if tools.is_empty()
+            ),
+            "{:?}",
+            refused.err()
+        );
+        let researcher = AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        };
+        assert!(build(researcher).is_ok());
     }
 }

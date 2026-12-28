@@ -95,6 +95,12 @@ npm run docs:dev     # a local server that reloads on change
 npm run docs:build   # a static build in docs/v3/.vitepress/dist
 ```
 
+The site's Markdown takes no raw HTML, so an angle bracket in prose (`Vec<Signal>`, `<dir>`) stays text. A page
+mounts one of the site's Vue components (`docs/v3/.vitepress/components/`) with each tag on a line of its own, as
+`explorer/architecture.md` does: `<ClientOnly>`, `<ArchitectureExplorer />`, `</ClientOnly>`, after a `<script setup>`
+block that imports the component unless the theme registers it. An HTML comment on its own lines is let through and
+not shown. `componentBlocks` in `docs/v3/.vitepress/config.ts` is that rule.
+
 ## What CI checks
 
 The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a change touches `README.md`,
@@ -115,9 +121,12 @@ The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a chan
   (`docs/v3/.vitepress/components/ArchitectureExplorer.vue` and `CrateGraph3D.vue`) read
   `docs/v3/.vitepress/data/crates.json`, which the tool writes from each crate's `Cargo.toml` (its layer and
   its dependencies) and from `docs/v3/.vitepress/data/crates.toml` (each crate's tier, docs page and
-  description, written by hand). The check fails when the file is not what the tool would write now, when
+  description, written by hand). From the same data it writes the part of `docs/v3/explorer/architecture.md`
+  between the page's `crate-graph` markers: the graph as a static Mermaid diagram, and a table of the crates by
+  tier. The check fails when the file or that part of the page is not what the tool would write now, when
   `crates.toml` leaves out a crate that declares a layer, or when it names a docs page that does not exist. After
-  changing a crate's dependencies, run `python3 tools/docs_integrity/crate_graph.py` and commit `crates.json`.
+  changing a crate's dependencies, run `python3 tools/docs_integrity/crate_graph.py` and commit `crates.json` and
+  the page.
 - **A list of stale phrases**, written in the workflow file, searched for in the Markdown of the files the link
   check reads. A dated version-history row (`| 3.2 | 2026-09-05 | ... |`) may name something removed later;
   nothing else may.

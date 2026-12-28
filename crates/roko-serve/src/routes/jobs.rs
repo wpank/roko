@@ -1024,6 +1024,7 @@ fn publish_job_dashboard_events(state: &AppState, job: &JobRecord, prev_status: 
             events.push(DashboardEvent::PlanCompleted {
                 plan_id: plan_id.clone(),
                 success: accepted,
+                outcome: None,
             });
             if !agent_id.is_empty() {
                 events.push(DashboardEvent::AgentCompleted {
@@ -1103,6 +1104,7 @@ fn publish_job_dashboard_events(state: &AppState, job: &JobRecord, prev_status: 
             events.push(DashboardEvent::PlanCompleted {
                 plan_id: plan_id.clone(),
                 success: false,
+                outcome: None,
             });
             events.push(DashboardEvent::Diagnosis {
                 summary: roko_core::dashboard_snapshot::DiagnosisSummary {

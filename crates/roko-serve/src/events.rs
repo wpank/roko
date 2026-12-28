@@ -113,7 +113,15 @@ pub enum ServerEvent {
     PlanStarted { plan_id: String },
 
     /// A plan execution has completed.
-    PlanCompleted { plan_id: String, success: bool },
+    PlanCompleted {
+        plan_id: String,
+        success: bool,
+        /// How it ended, as the hub's `plan_completed` says it
+        /// (`roko_core::DashboardEvent::PlanCompleted`): `cancelled` or
+        /// `interrupted` for a plan a stop cut off (bug-8f1297).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+    },
 
     /// A runner selected its complete plan set, listed in execution order.
     PlanSetLoaded {
@@ -1069,6 +1077,7 @@ mod tests {
             ServerEvent::PlanCompleted {
                 plan_id: "p1".into(),
                 success: true,
+                outcome: None,
             },
             ServerEvent::TaskStarted {
                 plan_id: "p1".into(),

@@ -830,6 +830,7 @@ async fn bridge_converts_multiple_event_types() {
     sender.publish(roko_core::DashboardEvent::PlanCompleted {
         plan_id: "plan-bridge".to_string(),
         success: true,
+        outcome: None,
     });
     let ev: serde_json::Value =
         serde_json::from_str(&next_ws_text(&mut socket).await).expect("parse plan_completed");

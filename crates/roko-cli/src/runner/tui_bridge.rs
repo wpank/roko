@@ -33,11 +33,14 @@ impl TuiBridge {
         });
     }
 
-    /// A plan has completed (successfully or not).
-    pub fn plan_completed(&self, plan_id: &str, success: bool) {
+    /// A plan has ended with `outcome`, in the words of the run's own
+    /// outcome (`succeeded`, `failed`, `unverified`, `blocked`, `cancelled`,
+    /// `interrupted`); only `succeeded` is a success.
+    pub fn plan_completed(&self, plan_id: &str, outcome: &str) {
         self.sender.publish(DashboardEvent::PlanCompleted {
             plan_id: plan_id.to_string(),
-            success,
+            success: outcome == "succeeded",
+            outcome: Some(outcome.to_string()),
         });
     }
 

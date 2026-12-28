@@ -3,17 +3,22 @@ id = "bug-8f1297"
 kind = "bug"
 title = "A plan a stop cuts off can still read failed: the Graph runner closes a cancelled or interrupted plan with PlanCompleted success false before its run's run_completed, so the snapshot and the portal phase it failed"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p3"
 goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/graph_execution", "roko-core/dashboard", "portal"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "72adfe066"
 source = "found while fixing bug-a4b5bd (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-a4b5bd"
 anchors = ["crates/roko-cli/src/graph_execution/plan_runner.rs::close_plan", "crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::apply", "apps/portal/src/lib/runState/run.ts::planCompleted"]
 links = { depends_on = [], blocks = [], related = ["bug-a4b5bd"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_plan_a_stop_cut_off_reads_as_stopped' crates/roko-core/src && grep -rqw 'fn a_run_serve_shuts_down_leaves_its_plan_interrupted' crates/roko-cli/src && grep -q \"event.outcome === 'cancelled'\" apps/portal/src/lib/runState/run.ts && cargo test -p roko-core --lib a_plan_a_stop_cut_off_reads_as_stopped && cargo test -p roko-cli --lib -- a_cancelled_run_reports_interrupted_tasks_as_cancelled a_run_serve_shuts_down_leaves_its_plan_interrupted a_stopped_plan_ends_in_its_runs_words"
 +++
 
 ## Problem
@@ -50,3 +55,22 @@ mid-task).
 ## Done when
 
 A cancelled and an interrupted plan run's plans read `cancelled` and `interrupted` in the snapshot and the portal.
+
+## Update 2026-12-28: the order confirmed, and the runner says how the plan ended
+
+Confirmed on real stopped runs (work/r3-small-followups): roko-cli's plan_runner child tests run a two-task plan
+whose second task's provider works until it is stopped, and stop it with a cancel request
+(`a_cancelled_run_reports_interrupted_tasks_as_cancelled`) or as `roko serve`'s shutdown does
+(`a_run_serve_shuts_down_leaves_its_plan_interrupted`). In both the hub's `plan_completed` comes before its
+`run_completed`, and on main the hub's snapshot read the plan `failed` beside a run that read `cancelled` or
+`interrupted`.
+
+Fixed at the source: `DashboardEvent::PlanCompleted` (and serve's `ServerEvent::PlanCompleted`) carry an optional
+`outcome` in the run's words. The Graph runner says it for every plan it closes (`plan_end_word`: a stop reads as its
+run does, `interrupted` for serve's shutdown and `cancelled` for any other stop or an operator's cancel; otherwise the
+plan's outcome label, `blocked` for a plan that never started, `cancelled` for one cancelled before it started).
+roko-core's snapshot and the portal's fold read a `cancelled` or `interrupted` outcome as that phase, counted neither
+completed nor failed, as `run_completed` does for plans still running (bug-a4b5bd); anything else, and an event that
+says no outcome, reads by `success` as before. Serve carries the outcome both ways between its bus and the hub, its
+own closes of a plan say how a stop ended it, and a one-shot run's plan ends with the run's verdict. The terminal's
+event lines and `serve_client`'s print say `cancelled` or `interrupted` too.

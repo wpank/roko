@@ -931,7 +931,11 @@ impl EventConsumer for DashboardEventBridge {
                         task_id: workflow_task_id(run_id),
                         outcome: workflow_outcome_label(outcome),
                     },
-                    DashboardEvent::PlanCompleted { plan_id, success },
+                    DashboardEvent::PlanCompleted {
+                        plan_id,
+                        success,
+                        outcome: None,
+                    },
                 ]
             }
             _ => Vec::new(),
@@ -1867,9 +1871,14 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
         ServerEvent::PlanSetLoaded { plans } => Some(DashboardEvent::PlanSetLoaded {
             plans: plans.clone(),
         }),
-        ServerEvent::PlanCompleted { plan_id, success } => Some(DashboardEvent::PlanCompleted {
+        ServerEvent::PlanCompleted {
+            plan_id,
+            success,
+            outcome,
+        } => Some(DashboardEvent::PlanCompleted {
             plan_id: plan_id.clone(),
             success: *success,
+            outcome: outcome.clone(),
         }),
         ServerEvent::AgentSpawned {
             agent_id,
@@ -2013,11 +2022,15 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
             plan_id: run_plan_id(run_id),
             tasks_total: 0,
         }),
+        // Its plan ends as the run did: a stop is no failure (bug-8f1297).
         ServerEvent::RunCompleted {
-            run_id, success, ..
+            run_id,
+            success,
+            verdict,
         } => Some(DashboardEvent::PlanCompleted {
             plan_id: run_plan_id(run_id),
             success: *success,
+            outcome: verdict.map(|verdict| verdict.as_str().to_string()),
         }),
         // Map agent lifecycle events from the supervisor.
         ServerEvent::AgentStarted { agent_id, .. } => Some(DashboardEvent::AgentSpawned {
@@ -2259,9 +2272,14 @@ fn dashboard_event_to_server(event: &roko_core::DashboardEvent) -> Option<Server
         DashboardEvent::PlanStarted { plan_id, .. } => Some(ServerEvent::PlanStarted {
             plan_id: plan_id.clone(),
         }),
-        DashboardEvent::PlanCompleted { plan_id, success } => Some(ServerEvent::PlanCompleted {
+        DashboardEvent::PlanCompleted {
+            plan_id,
+            success,
+            outcome,
+        } => Some(ServerEvent::PlanCompleted {
             plan_id: plan_id.clone(),
             success: *success,
+            outcome: outcome.clone(),
         }),
         DashboardEvent::PlanSetLoaded { plans } => Some(ServerEvent::PlanSetLoaded {
             plans: plans.clone(),
@@ -3721,6 +3739,7 @@ mod plan_set_event_mapping_tests {
             Some(roko_core::DashboardEvent::PlanCompleted {
                 plan_id: run_plan_id(run_id),
                 success: true,
+                outcome: Some("succeeded".into()),
             })
         );
         assert_eq!(run_plan_id("r1"), "run-r1");

@@ -792,6 +792,7 @@ mod tests {
         status.apply(&DashboardEvent::PlanCompleted {
             plan_id: "p1".to_string(),
             success: true,
+            outcome: None,
         });
         let file = status.to_file();
         assert_eq!((file.running_tasks, file.finished_tasks), (0, 1));

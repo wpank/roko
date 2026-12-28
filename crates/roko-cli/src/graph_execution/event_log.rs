@@ -1207,6 +1207,7 @@ mod tests {
         sender.publish(DashboardEvent::PlanCompleted {
             plan_id: refused.to_string(),
             success: false,
+            outcome: None,
         });
         sender.publish(DashboardEvent::RunCompleted {
             run_id: Some("da891352-1709-45bf-bc8c-ac8417494046".to_string()),

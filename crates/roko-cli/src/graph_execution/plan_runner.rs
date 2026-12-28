@@ -1688,14 +1688,15 @@ fn close_run_manifest(ctx: &PlanRunContext<'_>, run_id: &str, status: GraphCheck
     super::loop_audit::audit_tick(ctx.workdir, ctx.learning, run_id, ctx.graph_tui_bridge);
 }
 
-/// Close plan `plan_id`, which [`run_one_plan`] ran and which ended
-/// `succeeded` with its tasks settled as `tasks`. The run's feedback facade
-/// hears it first, as one [`FeedbackEvent::PlanCompleted`] (q-6b7cca option
-/// 2, gap-a960a1), then the live views do; so with affect on, the daimon
-/// sink has saved the affect state by the time a live view sees the plan
-/// close. The event counts the tasks as the plan's run-metrics row does
-/// ([`plan_metrics`]) and carries the plan's settled spend. A plan that never
-/// started (blocked, or cancelled before it started) is closed by the
+/// Close plan `plan_id`, which [`run_one_plan`] ran and which ended with
+/// `outcome`, cut off by `stopped_by` when a stop ended it, its tasks settled
+/// as `tasks`. The run's feedback facade hears it first, as one
+/// [`FeedbackEvent::PlanCompleted`] (q-6b7cca option 2, gap-a960a1), then the
+/// live views do, told how it ended ([`plan_end_word`]); so with affect on,
+/// the daimon sink has saved the affect state by the time a live view sees
+/// the plan close. The event counts the tasks as the plan's run-metrics row
+/// does ([`plan_metrics`]) and carries the plan's settled spend. A plan that
+/// never started (blocked, or cancelled before it started) is closed by the
 /// plan-set driver and sends no event; a plan the operator runs again closes
 /// once per run.
 ///
@@ -1703,13 +1704,14 @@ fn close_run_manifest(ctx: &PlanRunContext<'_>, run_id: &str, status: GraphCheck
 async fn close_plan(
     ctx: &PlanRunContext<'_>,
     plan_id: &str,
-    succeeded: bool,
+    outcome: PlanOutcome,
+    stopped_by: Option<PlanRunInterrupt>,
     tasks: TaskVerdictCounts,
 ) {
     if let Some(facade) = ctx.feedback {
         let event = crate::runtime_feedback::FeedbackEvent::PlanCompleted {
             plan_id: plan_id.to_string(),
-            succeeded,
+            succeeded: outcome.succeeded(),
             tasks_completed: tasks.passed,
             tasks_failed: tasks.failed,
             total_cost_usd: ctx
@@ -1721,7 +1723,24 @@ async fn close_plan(
             tracing::warn!(plan_id, %error, "plan completion feedback failed (non-fatal)");
         }
     }
-    ctx.graph_tui_bridge.plan_completed(plan_id, succeeded);
+    ctx.graph_tui_bridge
+        .plan_completed(plan_id, plan_end_word(outcome, stopped_by));
+}
+
+/// How a plan that ended with `outcome` says it ended in its
+/// `PlanCompleted` (bug-8f1297): in the words of its run's own outcome
+/// ([`graph_run_outcome`]), so that a plan a stop cut off reads as its run
+/// does, `interrupted` when `roko serve`'s shutdown stopped it (`stopped_by`)
+/// and `cancelled` for any other stop or an operator's cancel, never failed.
+/// Any other end says its label.
+fn plan_end_word(outcome: PlanOutcome, stopped_by: Option<PlanRunInterrupt>) -> &'static str {
+    match outcome {
+        PlanOutcome::Interrupted if stopped_by == Some(PlanRunInterrupt::Shutdown) => {
+            roko_serve::interrupted_runs::INTERRUPTED
+        }
+        PlanOutcome::Interrupted | PlanOutcome::Cancelled => PlanOutcome::Cancelled.label(),
+        outcome => outcome.label(),
+    }
 }
 
 /// The `budget_carried` event of plan `plan_id`, which resumed with
@@ -1995,7 +2014,7 @@ fn report_blocked_plan(
         }
     };
     graph_tui_bridge.log_event("graph.plan_blocked", &message);
-    graph_tui_bridge.plan_completed(plan_id, false);
+    graph_tui_bridge.plan_completed(plan_id, PlanOutcome::Blocked.label());
 }
 
 /// Drain pending TUI commands (gap-c002bb).
@@ -2658,7 +2677,7 @@ async fn run_one_plan(
                 ));
                 tracing::error!(plan_id = %plan.id, error = %e, "failed to build rich topology for plan");
                 let result = PlanRunResult::failed(tasks.len());
-                close_plan(ctx, &plan.id, false, result.tasks).await;
+                close_plan(ctx, &plan.id, result.outcome, None, result.tasks).await;
                 return Ok(result);
             }
         }
@@ -2684,7 +2703,7 @@ async fn run_one_plan(
                 ));
                 tracing::error!(plan_id = %plan.id, error = %e, "failed to convert plan to graph");
                 let result = PlanRunResult::failed(tasks.len());
-                close_plan(ctx, &plan.id, false, result.tasks).await;
+                close_plan(ctx, &plan.id, result.outcome, None, result.tasks).await;
                 return Ok(result);
             }
         }
@@ -2872,7 +2891,7 @@ async fn run_one_plan(
             tracing::error!(plan_id = %plan.id, issue, "validation error");
         }
         let result = PlanRunResult::failed(tasks.len());
-        close_plan(ctx, &plan.id, false, result.tasks).await;
+        close_plan(ctx, &plan.id, result.outcome, None, result.tasks).await;
         close_run_manifest(ctx, &run_id, GraphCheckpointStatus::Failed);
         checkpoint.finish(false)?;
         return Ok(result);
@@ -2998,13 +3017,13 @@ async fn run_one_plan(
         // Without the graph's result no task's verdict is known, so none
         // counts as passed.
         let task_verdicts = TaskVerdictCounts::not_run(tasks.len());
-        close_plan(ctx, &plan.id, false, task_verdicts).await;
         let outcome = plan_outcome(
             false,
             task_verdicts,
             interrupted_by.is_some(),
             was_cancelled_by_tui,
         );
+        close_plan(ctx, &plan.id, outcome, interrupted_by, task_verdicts).await;
         checkpoint.record_task_outcomes(&TaskOutcomeSummary::default())?;
         checkpoint.record_stop_cause(stop_cause(outcome, interrupted_by))?;
         close_run_manifest(ctx, &run_id, plan_checkpoint_status(outcome));
@@ -3284,7 +3303,7 @@ async fn run_one_plan(
             &plan_stopped_message(&plan.id, reason, task_verdicts, plan_task_count),
         );
     }
-    close_plan(ctx, &plan.id, outcome.succeeded(), task_verdicts).await;
+    close_plan(ctx, &plan.id, outcome, interrupted_by, task_verdicts).await;
 
     if !ctx.quiet && !ctx.json {
         if was_cancelled_by_tui {
@@ -5417,9 +5436,9 @@ max_retries = 0
                 roko_core::DashboardEvent::PlanStarted { plan_id, .. } => {
                     Some(format!("start {plan_id}"))
                 }
-                roko_core::DashboardEvent::PlanCompleted { plan_id, success } => {
-                    Some(format!("end {plan_id} {success}"))
-                }
+                roko_core::DashboardEvent::PlanCompleted {
+                    plan_id, success, ..
+                } => Some(format!("end {plan_id} {success}")),
                 _ => None,
             })
             .collect()
@@ -7332,22 +7351,15 @@ exec sleep 60
     #[cfg(unix)]
     const CANCELLED_RUN_DIR: &str = "ROKO_CANCELLED_RUN_CHILD_DIR";
 
-    /// bug-1d09e8: a run that a cancel request stops after T1 passed and
-    /// while T2 ran reads as a stop, not a failure. T2 ends `cancelled` with
-    /// no failure event; the run names the cancel, not a SIGINT, says where
-    /// its tasks stand, and publishes no error; the checkpoint keeps T2 apart
-    /// from the failed tasks. The cancel signals every agent its process
-    /// runs, so the run happens in a child test process.
+    /// A workspace in `dir` with plan `plan`: T1 passes on the fake provider,
+    /// then T2 runs on a provider that marks the start of its agent call (one
+    /// with `--print`; a probe gets a version) in `hanging-started` and then
+    /// works until it is stopped.
     #[cfg(unix)]
-    #[test]
-    fn a_cancelled_run_reports_interrupted_tasks_as_cancelled() {
+    fn hanging_second_task_workspace(dir: &Path, plan: &str) {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        // T2 runs on a provider that marks the start of its agent call (one
-        // with `--print`; a probe gets a version) and then works until it is
-        // stopped.
-        let hanging = dir.path().join("hanging-provider.sh");
+        let hanging = dir.join("hanging-provider.sh");
         std::fs::write(
             &hanging,
             "#!/bin/sh\n\
@@ -7360,7 +7372,7 @@ exec sleep 60
         std::fs::set_permissions(&hanging, std::fs::Permissions::from_mode(0o755))
             .expect("make the provider executable");
         fake_provider_workspace(
-            dir.path(),
+            dir,
             0.0,
             &format!(
                 "\n[providers.hanging-cli]\nkind = \"claude_cli\"\ncommand = {:?}\n\n\
@@ -7370,14 +7382,14 @@ exec sleep 60
             ),
         );
         write_verify_plan(
-            dir.path(),
-            "cancelled",
+            dir,
+            plan,
             "",
             &[("T1", &[], "touch T1.verified"), ("T2", &["T1"], "true")],
         );
-        let tasks = dir.path().join("plans/cancelled/tasks.toml");
-        let plan = std::fs::read_to_string(&tasks).expect("tasks.toml");
-        let (first, second) = plan.split_once("id = \"T2\"").expect("T2");
+        let tasks = dir.join(format!("plans/{plan}/tasks.toml"));
+        let text = std::fs::read_to_string(&tasks).expect("tasks.toml");
+        let (first, second) = text.split_once("id = \"T2\"").expect("T2");
         std::fs::write(
             &tasks,
             format!(
@@ -7386,14 +7398,21 @@ exec sleep 60
             ),
         )
         .expect("route T2 to the hanging provider");
+    }
 
+    /// Run the child test `child` of this module in a test process of its
+    /// own, with `dir` in its `env`, and check that it ran and passed. A stop
+    /// signals every agent its process runs, so a run that is stopped runs
+    /// in a child.
+    #[cfg(unix)]
+    fn run_child_test(child: &str, env: &str, dir: &Path) {
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 "--exact",
-                "graph_execution::plan_runner::tests::cancelled_run_child",
+                &format!("graph_execution::plan_runner::tests::{child}"),
                 "--nocapture",
             ])
-            .env(CANCELLED_RUN_DIR, dir.path())
+            .env(env, dir)
             .output()
             .expect("run the child test");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -7403,6 +7422,87 @@ exec sleep 60
             stdout.contains("1 passed"),
             "the child test did not run: {stdout}"
         );
+    }
+
+    /// The run of plan `plan` in `workdir` ([`hanging_second_task_workspace`]),
+    /// stopped by `stop` once T2's provider runs: its exit code is the stop's,
+    /// and its hub holds what it published.
+    #[cfg(unix)]
+    async fn run_stopped_once_the_second_task_runs(
+        workdir: &Path,
+        stop: PlanRunInterrupt,
+    ) -> crate::state_hub::SharedStateHub {
+        let interrupt = PlanRunInterruptHandle::default();
+        let run = tokio::spawn({
+            let workdir = workdir.to_path_buf();
+            let interrupt = interrupt.clone();
+            async move { run_plan_set(&workdir, Some(1), Some(interrupt)).await }
+        });
+        let started = workdir.join("hanging-started");
+        for _ in 0..800 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(started.exists(), "T2's provider started");
+
+        interrupt.request(stop);
+        let (exit_code, _, hub) = run.await.expect("the plan run");
+        assert_eq!(exit_code, stop.exit_code());
+        hub
+    }
+
+    /// bug-8f1297: the plan `plan` a stop cut off closed before its run
+    /// ended, and the hub's snapshot reads it as the run's `outcome`, which
+    /// the plan's `plan_completed` said, never failed.
+    #[cfg(unix)]
+    fn assert_the_stopped_plan_reads(
+        hub: &crate::state_hub::SharedStateHub,
+        plan: &str,
+        outcome: &str,
+    ) {
+        use roko_core::DashboardEvent;
+
+        let events = hub
+            .subscribe_events_from(0)
+            .replay
+            .into_iter()
+            .map(|envelope| envelope.payload)
+            .collect::<Vec<_>>();
+        let closed = events
+            .iter()
+            .position(|event| {
+                matches!(event, DashboardEvent::PlanCompleted { plan_id, .. } if plan_id == plan)
+            })
+            .expect("the plan closed");
+        let ended = events
+            .iter()
+            .position(|event| matches!(event, DashboardEvent::RunCompleted { .. }))
+            .expect("the run ended");
+        assert!(closed < ended, "the plan closes before its run ends");
+        let snapshot = hub.current_snapshot();
+        assert_eq!(snapshot.run_outcome.as_deref(), Some(outcome));
+        assert_eq!(snapshot.plans[plan].phase, outcome);
+        assert_eq!(
+            (snapshot.stats.plans_completed, snapshot.stats.plans_failed),
+            (0, 0)
+        );
+    }
+
+    /// bug-1d09e8: a run that a cancel request stops after T1 passed and
+    /// while T2 ran reads as a stop, not a failure. T2 ends `cancelled` with
+    /// no failure event; the run names the cancel, not a SIGINT, says where
+    /// its tasks stand, and publishes no error; the checkpoint keeps T2 apart
+    /// from the failed tasks; the plan reads `cancelled`, as the run does
+    /// (bug-8f1297). The cancel signals every agent its process runs, so the
+    /// run happens in a child test process.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_run_reports_interrupted_tasks_as_cancelled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        hanging_second_task_workspace(dir.path(), "cancelled");
+        run_child_test("cancelled_run_child", CANCELLED_RUN_DIR, dir.path());
 
         let outcomes = crate::graph_checkpoint::canonical_task_outcomes(dir.path(), "cancelled")
             .expect("the checkpoint's task outcomes");
@@ -7426,24 +7526,8 @@ exec sleep 60
         let Some(workdir) = std::env::var_os(CANCELLED_RUN_DIR).map(PathBuf::from) else {
             return;
         };
-        let interrupt = PlanRunInterruptHandle::default();
-        let run = tokio::spawn({
-            let workdir = workdir.clone();
-            let interrupt = interrupt.clone();
-            async move { run_plan_set(&workdir, Some(1), Some(interrupt)).await }
-        });
-        let started = workdir.join("hanging-started");
-        for _ in 0..800 {
-            if started.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(started.exists(), "T2's provider started");
-
-        interrupt.request(PlanRunInterrupt::Cancel);
-        let (exit_code, _, hub) = run.await.expect("the plan run");
-        assert_eq!(exit_code, PlanRunInterrupt::Cancel.exit_code());
+        let hub = run_stopped_once_the_second_task_runs(&workdir, PlanRunInterrupt::Cancel).await;
+        assert_the_stopped_plan_reads(&hub, "cancelled", "cancelled");
 
         let events = hub
             .subscribe_events_from(0)
@@ -7498,6 +7582,42 @@ exec sleep 60
             !notes.iter().any(|note| note.contains("SIGINT")),
             "{notes:#?}"
         );
+    }
+
+    /// Where [`a_run_serve_shuts_down_leaves_its_plan_interrupted`] tells
+    /// [`shutdown_run_child`] to run its plan.
+    #[cfg(unix)]
+    const SHUTDOWN_RUN_DIR: &str = "ROKO_SHUTDOWN_RUN_CHILD_DIR";
+
+    /// bug-8f1297: a run that `roko serve`'s shutdown stops while T2 runs
+    /// ends `interrupted`, and so does its plan, which closes before the run
+    /// ends: the hub's snapshot reads it interrupted, not failed, and the
+    /// checkpoint names the shutdown.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_serve_shuts_down_leaves_its_plan_interrupted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        hanging_second_task_workspace(dir.path(), "stopped");
+        run_child_test("shutdown_run_child", SHUTDOWN_RUN_DIR, dir.path());
+
+        assert_eq!(
+            crate::graph_checkpoint::canonical_stop_cause(dir.path(), "stopped").as_deref(),
+            Some("shutdown")
+        );
+    }
+
+    /// The run of [`a_run_serve_shuts_down_leaves_its_plan_interrupted`]: it
+    /// runs the plan in that test's workspace and stops it as serve's
+    /// shutdown does once T2's provider runs. Without the workspace it does
+    /// nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_run_child() {
+        let Some(workdir) = std::env::var_os(SHUTDOWN_RUN_DIR).map(PathBuf::from) else {
+            return;
+        };
+        let hub = run_stopped_once_the_second_task_runs(&workdir, PlanRunInterrupt::Shutdown).await;
+        assert_the_stopped_plan_reads(&hub, "stopped", "interrupted");
     }
 
     /// Where [`interrupt_stops_running_gate_command`] tells
@@ -8003,6 +8123,33 @@ exec sleep 60
             ..counts(2, 0, 0, 1)
         };
         assert_eq!(stopped_and_failed.outcome(), PlanOutcome::Failed);
+    }
+
+    /// bug-8f1297: a plan a stop cut off says it ended as its run does, for
+    /// every stop: `interrupted` when serve's shutdown stopped it, else
+    /// `cancelled`, never `failed`. Any other end says its label.
+    #[test]
+    fn a_stopped_plan_ends_in_its_runs_words() {
+        for stop in PlanRunInterrupt::ALL {
+            let interrupt = PlanRunInterruptHandle::default();
+            interrupt.request(stop);
+            let run = graph_run_outcome(Some(stop.exit_code()), &interrupt);
+            assert_eq!(
+                plan_end_word(PlanOutcome::Interrupted, Some(stop)),
+                run,
+                "{stop:?}"
+            );
+            assert_ne!(run, "failed", "{stop:?}");
+        }
+        assert_eq!(plan_end_word(PlanOutcome::Cancelled, None), "cancelled");
+        for outcome in [
+            PlanOutcome::Succeeded,
+            PlanOutcome::Unverified,
+            PlanOutcome::Failed,
+            PlanOutcome::Blocked,
+        ] {
+            assert_eq!(plan_end_word(outcome, None), outcome.label());
+        }
     }
 
     /// bug-103bce: each task that failed by its own error says why in the

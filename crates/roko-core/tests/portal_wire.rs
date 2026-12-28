@@ -195,6 +195,7 @@ fn plan_completed(success: bool) -> DashboardEvent {
     DashboardEvent::PlanCompleted {
         plan_id: PLAN.into(),
         success,
+        outcome: None,
     }
 }
 

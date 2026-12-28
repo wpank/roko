@@ -914,6 +914,8 @@ fn launch_single_plan_run(
                 bus.publish(ServerEvent::PlanCompleted {
                     plan_id: plan_id.clone(),
                     success,
+                    // A stop is no failure (bug-8f1297).
+                    outcome: stopped.map(|stopped| stopped.as_str().to_string()),
                 });
             }
             publish_plan_run_completed(&bus, &run_id, status.state);
@@ -1339,6 +1341,7 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
         state.event_bus.publish(ServerEvent::PlanCompleted {
             plan_id: id.to_string(),
             success: false,
+            outcome: Some(RunState::Cancelled.as_str().to_string()),
         });
         // The aborted task never reached its own run_completed.
         publish_plan_run_completed(&state.event_bus, &run_id, RunState::Cancelled);

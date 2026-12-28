@@ -1756,6 +1756,7 @@ impl CliRuntime for HubLifecycleRuntime {
         hub.publish(roko_core::DashboardEvent::PlanCompleted {
             plan_id,
             success: true,
+            outcome: None,
         });
         hub.publish(roko_core::DashboardEvent::RunCompleted {
             run_id: None,
@@ -1843,14 +1844,16 @@ async fn plan_completions_of_single_plan_run(fail_before_start: bool) -> Vec<boo
         .replay_from(0)
         .into_iter()
         .filter_map(|envelope| match envelope.payload {
-            roko_core::DashboardEvent::PlanCompleted { plan_id, success } if plan_id == "hello" => {
-                Some(success)
-            }
+            roko_core::DashboardEvent::PlanCompleted {
+                plan_id, success, ..
+            } if plan_id == "hello" => Some(success),
             _ => None,
         })
         .collect::<Vec<_>>();
     while let Ok(envelope) = bus.try_recv() {
-        if let ServerEvent::PlanCompleted { plan_id, success } = envelope.payload
+        if let ServerEvent::PlanCompleted {
+            plan_id, success, ..
+        } = envelope.payload
             && plan_id == "hello"
         {
             completions.push(success);

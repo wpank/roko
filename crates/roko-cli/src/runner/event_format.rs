@@ -22,10 +22,18 @@ pub(crate) fn format_dashboard_event(
         DashboardEvent::PlanStarted { plan_id, .. } => {
             (format!("[{plan_id}]"), ">", format!("Plan started"))
         }
-        DashboardEvent::PlanCompleted { plan_id, success } => {
-            let outcome = if *success { "completed" } else { "failed" };
-            let icon = if *success { "+" } else { "x" };
-            (format!("[{plan_id}]"), icon, format!("Plan {outcome}"))
+        DashboardEvent::PlanCompleted {
+            plan_id,
+            success,
+            outcome,
+        } => {
+            // A plan a stop cut off says so; a stop is no failure (bug-8f1297).
+            let (ended, icon) = match outcome.as_deref() {
+                Some(stop @ ("cancelled" | "interrupted")) => (stop, "-"),
+                _ if *success => ("completed", "+"),
+                _ => ("failed", "x"),
+            };
+            (format!("[{plan_id}]"), icon, format!("Plan {ended}"))
         }
         DashboardEvent::PlanSetLoaded { plans } => {
             let tasks: usize = plans.iter().map(|plan| plan.tasks_total).sum();
@@ -557,6 +565,7 @@ mod tests {
         let event = DashboardEvent::PlanCompleted {
             plan_id: "p".to_string(),
             success: true,
+            outcome: None,
         };
         let colored = format_dashboard_event(&event, true).unwrap();
         assert!(colored.contains("\x1b[32m"), "expected green ANSI");

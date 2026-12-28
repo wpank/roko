@@ -170,7 +170,7 @@ flowchart TD
 | **Task** | `max_task_usd` | 0.0 (unlimited) | One task attempt | Multiplied by tier multiplier for effective limit |
 | **Turn** | `max_turn_usd` | 0.0 (unlimited) | One agent turn | Runner aborts turn if single-call cost exceeds ceiling |
 | **Task retry** | `max_task_retry_usd` | 5.0 | All attempts for one task | Suppresses retry, marks task failed with "cumulative cost cap exceeded" |
-| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC), the workspace's runs and commands | Reads the costs log again, rotated archives included, before every model call of plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools; distillation is skipped quietly. An unpriced call or an unreadable log refuses (unknown spend) |
+| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC), the workspace's runs and commands | Reads the costs log again, rotated archives included, before every model call of plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools and the per-agent sidecar; dream cycles and distillation are skipped quietly. An unpriced call or an unreadable log refuses (unknown spend) |
 | **Session** | `max_session_usd` | 0.0 (unlimited) | One ACP or chat session | Checked before each model call of the session; an unpriced call leaves its spend unknown, which refuses |
 | **Agent lifetime** | `max_agent_lifetime_usd` | 0.0 (unlimited) | Agent's cumulative history | Emits `AgentBudgetExhausted` event, drains agent |
 

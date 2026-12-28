@@ -40,7 +40,7 @@ pub struct BudgetConfig {
 | `max_task_usd` | Single task attempt | 0.0 (unlimited) | Base ceiling, scaled by tier multiplier |
 | `max_turn_usd` | Single provider turn | 0.0 (unlimited) | Rejects response if turn cost exceeds |
 | `max_task_retry_usd` | All retries for one task | 5.0 | Suppresses retry when cumulative retry cost exceeds |
-| `max_daily_usd` | Calendar day (UTC), the runs and commands that record to the costs log | 0.0 (unlimited) | Reads the costs log again, rotated archives included, before every model call; refuses on unknown spend (an unpriced call, an unreadable log); distillation is skipped quietly |
+| `max_daily_usd` | Calendar day (UTC), the runs and commands that record to the costs log | 0.0 (unlimited) | Reads the costs log again, rotated archives included, before every model call; refuses on unknown spend (an unpriced call, an unreadable log); a sidecar turn is refused, and dream cycles and distillation are skipped quietly |
 | `max_session_usd` | One ACP or chat session | 0.0 (unlimited) | Checked before each model call of the session; refuses on unknown spend |
 | `max_agent_lifetime_usd` | Agent's entire lifetime | 0.0 (unlimited) | Emits `AgentBudgetExhausted` and drains agent |
 

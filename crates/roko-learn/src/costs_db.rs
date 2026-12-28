@@ -80,6 +80,44 @@ pub struct CostRecord {
     pub price_snapshot_id: Option<String>,
 }
 
+impl CostRecord {
+    /// The row of one model call made outside a plan run (a sidecar turn, a
+    /// dream review, a provider probe; gap-48fca4): made now by `role` on
+    /// `model` at `provider`, with the tokens and the cost `usage` reports,
+    /// priced when the usage shows its cost ([`Usage::has_known_cost`], as a
+    /// chat turn's row is).
+    #[must_use]
+    pub fn of_call(
+        role: &str,
+        model: &str,
+        provider: &str,
+        usage: &Usage,
+        duration_ms: u64,
+        success: bool,
+    ) -> Self {
+        Self {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            model: model.to_string(),
+            provider: provider.to_string(),
+            role: role.to_string(),
+            plan_id: String::new(),
+            task_id: String::new(),
+            complexity_band: "standard".to_string(),
+            input_tokens: u64::from(usage.input_tokens),
+            output_tokens: u64::from(usage.output_tokens),
+            cached_tokens: u64::from(usage.cache_read_tokens),
+            cost_usd: f64::from(usage.cost_usd),
+            duration_ms,
+            success,
+            session_id: String::new(),
+            cost_source: CostSource::Unknown,
+            priced: Some(usage.has_known_cost()),
+            api_equiv_usd: None,
+            price_snapshot_id: None,
+        }
+    }
+}
+
 /// One payment entry for a paid feed request or metered session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaymentCostRecord {

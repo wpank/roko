@@ -328,7 +328,15 @@ async fn provider_health(
     })
 }
 
-/// `POST /api/providers/{id}/test` — send a minimal live request through the provider.
+/// The role a provider probe's cost row names.
+const PROBE_ROLE: &str = "probe";
+
+/// `POST /api/providers/{id}/test` — send a minimal live request through the
+/// provider. A probe that answered is a paid call: its cost row, role
+/// [`PROBE_ROLE`], reaches `.roko/learn/costs.jsonl`, so the day's spend
+/// counts it (gap-48fca4). A spent day does not refuse it: whether
+/// `[budget] max_daily_usd` should refuse an operator's probe is Will's
+/// question q-8d9d27.
 async fn test_provider(
     State(state): State<Arc<AppState>>,
     Path(provider_id): Path<String>,
@@ -383,6 +391,17 @@ async fn test_provider(
         }
     };
 
+    if success {
+        record_probe_spend(
+            &state.workdir,
+            &model_slug,
+            &provider_id,
+            &usage,
+            latency_ms,
+        )
+        .await;
+    }
+
     // The probe is a single-shot request, so use the same end-to-end latency
     // for both TTFT and total latency until streaming timings are available.
     state.latency_registry.record(
@@ -405,6 +424,41 @@ async fn test_provider(
         response: response_text,
         error: error_text,
     }))
+}
+
+/// Write the cost row of a probe of `provider` on `model` that answered with
+/// `usage` after `duration_ms`. Best-effort: a row that is not written is
+/// logged.
+async fn record_probe_spend(
+    workdir: &std::path::Path,
+    model: &str,
+    provider: &str,
+    usage: &roko_core::foundation::TokenUsage,
+    duration_ms: u64,
+) {
+    let usage = roko_agent::Usage {
+        input_tokens: u32::try_from(usage.input_tokens).unwrap_or(u32::MAX),
+        output_tokens: u32::try_from(usage.output_tokens).unwrap_or(u32::MAX),
+        cost_usd: usage.cost_usd as f32,
+        ..roko_agent::Usage::default()
+    };
+    let record = roko_learn::costs_db::CostRecord::of_call(
+        PROBE_ROLE,
+        model,
+        provider,
+        &usage,
+        duration_ms,
+        true,
+    );
+    let costs =
+        roko_learn::costs_log::CostsLog::at(roko_fs::RokoLayout::for_project(workdir).costs_path());
+    if let Err(error) = costs.append(&record).await {
+        tracing::warn!(
+            path = %costs.path().display(),
+            %error,
+            "a provider probe's cost row was not written (best-effort)"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1830,6 +1884,23 @@ mod tests {
             "provider probe should send a POST request to the chat completions endpoint: {request}"
         );
         assert!(request.contains("\"content\":\"Say hello.\""));
+
+        // gap-48fca4: the probe is a paid call, and the day's spend counts it.
+        let costs = roko_fs::RokoLayout::for_project(dir.path()).costs_path();
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(costs)
+            .expect("the costs log")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a cost row"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row["role"], PROBE_ROLE, "{row}");
+        assert_eq!(row["model"], "glm-5.1", "{row}");
+        assert_eq!(row["provider"], "zai", "{row}");
+        assert_eq!(row["input_tokens"], 9, "{row}");
+        assert_eq!(row["output_tokens"], 4, "{row}");
+        let cost = row["cost_usd"].as_f64().expect("cost_usd");
+        assert_eq!(row["priced"], cost > 0.0, "{row}");
 
         handle.join().expect("server thread");
     }

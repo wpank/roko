@@ -954,6 +954,7 @@ fn dispatch_error(error: SidecarDispatchError) -> String {
     match error {
         SidecarDispatchError::NotConfigured => "agent has no configured dispatcher".to_string(),
         SidecarDispatchError::DispatchFailed(reason) => format!("dispatch failed: {reason}"),
+        SidecarDispatchError::SpendCeiling(reason) => reason,
     }
 }
 

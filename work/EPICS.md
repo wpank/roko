@@ -105,7 +105,7 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | bench | 125 | 168 | 43 (43) |
 | docs | 54 | 57 | 3 (3) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 907 | 1056 | 149 (149) |
+| none | 931 | 1086 | 155 (155) |
 | paper | 79 | 87 | 8 (8) |
 | rust-cold | 299 | 355 | 56 (56) |
 | rust-hot | 366 | 392 | 26 (26) |

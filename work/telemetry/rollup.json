@@ -1,7 +1,7 @@
 {
  "schema": "roko.work_rollup/1",
  "date": "2026-12-28",
- "head": "264bb9e21",
+ "head": "c2589404f",
  "definitions_sha256": "ee0525db5ff09afe9f0b1509cb0d22162b795f2beae153cf859a98b999f86720",
  "price_snapshot": "prices-2026-09-28",
  "labels": [
@@ -9,13 +9,13 @@
   "API-equivalent (subscription)"
  ],
  "inputs": {
-  "live_events": 2514,
+  "live_events": 2538,
   "backfill_events": 705,
   "invalid_events": 0,
   "harvest_calls_rows": 0
  },
  "all": {
-  "merged_items": 616,
+  "merged_items": 640,
   "attempts": {
    "distribution": {
     "1": 352,
@@ -25,8 +25,8 @@
    "mean": 1.036,
    "coverage": {
     "k": 361,
-    "n": 616,
-    "share": 0.586
+    "n": 640,
+    "share": 0.5641
    }
   },
   "first_try_merge": {
@@ -35,8 +35,8 @@
    "share": 0.9286,
    "coverage": {
     "k": 182,
-    "n": 616,
-    "share": 0.2955
+    "n": 640,
+    "share": 0.2844
    }
   },
   "claim_to_merge_hours": {
@@ -45,19 +45,19 @@
    "p90": 55.033611111111114,
    "coverage": {
     "k": 361,
-    "n": 616,
-    "share": 0.586
+    "n": 640,
+    "share": 0.5641
    }
   },
   "conflict_rate": {
-   "num": 1,
-   "den": 549,
-   "share": 0.0018,
+   "num": 3,
+   "den": 573,
+   "share": 0.0052,
    "abandoned_over_conflict": 2,
    "coverage": {
-    "k": 549,
-    "n": 616,
-    "share": 0.8912
+    "k": 573,
+    "n": 640,
+    "share": 0.8953
    }
   },
   "post_merge_verify_failure": {
@@ -66,19 +66,19 @@
    "share": 0.0087,
    "coverage": {
     "k": 229,
-    "n": 616,
-    "share": 0.3718
+    "n": 640,
+    "share": 0.3578
    }
   },
   "escape": {
    "num": 1,
    "den": 450,
    "share": 0.0022,
-   "pending": 166,
+   "pending": 190,
    "coverage": {
     "k": 450,
-    "n": 616,
-    "share": 0.7305
+    "n": 640,
+    "share": 0.7031
    }
   },
   "interventions": {
@@ -90,8 +90,8 @@
    },
    "coverage": {
     "k": 288,
-    "n": 616,
-    "share": 0.4675
+    "n": 640,
+    "share": 0.45
    }
   },
   "unassisted_merge_share": {
@@ -100,8 +100,8 @@
    "share": 0.9792,
    "coverage": {
     "k": 288,
-    "n": 616,
-    "share": 0.4675
+    "n": 640,
+    "share": 0.45
    }
   },
   "cost_per_merged_item_usd": {
@@ -113,7 +113,7 @@
    "label": "API-equivalent (subscription)",
    "coverage": {
     "k": 0,
-    "n": 616,
+    "n": 640,
     "share": 0.0
    }
   }
@@ -2513,7 +2513,7 @@
     }
    },
    "2026-12-28": {
-    "merged_items": 6,
+    "merged_items": 30,
     "attempts": {
      "distribution": {
       "1": 6,
@@ -2523,8 +2523,8 @@
      "mean": 1,
      "coverage": {
       "k": 6,
-      "n": 6,
-      "share": 1.0
+      "n": 30,
+      "share": 0.2
      }
     },
     "first_try_merge": {
@@ -2533,7 +2533,7 @@
      "share": null,
      "coverage": {
       "k": 0,
-      "n": 6,
+      "n": 30,
       "share": 0.0
      }
     },
@@ -2543,18 +2543,18 @@
      "p90": 137.7775,
      "coverage": {
       "k": 6,
-      "n": 6,
-      "share": 1.0
+      "n": 30,
+      "share": 0.2
      }
     },
     "conflict_rate": {
-     "num": 0,
-     "den": 6,
-     "share": 0.0,
+     "num": 2,
+     "den": 30,
+     "share": 0.0667,
      "abandoned_over_conflict": 0,
      "coverage": {
-      "k": 6,
-      "n": 6,
+      "k": 30,
+      "n": 30,
       "share": 1.0
      }
     },
@@ -2564,7 +2564,7 @@
      "share": null,
      "coverage": {
       "k": 0,
-      "n": 6,
+      "n": 30,
       "share": 0.0
      }
     },
@@ -2572,10 +2572,10 @@
      "num": 0,
      "den": 0,
      "share": null,
-     "pending": 6,
+     "pending": 30,
      "coverage": {
       "k": 0,
-      "n": 6,
+      "n": 30,
       "share": 0.0
      }
     },
@@ -2588,8 +2588,8 @@
      },
      "coverage": {
       "k": 6,
-      "n": 6,
-      "share": 1.0
+      "n": 30,
+      "share": 0.2
      }
     },
     "unassisted_merge_share": {
@@ -2598,8 +2598,8 @@
      "share": 1.0,
      "coverage": {
       "k": 6,
-      "n": 6,
-      "share": 1.0
+      "n": 30,
+      "share": 0.2
      }
     },
     "cost_per_merged_item_usd": {
@@ -2611,7 +2611,7 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 6,
+      "n": 30,
       "share": 0.0
      }
     }
@@ -2619,7 +2619,7 @@
   },
   "executor": {
    "claude-agent": {
-    "merged_items": 495,
+    "merged_items": 511,
     "attempts": {
      "distribution": {
       "1": 349,
@@ -2629,8 +2629,8 @@
      "mean": 1.036,
      "coverage": {
       "k": 358,
-      "n": 495,
-      "share": 0.7232
+      "n": 511,
+      "share": 0.7006
      }
     },
     "first_try_merge": {
@@ -2639,8 +2639,8 @@
      "share": 0.9286,
      "coverage": {
       "k": 182,
-      "n": 495,
-      "share": 0.3677
+      "n": 511,
+      "share": 0.3562
      }
     },
     "claim_to_merge_hours": {
@@ -2649,19 +2649,19 @@
      "p90": 55.033611111111114,
      "coverage": {
       "k": 358,
-      "n": 495,
-      "share": 0.7232
+      "n": 511,
+      "share": 0.7006
      }
     },
     "conflict_rate": {
      "num": 1,
-     "den": 472,
-     "share": 0.0021,
+     "den": 488,
+     "share": 0.002,
      "abandoned_over_conflict": 1,
      "coverage": {
-      "k": 472,
-      "n": 495,
-      "share": 0.9535
+      "k": 488,
+      "n": 511,
+      "share": 0.955
      }
     },
     "post_merge_verify_failure": {
@@ -2670,19 +2670,19 @@
      "share": 0.01,
      "coverage": {
       "k": 201,
-      "n": 495,
-      "share": 0.4061
+      "n": 511,
+      "share": 0.3933
      }
     },
     "escape": {
      "num": 1,
      "den": 338,
      "share": 0.003,
-     "pending": 157,
+     "pending": 173,
      "coverage": {
       "k": 338,
-      "n": 495,
-      "share": 0.6828
+      "n": 511,
+      "share": 0.6614
      }
     },
     "interventions": {
@@ -2694,8 +2694,8 @@
      },
      "coverage": {
       "k": 285,
-      "n": 495,
-      "share": 0.5758
+      "n": 511,
+      "share": 0.5577
      }
     },
     "unassisted_merge_share": {
@@ -2704,8 +2704,8 @@
      "share": 0.9789,
      "coverage": {
       "k": 285,
-      "n": 495,
-      "share": 0.5758
+      "n": 511,
+      "share": 0.5577
      }
     },
     "cost_per_merged_item_usd": {
@@ -2717,7 +2717,7 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 495,
+      "n": 511,
       "share": 0.0
      }
     }
@@ -2827,7 +2827,7 @@
     }
    },
    "unknown": {
-    "merged_items": 113,
+    "merged_items": 121,
     "attempts": {
      "distribution": {
       "1": 3,
@@ -2837,8 +2837,8 @@
      "mean": 1,
      "coverage": {
       "k": 3,
-      "n": 113,
-      "share": 0.0265
+      "n": 121,
+      "share": 0.0248
      }
     },
     "first_try_merge": {
@@ -2847,7 +2847,7 @@
      "share": null,
      "coverage": {
       "k": 0,
-      "n": 113,
+      "n": 121,
       "share": 0.0
      }
     },
@@ -2857,19 +2857,19 @@
      "p90": 4.328055555555555,
      "coverage": {
       "k": 3,
-      "n": 113,
-      "share": 0.0265
+      "n": 121,
+      "share": 0.0248
      }
     },
     "conflict_rate": {
-     "num": 0,
-     "den": 69,
-     "share": 0.0,
+     "num": 2,
+     "den": 77,
+     "share": 0.026,
      "abandoned_over_conflict": 0,
      "coverage": {
-      "k": 69,
-      "n": 113,
-      "share": 0.6106
+      "k": 77,
+      "n": 121,
+      "share": 0.6364
      }
     },
     "post_merge_verify_failure": {
@@ -2878,19 +2878,19 @@
      "share": 0.0,
      "coverage": {
       "k": 27,
-      "n": 113,
-      "share": 0.2389
+      "n": 121,
+      "share": 0.2231
      }
     },
     "escape": {
      "num": 0,
      "den": 104,
      "share": 0.0,
-     "pending": 9,
+     "pending": 17,
      "coverage": {
       "k": 104,
-      "n": 113,
-      "share": 0.9204
+      "n": 121,
+      "share": 0.8595
      }
     },
     "interventions": {
@@ -2902,8 +2902,8 @@
      },
      "coverage": {
       "k": 3,
-      "n": 113,
-      "share": 0.0265
+      "n": 121,
+      "share": 0.0248
      }
     },
     "unassisted_merge_share": {
@@ -2912,8 +2912,8 @@
      "share": 1.0,
      "coverage": {
       "k": 3,
-      "n": 113,
-      "share": 0.0265
+      "n": 121,
+      "share": 0.0248
      }
     },
     "cost_per_merged_item_usd": {
@@ -2925,7 +2925,7 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 113,
+      "n": 121,
       "share": 0.0
      }
     }
@@ -3141,7 +3141,7 @@
     }
    },
    "bug \u00d7 M": {
-    "merged_items": 50,
+    "merged_items": 56,
     "attempts": {
      "distribution": {
       "1": 29,
@@ -3151,8 +3151,8 @@
      "mean": 1,
      "coverage": {
       "k": 29,
-      "n": 50,
-      "share": 0.58
+      "n": 56,
+      "share": 0.5179
      }
     },
     "first_try_merge": {
@@ -3161,8 +3161,8 @@
      "share": 0.9,
      "coverage": {
       "k": 20,
-      "n": 50,
-      "share": 0.4
+      "n": 56,
+      "share": 0.3571
      }
     },
     "claim_to_merge_hours": {
@@ -3171,19 +3171,19 @@
      "p90": 28.198055555555555,
      "coverage": {
       "k": 29,
-      "n": 50,
-      "share": 0.58
+      "n": 56,
+      "share": 0.5179
      }
     },
     "conflict_rate": {
-     "num": 0,
-     "den": 42,
-     "share": 0.0,
+     "num": 1,
+     "den": 48,
+     "share": 0.0208,
      "abandoned_over_conflict": 0,
      "coverage": {
-      "k": 42,
-      "n": 50,
-      "share": 0.84
+      "k": 48,
+      "n": 56,
+      "share": 0.8571
      }
     },
     "post_merge_verify_failure": {
@@ -3192,19 +3192,19 @@
      "share": 0.0,
      "coverage": {
       "k": 25,
-      "n": 50,
-      "share": 0.5
+      "n": 56,
+      "share": 0.4464
      }
     },
     "escape": {
      "num": 0,
      "den": 45,
      "share": 0.0,
-     "pending": 5,
+     "pending": 11,
      "coverage": {
       "k": 45,
-      "n": 50,
-      "share": 0.9
+      "n": 56,
+      "share": 0.8036
      }
     },
     "interventions": {
@@ -3216,8 +3216,8 @@
      },
      "coverage": {
       "k": 25,
-      "n": 50,
-      "share": 0.5
+      "n": 56,
+      "share": 0.4464
      }
     },
     "unassisted_merge_share": {
@@ -3226,8 +3226,8 @@
      "share": 0.96,
      "coverage": {
       "k": 25,
-      "n": 50,
-      "share": 0.5
+      "n": 56,
+      "share": 0.4464
      }
     },
     "cost_per_merged_item_usd": {
@@ -3239,13 +3239,13 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 50,
+      "n": 56,
       "share": 0.0
      }
     }
    },
    "bug \u00d7 S": {
-    "merged_items": 194,
+    "merged_items": 208,
     "attempts": {
      "distribution": {
       "1": 103,
@@ -3255,8 +3255,8 @@
      "mean": 1,
      "coverage": {
       "k": 103,
-      "n": 194,
-      "share": 0.5309
+      "n": 208,
+      "share": 0.4952
      }
     },
     "first_try_merge": {
@@ -3265,8 +3265,8 @@
      "share": 0.9672,
      "coverage": {
       "k": 61,
-      "n": 194,
-      "share": 0.3144
+      "n": 208,
+      "share": 0.2933
      }
     },
     "claim_to_merge_hours": {
@@ -3275,19 +3275,19 @@
      "p90": 55.028333333333336,
      "coverage": {
       "k": 103,
-      "n": 194,
-      "share": 0.5309
+      "n": 208,
+      "share": 0.4952
      }
     },
     "conflict_rate": {
-     "num": 0,
-     "den": 163,
-     "share": 0.0,
+     "num": 1,
+     "den": 177,
+     "share": 0.0056,
      "abandoned_over_conflict": 0,
      "coverage": {
-      "k": 163,
-      "n": 194,
-      "share": 0.8402
+      "k": 177,
+      "n": 208,
+      "share": 0.851
      }
     },
     "post_merge_verify_failure": {
@@ -3296,19 +3296,19 @@
      "share": 0.0,
      "coverage": {
       "k": 91,
-      "n": 194,
-      "share": 0.4691
+      "n": 208,
+      "share": 0.4375
      }
     },
     "escape": {
      "num": 0,
      "den": 151,
      "share": 0.0,
-     "pending": 43,
+     "pending": 57,
      "coverage": {
       "k": 151,
-      "n": 194,
-      "share": 0.7784
+      "n": 208,
+      "share": 0.726
      }
     },
     "interventions": {
@@ -3320,8 +3320,8 @@
      },
      "coverage": {
       "k": 74,
-      "n": 194,
-      "share": 0.3814
+      "n": 208,
+      "share": 0.3558
      }
     },
     "unassisted_merge_share": {
@@ -3330,8 +3330,8 @@
      "share": 0.973,
      "coverage": {
       "k": 74,
-      "n": 194,
-      "share": 0.3814
+      "n": 208,
+      "share": 0.3558
      }
     },
     "cost_per_merged_item_usd": {
@@ -3343,7 +3343,7 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 194,
+      "n": 208,
       "share": 0.0
      }
     }
@@ -4077,7 +4077,7 @@
     }
    },
    "gap \u00d7 M": {
-    "merged_items": 73,
+    "merged_items": 74,
     "attempts": {
      "distribution": {
       "1": 48,
@@ -4087,8 +4087,8 @@
      "mean": 1,
      "coverage": {
       "k": 48,
-      "n": 73,
-      "share": 0.6575
+      "n": 74,
+      "share": 0.6486
      }
     },
     "first_try_merge": {
@@ -4097,8 +4097,8 @@
      "share": 0.9677,
      "coverage": {
       "k": 31,
-      "n": 73,
-      "share": 0.4247
+      "n": 74,
+      "share": 0.4189
      }
     },
     "claim_to_merge_hours": {
@@ -4107,19 +4107,19 @@
      "p90": 41.60583333333334,
      "coverage": {
       "k": 48,
-      "n": 73,
-      "share": 0.6575
+      "n": 74,
+      "share": 0.6486
      }
     },
     "conflict_rate": {
      "num": 1,
-     "den": 60,
-     "share": 0.0167,
+     "den": 61,
+     "share": 0.0164,
      "abandoned_over_conflict": 0,
      "coverage": {
-      "k": 60,
-      "n": 73,
-      "share": 0.8219
+      "k": 61,
+      "n": 74,
+      "share": 0.8243
      }
     },
     "post_merge_verify_failure": {
@@ -4128,19 +4128,19 @@
      "share": 0.0,
      "coverage": {
       "k": 39,
-      "n": 73,
-      "share": 0.5342
+      "n": 74,
+      "share": 0.527
      }
     },
     "escape": {
      "num": 1,
      "den": 59,
      "share": 0.0169,
-     "pending": 14,
+     "pending": 15,
      "coverage": {
       "k": 59,
-      "n": 73,
-      "share": 0.8082
+      "n": 74,
+      "share": 0.7973
      }
     },
     "interventions": {
@@ -4152,8 +4152,8 @@
      },
      "coverage": {
       "k": 31,
-      "n": 73,
-      "share": 0.4247
+      "n": 74,
+      "share": 0.4189
      }
     },
     "unassisted_merge_share": {
@@ -4162,8 +4162,8 @@
      "share": 0.9677,
      "coverage": {
       "k": 31,
-      "n": 73,
-      "share": 0.4247
+      "n": 74,
+      "share": 0.4189
      }
     },
     "cost_per_merged_item_usd": {
@@ -4175,13 +4175,13 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 73,
+      "n": 74,
       "share": 0.0
      }
     }
    },
    "gap \u00d7 S": {
-    "merged_items": 99,
+    "merged_items": 102,
     "attempts": {
      "distribution": {
       "1": 69,
@@ -4191,8 +4191,8 @@
      "mean": 1.055,
      "coverage": {
       "k": 73,
-      "n": 99,
-      "share": 0.7374
+      "n": 102,
+      "share": 0.7157
      }
     },
     "first_try_merge": {
@@ -4201,8 +4201,8 @@
      "share": 0.92,
      "coverage": {
       "k": 50,
-      "n": 99,
-      "share": 0.5051
+      "n": 102,
+      "share": 0.4902
      }
     },
     "claim_to_merge_hours": {
@@ -4211,19 +4211,19 @@
      "p90": 55.030833333333334,
      "coverage": {
       "k": 73,
-      "n": 99,
-      "share": 0.7374
+      "n": 102,
+      "share": 0.7157
      }
     },
     "conflict_rate": {
      "num": 0,
-     "den": 90,
+     "den": 93,
      "share": 0.0,
      "abandoned_over_conflict": 1,
      "coverage": {
-      "k": 90,
-      "n": 99,
-      "share": 0.9091
+      "k": 93,
+      "n": 102,
+      "share": 0.9118
      }
     },
     "post_merge_verify_failure": {
@@ -4232,19 +4232,19 @@
      "share": 0.0,
      "coverage": {
       "k": 53,
-      "n": 99,
-      "share": 0.5354
+      "n": 102,
+      "share": 0.5196
      }
     },
     "escape": {
      "num": 0,
      "den": 80,
      "share": 0.0,
-     "pending": 19,
+     "pending": 22,
      "coverage": {
       "k": 80,
-      "n": 99,
-      "share": 0.8081
+      "n": 102,
+      "share": 0.7843
      }
     },
     "interventions": {
@@ -4256,8 +4256,8 @@
      },
      "coverage": {
       "k": 60,
-      "n": 99,
-      "share": 0.6061
+      "n": 102,
+      "share": 0.5882
      }
     },
     "unassisted_merge_share": {
@@ -4266,8 +4266,8 @@
      "share": 0.9833,
      "coverage": {
       "k": 60,
-      "n": 99,
-      "share": 0.6061
+      "n": 102,
+      "share": 0.5882
      }
     },
     "cost_per_merged_item_usd": {
@@ -4279,7 +4279,7 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 99,
+      "n": 102,
       "share": 0.0
      }
     }
@@ -5223,7 +5223,7 @@
     }
    },
    "none": {
-    "merged_items": 336,
+    "merged_items": 360,
     "attempts": {
      "distribution": {
       "1": 197,
@@ -5233,8 +5233,8 @@
      "mean": 1.049,
      "coverage": {
       "k": 203,
-      "n": 336,
-      "share": 0.6042
+      "n": 360,
+      "share": 0.5639
      }
     },
     "first_try_merge": {
@@ -5243,8 +5243,8 @@
      "share": 0.9403,
      "coverage": {
       "k": 67,
-      "n": 336,
-      "share": 0.1994
+      "n": 360,
+      "share": 0.1861
      }
     },
     "claim_to_merge_hours": {
@@ -5253,19 +5253,19 @@
      "p90": 55.035833333333336,
      "coverage": {
       "k": 203,
-      "n": 336,
-      "share": 0.6042
+      "n": 360,
+      "share": 0.5639
      }
     },
     "conflict_rate": {
-     "num": 1,
-     "den": 309,
-     "share": 0.0032,
+     "num": 3,
+     "den": 333,
+     "share": 0.009,
      "abandoned_over_conflict": 0,
      "coverage": {
-      "k": 309,
-      "n": 336,
-      "share": 0.9196
+      "k": 333,
+      "n": 360,
+      "share": 0.925
      }
     },
     "post_merge_verify_failure": {
@@ -5274,19 +5274,19 @@
      "share": 0.0,
      "coverage": {
       "k": 88,
-      "n": 336,
-      "share": 0.2619
+      "n": 360,
+      "share": 0.2444
      }
     },
     "escape": {
      "num": 1,
      "den": 205,
      "share": 0.0049,
-     "pending": 131,
+     "pending": 155,
      "coverage": {
       "k": 205,
-      "n": 336,
-      "share": 0.6101
+      "n": 360,
+      "share": 0.5694
      }
     },
     "interventions": {
@@ -5298,8 +5298,8 @@
      },
      "coverage": {
       "k": 156,
-      "n": 336,
-      "share": 0.4643
+      "n": 360,
+      "share": 0.4333
      }
     },
     "unassisted_merge_share": {
@@ -5308,8 +5308,8 @@
      "share": 0.9744,
      "coverage": {
       "k": 156,
-      "n": 336,
-      "share": 0.4643
+      "n": 360,
+      "share": 0.4333
      }
     },
     "cost_per_merged_item_usd": {
@@ -5321,7 +5321,7 @@
      "label": "API-equivalent (subscription)",
      "coverage": {
       "k": 0,
-      "n": 336,
+      "n": 360,
       "share": 0.0
      }
     }
@@ -12723,6 +12723,248 @@
    "tokens_by_join": {},
    "interventions": [],
    "unlabelled_commits": []
+  },
+  {
+   "item": "gap-ba49ce",
+   "merged_at": "2026-12-28T12:09:19Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [
+    "forced-close"
+   ],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-343df3",
+   "merged_at": "2026-12-28T15:54:15Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-4026d8",
+   "merged_at": "2026-12-28T15:54:15Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-95c38a",
+   "merged_at": "2026-12-28T15:54:15Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-a49f41",
+   "merged_at": "2026-12-28T15:54:15Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-1295b1",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-1c8d6f",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-4e71c7",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-6c84f4",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-751680",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-d1b16d",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-fce8cc",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "gap-483c41",
+   "merged_at": "2026-12-28T15:54:16Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-0fc2bb",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-3a9c64",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-7ae4af",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-96c2df",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-c08a48",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-eb3553",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "gap-721364",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "gap-ad42f5",
+   "merged_at": "2026-12-28T15:54:17Z",
+   "executor": "claude-agent",
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-11d0a6",
+   "merged_at": "2026-12-28T15:54:18Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-6f2358",
+   "merged_at": "2026-12-28T15:54:18Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
+  },
+  {
+   "item": "bug-f1c67a",
+   "merged_at": "2026-12-28T15:54:18Z",
+   "executor": null,
+   "attempts": 0,
+   "cost_usd": null,
+   "tokens_by_join": {},
+   "interventions": [],
+   "unlabelled_commits": []
   }
  ],
  "done_without_merge": [
@@ -14162,7 +14404,31 @@
   "find-60e0c6",
   "bug-118d35",
   "bug-acfa17",
-  "bug-db046a"
+  "bug-db046a",
+  "gap-ba49ce",
+  "bug-343df3",
+  "bug-4026d8",
+  "bug-95c38a",
+  "bug-a49f41",
+  "bug-1295b1",
+  "bug-1c8d6f",
+  "bug-4e71c7",
+  "bug-6c84f4",
+  "bug-751680",
+  "bug-d1b16d",
+  "bug-fce8cc",
+  "gap-483c41",
+  "bug-0fc2bb",
+  "bug-3a9c64",
+  "bug-7ae4af",
+  "bug-96c2df",
+  "bug-c08a48",
+  "bug-eb3553",
+  "gap-721364",
+  "gap-ad42f5",
+  "bug-11d0a6",
+  "bug-6f2358",
+  "bug-f1c67a"
  ],
  "backfill": {
   "closed_by_executor": {

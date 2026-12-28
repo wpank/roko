@@ -1815,11 +1815,14 @@ JSON with `--json`). The record names the effect, its run, plan, task, tool and 
 the receipt verdicts, but never the call's arguments. The run has usually ended by then, so the
 result goes to the record, not back to the agent. The `outcome` is `applied` (the call ran and
 succeeded), `failed` (it ran and failed), `rejected`, or `ambiguous`: an earlier approval
-started the call and recorded no result, so the call may have run, and it is not run again. A
-receipt rung runs as `sh -c <command>` in the workspace, with `ROKO_EFFECT_FILE` naming a file
-that holds `{"effect": <hold>, "result": <text>}`, and passes when it exits 0. `approve` and
-`reject` exit 0 for an effect that ends `applied` with every receipt passing, or `rejected`; any
-other outcome exits 1, as does an effect that is unknown or decided already.
+started the call and recorded no result, so the call may have run, and it is not run again
+(a `reject` of such an effect records `ambiguous` too). A decision claims the effect first, so
+`approve` and `reject` of one effect from two places never both decide it: the second is refused
+while the first runs, and records nothing. The record is appended under the file's lock and
+synced. A receipt rung runs as `sh -c <command>` in the workspace, with `ROKO_EFFECT_FILE` naming
+a file that holds `{"effect": <hold>, "result": <text>}`, and passes when it exits 0. `approve`
+and `reject` exit 0 for an effect that ends `applied` with every receipt passing, or `rejected`;
+any other outcome exits 1, as does an effect that is unknown, decided already or being decided.
 
 `roko serve` lists and decides the same effects, with `GET /api/effects` and
 `POST /api/effects/{id}/decision`

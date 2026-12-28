@@ -3,6 +3,16 @@
 //! own manifest writes, serialises their commits. Each commit writes the manifest last, atomically,
 //! naming the next generation, which holds the Activity log's committed length and BLAKE3 hash and
 //! the plan's cost.
+//!
+//! The manifest is replaced through [`roko_core::io::atomic_write_bytes`], which syncs the new
+//! file and its directory, so a power loss leaves the old generation or the new one, never an
+//! empty `checkpoint.json` that a resume cannot read (bug-4026d8).
+//!
+//! What a failed write leaves differs by what changed. The changes the manifest carries itself
+//! (a run's manifest, an `interrupted` mark) take effect only once a write lands: a failed one
+//! leaves [`CommitState::manifest`] as last committed, so the next attempt writes them again.
+//! What [`CommitState::committed`] counts stays counted: an Activity record's bytes are in the
+//! log already, so the next generation must name them, and spend once made stays spent.
 
 use super::*;
 
@@ -43,26 +53,27 @@ impl CheckpointCommits {
     }
 
     /// Commit `manifest`, the run's own copy, as the next generation, and
-    /// bring the copy's generation fields up to date.
+    /// bring the copy's generation fields up to date. A failed write leaves
+    /// the copy as it was.
     pub(super) fn commit_manifest(&self, manifest: &mut GraphCheckpointManifest) -> Result<()> {
         let mut guard = self.state.lock();
         let state = &mut *guard;
-        let generation = state.manifest.generation;
-        state.manifest.clone_from(manifest);
-        state.manifest.generation = generation;
-        let written = self.write(state);
+        self.write(state, manifest.clone())?;
         manifest.clone_from(&state.manifest);
-        written
+        Ok(())
     }
 
-    /// Commit a record the Activity recorder appended and synced.
+    /// Commit a record the Activity recorder appended and synced. The record
+    /// is counted even when the write fails: its bytes are in the log, so
+    /// the next generation commits it.
     pub(super) fn commit_record(&self, record: &[u8]) -> Result<()> {
         let mut guard = self.state.lock();
         let state = &mut *guard;
         state.activity_hash.update(record);
         state.committed.activity_bytes += record.len() as u64;
         state.committed.activity_blake3 = state.activity_hash.finalize().to_hex().to_string();
-        self.write(state)
+        let manifest = state.manifest.clone();
+        self.write(state, manifest)
     }
 
     /// Commit the plan's cost: its spend, reservation, holds and raised
@@ -74,34 +85,43 @@ impl CheckpointCommits {
         state.committed.reserved_micro_usd = cost.reserved_micro_usd;
         state.committed.raised_ceiling_micro_usd = cost.raised_ceiling_micro_usd;
         state.committed.holds = cost.holds;
-        self.write(state)
+        let manifest = state.manifest.clone();
+        self.write(state, manifest)
     }
 
     /// Mark the checkpoint `interrupted` by the stop request `by` if it still
     /// reads `running`, as the next generation. Returns whether it was
-    /// marked.
+    /// marked. A mark whose write fails leaves the checkpoint `running`, so
+    /// the next call writes it again.
     pub(super) fn mark_interrupted(&self, by: &str) -> Result<bool> {
         let mut guard = self.state.lock();
         let state = &mut *guard;
         if state.manifest.status != GraphCheckpointStatus::Running {
             return Ok(false);
         }
-        state.manifest.status = GraphCheckpointStatus::Interrupted;
-        set_stop_cause(&mut state.manifest, Some(by))?;
-        self.write(state)?;
+        let mut manifest = state.manifest.clone();
+        manifest.status = GraphCheckpointStatus::Interrupted;
+        set_stop_cause(&mut manifest, Some(by))?;
+        self.write(state, manifest)?;
         Ok(true)
     }
 
-    /// Write the manifest as the next generation, which holds the plan's
-    /// cost: it names no cost ledger from now on (schema v5).
-    pub(super) fn write(&self, state: &mut CommitState) -> Result<()> {
-        let manifest = &mut state.manifest;
+    /// Write `manifest` as the next generation, which holds the plan's cost:
+    /// it names no cost ledger from now on (schema v5). It becomes the
+    /// manifest as last committed only once it is on disk.
+    pub(super) fn write(
+        &self,
+        state: &mut CommitState,
+        mut manifest: GraphCheckpointManifest,
+    ) -> Result<()> {
         manifest.schema_version = CHECKPOINT_SCHEMA_VERSION;
         manifest.cost_ledger.clear();
-        manifest.generation += 1;
+        manifest.generation = state.manifest.generation + 1;
         manifest.committed = Some(state.committed.clone());
         manifest.updated_at_ms = unix_ms();
-        write_manifest_atomic(&self.path, manifest)
+        write_manifest_atomic(&self.path, &manifest)?;
+        state.manifest = manifest;
+        Ok(())
     }
 }
 
@@ -117,16 +137,10 @@ pub(super) fn commit_hook(
     }
 }
 
+/// Replace the manifest at `path` with `manifest`, durably: the file and its
+/// directory are synced (bug-4026d8; see the module docs).
 pub(super) fn write_manifest_atomic(path: &Path, manifest: &GraphCheckpointManifest) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("Graph checkpoint manifest has no parent directory")?;
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create Graph checkpoint directory {}", parent.display()))?;
-    let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(manifest).context("serialize Graph checkpoint")?;
-    std::fs::write(&temporary, bytes)
-        .with_context(|| format!("write Graph checkpoint {}", temporary.display()))?;
-    std::fs::rename(&temporary, path)
+    roko_core::io::atomic_write_bytes(path, &bytes)
         .with_context(|| format!("commit Graph checkpoint {}", path.display()))
 }

@@ -5,18 +5,33 @@
 //! An approval replays the held call exactly once, on the authority of the
 //! person's one-shot approval, through an [`EffectApplier`]: in production a
 //! fresh [`ToolDispatcher`] over the workspace's MCP servers (`.mcp.json`).
-//! Before the call an `applying` marker is written beside the hold, so a
-//! crash between the marker and the result leaves the effect `ambiguous`:
-//! the next approval records that and never runs the call again. When the
-//! pack of the run's task has `receipt` rungs (9119), each runs after a call
-//! that succeeded, with the effect's JSON in the file [`EFFECT_FILE_ENV`]
-//! names, to check that the target system shows the effect.
+//! Before the call an `applying` marker is written beside the hold and
+//! synced, so a crash between the marker and the result leaves the effect
+//! `ambiguous`: the next decision records that and never runs the call
+//! again. When the pack of the run's task has `receipt` rungs (9119), each
+//! runs after a call that succeeded, with the effect's JSON in the file
+//! [`EFFECT_FILE_ENV`] names, to check that the target system shows the
+//! effect.
 //!
 //! Every decision appends an [`EffectRecord`] to `.roko/state/effects.jsonl`,
-//! and the hold is removed either way. The run has usually ended by then, so
-//! the call's result goes to the record, not back to the agent. Two
-//! approvals of one effect at the same moment are not told apart from a
-//! crash: serve decides one effect at a time.
+//! under the file's lock and synced, and the hold is removed either way. The
+//! run has usually ended by then, so the call's result goes to the record,
+//! not back to the agent.
+//!
+//! # One decision at a time
+//!
+//! `roko effects`, serve's route and a chat host's `effect_decide` can
+//! decide one effect at once, from different processes (bug-d1b16d).
+//! Approvals and rejections claim the effect the same way before deciding:
+//! an exclusive lock on its hold file, held until the decision is recorded
+//! and the hold removed. A decision that finds the claim taken is refused
+//! with [`DecideError::InFlight`] and records nothing, so a rejection can
+//! never record `rejected` for a call an approval is running. The lock goes
+//! with its process, so a crashed decision does not block the effect: the
+//! `applying` marker is what says an approval started the call, and either
+//! decision then records `ambiguous`. Under the claim the decision reads the
+//! records again, so one that loses the race to a decision that just ended
+//! is refused as [`DecideError::AlreadyDecided`].
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -140,6 +155,13 @@ pub enum DecideError {
     /// The effect was decided already.
     #[error("effect {0} was decided already: {1}")]
     AlreadyDecided(String, &'static str),
+    /// Another decision of the effect is still being made; its record is
+    /// written when it ends.
+    #[error(
+        "effect {0} is being decided by another request; its outcome is recorded when that \
+         decision ends"
+    )]
+    InFlight(String),
     /// The hold or the record could not be read or written.
     #[error("{0}")]
     Io(#[from] std::io::Error),
@@ -264,12 +286,15 @@ fn json_type(value: &serde_json::Value) -> &'static str {
 /// `decision` says ([module docs](self)): an approval applies it once
 /// through `applier` and runs the receipt rungs of its task's pack; a
 /// rejection only records the decision. Either way the hold is removed and
-/// the decision recorded, and the record is returned.
+/// the decision recorded, and the record is returned. An effect whose call
+/// an earlier approval started without recording its result is recorded
+/// `ambiguous`, whatever the decision.
 ///
 /// # Errors
 ///
 /// [`DecideError::AlreadyDecided`] when the effect has a record already,
-/// [`DecideError::NotFound`] when it has neither a record nor a hold, and
+/// [`DecideError::NotFound`] when it has neither a record nor a hold,
+/// [`DecideError::InFlight`] while another decision of it is being made, and
 /// [`DecideError::Io`] when its files cannot be written.
 pub async fn decide_effect(
     workdir: &Path,
@@ -278,19 +303,25 @@ pub async fn decide_effect(
     decision: EffectDecision,
     applier: &dyn EffectApplier,
 ) -> Result<EffectRecord, DecideError> {
-    let decided = read_records(workdir)
-        .into_iter()
-        .find(|record| record.effect_id == effect_id);
-    if let Some(record) = decided {
-        let outcome = record.outcome.label();
-        return Err(DecideError::AlreadyDecided(effect_id.to_string(), outcome));
-    }
+    refuse_decided(workdir, effect_id)?;
     let Some((path, hold)) = list_holds(workdir)
         .into_iter()
         .find(|(_, hold)| hold.effect_id == effect_id)
     else {
         return Err(DecideError::NotFound(effect_id.to_string()));
     };
+    // Held until the decision is recorded and the hold removed.
+    let _claim = match claim(&path) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => return Err(DecideError::InFlight(effect_id.to_string())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A decision ended and removed the hold since it was listed.
+            refuse_decided(workdir, effect_id)?;
+            return Err(DecideError::NotFound(effect_id.to_string()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    refuse_decided(workdir, effect_id)?;
     let mut record = EffectRecord {
         effect_id: hold.effect_id.clone(),
         run_id: hold.run_id.clone(),
@@ -307,7 +338,12 @@ pub async fn decide_effect(
         decided_at: chrono::Utc::now().to_rfc3339(),
     };
     let marker = path.with_extension("applying");
-    if decision.approve && !claim(&marker)? {
+    let started = if decision.approve {
+        !start_applying(&marker)?
+    } else {
+        applying_started(&marker)?
+    };
+    if started {
         record.outcome = EffectOutcome::Ambiguous;
         record.result = Some(
             "an earlier approval started the call and recorded no result; it is not run again"
@@ -340,9 +376,38 @@ pub async fn decide_effect(
     Ok(record)
 }
 
-/// Claim an effect for applying by creating `marker`: `false` when it exists
-/// already, because an earlier approval claimed the effect.
-fn claim(marker: &Path) -> std::io::Result<bool> {
+/// Fail with [`DecideError::AlreadyDecided`] when `effect_id` has a record.
+fn refuse_decided(workdir: &Path, effect_id: &str) -> Result<(), DecideError> {
+    match read_records(workdir)
+        .into_iter()
+        .find(|record| record.effect_id == effect_id)
+    {
+        Some(record) => Err(DecideError::AlreadyDecided(
+            effect_id.to_string(),
+            record.outcome.label(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Claim the effect whose hold is the file `hold` for one decision, as
+/// approvals and rejections both do ([module docs](self)): an exclusive lock
+/// on the hold, which lasts as long as the returned file. `None` while
+/// another decision holds it.
+fn claim(hold: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let file = std::fs::File::open(hold)?;
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => Ok(Some(file)),
+        Err(error) if error.kind() == fs2::lock_contended_error().kind() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Record that an approval starts the effect's call by creating `marker`,
+/// synced with its directory before the call runs, so that no crash can
+/// lose it and let a later approval run the call again: `false` when it
+/// exists already, because an earlier approval started the call.
+fn start_applying(marker: &Path) -> std::io::Result<bool> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -350,6 +415,10 @@ fn claim(marker: &Path) -> std::io::Result<bool> {
     match options.open(marker) {
         Ok(mut file) => {
             writeln!(file, "{}", chrono::Utc::now().to_rfc3339())?;
+            file.sync_all()?;
+            if let Some(directory) = marker.parent() {
+                roko_core::io::sync_dir(directory)?;
+            }
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -357,9 +426,31 @@ fn claim(marker: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Append `record` to the workspace's `.roko/state/effects.jsonl`.
+/// Whether an approval started the effect's call: its `marker` exists.
+fn applying_started(marker: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(marker) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The size past which `.roko/state/effects.jsonl` would rotate: never.
+/// [`read_records`] reads the live file alone, and a decision it could not
+/// see would let its effect be decided twice.
+const EFFECT_RECORDS_MAX_MB: u64 = u64::MAX;
+
+/// Append `record` to the workspace's `.roko/state/effects.jsonl`, under
+/// the file's lock and synced, so a decision whose call ran survives a power
+/// loss.
 fn append_record(workdir: &Path, record: &EffectRecord) -> std::io::Result<()> {
-    roko_core::io::append_jsonl(&effect_records_path(workdir), record)
+    let line = serde_json::to_vec(record)?;
+    roko_fs::log_rotation::append_jsonl_line_sync(
+        &effect_records_path(workdir),
+        &line,
+        EFFECT_RECORDS_MAX_MB,
+    )?;
+    Ok(())
 }
 
 /// `text` with secrets scrubbed, cut to its last [`MAX_RECORDED_BYTES`].
@@ -709,5 +800,103 @@ command = 'grep -q delivered "$ROKO_EFFECT_FILE"'
             matches!(missing, Err(DecideError::NotFound(_))),
             "{missing:?}"
         );
+    }
+
+    /// An applier whose call runs until the test releases it, so the test
+    /// can decide the effect again meanwhile.
+    #[derive(Default)]
+    struct HeldApplier {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl EffectApplier for HeldApplier {
+        async fn apply(&self, _hold: &EffectHold) -> ToolResult {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.release.notified().await;
+            ToolResult::text("delivered")
+        }
+    }
+
+    /// bug-d1b16d: a rejection made while an approval runs the effect's call
+    /// is refused and records nothing: the approval's `applied` is the
+    /// effect's one record, and the call ran once.
+    #[tokio::test]
+    async fn a_rejection_during_an_approval_is_refused() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let workdir = workspace.path().to_path_buf();
+        let config = RokoConfig::default();
+        let effect = stage(&workdir);
+        let applier = Arc::new(HeldApplier::default());
+        let approval = {
+            let (workdir, config, effect) = (workdir.clone(), config.clone(), effect.clone());
+            let applier = Arc::clone(&applier);
+            tokio::spawn(async move {
+                decide_effect(&workdir, &config, &effect, decision(true), applier.as_ref()).await
+            })
+        };
+        applier.started.notified().await;
+
+        let rejection = decide_effect(
+            &workdir,
+            &config,
+            &effect,
+            decision(false),
+            applier.as_ref(),
+        )
+        .await;
+        assert!(
+            matches!(&rejection, Err(error) if error.to_string().contains("being decided")),
+            "{rejection:?}"
+        );
+        assert!(read_records(&workdir).is_empty(), "the rejection recorded");
+
+        applier.release.notify_one();
+        let record = approval
+            .await
+            .expect("the approval's task")
+            .expect("the approval");
+        assert_eq!(record.outcome, EffectOutcome::Applied);
+        let outcomes: Vec<EffectOutcome> = read_records(&workdir)
+            .iter()
+            .map(|record| record.outcome)
+            .collect();
+        assert_eq!(outcomes, [EffectOutcome::Applied]);
+        assert_eq!(applier.calls.load(Ordering::SeqCst), 1);
+        assert!(list_holds(&workdir).is_empty(), "a decided hold stays");
+    }
+
+    /// bug-d1b16d: an approval that started the effect's call and then
+    /// crashed left its `applying` marker. A rejection then records
+    /// `ambiguous`, since the call may have run, and never `rejected`.
+    #[tokio::test]
+    async fn a_rejection_after_a_crashed_approval_records_ambiguous() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let workdir = workspace.path();
+        let effect = stage(workdir);
+        let (hold, _) = list_holds(workdir).pop().expect("the hold");
+        std::fs::write(hold.with_extension("applying"), "2026-12-28T10:00:00Z\n")
+            .expect("the crashed approval's marker");
+        let applier = CountingApplier {
+            calls: AtomicUsize::new(0),
+            result: "delivered",
+        };
+
+        let record = decide_effect(
+            workdir,
+            &RokoConfig::default(),
+            &effect,
+            decision(false),
+            &applier,
+        )
+        .await
+        .expect("the rejection");
+        assert_eq!(record.outcome, EffectOutcome::Ambiguous);
+        assert_eq!(applier.calls.load(Ordering::SeqCst), 0);
+        assert!(list_holds(workdir).is_empty(), "a decided hold stays");
+        assert!(!hold.with_extension("applying").exists());
     }
 }

@@ -326,6 +326,9 @@ pub fn prepare_graph_checkpoint_for_run(
     run_id: Option<&str>,
 ) -> Result<PreparedGraphCheckpoint> {
     let paths = resolve_checkpoint_paths(workdir, requested_path, plan_id, plan_count)?;
+    // A set-aside or put-back that a crash left part way ends first, so the
+    // checkpoint's files are where its record says they go.
+    finish_pending_move(&paths)?;
     let identity = GraphIdentity::of(workdir, graph)?;
 
     // What the run sets aside to start over, read before its files move, so
@@ -625,6 +628,16 @@ pub(super) fn create_fresh_checkpoint(
         .context("Graph checkpoint manifest has no parent directory")?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create Graph checkpoint directory {}", parent.display()))?;
+    // Every way here sets an earlier checkpoint's files aside first. A log
+    // still in place holds records that may be some run's progress: refuse
+    // to truncate it rather than lose them.
+    if std::fs::metadata(&paths.activities).is_ok_and(|log| log.len() > 0) {
+        bail!(
+            "Graph Activity log {} holds records that were not set aside; move it away to start \
+             the plan over",
+            paths.activities.display()
+        );
+    }
     let run_id = run_id.map_or_else(
         || format!("graph-{plan_id}-{}", uuid::Uuid::new_v4()),
         str::to_string,

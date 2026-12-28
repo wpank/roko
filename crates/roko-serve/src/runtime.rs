@@ -464,6 +464,9 @@ pub enum EffectDecisionError {
     NotFound(String),
     /// The effect was decided already; the second field names its outcome.
     AlreadyDecided(String, String),
+    /// Another decision of the effect, in this process or another, is still
+    /// being made.
+    InFlight(String),
     /// The runtime does not stage outbound effects.
     Unsupported,
     /// The decision could not be carried out.
@@ -477,6 +480,11 @@ impl std::fmt::Display for EffectDecisionError {
             Self::AlreadyDecided(id, outcome) => {
                 write!(formatter, "effect {id} was decided already: {outcome}")
             }
+            Self::InFlight(id) => write!(
+                formatter,
+                "effect {id} is being decided by another request; its outcome is recorded when \
+                 that decision ends"
+            ),
             Self::Unsupported => formatter.write_str("the runtime does not stage outbound effects"),
             Self::Failed(reason) => formatter.write_str(reason),
         }

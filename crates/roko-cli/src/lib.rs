@@ -201,7 +201,6 @@ pub mod plan_rules;
 pub mod plan_status_view;
 pub mod plan_validate;
 pub mod plan_write_view;
-pub mod projection;
 pub mod replay;
 pub mod repo_context;
 pub mod research;

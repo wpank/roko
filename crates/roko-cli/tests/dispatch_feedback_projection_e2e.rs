@@ -1,7 +1,6 @@
-//! End-to-end test wiring `dispatch/`, `runtime_feedback/`, and
-//! `projection/` together.
+//! End-to-end test wiring `dispatch/` and `runtime_feedback/` together.
 //!
-//! Demonstrates the full architectural pipeline:
+//! Demonstrates the pipeline:
 //!
 //! 1. `Dispatcher::plan` resolves a model + assembles a prompt.
 //! 2. A stub stands in for the agent call and returns the normalized
@@ -10,23 +9,16 @@
 //!    `FeedbackFacade`, which fans out to:
 //!    - `EpisodeSink` → durable `.roko/episodes.jsonl`
 //!    - `RoutingObservationSink` → `CascadeRouter::record_confidence_outcome`
-//! 4. The runner publishes a `ProjectionEvent` to `Projection` and the
-//!    CLI progress projection renders it into a structured progress
-//!    line.
 //!
 //! Every artifact is verified on disk so this is a real wiring proof,
 //! not a unit-test mock.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use roko_cli::dispatch::{
     AgentOutcome, DispatchContext, Dispatcher, ModelChoiceSource, ModelRouter, PromptAssembler,
     RunnerDispatchPlan, WarmPool,
 };
-use roko_cli::projection::{CliProgressPrinter, DashboardProjection};
-use roko_cli::runner::projection::{Projection, RawRuntimeEvent};
-use roko_cli::runner::types::RunnerEvent;
 use roko_cli::runtime_feedback::{
     EpisodeSink, FeedbackEvent, FeedbackFacade, RoutingObservationSink,
 };
@@ -115,7 +107,7 @@ fn stub_outcome(plan: &RunnerDispatchPlan, ctx: &DispatchContext) -> AgentOutcom
 }
 
 #[tokio::test]
-async fn dispatch_feeds_feedback_facade_and_projection() {
+async fn dispatch_feeds_feedback_facade() {
     let workdir = tempdir().expect("tempdir");
     let roko_dir = workdir.path().join(".roko");
     std::fs::create_dir_all(roko_dir.join("learn")).unwrap();
@@ -202,37 +194,6 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
     let names: Vec<&str> = stats.per_sink.iter().map(|s| s.name).collect();
     assert!(names.contains(&"episodes"));
     assert!(names.contains(&"routing"));
-
-    // ── 4. Projection — render via CLI printer + dashboard bridge ──────
-    let projection = Arc::new(Projection::new("run-e2e"));
-    let printer = CliProgressPrinter::new();
-    let dashboard = DashboardProjection::new();
-
-    // Subscribe before publishing — broadcast drops events with no
-    // listeners.
-    let mut sub = projection.subscribe();
-
-    projection
-        .publish(RawRuntimeEvent::Runner(RunnerEvent::PlanStarted {
-            timestamp: "2026-04-26T00:00:00Z".into(),
-            timestamp_ms: 1,
-            run_id: "run-e2e".into(),
-            plan_id: "plan-e2e".into(),
-        }))
-        .expect("publish plan started");
-    let event = tokio::time::timeout(Duration::from_secs(2), sub.recv())
-        .await
-        .expect("event arrives")
-        .expect("subscription open");
-    let cli_line = printer.format(&event).expect("plan event renders");
-    assert!(cli_line.contains("plan-e2e"));
-    assert!(cli_line.starts_with("▶"));
-
-    let snippet = dashboard.map(&event).expect("dashboard maps plan event");
-    assert_eq!(snippet.run_id, "run-e2e");
-    assert_eq!(snippet.plan_id.as_deref(), Some("plan-e2e"));
-    assert!(snippet.headline.contains("plan-e2e"));
-    assert_eq!(dashboard.stats().mapped, 1);
 }
 
 #[tokio::test]

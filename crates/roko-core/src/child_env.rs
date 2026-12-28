@@ -9,13 +9,21 @@
 //! - **Gate commands** (authored verify steps and build/test gates) start from
 //!   an empty environment and get only allowlisted variables: system basics,
 //!   locale, toolchain and proxy settings, and `ROKO_*`. Credential-looking
-//!   names and names roko loaded from a `.env` file are dropped even when the
-//!   allowlist matches them. See [`gate_env`].
+//!   names, values that are URLs with credentials and names roko loaded from a
+//!   `.env` file are dropped even when the allowlist matches them. See
+//!   [`gate_env`].
 //! - **Provider CLIs** (Claude, Codex, Gemini, Cursor, Hermes, OpenClaw) and
 //!   MCP servers keep their inherited environment minus every credential they
 //!   do not own: provider keys, names that look like a credential
-//!   (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`) and names roko loaded from a
-//!   `.env` file. See [`CredentialScrub`].
+//!   (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `PGPASSWORD`), values that are
+//!   URLs with credentials (`DATABASE_URL=postgres://user:pass@host/db`) and
+//!   names roko loaded from a `.env` file. See [`CredentialScrub`].
+//!
+//! What looks like a credential is one rule for every policy here, the log
+//! scrubber and the config loader: [`is_secret_env_name`] for a variable's
+//! name, [`is_secret_config_key`] for a config key, [`is_secret_env_value`]
+//! for a value. A proxy variable keeps its URL whatever it holds: a child
+//! needs the proxy to reach the network.
 //!
 //! Both accept passthrough patterns from config (`[gates] env_passthrough`,
 //! `[agent] env_passthrough`): an exact name (`DATABASE_URL`) or a prefix
@@ -154,52 +162,107 @@ fn matches_any(name: &str, patterns: &[String]) -> bool {
         .any(|pattern| matches_env_pattern(name, pattern.trim()))
 }
 
-/// The words that mark a name as a credential's: roko's one list of them.
+/// The words that mark a name as a credential's wherever they stand: roko's
+/// one list of them, with [`SECRET_ENDINGS`] and [`QUALIFIER_SEGMENTS`].
 ///
-/// An environment variable is a credential when any of its `_`-separated
-/// words is one ([`is_secret_env_name`]): the log scrubber, the env
-/// registry's secret marks and every child-environment policy here go by
-/// that. A config key is one when its last word is ([`is_secret_config_key`]):
-/// the config fingerprint and the config loader (its redaction, its refusal
-/// of a project `roko.toml` that holds a secret, the values it adds to the
-/// secret scrubber) go by that. `AUTHORIZATION` is an HTTP header's name for
-/// its credential.
+/// An environment variable is a credential's when one of its `_`-separated
+/// words is ([`is_secret_env_name`]): the log scrubber, the env registry's
+/// secret marks and every child-environment policy here go by that. A config
+/// key is one when its last word is ([`is_secret_config_key`]): the config
+/// fingerprint and the config loader (its redaction, its refusal of a project
+/// `roko.toml` that holds a secret, the values it adds to the secret
+/// scrubber) go by that. `AUTHORIZATION` is an HTTP header's name for its
+/// credential, `PASS` and `PWD` are passwords (`REDIS_PASS`, `MYSQL_PWD`),
+/// `PAT` a personal access token (`GITHUB_PAT`), and a `DSN` a connection
+/// string that carries its password (`SENTRY_DSN`).
 const SECRET_SEGMENTS: &[&str] = &[
     "KEY",
     "KEYS",
     "APIKEY",
-    "TOKEN",
-    "AUTHTOKEN",
     "AUTHORIZATION",
-    "SECRET",
     "SECRETS",
-    "PASSWORD",
+    "PASS",
     "PASSWD",
     "PASSPHRASE",
+    "PWD",
+    "PAT",
+    "DSN",
     "CREDENTIAL",
     "CREDENTIALS",
 ];
 
-/// Whether `name` looks like it holds a credential: one of its
-/// `_`-separated segments is `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or a
-/// relative, in any case (`OPENAI_API_KEY`, `CARGO_REGISTRY_TOKEN`,
-/// `ROKO_SECRET_LLM_ANTHROPIC`, `npm_config__authToken`).
+/// Endings that make a word a credential's, the words themselves included:
+/// `TOKEN`, `AUTHTOKEN` (`npm_config__authToken`), `PASSWORD`, `PGPASSWORD`,
+/// `SECRET`, `CLIENTSECRET`.
+const SECRET_ENDINGS: &[&str] = &["PASSWORD", "TOKEN", "SECRET"];
+
+/// Words that mark a variable's name as a credential's unless the name ends
+/// in one of [`SETTING_WORDS`], because they qualify settings about a
+/// credential as often as the credential itself. `BASIC_AUTH`,
+/// `NPM_CONFIG__AUTH`, `DOCKER_AUTH_CONFIG` and `SESSION_COOKIE` hold one;
+/// `SSH_AUTH_SOCK`, `KEYCLOAK_AUTH_URL`, `AUTH_MODE` and
+/// `CARGO_REGISTRIES_PRIVATE_INDEX` say where one is or how it is used. A
+/// key, a token or a password is never a setting, so the words of
+/// [`SECRET_SEGMENTS`] take no such exception. A config key's name does not
+/// count them ([`is_secret_config_key`]).
+const QUALIFIER_SEGMENTS: &[&str] = &["AUTH", "COOKIE", "PRIVATE"];
+
+/// Last words that make a name with a [`QUALIFIER_SEGMENTS`] word a setting
+/// about a credential rather than one: where it is (`URL` to `REGISTRY`),
+/// whose it is (`USER` to `ID`), or how it is used (`ENABLED` to `METHOD`).
+const SETTING_WORDS: &[&str] = &[
+    "URL", "URI", "HOST", "DOMAIN", "ENDPOINT", "PORT", "IP", "SOCK", "SOCKET", "PATH", "DIR",
+    "FILE", "INDEX", "REGISTRY", "USER", "USERNAME", "NAME", "ID", "ENABLED", "DISABLED", "MODE",
+    "TYPE", "METHOD",
+];
+
+/// Names that are no credential's although a word of theirs is: the shell's
+/// working directories.
+const NOT_SECRET_NAMES: &[&str] = &["PWD", "OLDPWD"];
+
+/// Word pairs that mark a config key as a credential's wherever they stand in
+/// it ([`is_secret_config_key`]): `api_key_prod`, `private_key_hex`.
+const SECRET_CONFIG_PAIRS: &[(&str, &str)] =
+    &[("private", "key"), ("api", "key"), ("auth", "token")];
+
+/// Whether `name` looks like it holds a credential, in any case: one of its
+/// `_`-separated words is one of [`SECRET_SEGMENTS`] or ends in one of
+/// [`SECRET_ENDINGS`] (`OPENAI_API_KEY`, `CARGO_REGISTRY_TOKEN`,
+/// `ROKO_SECRET_LLM_ANTHROPIC`, `npm_config__authToken`, `PGPASSWORD`,
+/// `MYSQL_PWD`, `GITHUB_PAT`), or one is one of [`QUALIFIER_SEGMENTS`] and the
+/// name does not end in one of [`SETTING_WORDS`] (`NPM_CONFIG__AUTH`, but not
+/// `SSH_AUTH_SOCK`). [`NOT_SECRET_NAMES`] never do.
+///
+/// The value counts too: a variable holding a URL with credentials is kept
+/// from children as well ([`is_secret_env_value`]).
 #[must_use]
 pub fn is_secret_env_name(name: &str) -> bool {
-    name.split('_').any(is_secret_word)
+    if NOT_SECRET_NAMES
+        .iter()
+        .any(|exempt| name.eq_ignore_ascii_case(exempt))
+    {
+        return false;
+    }
+    let setting = name.rsplit('_').next().is_some_and(is_setting_word);
+    name.split('_')
+        .any(|word| is_secret_word(word) || (!setting && is_qualifier_word(word)))
 }
 
 /// Whether the config key `key` holds a credential.
 ///
 /// It does when its last `_`- or `-`-separated word is one of
-/// [`SECRET_SEGMENTS`], in any case (`api_key`, `api_keys`, `auth_token`,
-/// `client_secret`, `password`, `passphrase`, `secrets`, an `X-Api-Key`
-/// header), or when it is a provider's `extra_headers`, whose values carry
-/// bearer tokens. A key written as an environment variable (`GITHUB_TOKEN` or
-/// `ROKO_SECRET_LLM_ANTHROPIC` in an `env` table) is judged as one, by
-/// [`is_secret_env_name`]. A key that only mentions such a word names a
-/// setting: `max_output_tokens`, `role_token_budgets`, and `api_key_env`,
-/// which names the variable that holds a key.
+/// [`SECRET_SEGMENTS`] or ends in one of [`SECRET_ENDINGS`], in any case
+/// (`api_key`, `api_keys`, `auth_token`, `client_secret`, `password`,
+/// `passphrase`, `secrets`, `db_pass`, `sentry_dsn`, an `X-Api-Key` header),
+/// when it holds one of [`SECRET_CONFIG_PAIRS`] anywhere and does not end in
+/// `env` (`api_key_prod`, `private_key_hex`), or when it is a provider's
+/// `extra_headers`, whose values carry bearer tokens. A key written as an
+/// environment variable (`GITHUB_TOKEN` or `ROKO_SECRET_LLM_ANTHROPIC` in an
+/// `env` table) is judged as one, by [`is_secret_env_name`]. A key that only
+/// mentions such a word names a setting: `max_output_tokens`,
+/// `role_token_budgets`, and `api_key_env`, which names the variable that
+/// holds a key. [`QUALIFIER_SEGMENTS`] do not count here: `auth` names the
+/// `[serve.auth]` table, whose settings the config fingerprint must hash.
 #[must_use]
 pub fn is_secret_config_key(key: &str) -> bool {
     if key.eq_ignore_ascii_case("extra_headers") {
@@ -210,14 +273,75 @@ pub fn is_secret_config_key(key: &str) -> bool {
     if env_shaped {
         return is_secret_env_name(key);
     }
-    key.rsplit(['_', '-']).next().is_some_and(is_secret_word)
+    let words: Vec<&str> = key.split(['_', '-']).collect();
+    let last = words.last().copied().unwrap_or(key);
+    if is_secret_word(last) {
+        return true;
+    }
+    !last.eq_ignore_ascii_case("env")
+        && words.windows(2).any(|pair| {
+            SECRET_CONFIG_PAIRS.iter().any(|(first, second)| {
+                pair[0].eq_ignore_ascii_case(first) && pair[1].eq_ignore_ascii_case(second)
+            })
+        })
 }
 
-/// Whether `word` is one of [`SECRET_SEGMENTS`], in any case.
+/// Whether `word` is one of [`SECRET_SEGMENTS`] or ends in one of
+/// [`SECRET_ENDINGS`], in any case.
 fn is_secret_word(word: &str) -> bool {
     SECRET_SEGMENTS
         .iter()
         .any(|secret| word.eq_ignore_ascii_case(secret))
+        || SECRET_ENDINGS.iter().any(|ending| {
+            word.len() >= ending.len()
+                && word.as_bytes()[word.len() - ending.len()..]
+                    .eq_ignore_ascii_case(ending.as_bytes())
+        })
+}
+
+/// Whether `word` is one of [`QUALIFIER_SEGMENTS`], in any case.
+fn is_qualifier_word(word: &str) -> bool {
+    QUALIFIER_SEGMENTS
+        .iter()
+        .any(|qualifier| word.eq_ignore_ascii_case(qualifier))
+}
+
+/// Whether `word` is one of [`SETTING_WORDS`], in any case.
+fn is_setting_word(word: &str) -> bool {
+    SETTING_WORDS
+        .iter()
+        .any(|setting| word.eq_ignore_ascii_case(setting))
+}
+
+/// Whether `value` is a URL that carries credentials: one with a userinfo
+/// part before its host (`postgres://user:pass@host/db`,
+/// `https://token@host/repo`), the place a connection string keeps its
+/// password or token. roko's one test of a value: a `.env` entry holding
+/// such a URL is a secret for the log scrubber, which also redacts the value
+/// of every variable of roko's environment that holds one, and children do
+/// not inherit a variable holding one ([`is_secret_env_value`]).
+#[must_use]
+pub fn is_credential_url(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
+}
+
+/// Whether the variable `name`, holding `value`, keeps a credential in its
+/// value that a child does not inherit: a URL with credentials
+/// ([`is_credential_url`]) in any variable but a proxy's, whose last word is
+/// `PROXY` (`HTTPS_PROXY`, `all_proxy`, `CARGO_HTTP_PROXY`). A proxy URL's
+/// credentials are how every process the person runs reaches the network,
+/// so a child keeps them; the log scrubber still redacts the URL.
+#[must_use]
+pub fn is_secret_env_value(name: &str, value: &OsStr) -> bool {
+    let proxy = name
+        .rsplit('_')
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("PROXY"));
+    !proxy && is_credential_url(&value.to_string_lossy())
 }
 
 // ---- Gate commands ---------------------------------------------------------
@@ -341,15 +465,24 @@ pub fn gate_env_allowlisted(name: &str) -> bool {
                 .any(|prefix| name.starts_with(prefix)))
 }
 
-/// Whether a gate command inherits `name`: it matches `passthrough`, or it is
-/// allowlisted, does not look like a credential, and was not loaded from a
-/// `.env` file.
+/// Whether a gate command inherits `name`, holding `value`: it matches
+/// `passthrough`, or it is allowlisted, looks like no credential by its name
+/// ([`is_secret_env_name`]) or its value ([`is_secret_env_value`]), and was
+/// not loaded from a `.env` file.
 #[must_use]
-pub fn gate_env_keeps(name: &str, passthrough: &[String], dotenv: &DotenvNames) -> bool {
+pub fn gate_env_keeps(
+    name: &str,
+    value: &OsStr,
+    passthrough: &[String],
+    dotenv: &DotenvNames,
+) -> bool {
     if matches_any(name, passthrough) {
         return true;
     }
-    !dotenv.is_listed(name) && !is_secret_env_name(name) && gate_env_allowlisted(name)
+    !dotenv.is_listed(name)
+        && !is_secret_env_name(name)
+        && !is_secret_env_value(name, value)
+        && gate_env_allowlisted(name)
 }
 
 /// The variables cargo runs rustc through.
@@ -399,7 +532,8 @@ pub fn gate_env<V: AsRef<OsStr>>(
     parent
         .into_iter()
         .filter(|(name, value)| {
-            gate_env_keeps(name, passthrough, dotenv) && !is_coverage_wrapper(name, value.as_ref())
+            gate_env_keeps(name, value.as_ref(), passthrough, dotenv)
+                && !is_coverage_wrapper(name, value.as_ref())
         })
         .collect()
 }
@@ -467,8 +601,11 @@ const fn native_credentials(kind: ProviderKind) -> &'static [&'static str] {
 /// - known LLM provider keys ([`is_provider_key_var`]),
 /// - every name that looks like a credential ([`is_secret_env_name`]), known
 ///   to roko or not: `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`,
-///   `STRIPE_SECRET_KEY`, and roko's own `ROKO_*` credentials such as a serve
-///   admin key, and
+///   `STRIPE_SECRET_KEY`, `PGPASSWORD`, and roko's own `ROKO_*` credentials
+///   such as a serve admin key,
+/// - every variable whose value is a URL with credentials
+///   ([`is_secret_env_value`]): `DATABASE_URL=postgres://user:pass@host/db`,
+///   and
 /// - every name roko loaded from a `.env` file.
 ///
 /// Two exemptions apply. Names matching a `keep` pattern stay (the
@@ -521,11 +658,14 @@ impl CredentialScrub {
         patterns.into_iter().fold(self, Self::keep)
     }
 
-    /// Whether the subprocess loses the inherited variable `name`.
+    /// Whether the subprocess loses the inherited variable `name`, holding
+    /// `value`.
     #[must_use]
-    pub fn strips(&self, name: &str, dotenv: &DotenvNames) -> bool {
-        let credential =
-            is_provider_key_var(name) || is_secret_env_name(name) || dotenv.is_listed(name);
+    pub fn strips(&self, name: &str, value: impl AsRef<OsStr>, dotenv: &DotenvNames) -> bool {
+        let credential = is_provider_key_var(name)
+            || is_secret_env_name(name)
+            || is_secret_env_value(name, value.as_ref())
+            || dotenv.is_listed(name);
         if !credential || matches_any(name, &self.keep) {
             return false;
         }
@@ -533,19 +673,6 @@ impl CredentialScrub {
             .owner
             .is_some_and(|kind| native_credentials(kind).contains(&name));
         !(own_credential && !dotenv.supplied_value(name))
-    }
-
-    /// The names in `inherited` this policy removes.
-    pub fn names_to_strip<'a>(
-        &self,
-        inherited: impl IntoIterator<Item = &'a str>,
-        dotenv: &DotenvNames,
-    ) -> Vec<String> {
-        inherited
-            .into_iter()
-            .filter(|name| self.strips(name, dotenv))
-            .map(str::to_string)
-            .collect()
     }
 }
 
@@ -708,11 +835,14 @@ impl CredentialScrub {
             .filter(|(_, value)| value.is_some())
             .map(|(name, _)| name.to_os_string())
             .collect();
-        let inherited: Vec<String> = std::env::vars_os()
-            .filter_map(|(name, _)| name.into_string().ok())
-            .filter(|name| !explicit.contains(OsStr::new(name)))
+        let dotenv = startup_dotenv();
+        let stripped: Vec<String> = process_env()
+            .into_iter()
+            .filter(|(name, value)| {
+                !explicit.contains(OsStr::new(name)) && self.strips(name, value, dotenv)
+            })
+            .map(|(name, _)| name)
             .collect();
-        let stripped = self.names_to_strip(inherited.iter().map(String::as_str), startup_dotenv());
         log_stripped(stripped.iter().map(String::as_str));
         for name in stripped {
             cmd.env_remove(name);
@@ -754,7 +884,7 @@ pub fn apply_credential_scrub_from(
     let dotenv = startup_dotenv();
     let (stripped, kept): (Vec<_>, Vec<_>) = inherited
         .into_iter()
-        .partition(|(name, _)| scrub.strips(name, dotenv));
+        .partition(|(name, value)| scrub.strips(name, value, dotenv));
     log_stripped(stripped.iter().map(|(name, _)| name.as_str()));
     cmd.env_clear();
     cmd.envs(kept);
@@ -859,6 +989,8 @@ pub enum CheckEnvRemoval {
     Dotenv,
     /// A name that looks like a credential ([`is_secret_env_name`]).
     Credential,
+    /// A value that is a URL with credentials ([`is_secret_env_value`]).
+    CredentialUrl,
     /// One of [`CARGO_BUILD_DIR_VARS`] naming a directory outside the
     /// command's own: other checkouts build there too (bug-be2a53).
     SharedBuildDir,
@@ -880,6 +1012,7 @@ impl CheckEnvRemoval {
             Self::DotenvProviderKey => "provider keys roko loaded from .env",
             Self::Dotenv => "other names roko loaded from .env",
             Self::Credential => "names that look like credentials",
+            Self::CredentialUrl => "URLs that carry credentials",
             Self::SharedBuildDir => "cargo build dirs outside the check's directory",
             Self::CoverageWrapper => "cargo-llvm-cov's rustc wrapper",
             Self::NotAllowlisted => "not on the allowlist",
@@ -887,7 +1020,8 @@ impl CheckEnvRemoval {
     }
 }
 
-/// Why a check command does not inherit `name`, or `None` when it does.
+/// Why a check command does not inherit `name`, holding `value`, or `None`
+/// when it does.
 ///
 /// `strip` (`[gates] strip_env`) wins over everything. GitHub credentials
 /// ([`GITHUB_TOKEN_VARS`], [`GH_CONFIG_DIR`]) and the provider keys roko
@@ -897,6 +1031,7 @@ impl CheckEnvRemoval {
 #[must_use]
 pub fn check_env_removal(
     name: &str,
+    value: &OsStr,
     passthrough: &[String],
     dotenv: &DotenvNames,
     strip: &[String],
@@ -915,13 +1050,15 @@ pub fn check_env_removal(
     if is_provider_key_var(name) && dotenv.supplied_value(name) && !named {
         return Some(CheckEnvRemoval::DotenvProviderKey);
     }
-    if gate_env_keeps(name, passthrough, dotenv) {
+    if gate_env_keeps(name, value, passthrough, dotenv) {
         return None;
     }
     Some(if dotenv.is_listed(name) {
         CheckEnvRemoval::Dotenv
     } else if is_secret_env_name(name) {
         CheckEnvRemoval::Credential
+    } else if is_secret_env_value(name, value) {
+        CheckEnvRemoval::CredentialUrl
     } else {
         CheckEnvRemoval::NotAllowlisted
     })
@@ -939,9 +1076,11 @@ pub fn check_env<V: AsRef<OsStr>>(
     let mut kept = Vec::new();
     let mut removed = Vec::new();
     for (name, value) in parent {
-        let removal = check_env_removal(&name, passthrough, dotenv, strip).or_else(|| {
-            is_coverage_wrapper(&name, value.as_ref()).then_some(CheckEnvRemoval::CoverageWrapper)
-        });
+        let removal =
+            check_env_removal(&name, value.as_ref(), passthrough, dotenv, strip).or_else(|| {
+                is_coverage_wrapper(&name, value.as_ref())
+                    .then_some(CheckEnvRemoval::CoverageWrapper)
+            });
         match removal {
             None => kept.push((name, value)),
             Some(reason) => removed.push((name, reason)),
@@ -1429,6 +1568,11 @@ mod tests {
         assert!(matches_env_pattern("ANYTHING", "*"));
     }
 
+    /// SR2-04 (bug-751680): besides key, token, secret and password words, a
+    /// credential's name has a `PASS`, `PWD`, `PAT` or `DSN` word or a word
+    /// ending in `PASSWORD` (`PGPASSWORD`), and `AUTH`, `COOKIE` and
+    /// `PRIVATE` count unless the name ends in a word for where one is, whose
+    /// it is or how it is used. The shell's `PWD` and `OLDPWD` never do.
     #[test]
     fn credential_names_are_recognised() {
         for name in [
@@ -1441,16 +1585,46 @@ mod tests {
             "ROKO_ATTEST_SIGNING_KEY_HEX",
             "DB_PASSWORD",
             "GOOGLE_APPLICATION_CREDENTIALS",
+            "PGPASSWORD",
+            "MYSQL_PWD",
+            "REDIS_PASS",
+            "SMTP_PASS",
+            "GITHUB_PAT",
+            "SENTRY_DSN",
+            "NPM_CONFIG__AUTH",
+            "npm_config__auth",
+            "DOCKER_AUTH_CONFIG",
+            "BASIC_AUTH",
+            "SESSION_COOKIE",
+            "WALLET_PRIVATE",
+            "CLIENTSECRET",
         ] {
             assert!(is_secret_env_name(name), "{name} should look secret");
         }
         for name in [
             "PATH",
+            "PWD",
+            "OLDPWD",
+            "HOME",
             "CARGO_HOME",
             "ROKO_BIN",
             "ROKO_MAX_TOKENS",
             "RUST_LOG",
+            "RUSTFLAGS",
             "GOPATH",
+            "GOPRIVATE",
+            "GOAUTH",
+            "SSH_AUTH_SOCK",
+            "KEYCLOAK_AUTH_URL",
+            "NEXTAUTH_URL",
+            "AUTH_MODE",
+            "SESSION_COOKIE_NAME",
+            "CARGO_REGISTRIES_PRIVATE_INDEX",
+            "RAILWAY_PRIVATE_DOMAIN",
+            "FLY_PRIVATE_IP",
+            "CARGO_PKG_AUTHORS",
+            "GIT_AUTHOR_NAME",
+            "GIT_ASKPASS",
         ] {
             assert!(!is_secret_env_name(name), "{name} should not look secret");
         }
@@ -1473,6 +1647,11 @@ mod tests {
             "password",
             "passphrase",
             "credentials",
+            "db_pass",
+            "mysql_pwd",
+            "github_pat",
+            "sentry_dsn",
+            "pgpassword",
             "X-Api-Key",
             "extra_headers",
             "GITHUB_TOKEN",
@@ -1490,11 +1669,177 @@ mod tests {
             "key_hash",
             "rate_limit_per_key_per_sec",
             "host",
+            "auth",
             "RUST_LOG",
             "X-Title",
         ] {
             assert!(!is_secret_config_key(key), "{key} should be a setting");
         }
+    }
+
+    /// SR2-04 (bug-751680): a free-form config key that holds `private_key`,
+    /// `api_key` or `auth_token` anywhere is a secret's, as the substring
+    /// rule had it before gap-9462b3, unless it names the variable that
+    /// holds one (`*_env`).
+    #[test]
+    fn config_keys_with_a_credential_pair_are_secret_anywhere() {
+        for key in [
+            "api_key_prod",
+            "private_key_hex",
+            "auth_token_v2",
+            "wallet_private_key_pem",
+            "openai-api-key-backup",
+        ] {
+            assert!(is_secret_config_key(key), "{key} should be a secret");
+        }
+        for key in [
+            "api_key_env",
+            "private_key_env",
+            "auth_token_env",
+            "key_api_version",
+            "token_auth_mode",
+        ] {
+            assert!(!is_secret_config_key(key), "{key} should be a setting");
+        }
+    }
+
+    /// SR2-04 (bug-751680): a provider CLI or an MCP server loses the
+    /// credentials the old name rule missed (`PGPASSWORD`, `MYSQL_PWD`,
+    /// `GITHUB_PAT`, `SENTRY_DSN`, `NPM_CONFIG__AUTH`) and every variable
+    /// whose value is a URL with credentials, and keeps a URL without them,
+    /// a proxy's URL with them, and the settings around a credential.
+    #[test]
+    fn a_provider_cli_loses_pgpassword_and_a_url_with_a_password() {
+        let mut cmd = Command::new("true");
+        apply_credential_scrub_from(
+            &mut cmd,
+            &CredentialScrub::for_kind(ProviderKind::ClaudeCli),
+            os_parent(&[
+                ("PATH", "/usr/bin:/bin"),
+                ("PGPASSWORD", "pg-test-not-real"),
+                ("MYSQL_PWD", "mysql-test-not-real"),
+                ("GITHUB_PAT", "github_pat_test_not_real"),
+                ("SENTRY_DSN", "https://key-not-real@o1.ingest.sentry.io/2"),
+                ("NPM_CONFIG__AUTH", "dXNlcjpwYXNz"),
+                (
+                    "DATABASE_URL",
+                    "postgres://roko:pw-test-not-real@db.internal/roko",
+                ),
+                ("REDIS_URL", "redis://:pw-test-not-real@cache.internal:6379"),
+                ("CACHE_URL", "redis://cache.internal:6379"),
+                ("HTTPS_PROXY", "http://proxy-user:proxy-pass@proxy:3128"),
+                ("KEYCLOAK_AUTH_URL", "https://auth.example.com/realms/roko"),
+                ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
+            ]),
+        );
+        assert_eq!(
+            command_env(&cmd),
+            vec![
+                set("CACHE_URL", "redis://cache.internal:6379"),
+                set("HTTPS_PROXY", "http://proxy-user:proxy-pass@proxy:3128"),
+                set("KEYCLOAK_AUTH_URL", "https://auth.example.com/realms/roko"),
+                set("PATH", "/usr/bin:/bin"),
+                set("SSH_AUTH_SOCK", "/tmp/agent.sock"),
+            ]
+        );
+    }
+
+    /// SR2-04 (bug-751680): the ordinary variables of a build or a run are
+    /// no credential's, by name or by value: a gate command keeps the
+    /// allowlisted ones and a provider CLI all of them.
+    #[test]
+    fn ordinary_build_and_run_variables_survive() {
+        let ordinary = [
+            ("PATH", "/usr/bin:/bin"),
+            ("PWD", "/work/repo"),
+            ("OLDPWD", "/work"),
+            ("HOME", "/home/dev"),
+            ("CARGO_HOME", "/home/dev/.cargo"),
+            ("CARGO_TARGET_DIR", "/work/repo/target"),
+            ("CARGO_BUILD_JOBS", "4"),
+            ("CARGO_TERM_COLOR", "always"),
+            ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
+            (
+                "CARGO_REGISTRIES_PRIVATE_INDEX",
+                "sparse+https://crates.example.com/index/",
+            ),
+            (
+                "CARGO_HTTP_PROXY",
+                "http://proxy-user:proxy-pass@proxy:3128",
+            ),
+            ("CARGO_PKG_AUTHORS", "Roko Dev <dev@example.com>"),
+            ("RUSTFLAGS", "-C link-arg=-Wl,-rpath,@loader_path"),
+            ("KEYCLOAK_AUTH_URL", "https://auth.example.com/realms/roko"),
+            ("GIT_AUTHOR_NAME", "Roko Dev"),
+            ("GIT_COMMITTER_EMAIL", "dev@example.com"),
+            ("GIT_DIR", "/work/repo/.git"),
+            ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+            ("GIT_ASKPASS", "/usr/bin/true"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ];
+        let none = DotenvNames::new();
+        for (name, value) in ordinary {
+            assert!(!is_secret_env_name(name), "{name} looks like a credential");
+            assert!(
+                !is_secret_env_value(name, OsStr::new(value)),
+                "{name}={value} holds a credential"
+            );
+            assert!(
+                !CredentialScrub::default().strips(name, value, &none),
+                "a provider CLI loses {name}"
+            );
+        }
+        assert_eq!(
+            kept_names(&gate_env(parent(&ordinary), &[], &none)),
+            vec![
+                "PATH",
+                "HOME",
+                "CARGO_HOME",
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_JOBS",
+                "CARGO_TERM_COLOR",
+                "CARGO_NET_GIT_FETCH_WITH_CLI",
+                "CARGO_REGISTRIES_PRIVATE_INDEX",
+                "CARGO_HTTP_PROXY",
+                "CARGO_PKG_AUTHORS",
+                "RUSTFLAGS",
+            ]
+        );
+    }
+
+    /// SR2-04 (bug-751680): a check loses an allowlisted variable whose value
+    /// is a URL with credentials, and says why, unless a passthrough list
+    /// names it; a proxy keeps its credentials.
+    #[test]
+    fn a_check_loses_a_url_with_credentials_unless_passed_through() {
+        let parent = parent(&[
+            ("PATH", "/bin"),
+            ("GOPROXY", "https://go-user:go-pass@goproxy.example.com"),
+            (
+                "npm_config_registry",
+                "https://npm-user:npm-pass@npm.example.com/",
+            ),
+            ("npm_config_cache", "/tmp/npm"),
+            ("HTTPS_PROXY", "http://proxy-user:proxy-pass@proxy:3128"),
+        ]);
+        let none = DotenvNames::new();
+        let (kept, removed) = check_env(parent.clone(), &[], &none, &[]);
+        assert_eq!(
+            kept_names(&kept),
+            vec!["PATH", "npm_config_cache", "HTTPS_PROXY"]
+        );
+        assert_eq!(
+            removals(&removed),
+            vec![
+                ("GOPROXY", CheckEnvRemoval::CredentialUrl),
+                ("npm_config_registry", CheckEnvRemoval::CredentialUrl),
+            ]
+        );
+        let (kept, _) = check_env(parent, &patterns(&["GOPROXY"]), &none, &[]);
+        assert_eq!(
+            kept_names(&kept),
+            vec!["PATH", "GOPROXY", "npm_config_cache", "HTTPS_PROXY"]
+        );
     }
 
     #[test]
@@ -1680,18 +2025,18 @@ mod tests {
     #[test]
     fn scrub_strips_other_providers_keys_from_a_cli() {
         let scrub = CredentialScrub::for_kind(ProviderKind::ClaudeCli);
-        let stripped = scrub.names_to_strip(
-            [
-                "PATH",
-                "HOME",
-                "OPENAI_API_KEY",
-                "GEMINI_API_KEY",
-                "GITHUB_TOKEN",
-                "ROKO_SERVE_AUTH_API_KEY",
-                "ROKO_LOG",
-            ],
-            &DotenvNames::new(),
-        );
+        let stripped: Vec<&str> = [
+            "PATH",
+            "HOME",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GITHUB_TOKEN",
+            "ROKO_SERVE_AUTH_API_KEY",
+            "ROKO_LOG",
+        ]
+        .into_iter()
+        .filter(|name| scrub.strips(name, "value-not-real", &DotenvNames::new()))
+        .collect();
         assert_eq!(
             stripped,
             vec![
@@ -1707,6 +2052,7 @@ mod tests {
     fn credential_scrub_strips_unknown_secret_names() {
         let scrub = CredentialScrub::for_kind(ProviderKind::ClaudeCli);
         let dotenv = DotenvNames::new();
+        let strips = |scrub: &CredentialScrub, name: &str| scrub.strips(name, "x", &dotenv);
         // Exported secrets whose names roko does not know as provider keys.
         for name in [
             "AWS_SECRET_ACCESS_KEY",
@@ -1714,40 +2060,42 @@ mod tests {
             "GH_TOKEN",
             "STRIPE_SECRET_KEY",
         ] {
-            assert!(scrub.strips(name, &dotenv), "{name} should be stripped");
+            assert!(strips(&scrub, name), "{name} should be stripped");
         }
         for name in ["PATH", "HOME"] {
-            assert!(!scrub.strips(name, &dotenv), "{name} should be kept");
+            assert!(!strips(&scrub, name), "{name} should be kept");
         }
         // Claude's own key, exported in the shell roko started from.
-        assert!(!scrub.strips("ANTHROPIC_API_KEY", &dotenv));
+        assert!(!strips(&scrub, "ANTHROPIC_API_KEY"));
         // A CLI that reads a cloud credential itself gets it through a keep
         // pattern (`[agent] env_passthrough = ["AWS_*"]`).
         let scrub = scrub.keep("AWS_*");
-        assert!(!scrub.strips("AWS_SECRET_ACCESS_KEY", &dotenv));
-        assert!(scrub.strips("GITHUB_TOKEN", &dotenv));
+        assert!(!strips(&scrub, "AWS_SECRET_ACCESS_KEY"));
+        assert!(strips(&scrub, "GITHUB_TOKEN"));
     }
 
     #[test]
     fn scrub_keeps_a_cli_credential_from_the_users_shell() {
         let scrub = CredentialScrub::for_kind(ProviderKind::ClaudeCli);
+        let key = "sk-ant-not-real";
         // Exported in the shell roko started from: `claude` would see it anyway.
-        assert!(!scrub.strips("ANTHROPIC_API_KEY", &DotenvNames::new()));
+        assert!(!scrub.strips("ANTHROPIC_API_KEY", key, &DotenvNames::new()));
         // Also listed in `~/.roko/.env`, but the shell value won.
         let mut dotenv = DotenvNames::new();
         dotenv.insert("ANTHROPIC_API_KEY", false);
-        assert!(!scrub.strips("ANTHROPIC_API_KEY", &dotenv));
+        assert!(!scrub.strips("ANTHROPIC_API_KEY", key, &dotenv));
     }
 
     #[test]
     fn scrub_strips_a_cli_credential_only_roko_loaded() {
         let mut dotenv = DotenvNames::new();
         dotenv.insert("ANTHROPIC_API_KEY", true);
+        let key = "sk-ant-not-real";
         let scrub = CredentialScrub::for_kind(ProviderKind::ClaudeCli);
-        assert!(scrub.strips("ANTHROPIC_API_KEY", &dotenv));
+        assert!(scrub.strips("ANTHROPIC_API_KEY", key, &dotenv));
         // Naming it as the provider's `api_key_env` opts back in.
         let scrub = scrub.keep("ANTHROPIC_API_KEY");
-        assert!(!scrub.strips("ANTHROPIC_API_KEY", &dotenv));
+        assert!(!scrub.strips("ANTHROPIC_API_KEY", key, &dotenv));
     }
 
     #[test]
@@ -1756,19 +2104,20 @@ mod tests {
         dotenv.insert("AWS_PROFILE", true);
         dotenv.insert("CUSTOM_SETTING", true);
         let scrub = CredentialScrub::for_kind(ProviderKind::CodexCli);
-        assert!(scrub.strips("AWS_PROFILE", &dotenv));
-        assert!(scrub.strips("CUSTOM_SETTING", &dotenv));
+        assert!(scrub.strips("AWS_PROFILE", "dev", &dotenv));
+        assert!(scrub.strips("CUSTOM_SETTING", "on", &dotenv));
         let scrub = scrub.keep_all(["AWS_*"]);
-        assert!(!scrub.strips("AWS_PROFILE", &dotenv));
-        assert!(scrub.strips("CUSTOM_SETTING", &dotenv));
+        assert!(!scrub.strips("AWS_PROFILE", "dev", &dotenv));
+        assert!(scrub.strips("CUSTOM_SETTING", "on", &dotenv));
     }
 
     #[test]
     fn generic_scrub_has_no_own_credentials() {
         let scrub = CredentialScrub::default();
-        assert!(scrub.strips("ANTHROPIC_API_KEY", &DotenvNames::new()));
-        assert!(scrub.strips("OPENAI_API_KEY", &DotenvNames::new()));
-        assert!(!scrub.strips("PATH", &DotenvNames::new()));
+        let none = DotenvNames::new();
+        assert!(scrub.strips("ANTHROPIC_API_KEY", "sk-ant-not-real", &none));
+        assert!(scrub.strips("OPENAI_API_KEY", "sk-not-real", &none));
+        assert!(!scrub.strips("PATH", "/usr/bin", &none));
     }
 
     fn os_parent(items: &[(&str, &str)]) -> Vec<(String, OsString)> {
@@ -1944,8 +2293,9 @@ mod tests {
                 "{unnamed:?}"
             );
         }
-        assert!(gate_env_keeps(AGENT_ID_ENV, &[], &DotenvNames::new()));
-        assert!(!CredentialScrub::default().strips(AGENT_ID_ENV, &DotenvNames::new()));
+        let id = OsStr::new("live-a/glm");
+        assert!(gate_env_keeps(AGENT_ID_ENV, id, &[], &DotenvNames::new()));
+        assert!(!CredentialScrub::default().strips(AGENT_ID_ENV, id, &DotenvNames::new()));
     }
 
     #[test]
@@ -2075,8 +2425,8 @@ mod tests {
         let mut dotenv = DotenvNames::new();
         dotenv.insert("OPENROUTER_API_KEY", true);
         let scrub = CredentialScrub::for_kind(ProviderKind::Hermes);
-        assert!(!scrub.strips("OPENAI_API_KEY", &dotenv));
-        assert!(scrub.strips("OPENROUTER_API_KEY", &dotenv));
+        assert!(!scrub.strips("OPENAI_API_KEY", "sk-not-real", &dotenv));
+        assert!(scrub.strips("OPENROUTER_API_KEY", "sk-or-not-real", &dotenv));
     }
 
     /// Tests that use the run's check state ([`begin_check_run`]) take this

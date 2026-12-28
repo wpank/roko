@@ -1654,11 +1654,15 @@ mod tests {
         dotenv.insert("OPENAI_API_KEY", true);
 
         let mut session = test_session();
-        assert!(session.credential_scrub().strips("AWS_PROFILE", &dotenv));
+        assert!(
+            session
+                .credential_scrub()
+                .strips("AWS_PROFILE", "dev", &dotenv)
+        );
         session.env_passthrough = config.agent.env_passthrough;
         let scrub = session.credential_scrub();
-        assert!(!scrub.strips("AWS_PROFILE", &dotenv));
-        assert!(scrub.strips("OPENAI_API_KEY", &dotenv));
+        assert!(!scrub.strips("AWS_PROFILE", "dev", &dotenv));
+        assert!(scrub.strips("OPENAI_API_KEY", "sk-test-not-real", &dotenv));
     }
 
     fn write_fake_claude_script(tmp: &tempfile::TempDir, body: &str) -> PathBuf {

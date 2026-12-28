@@ -7,13 +7,16 @@
 //! - [`redact`] replaces the value of every key that names a secret with
 //!   [`REDACTED`] and counts the values it replaced. A key names a secret by
 //!   roko's one secret-name rule ([`is_secret_config_key`]): its last word is
-//!   `key`, `token`, `secret`, `password`, `passphrase`, `credentials` or a
-//!   relative (`api_key`, `auth_token`, `client_secret`, `secrets`), or it is
-//!   an environment variable's name that one of those words marks
-//!   (`GITHUB_TOKEN` in an `env` table), or a provider's `extra_headers`. A
-//!   key that only mentions such a word is a setting (`max_output_tokens`,
-//!   `role_token_budgets`, `api_key_env`), and so is a number or a boolean
-//!   under a secret's name: changing it changes the hash.
+//!   `key`, `token`, `secret`, `password`, `passphrase`, `credentials`,
+//!   `pass`, `pwd`, `pat`, `dsn` or a relative (`api_key`, `auth_token`,
+//!   `client_secret`, `secrets`, `pgpassword`), it holds `api_key`,
+//!   `private_key` or `auth_token` and does not end in `env`
+//!   (`api_key_prod`), or it is an environment variable's name that marks a
+//!   credential (`GITHUB_TOKEN` in an `env` table), or a provider's
+//!   `extra_headers`. A key that only mentions such a word is a setting
+//!   (`max_output_tokens`, `role_token_budgets`, `api_key_env`), and so is a
+//!   number or a boolean under a secret's name: changing it changes the
+//!   hash.
 //! - [`canonical_json`] is RFC 8785 JSON canonicalization.
 //!
 //! Secrets never reach the hash, so two machines with different keys and the
@@ -236,7 +239,7 @@ mod tests {
     fn config_fingerprint_is_order_independent_and_redacts_secrets() {
         let golden: Value = serde_json::from_str(GOLDEN).expect("parse the golden vectors");
         let cases = golden["cases"].as_array().expect("golden cases");
-        assert_eq!(cases.len(), 6);
+        assert_eq!(cases.len(), 7);
         for case in cases {
             let name = case["name"].as_str().unwrap_or_default();
             let mut redacted = case["input"].clone();

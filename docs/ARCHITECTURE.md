@@ -550,7 +550,8 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Off or held:**
   - affect (`[daimon] enabled`), held by Will under dec-e70592;
   - dreams (offline consolidation), which run only when asked (`roko knowledge dream run`); nothing starts one when a
-    plan completes;
+    plan completes. A dream writes only what its review model distilled, and prompts keep a dream's knowledge out
+    until a run's lesson confirms it (L-dream's default policy, bug-7e0556);
   - the conductor's `Nudge` and `ForceAdvance` interventions (gap-ebd656, held).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and

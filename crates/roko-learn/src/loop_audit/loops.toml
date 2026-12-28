@@ -206,9 +206,14 @@ pointer = "crates/roko-serve/src/dreams.rs::start_dream_loop"
 verified_at = "00a28ea0c070164568261f9461853101d5f34e3f"
 
 [[loop.static_findings]]
-claim = "Dream journal entries record hard-coded and fabricated fields (bug-7257cb)."
+claim = "A dream's journal entry records the trigger its caller gave, the tokens its review calls spent and its compression's time, and an entry that cannot be written fails the dream (bug-7257cb)."
 pointer = "crates/roko-dreams/src/runner.rs::persist_journal_entry"
-verified_at = "00a28ea0c070164568261f9461853101d5f34e3f"
+verified_at = "8161d000f33cf88ec05c82a3c9dee786bb949fca"
+
+[[loop.static_findings]]
+claim = "The default policy runs: the knowledge reader keeps a dream's entry out of the prompt until a run's lesson confirms it, logging each one that would have taken a slot as screened, and a dream writes only what its review model distilled (bug-7e0556). No arm is drawn for this loop, so nothing measures it."
+pointer = "crates/roko-cli/src/dispatch/prompt_builder.rs::awaits_confirmation"
+verified_at = "59584ade74364937de7783aa4f8b2c99fc7c8336"
 
 # ── Prompt variants and sections ──────────────────────────────────────────
 

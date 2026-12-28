@@ -71,8 +71,8 @@ pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32>
 /// it starts no agent work without `llm` ([`entry_cell_refusal`]), the
 /// authored-graph preflight passes (each elevated capability a cell needs,
 /// such as a gate cell's `shell`, is declared under `[graph.policy]
-/// capabilities` and is in the command's grant; the cells, the structure and
-/// the budget are valid), and the profile that scopes the run builds.
+/// capabilities` and is in the command's grant; the cells and the structure
+/// are valid), and the profile that scopes the run builds.
 /// Returns that profile. A graph with a stub cell passes these checks; the
 /// run's start refuses it ([`execute_graph`]).
 fn graph_run_preflight(path: &Path, json: bool, quiet: bool) -> Result<AuthoredGraphProfile> {
@@ -105,13 +105,12 @@ fn graph_run_preflight(path: &Path, json: bool, quiet: bool) -> Result<AuthoredG
     let config = AuthoredGraphConfig {
         graph_path: path.to_path_buf(),
         capabilities: graph.policy.capabilities.clone(),
-        budget_usd: None,
         json_output: json,
         quiet,
     };
 
     // Run preflight validation: capability intersection + cell checks + graph
-    // structural validation + budget validation.
+    // structural validation.
     let preflight_errors = controller.preflight(&config);
     if !preflight_errors.is_empty() {
         let detail = preflight_errors

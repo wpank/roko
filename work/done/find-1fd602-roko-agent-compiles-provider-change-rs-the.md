@@ -2,14 +2,16 @@
 id = "find-1fd602"
 kind = "finding"
 title = "roko-agent compiles provider_change.rs, the hedged backend and process/mcp.rs, which nothing calls, and a test-only Hermes progress inspector"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-agent"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "e5694fe54"
 source = "audit orphans ORPH-05 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-05"
 anchors = ["crates/roko-agent/src/lib.rs", "crates/roko-agent/src/process/mod.rs", "crates/roko-agent/src/tool_loop/backends/mod.rs", "crates/roko-agent/src/hermes/mod.rs"]
@@ -18,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-cd657c"], supersedes = [
 
 [[verify]]
 command = "test ! -e crates/roko-agent/src/provider_change.rs && test ! -e crates/roko-agent/src/tool_loop/backends/hedged.rs && test ! -e crates/roko-agent/src/process/mcp.rs && ! grep -rqwE 'HedgedBackend|McpLaunch|ProviderChangeTracker' crates/ docs/v3/ && grep -B1 -q 'mod tool_progress_inspector' crates/roko-agent/src/hermes/mod.rs && grep -B1 'mod tool_progress_inspector' crates/roko-agent/src/hermes/mod.rs | grep -q 'cfg(test)' && cargo test -p roko-agent --lib hermes"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T16:49:20Z"
+commit = "e5694fe54"
+forced = false
+evidence = "e5694fe54: deleted roko-agent src/provider_change.rs, src/tool_loop/backends/hedged.rs (HedgedBackend) and src/process/mcp.rs (McpLaunch, normalize_mcp_launch, find_mcp_launch) with their declarations; hermes/tool_progress_inspector.rs is a #[cfg(test)] module with no re-export (only http_adapter.rs fixture test uses it): 837 lines out of crates/, 6 in. Re-checked at 6cc95ee07 with rg -w over crates, apps, tests and docs: no other caller. docs/v3/05-AGENT.md names the real MCP launcher (mcp/bridge.rs discover_mcp_runtime, mcp/client.rs StdioTransport::spawn_with_env). ROKO_MCP_CONFIG env registry entry left to gap-cd657c. rcargo check --workspace --all-targets: 0 warnings; rcargo test -p roko-agent --lib: 2071 passed, 0 failed, 4 ignored."
 +++
 
 ## Problem

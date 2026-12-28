@@ -60,7 +60,9 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
 - `ProviderRateLimiter` (`src/rate_limit.rs`): per-provider requests and tokens a minute, which a plan run builds
   from `[providers.<id>.limits]` and passes to its agents (`AgentOptions::rate_limiter`), and the calls at once each
   endpoint's rate limits showed it takes, which every OpenAI-compatible call learns on one process-wide limiter
-  (`openai_compat_backend::shared_rate_limiter`). It consults provider health.
+  (`openai_compat_backend::shared_rate_limiter`). A call held back while the endpoint is at that limit waits in a
+  first-come queue per endpoint, and each slot that frees goes to the call that has waited longest. It consults
+  provider health.
 
 ## Invariants and files
 

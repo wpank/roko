@@ -2,14 +2,16 @@
 id = "bug-69cbbe"
 kind = "bug"
 title = "Serve's template_runs, one record per webhook dispatch and worker callback that nothing reads since the /api/metrics reads went (009304de3), grows forever and is cloned and pretty-printed whole into server-state.json at every shutdown"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-serve/state"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "3b6f72063"
 source = "audit async-concurrency ASYNC-07 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-07"
 anchors = ["crates/roko-serve/src/state.rs::AppState::save_snapshot", "crates/roko-serve/src/state.rs::ServerStateSnapshot", "crates/roko-serve/src/dispatch.rs::record_template_run", "crates/roko-serve/src/routes/deployments.rs::receive_callback"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE '[.]template_runs|TemplateRunRecord|record_template_run' crates/roko-serve/src && grep -rqw 'fn a_snapshot_with_template_runs_still_restores' crates/roko-serve/src && cargo test -p roko-serve --lib a_snapshot_with_template_runs_still_restores"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:32:21Z"
+commit = "3b6f72063"
+forced = false
+evidence = "3b6f72063: AppState::template_runs, TemplateRunRecord, record_template_run (webhook dispatch) and the worker callback push are gone, and ServerStateSnapshot keeps only the discovered agents, so nothing grows per dispatch and shutdown writes no record history; nothing read the records since 009304de3 deleted the /api/metrics reads (the audit reviewer route is a test in deployments.rs). An older server-state.json with template_runs still restores its discovered agents (a_snapshot_with_template_runs_still_restores, which also checks the saved snapshot has no template_runs); the callback tests check the WorkerTaskCompleted event instead. rcargo test -p roko-serve --lib 962 passed."
 +++
 
 ## Problem

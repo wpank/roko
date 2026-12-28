@@ -215,7 +215,7 @@ every other crate depends on. They perform no I/O themselves.
 | [roko-core](/01-SIGNAL) | Signal type, 8 kernel traits, config, tools, errors | `Signal`, `ContentHash`, `Kind`, `Score` |
 | [roko-primitives](/depth/00-architecture/score-7-axis-appraisal) | Pre-core math: HDC vectors, PAD affect, tier routing | `HdcVector`, `PadVector`, `InferenceTier` |
 | [roko-fs](/depth/00-architecture/substrate-trait) | Append-only JSONL substrate, GC, workspace layout | `FileSubstrate`, `RokoLayout` |
-| [roko-std](/depth/00-architecture/scorer-gate-router-composer-policy) | Default trait implementations, tool registry | `SumScorer`, `StaticToolRegistry` |
+| [roko-std](/depth/00-architecture/scorer-gate-router-composer-policy) | Built-in tools, tool registry, role tool profiles | `StaticToolRegistry`, `RoleToolProfile` |
 
 ### Tier 2: Execution Engine {#tier-2}
 

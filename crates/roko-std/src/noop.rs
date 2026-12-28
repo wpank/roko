@@ -1,17 +1,13 @@
-//! `NoOp` implementations of the kernel traits.
+//! A scorer and a gate that do nothing, for tests.
 //!
-//! These are the "do nothing sensibly" defaults. They let you build a full
-//! `RokoAgent` with placeholder impls, then swap in real ones incrementally.
-//!
-//! Anti-pattern: never define a trait without a `NoOp` impl — tests and bring-up
-//! code should never block on missing implementations.
+//! [`NoOpScorer`] scores every signal neutral and [`NoOpGate`] passes every
+//! signal. Only tests use them: roko-compose's prompt tests and roko-tests'
+//! `end_to_end` take the scorer, roko-gate's verify-chain tests the gate.
+//! Nothing in production does (gap-a55376 moves them out of the normal build).
 
 use async_trait::async_trait;
 use roko_core::traits::Score as ScoreFn;
-use roko_core::{
-    Body, Budget, Compose, Context, Kind, ProtocolId, React, Score, Signal, Verdict, Verify,
-    error::Result,
-};
+use roko_core::{Context, ProtocolId, Score, Signal, Verdict, Verify};
 
 /// A scorer that returns `Score::NEUTRAL` for every signal.
 #[derive(Debug, Clone, Default)]
@@ -63,67 +59,10 @@ impl Verify for NoOpGate {
     }
 }
 
-/// A composer that returns its first input unchanged (identity).
-/// If given no inputs, returns an empty signal.
-#[derive(Debug, Clone, Default)]
-pub struct NoOpComposer;
-impl roko_core::Cell for NoOpComposer {
-    fn cell_id(&self) -> &'static str {
-        "noop-composer"
-    }
-    fn cell_name(&self) -> &'static str {
-        "NoOpComposer"
-    }
-    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
-        vec![roko_core::ProtocolId::Compose]
-    }
-}
-
-impl Compose for NoOpComposer {
-    fn compose(
-        &self,
-        signals: &[Signal],
-        _budget: &Budget,
-        _scorer: &dyn ScoreFn,
-        _ctx: &Context,
-    ) -> Result<Signal> {
-        Ok(signals.first().cloned().unwrap_or_else(|| {
-            Signal::builder(Kind::Custom("empty".into()))
-                .body(Body::empty())
-                .build()
-        }))
-    }
-    fn name(&self) -> &'static str {
-        "noop_composer"
-    }
-}
-
-/// A policy that emits no signals.
-#[derive(Debug, Clone, Default)]
-pub struct NoOpPolicy;
-impl roko_core::Cell for NoOpPolicy {
-    fn cell_id(&self) -> &'static str {
-        "noop-policy"
-    }
-    fn cell_name(&self) -> &'static str {
-        "NoOpPolicy"
-    }
-    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
-        vec![roko_core::ProtocolId::React]
-    }
-}
-
-impl React for NoOpPolicy {
-    fn decide(&self, _stream: &[Signal], _ctx: &Context) -> Vec<Signal> {
-        Vec::new()
-    }
-    fn name(&self) -> &'static str {
-        "noop_policy"
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use roko_core::{Body, Kind};
+
     use super::*;
 
     fn mk_signal() -> Signal {
@@ -142,22 +81,5 @@ mod tests {
         let v = g.verify(&mk_signal(), &Context::at(0)).await;
         assert!(v.passed);
         assert_eq!(v.gate, "noop_gate");
-    }
-
-    #[test]
-    fn noop_composer_returns_identity() {
-        let c = NoOpComposer;
-        let s = mk_signal();
-        let scorer = NoOpScorer;
-        let out = c
-            .compose(&[s.clone()], &Budget::unlimited(), &scorer, &Context::at(0))
-            .unwrap();
-        assert_eq!(out.id, s.id);
-    }
-
-    #[test]
-    fn noop_policy_emits_nothing() {
-        let p = NoOpPolicy;
-        assert!(p.decide(&[mk_signal()], &Context::at(0)).is_empty());
     }
 }

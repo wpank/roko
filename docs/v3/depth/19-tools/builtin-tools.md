@@ -209,7 +209,6 @@ crates/roko-std/src/tool/
   handlers.rs         -- handler dispatch
   sandbox_config.rs   -- SandboxConfig per tier
   expand_pointer.rs   -- the expand_pointer meta-tool for stored large results
-  mock_dispatcher.rs  -- MockToolDispatcher for testing
 ```
 
 ---

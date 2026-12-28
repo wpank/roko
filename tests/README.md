@@ -23,8 +23,6 @@ Tests that need the `roko` binary or a fake provider live with the crate they ex
   test walks the lineage back through the store. It needs cargo on `PATH`.
 - `tests/tool_equivalence.rs`: the built-in tool registry. Every shipped tool is in roko-std's
   `StaticToolRegistry`, names are unique, and every schema is a JSON object with a description.
-- `tests/tool_replay.rs`: recorded tool calls (`ReplayEntry`, one JSON object per line) replayed against roko-std's
-  `MockToolDispatcher`.
 
 ## Scripts
 

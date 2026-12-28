@@ -489,7 +489,7 @@ system maps to. These traits define the entire operational surface of Roko.
 |---|-------|----------------|---------------------|
 | 1 | **Store** | Persist/retrieve Signals | FileSubstrate, MemorySubstrate, HdcSubstrate |
 | 2 | **ColdStore** | Archive aged-out Signals | ArchiveColdSubstrate |
-| 3 | **Score** | Rate a Signal on dimensions | SumScorer, RelevanceScorer, RecencyScorer |
+| 3 | **Score** | Rate a Signal on dimensions | SectionScorer, GoalDirectedHeuristicScorer, VerdictAwareScorer |
 | 4 | **Verify** | Check against ground truth | CompileGate, TestGate, LlmJudgeGate (19 total) |
 | 5 | **Route** | Pick one candidate from many | CascadeRouter, LinUCBRouter, StaticRouter |
 | 6 | **Compose** | Combine Signals into a prompt | SystemPromptBuilder, PromptComposer |

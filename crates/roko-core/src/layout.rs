@@ -273,7 +273,8 @@ impl RokoLayout {
         self.root.join("config")
     }
 
-    /// `.roko/cache/` — the context-pack cache.
+    /// `.roko/cache/` — cached results, such as the red-on-base check's
+    /// (`red-on-base/`).
     #[must_use]
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")

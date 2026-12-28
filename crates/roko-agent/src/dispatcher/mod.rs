@@ -3159,39 +3159,39 @@ mod tests {
         let expected: [(&str, &str); 10] = [
             (
                 "architect",
-                "read_file glob grep ls todo_write task exit_plan_mode mcp.read plugin.note plugin.read",
+                "read_file glob grep ls todo_write exit_plan_mode mcp.read plugin.note plugin.read",
             ),
             (
                 "auditor",
-                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
+                "read_file glob grep bash ls todo_write exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
             ),
             (
                 "auto-fixer",
-                "read_file write_file edit_file multi_edit glob grep bash ls notebook_edit todo_write task exit_plan_mode apply_patch run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file write_file edit_file multi_edit glob grep bash ls notebook_edit todo_write exit_plan_mode apply_patch run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
             ),
             (
                 "implementer",
-                "read_file write_file edit_file multi_edit glob grep bash ls notebook_edit todo_write task exit_plan_mode apply_patch run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file write_file edit_file multi_edit glob grep bash ls notebook_edit todo_write exit_plan_mode apply_patch run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
             ),
             (
                 "quick-reviewer",
-                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
+                "read_file glob grep bash ls todo_write exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
             ),
             (
                 "researcher",
-                "read_file glob grep ls web_fetch web_search todo_write task exit_plan_mode run_tests mcp.read mcp.fetch plugin.note plugin.read",
+                "read_file glob grep ls web_fetch web_search todo_write exit_plan_mode run_tests mcp.read mcp.fetch plugin.note plugin.read",
             ),
             (
                 "reviewer",
-                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
+                "read_file glob grep bash ls todo_write exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
             ),
             (
                 "scribe",
-                "read_file write_file edit_file multi_edit glob grep ls notebook_edit todo_write task exit_plan_mode apply_patch mcp.read mcp.write plugin.note plugin.read plugin.edit",
+                "read_file write_file edit_file multi_edit glob grep ls notebook_edit todo_write exit_plan_mode apply_patch mcp.read mcp.write plugin.note plugin.read plugin.edit",
             ),
             (
                 "strategist",
-                "read_file glob grep ls todo_write task exit_plan_mode mcp.read plugin.note plugin.read",
+                "read_file glob grep ls todo_write exit_plan_mode mcp.read plugin.note plugin.read",
             ),
             ("unknown-role", ""),
         ];

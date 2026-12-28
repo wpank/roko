@@ -2,7 +2,7 @@
 id = "bug-0fe2cf"
 kind = "bug"
 title = "The railway-cli deploy backend passes a worker's secrets (its task and callback tokens, serve's ANTHROPIC_API_KEY) as railway command-line arguments, which ps, its debug log and its error show"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-serve/deploy"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "0b9a34565"
 source = "follow-up of SR2-01 (bug-343df3), refactor round 3, 2026-12-28"
 discovered_from = "item:bug-343df3"
 anchors = ["crates/roko-serve/src/deploy/railway_cli.rs::RailwayCliBackend::deploy", "crates/roko-serve/src/deploy/railway_cli.rs::RailwayCliBackend::railway_cmd"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = ["bug-343df3"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn deploy_variables_reach_railway_on_stdin_not_in_its_arguments' crates/roko-serve/src/deploy/railway_cli.rs && cargo test -p roko-serve --lib deploy_variables_reach_railway_on_stdin_not_in_its_arguments"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:35:04Z"
+commit = "0b9a34565"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "RailwayCliBackend::deploy (crates/roko-serve/src/deploy/railway_cli.rs) sets each variable with railway variable set <KEY> --stdin --service <id> and writes the value to the CLI stdin while its output is read (railway_cmd takes an input), so no value is an argument: not in ps, not in the args debug log, not in the error create_deployment returns. The Railway CLI reads that value to EOF, drops a trailing newline and refuses an empty one (railwayapp/cli src/commands/variable.rs, read_value_from_stdin); --stdin shipped with the variable set subcommand (#761) and is in Railway CLI 4.44.0; the CLI reads no variable value from its environment. Red first: deploy_variables_reach_railway_on_stdin_not_in_its_arguments (a stand-in railway recording argv and stdin) found variables set ROKO_WORKER_TOKEN=rkwt_... and ANTHROPIC_API_KEY=sk-ant-... in the arguments. Green: three variable set <KEY> --stdin --service svc-1 calls, the values read on stdin; rcargo test -p roko-serve --lib 959 passed; clippy -D warnings clean. Filed bug-3e387f (service create and up --image are not Railway CLI commands)."
 +++
 
 ## Problem

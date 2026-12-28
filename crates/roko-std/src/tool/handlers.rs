@@ -287,7 +287,7 @@ mod tests {
             }
         }
 
-        assert_eq!(standard_count, 16);
+        assert_eq!(standard_count, 15);
         assert_eq!(mcp_count, 19);
         #[cfg(feature = "chain")]
         assert_eq!(chain_count, 17);

@@ -302,16 +302,19 @@ fn ensure_env_file(path: &Path, template: &str) -> Result<bool> {
 /// The value is written as roko's startup loader (dotenv) reads it back
 /// unchanged ([`env_file_value`]).
 ///
+/// The read, the upsert and the replace hold the file's lock
+/// ([`roko_fs::lock_sibling`], `.env.lock`), so two writers at once (`roko
+/// setup` and `roko config secrets set`, or two scripted sets) never replace
+/// the file from the same old copy and lose one's key.
+///
 /// # Errors
 ///
-/// When the value spans lines, or the file cannot be read or written.
+/// When the value spans lines, or the file cannot be locked, read or written.
 pub fn set_env_file_var(path: &Path, name: &str, value: &str) -> Result<()> {
     if value.contains(['\n', '\r']) {
         bail!("the value of {name} must fit on one line");
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    let _lock = roko_fs::lock_sibling(path).with_context(|| format!("lock {}", path.display()))?;
     let existing = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -890,6 +893,79 @@ mod tests {
             ]
         );
         assert!(set_env_file_var(&path, "TOKEN", "two\nlines").is_err());
+    }
+
+    /// DUR-10: a set waits for the `.env` file's lock, which every set
+    /// takes for its read, upsert and replace, so two writers at once never
+    /// replace the file from the same old copy and lose one's key.
+    #[test]
+    fn set_env_file_var_waits_for_the_files_lock() {
+        use fs2::FileExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        set_env_file_var(&path, "FIRST", "one").unwrap();
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(roko_fs::sibling_lock_path(&path))
+            .unwrap();
+        lock.lock_exclusive().unwrap();
+
+        let setter = {
+            let path = path.clone();
+            std::thread::spawn(move || set_env_file_var(&path, "SECOND", "two"))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!setter.is_finished(), "the set did not wait for the lock");
+        assert!(!fs::read_to_string(&path).unwrap().contains("SECOND"));
+        fs2::FileExt::unlock(&lock).unwrap();
+        setter.join().unwrap().unwrap();
+        assert_eq!(
+            env_file_vars(&path).unwrap(),
+            [
+                ("FIRST".to_string(), "one".to_string()),
+                ("SECOND".to_string(), "two".to_string()),
+            ]
+        );
+    }
+
+    /// DUR-10: two writers setting different keys over and over end with
+    /// both keys at their last values, in an owner-only file.
+    #[test]
+    fn concurrent_sets_keep_every_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let writers: Vec<_> = ["ALPHA", "BETA"]
+            .into_iter()
+            .map(|name| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..40 {
+                        set_env_file_var(&path, name, &format!("v{i}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let mut vars = env_file_vars(&path).unwrap();
+        vars.sort();
+        assert_eq!(
+            vars,
+            [
+                ("ALPHA".to_string(), "v39".to_string()),
+                ("BETA".to_string(), "v39".to_string()),
+            ]
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     #[test]

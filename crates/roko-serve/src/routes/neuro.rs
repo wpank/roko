@@ -48,7 +48,8 @@ fn tier_rank(tier: KnowledgeTier) -> usize {
     match tier {
         KnowledgeTier::Transient => 0,
         KnowledgeTier::Working => 1,
-        KnowledgeTier::Consolidated => 2,
+        // A tier this binary does not know decays at the base rate.
+        KnowledgeTier::Consolidated | KnowledgeTier::Unknown(_) => 2,
         KnowledgeTier::Persistent => 3,
     }
 }

@@ -4,8 +4,8 @@
 //! has one commit log, one rollback path and one provenance format.
 //!
 //! A store's state is opaque bytes ([`GuardedState`]). [`GuardedStore`]
-//! keeps the newest [`LKG_DEPTH`] versions as `v<N>.snap` files, written to
-//! a temp file and renamed into place, and one `commits.jsonl` row per
+//! keeps the newest [`LKG_DEPTH`] versions as `v<N>.snap` files, each written
+//! atomically and durably ([`roko_core::io::atomic_write_bytes`]), and one `commits.jsonl` row per
 //! decision, in `.roko/learn/commits/<store>/`. [`GuardedStore::propose`]
 //! runs the store's [`CommitCheck`]s, held-out and anchors, on a candidate:
 //!
@@ -503,12 +503,8 @@ impl GuardedStore {
     fn commit(&mut self, bytes: &[u8]) -> Result<u64, GuardError> {
         let version = self.next_version;
         let path = self.snapshot_path(version);
-        let temp = path.with_extension("snap.tmp");
-        let mut file = std::fs::File::create(&temp).map_err(|source| io_error(&temp, source))?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error(&temp, source))?;
-        std::fs::rename(&temp, &path).map_err(|source| io_error(&path, source))?;
+        roko_core::io::atomic_write_bytes(&path, bytes)
+            .map_err(|source| io_error(&path, source))?;
         self.next_version += 1;
         self.current = Some(version);
         let versions = self.versions()?;
@@ -840,7 +836,7 @@ mod tests {
             let leftovers = std::fs::read_dir(store.dir())
                 .expect("read dir")
                 .filter_map(Result::ok)
-                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
                 .count();
             assert_eq!(leftovers, 0);
         }

@@ -48,7 +48,7 @@ Keeping the graph current (work/README.md, "Keeping the graph current"):
 """
 from __future__ import annotations
 
-import argparse, contextlib, datetime as dt, fcntl, fnmatch, hashlib, json, os, re, subprocess, sys, time, tomllib
+import argparse, contextlib, datetime as dt, fcntl, fnmatch, functools, hashlib, json, os, re, subprocess, sys, time, tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -721,10 +721,101 @@ def claims_lock():
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+# ---------------------------------------------------------------- writing files (DUR-08)
+# Several sessions change one checkout's item files at once: a worker's close, the commit hook's sync, a sweep's
+# apply-verdicts. Every command that changes items or the views holds the checkout's item lock across its reads and
+# writes (`items_lock`), so neither overwrites the other's change, and every file is replaced whole
+# (`atomic_write_text`), so a reader in another session, or a kill mid-write, sees the old file or the new one. A
+# move rewrites the item in place and then renames it into its new folder, so the item is always in one folder.
+
+# Depth of the item locks this process holds, by lock file: the lock is re-entrant (sync closes through close_item,
+# which takes it too), and the commit hook's sync takes the lock of the checkout the commit happened in.
+_ITEMS_LOCKS: dict[Path, int] = {}
+
+
+@contextlib.contextmanager
+def items_lock():
+    """Hold this checkout's item lock (.roko/work.lock) for one read-modify-write of its items and views. It is taken
+    before the claims lock, never while holding it."""
+    path = REPO / ".roko" / "work.lock"
+    if _ITEMS_LOCKS.get(path):
+        _ITEMS_LOCKS[path] += 1
+        try:
+            yield
+        finally:
+            _ITEMS_LOCKS[path] -= 1
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        _ITEMS_LOCKS[path] = 1
+        try:
+            yield
+        finally:
+            _ITEMS_LOCKS.pop(path, None)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def holds_items_lock(fn):
+    """Run `fn` under `items_lock`."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with items_lock():
+            return fn(*args, **kwargs)
+    return locked
+
+
+def sync_fd(fd: int) -> None:
+    """Flush `fd`'s data to the disk: F_FULLFSYNC where the platform has it (macOS, where a plain fsync leaves the
+    data in the drive's cache), else fsync."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
+
+
+def sync_dir(directory: Path) -> None:
+    """Sync `directory`, so the files created and renamed in it survive a power loss."""
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        sync_fd(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Replace `path` with `text` whole: a unique staging file beside it, written and synced, renamed over it, then
+    the directory synced. The file keeps its mode; a new one gets the mode a plain write would give it."""
+    path = Path(path)
+    for n in range(64):
+        staging = path.with_name(f".{path.name}.tmp.{os.getpid()}.{n}")
+        try:
+            fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f"no free staging name beside {path}")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            sync_fd(fh.fileno())
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(staging, path.stat().st_mode & 0o7777)
+        os.replace(staging, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staging)
+        raise
+    sync_dir(path.parent)
+
+
 def write_claim(path: Path, rec: dict) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(rec, indent=1) + "\n")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(rec, indent=1) + "\n")
 
 
 def claim_conflicts(it, items_by_id, live, branch, worktrees) -> list[str]:
@@ -1264,26 +1355,26 @@ def render_root(root_key: str, items):
         tr.append(f"### {sub} ({len(by_sub_u[sub])})")
         tr += [line(i, root) for i in sorted(by_sub_u[sub], key=sev_key)]
         tr.append("")
-    (root / "TRIAGE.md").write_text("\n".join(tr) + "\n")
+    atomic_write_text(root / "TRIAGE.md", "\n".join(tr) + "\n")
     out += ["## Recently closed", ""]
     recent = sorted(closed, key=lambda i: str((i.get("closed") or {}).get("at") or i.get("updated") or ""), reverse=True)[:30]
     out += [f"- [{i['id']}]({i['_path'].relative_to(root)}) {i['title']} — {i['status']}" for i in recent] or ["- none"]
-    (root / "STATUS.md").write_text("\n".join(out) + "\n")
+    atomic_write_text(root / "STATUS.md", "\n".join(out) + "\n")
 
     top = [i for i in verified if i.get("kind") != "decision" and i.get("severity") in ("p0", "p1")]
     top = sorted(top, key=sev_key)[:40]
     cl = ["# Open now (p0/p1, verified)", "", GEN_NOTE, "",
           f"{len(top)} of {len(verified)} verified open items. Full list: `STATUS.md`. Add items per `work/README.md`.", ""]
     cl += [line(i, root) for i in top] or ["- none"]
-    (root / "CLAUDE-OPEN.md").write_text("\n".join(cl) + "\n")
+    atomic_write_text(root / "CLAUDE-OPEN.md", "\n".join(cl) + "\n")
 
     decs = sorted([i for i in opened if i.get("kind") in ("decision", "question")], key=sev_key)
     dl = ["# Open decisions", "", GEN_NOTE, "", f"{len(decs)} open.", ""]
     dl += [line(i, root) for i in decs] or ["- none"]
-    (root / "DECISIONS.md").write_text("\n".join(dl) + "\n")
+    atomic_write_text(root / "DECISIONS.md", "\n".join(dl) + "\n")
 
     drift = compute_drift(items)
-    (root / "DRIFT.md").write_text("\n".join(render_drift(root, items, drift, head_rev())) + "\n")
+    atomic_write_text(root / "DRIFT.md", "\n".join(render_drift(root, items, drift, head_rev())) + "\n")
     if root_key == "work":
         render_now(root, opened, drift)
         render_epics(root, items)
@@ -1358,7 +1449,7 @@ def render_epics(root: Path, items):
         opened = [i for i in mine if i.get("status") in OPEN]
         out.append(f"| {lane} | {sum(i.get('status') in CLOSED for i in mine)} | {len(mine)} | "
                    f"{len(opened)} ({sum(i.get('triage') == 'verified' for i in opened)}) |")
-    (root / "EPICS.md").write_text("\n".join(out) + "\n")
+    atomic_write_text(root / "EPICS.md", "\n".join(out) + "\n")
 
 
 def item_row(it) -> dict:
@@ -1490,7 +1581,7 @@ def render_now(root: Path, opened, drift=None):
         out += ["", f"_{' · '.join(rest)} · `goal = \"{g['key']}\"`_", ""]
     later = [i for i in opened if not i.get("goal")]
     out += [f"{len(later)} open items have no goal (later); they are listed in `STATUS.md`."]
-    (root / "NOW.md").write_text("\n".join(out) + "\n")
+    atomic_write_text(root / "NOW.md", "\n".join(out) + "\n")
 
 
 # ---------------------------------------------------------------- editing items
@@ -1509,11 +1600,16 @@ def edit_front(path: Path, fn) -> str:
 
 
 def move(it, text: str, sub: str):
-    dest = ROOTS[it["_root"]] / sub / it["_path"].name
+    """Write `text` as the item's file and move it to folder `sub`: the text replaces the file in place, then one
+    rename moves it, so a kill at any point leaves the item in one folder (`tidy` moves one left misplaced)."""
+    src = it["_path"]
+    dest = ROOTS[it["_root"]] / sub / src.name
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text)
-    if dest != it["_path"]:
-        it["_path"].unlink()
+    atomic_write_text(src, text)
+    if dest != src:
+        os.replace(src, dest)
+        sync_dir(dest.parent)
+        sync_dir(src.parent)
     it["_path"], it["_dir"] = dest, sub
 
 
@@ -1607,6 +1703,7 @@ def rewrite_item(it, *, status=None, closed=None, verify=None, anchors=None, dup
     return m.group(1) + fm + m.group(3) + body
 
 
+@holds_items_lock
 def close_item(it, *, status="done", evidence="", commit=None, run_id=None, by=None, duplicate_of=None, note=None,
                executor=None, via=None, model=None, assist=None, forced=None, source="live", session=None):
     """Close `it`. [closed] gets the claim's executor, via, size and claimed_at (read from the main checkout, so this
@@ -1636,6 +1733,7 @@ def resolve_rev(rev: str | None) -> str | None:
     return git("rev-parse", "--short=9", rev).strip() or rev
 
 
+@holds_items_lock
 def cmd_close(a):
     idx = index()
     it = idx.get(a.id)
@@ -1685,6 +1783,7 @@ def sync_candidates(items):
     return uniq
 
 
+@holds_items_lock
 def cmd_sync(a, quiet=False):
     items = [i for k in ROOTS for i in load(k)[0]]
     if not a.dry_run:
@@ -1846,6 +1945,7 @@ def retire_verify_text(it, n: int, superseded: str, by: str, today: str) -> str:
     return m.group(1) + fm + m.group(3) + m.group(4)
 
 
+@holds_items_lock
 def cmd_retire_verify(a):
     """Retire a done item's [[verify]] that a later change made unrunnable (gap-6ee3c5): the feature was removed, the
     document rewritten. The entry stays as the record of what proved the fix, marked `superseded` and
@@ -1878,7 +1978,7 @@ def cmd_retire_verify(a):
         text = retire_verify_text(it, a.index, f"{today}: {reason}", by, today)
     except ValueError as e:
         sys.exit(f"{a.id}: not retired: {e}")
-    it["_path"].write_text(text)
+    atomic_write_text(it["_path"], text)
     print(f"{a.id}: retired [[verify]] {a.index} (superseded by {by})")
 
 
@@ -1998,6 +2098,7 @@ def valid_anchor(a: str) -> bool:
     return True
 
 
+@holds_items_lock
 def cmd_apply_verdicts(a):
     """Apply one JSON object per line: {id, verdict, evidence, commit, duplicate_of, note, anchors, verify_sound, verify_suggestion}.
     Verdicts: done | in_progress | open | partial | superseded | duplicate | unclear (see tools/work_sweep_brief.md)."""
@@ -2154,6 +2255,7 @@ def new_text(a, iid: str, created: str, body: str) -> str:
     return "\n".join(fm + ["+++", "", body if body.endswith("\n") else body + "\n"])
 
 
+@holds_items_lock
 def cmd_new(a):
     problems = new_problems(a)
     if problems:
@@ -2170,10 +2272,11 @@ def cmd_new(a):
         print(text, end="")
         return
     root.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    atomic_write_text(path, text)
     print(path.relative_to(REPO))
 
 
+@holds_items_lock
 def cmd_park(a):
     today, idx = dt.date.today().isoformat(), index()
     for iid in a.ids:
@@ -2191,6 +2294,7 @@ def cmd_park(a):
     print(f"parked {len(a.ids)}")
 
 
+@holds_items_lock
 def cmd_unpark(a):
     today, idx = dt.date.today().isoformat(), index()
     for iid in a.ids:
@@ -2209,6 +2313,7 @@ def cmd_unpark(a):
     print(f"unparked {len(a.ids)}")
 
 
+@holds_items_lock
 def cmd_tidy(a):
     """Move every item whose file is not in its status's folder (for example an item closed by an older work.py, or on
     a branch merged from before the folders existed)."""
@@ -2306,18 +2411,20 @@ def main():
         simple[a.cmd](a); return
     all_errs, warns, lane_warns, total = [], [], [], 0
     lanes = load_lanes()
-    for key in ROOTS:
-        items, errs = load(key)
-        errs += validate(items)
-        all_errs += errs
-        total += len(items)
-        for it in items if a.cmd == "check" and (getattr(a, "lint", False) or getattr(a, "strict", False)) else []:
-            if it.get("status") in OPEN:
-                for v in it.get("verify") or []:
-                    warns += [f"{it['_path'].relative_to(REPO)}: [[verify]] {w}" for w in lint_verify(v.get("command", ""))]
-                lane_warns += [f"{it['_path'].relative_to(REPO)}: {w}" for w in lane_lint(it, lanes)]
-        if a.cmd == "render" and ROOTS[key].exists():
-            print(key, "open/verified/unverified/closed/parked =", render_root(key, items))
+    # render writes the views from the items it reads: it holds the item lock across both.
+    with items_lock() if a.cmd == "render" else contextlib.nullcontext():
+        for key in ROOTS:
+            items, errs = load(key)
+            errs += validate(items)
+            all_errs += errs
+            total += len(items)
+            for it in items if a.cmd == "check" and (getattr(a, "lint", False) or getattr(a, "strict", False)) else []:
+                if it.get("status") in OPEN:
+                    for v in it.get("verify") or []:
+                        warns += [f"{it['_path'].relative_to(REPO)}: [[verify]] {w}" for w in lint_verify(v.get("command", ""))]
+                    lane_warns += [f"{it['_path'].relative_to(REPO)}: {w}" for w in lane_lint(it, lanes)]
+            if a.cmd == "render" and ROOTS[key].exists():
+                print(key, "open/verified/unverified/closed/parked =", render_root(key, items))
     if a.cmd == "check" and getattr(a, "strict", False):
         all_errs += warns
     lint = a.cmd == "check" and getattr(a, "lint", False)

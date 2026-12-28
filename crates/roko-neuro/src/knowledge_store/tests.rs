@@ -2795,6 +2795,127 @@ mod tests {
         assert!(!updated.frozen);
         assert!((updated.balance - 0.3).abs() < f64::EPSILON);
     }
+    /// One line of `entry`, as the store writes it.
+    fn store_line(entry: &KnowledgeEntry) -> String {
+        serde_json::to_string(entry).expect("serialize the entry")
+    }
+
+    /// Seed a store with one entry and `unreadable` lines after it, run a
+    /// decay, a gc, a confidence update and an anti-knowledge ingest (each a
+    /// rewrite of the file), and check that every unreadable line is still
+    /// in the file byte for byte and that retrieval skipped them.
+    fn assert_rewrites_keep(unreadable: &[&[u8]]) {
+        let dir = TempDir::new().expect("tempdir");
+        let mut store = KnowledgeStore::new(dir.path().join("knowledge.jsonl"));
+        let kept = entry(
+            KnowledgeKind::Insight,
+            "kept",
+            "retry flaky network tests with backoff",
+            &["network"],
+            0.9,
+            &["ep-1"],
+            Utc::now(),
+        );
+        let mut file = store_line(&kept).into_bytes();
+        for line in unreadable {
+            file.push(b'\n');
+            file.extend_from_slice(line);
+        }
+        file.push(b'\n');
+        std::fs::write(store.path(), &file).expect("seed the store");
+
+        store.decay().expect("decay");
+        store.gc(0.1).expect("gc");
+        assert!(
+            store.update_confidence("kept", -0.05).expect("update"),
+            "the entry is found"
+        );
+        let mut anti = entry(
+            KnowledgeKind::AntiKnowledge,
+            "anti",
+            "backoff hid a real outage",
+            &["network"],
+            0.9,
+            &["ep-2"],
+            Utc::now(),
+        );
+        anti.refuted_insight_id = Some("kept".to_string());
+        store.ingest(vec![anti]).expect("ingest");
+
+        let bytes = std::fs::read(store.path()).expect("read the store");
+        let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+        for line in unreadable {
+            assert!(
+                lines.contains(line),
+                "a rewrite dropped {}",
+                String::from_utf8_lossy(line)
+            );
+        }
+        let mut ids: Vec<String> = store
+            .read_all()
+            .expect("read")
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["anti", "kept"]);
+    }
+
+    /// DUR-03: a line a crash tore, and one a newer binary wrote in a shape
+    /// this one does not know, stay in the file through every rewrite.
+    #[test]
+    fn rewrites_keep_the_lines_the_store_cannot_read() {
+        assert_rewrites_keep(&[
+            br#"{"id":"torn","kind":"insight","content":"cut sh"#,
+            br#"{"id":"reshaped","kind":"insight","content":{"text":"a newer shape"}}"#,
+        ]);
+    }
+
+    /// DUR-03: a line whose bytes are not UTF-8 neither stops the store's
+    /// rewrites nor is lost by them.
+    #[test]
+    fn rewrites_keep_a_line_that_is_not_utf8() {
+        assert_rewrites_keep(&[b"{\"id\":\"bytes\",\"content\":\"\xff\xfe\"}"]);
+    }
+
+    /// DUR-03: an entry whose kind and tier a newer binary added reads, and
+    /// a rewrite writes both names back as they were.
+    #[test]
+    fn an_unknown_kind_and_tier_survive_a_rewrite() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = KnowledgeStore::new(dir.path().join("knowledge.jsonl"));
+        let mut newer = serde_json::to_value(entry(
+            KnowledgeKind::Insight,
+            "newer",
+            "a kind and a tier from a newer binary",
+            &["future"],
+            0.9,
+            &["ep-1"],
+            Utc::now(),
+        ))
+        .expect("to json");
+        newer["kind"] = "future_kind".into();
+        newer["tier"] = "future_tier".into();
+        std::fs::write(store.path(), format!("{newer}\n")).expect("seed the store");
+
+        let read = store.read_all().expect("read");
+        assert_eq!(read.len(), 1, "the entry reads");
+        assert_eq!(read[0].kind.as_str(), "future_kind");
+        assert_eq!(
+            serde_json::to_value(read[0].tier).expect("tier"),
+            "future_tier"
+        );
+
+        store.decay().expect("a rewrite");
+        let text = std::fs::read_to_string(store.path()).expect("read the store");
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert_eq!(lines[0]["kind"], "future_kind");
+        assert_eq!(lines[0]["tier"], "future_tier");
+    }
 }
 
 #[cfg(test)]

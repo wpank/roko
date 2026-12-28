@@ -636,22 +636,14 @@ impl ServerBuilder {
         let endpoint_workdir = self.config.workdir.clone();
         let registry = endpoint::registry_dir();
         if advertise_endpoint {
-            if let Err(err) = endpoint::write_endpoint(&endpoint_workdir, &advertised) {
-                warn!(%err, "failed to write serve endpoint file");
-            }
-            // Write the ephemeral launch token alongside serve.json (mode 0600).
-            // The token never goes into serve.json — it is a separate file so
-            // secrets are not accidentally included in endpoint payloads.
-            if let Some(ref token) = self.config.launch_token {
-                if let Err(err) = endpoint::write_token(&endpoint_workdir, token) {
-                    warn!(%err, "failed to write serve token file");
-                }
-            }
-            if let Some(dir) = registry.as_deref() {
-                if let Err(err) = endpoint::write_registry_entry(dir, &advertised) {
-                    warn!(%err, "failed to write the serve registry entry");
-                }
-            }
+            // The ephemeral launch token goes beside serve.json (mode 0600),
+            // never into it, so endpoint payloads carry no secret.
+            endpoint::advertise(
+                &endpoint_workdir,
+                &advertised,
+                self.config.launch_token.as_deref(),
+                registry.as_deref(),
+            );
         }
 
         // Spawn chain-watcher if chain.rpc_url is configured (best-effort).
@@ -1658,18 +1650,12 @@ fn scan_knowledge_entries(
             } else {
                 entry.content.clone()
             };
-            let tier_str = match entry.tier {
-                roko_neuro::KnowledgeTier::Transient => "transient",
-                roko_neuro::KnowledgeTier::Working => "working",
-                roko_neuro::KnowledgeTier::Consolidated => "consolidated",
-                roko_neuro::KnowledgeTier::Persistent => "persistent",
-            };
             roko_core::dashboard_snapshot::KnowledgeBrowseEntry {
                 id: entry.id,
                 kind: entry.kind.as_str().to_string(),
                 content_preview: preview,
                 confidence: entry.confidence,
-                tier: tier_str.to_string(),
+                tier: entry.tier.as_str().to_string(),
                 tags: entry.tags,
                 created_at: entry.created_at,
                 frozen: false,

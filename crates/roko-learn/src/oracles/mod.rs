@@ -11,4 +11,3 @@
 //! (`graph_task_dispatch/verification.rs`, `gate_learning.rs`).
 
 pub mod coding;
-pub mod witness;

@@ -173,7 +173,7 @@ pub use roko_core::{
     MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy, RolePolicyManifest,
     RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
 };
-pub use runtime_events::{AgentEventStream, AgentRuntimeEvent};
+pub use runtime_events::AgentRuntimeEvent;
 pub use safety::{
     Capability, DataSink, EffectiveToolPolicy, HookDecision, SafetyAuditRecord, SafetyHook,
     SafetyLayer, SafetyViolation, TaintLabel, TaintedString, ViolationSeverity, ViolationType,

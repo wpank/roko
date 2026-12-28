@@ -2,14 +2,16 @@
 id = "bug-568f22"
 kind = "bug"
 title = "Held provider calls each poll for a slot every 250 ms in no order, so the call that waited longest can time out as rate-limited while calls that came later take the slots"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent/rate-limit"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "84e0dc8a9"
 source = "audit async-concurrency ASYNC-12 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-12"
 anchors = ["crates/roko-agent/src/openai_compat_backend.rs::OpenAiCompatLlmBackend::admit", "crates/roko-agent/src/rate_limit.rs::ProviderRateLimiter::admit", "crates/roko-agent/src/rate_limit.rs::AdmittedCall"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn held_calls_are_admitted_in_the_order_they_came' crates/roko-agent/src && cargo test -p roko-agent --lib held_calls_are_admitted_in_the_order_they_came"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:57:23Z"
+commit = "84e0dc8a9"
+forced = false
+evidence = "84e0dc8a9: the process-wide limiter keeps a first-come queue of held calls per endpoint beside the learned calls at once; admit lets a call go only when a slot is free and nobody waits, else returns its HeldCall place at the end of the queue; when a call in flight ends or the learned limit lapses, hand_off gives each open slot to the call that waited longest (sent outside the lock, and a call whose holder has gone frees its slot for the next); HeldCall::admitted waits for the turn and a held call that gives up leaves the queue. The backend waits on its turn under held_call_wait, saying queued every HELD_CALL_POLL. own_calls, the learned limit and the gap-fd15bb requests-a-minute wait unchanged. Red first: held_calls_are_admitted_in_the_order_they_came failed as a newcomer took the freed slot ahead of five held calls. Green: it, a_held_call_that_gives_up_leaves_the_queue, parallel_calls_share_a_providers_rate_limit; rcargo test -p roko-agent lib 2090 passed, every integration binary passed."
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "gap-fa11c4"
 kind = "gap"
 title = "MCP run_status with wait_secs recomputes the run's whole summary every second, re-reading its event index from the start, its run records and all of learn/costs.jsonl, though nothing it reads changed"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-serve/mcp"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "84e0dc8a9"
 source = "audit async-concurrency ASYNC-09 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-09"
 anchors = ["crates/roko-serve/src/routes/mcp.rs::run_status", "crates/roko-serve/src/routes/runs.rs::summarize_run"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn run_status_reads_the_summary_again_only_when_the_run_changed' crates/roko-serve/src && grep -rqw 'fn summary_marks_change_with_what_a_summary_reads' crates/roko-serve/src && cargo test -p roko-serve --lib run_status_reads_the_summary_again_only_when_the_run_changed && cargo test -p roko-serve --lib summary_marks_change_with_what_a_summary_reads"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:56:58Z"
+commit = "5205409e4"
+forced = false
+evidence = "5205409e4: run_status (run_status_with) takes the run SummaryMarks before its first summary read and reads the summary again only when a look finds a change: this server handle state or queue place, the config snapshot, rows appended to the run index since the last look (streamed output skipped unparsed, a row still being written not counted until whole), and the size and mtime of each run-directory file and of learn/costs.jsonl; a plan-write operation is read on every look as before. Reply shape and values unchanged. Red first: run_status_reads_the_summary_again_only_when_the_run_changed (paused time, 3 s wait) read the summary 4 times instead of 1. Green: 1 with nothing new, 1 with only streamed output, 2 when a task_started row arrives; summary_marks_change_with_what_a_summary_reads covers each mark. rcargo test -p roko-serve (lib 963 passed, every integration binary passed, run_status_replies 6)."
 +++
 
 ## Problem

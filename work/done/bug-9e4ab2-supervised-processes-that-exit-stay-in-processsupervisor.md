@@ -2,14 +2,16 @@
 id = "bug-9e4ab2"
 kind = "bug"
 title = "Supervised processes that exit stay in ProcessSupervisor's table until serve stops, counted as live agents by health, metrics, the dashboard and the daemon, and each one's cancellation watcher waits for its token forever"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-runtime/process"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "84e0dc8a9"
 source = "audit async-concurrency ASYNC-06 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-06"
 anchors = ["crates/roko-runtime/src/process.rs::ProcessSupervisor::spawn", "crates/roko-runtime/src/process.rs::ProcessHandle", "crates/roko-runtime/src/process.rs::ProcessSupervisor::count"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn an_exited_child_leaves_the_supervisor' crates/roko-runtime/tests && grep -rqw 'fn a_watched_child_that_exits_ends_its_watcher' crates/roko-runtime/src && ! grep -q 'fn reap_exited' crates/roko-runtime/src/process.rs && cargo test -p roko-runtime --test process_supervisor an_exited_child_leaves_the_supervisor && cargo test -p roko-runtime --lib a_watched_child_that_exits_ends_its_watcher"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:57:15Z"
+commit = "3d82b965e"
+forced = false
+evidence = "3d82b965e: watch_child, one task per supervised child, owns the tokio Child from spawn to exit: it waits for the exit (which reaps it) while serving the handle requests to stop or kill it, stops the child itself when its cancellation token fires, publishes the exit on a watch channel, removes the handle from the table when nobody else holds it and records the exit in the session ledger, then ends. reap_exited, the separate watchers, take (no caller) and force_kill_sync are gone; signals go only from the owning task after try_wait found the child running. Red first: process_supervisor an_exited_child_leaves_the_supervisor timed out after 30 s with the exited child still counted; process::tests::a_watched_child_that_exits_ends_its_watcher found the watcher alive after 30 s. Green: both, plus gap-7b065c cancellation_watchers_are_tracked_pruned_and_stopped; rcargo test -p roko-runtime lib 138 passed and process_supervisor 11 passed."
 +++
 
 ## Problem

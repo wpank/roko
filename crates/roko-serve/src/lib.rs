@@ -4570,6 +4570,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn run_server_with_state_rejects_invalid_config_before_side_effects() {
+        /// The workdir's files and their bytes, but for the advisory `.lock`
+        /// files: the state hub's log writers (`events.jsonl`,
+        /// `projection-history.jsonl`) create theirs when their threads
+        /// start, which `build_app_state` spawned before any snapshot, so
+        /// one can appear between two snapshots without the server start
+        /// doing anything.
         fn snapshot_tree(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
             fn visit(
                 root: &std::path::Path,
@@ -4585,7 +4591,7 @@ mod tests {
                     let entry_path = entry.path();
                     if entry_path.is_dir() {
                         visit(root, &entry_path, snapshot);
-                    } else {
+                    } else if entry_path.extension().is_none_or(|ext| ext != "lock") {
                         snapshot.push((
                             entry_path
                                 .strip_prefix(root)

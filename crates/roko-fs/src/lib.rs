@@ -41,7 +41,7 @@ pub mod workspace_plans;
 
 pub use archive::{ArchiveEntry, ArchiveKind, ArchiveStats, Archiver};
 pub use atomic::{
-    atomic_write_bytes, atomic_write_json, read_json_or_default_strict,
+    atomic_write_bytes, atomic_write_json, lock_sibling, read_json_or_default_strict,
     read_json_or_default_strict_bounded, sibling_lock_path, with_locked_json_transaction,
     with_locked_json_transaction_bounded,
 };

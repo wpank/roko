@@ -932,7 +932,27 @@ async fn run_status(
     run_id: &str,
     wait_secs: u64,
 ) -> Result<Value, ApiError> {
-    let mut summary = run_or_operation(state, run_id).await?;
+    run_status_with(state, run_id, wait_secs, || run_or_operation(state, run_id)).await
+}
+
+/// [`run_status`], with `read` as its read of the run's summary. The summary
+/// is read again only when a look finds something it is read from changed
+/// ([`super::runs::SummaryMarks`], ASYNC-09): a look costs a few reads of what
+/// changed, a summary reads the run's whole index and the workspace's costs
+/// log. The marks are taken before the first read, so a change during it
+/// shows at the next look.
+async fn run_status_with<F, Fut>(
+    state: &Arc<AppState>,
+    run_id: &str,
+    wait_secs: u64,
+    mut read: F,
+) -> Result<Value, ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, ApiError>>,
+{
+    let mut marks = super::runs::SummaryMarks::take(state, run_id).await;
+    let mut summary = read().await?;
     let first_state = summary["state"].clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
     while summary["active"] == true
@@ -940,7 +960,9 @@ async fn run_status(
         && tokio::time::Instant::now() < deadline
     {
         tokio::time::sleep(WAIT_POLL).await;
-        summary = run_or_operation(state, run_id).await?;
+        if marks.changed(state, run_id).await {
+            summary = read().await?;
+        }
     }
     Ok(summary)
 }
@@ -2958,6 +2980,97 @@ mod tests {
         assert_eq!(summary["active"], false, "{summary}");
         assert_eq!(summary["result"]["answer"], 42, "{summary}");
         assert!(operation_state(&state, "op-2").await.is_none());
+    }
+
+    /// Append `rows` to run `run_id`'s own index in `state`'s workspace.
+    fn append_to_index(state: &AppState, run_id: &str, rows: &[Value]) {
+        let (_, mut index) =
+            roko_fs::run_index::open_run_index_append(&state.layout.events_jsonl_path(), run_id)
+                .expect("the run's index");
+        for row in rows {
+            let line = format!("{row}\n");
+            std::io::Write::write_all(&mut index, line.as_bytes()).expect("append a row");
+        }
+    }
+
+    /// A plan run `run_id` this server holds as running, whose index records
+    /// its start.
+    async fn running_run(state: &AppState, run_id: &str) {
+        state.runs.write().await.insert(
+            "waited-on".to_string(),
+            crate::run_table::Run::Plan(crate::state::PlanHandle {
+                id: run_id.to_string(),
+                plan_dir: state.workdir.join("plans/waited-on"),
+                members: vec!["waited-on".to_string()],
+                status: crate::state::RunStatus::running(),
+                handle: tokio::spawn(std::future::pending()),
+                cancel: roko_runtime::cancel::CancelToken::new(),
+                max_usd: None,
+                started_at: chrono::Utc::now(),
+            }),
+        );
+        append_to_index(
+            state,
+            run_id,
+            &[
+                json!({"type": "plan_started", "run_id": run_id, "plan_id": "waited-on", "tasks_total": 1}),
+            ],
+        );
+    }
+
+    /// ASYNC-09: a `run_status` wait reads the run's summary again only when
+    /// something it is read from changed. Over three seconds of a run that
+    /// does not change it reads it once; output the run streams changes
+    /// nothing a summary reads; a row it reads, appended during the wait, has
+    /// it read the summary again. Time is paused: the wait's one-second looks
+    /// pass as soon as nothing else runs.
+    #[tokio::test(start_paused = true)]
+    async fn run_status_reads_the_summary_again_only_when_the_run_changed() {
+        let (_dir, state, _router) =
+            state_and_router(Arc::new(crate::runtime::NoOpRuntime), open_config());
+        let run_id = "5d9a7c3e-2b41-4f0e-9a6d-8c1e2f3a4b5c";
+        running_run(&state, run_id).await;
+
+        assert_eq!(
+            reads_in_a_wait(&state, run_id, &[]).await,
+            1,
+            "nothing changed"
+        );
+        let streamed = json!({"type": "agent_output", "run_id": run_id, "plan_id": "waited-on",
+            "task_id": "t1", "text": "thinking"});
+        assert_eq!(
+            reads_in_a_wait(&state, run_id, &[streamed]).await,
+            1,
+            "streamed output is not read"
+        );
+        let started = json!({"type": "task_started", "run_id": run_id, "plan_id": "waited-on",
+            "task_id": "t1", "title": "t1", "phase": "implement"});
+        assert_eq!(
+            reads_in_a_wait(&state, run_id, &[started]).await,
+            2,
+            "a row the summary reads"
+        );
+    }
+
+    /// How many times a three-second `run_status` wait over the running run
+    /// `run_id` reads its summary, when `appended` goes into the run's index
+    /// right after the first read.
+    async fn reads_in_a_wait(state: &Arc<AppState>, run_id: &str, appended: &[Value]) -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reads = AtomicUsize::new(0);
+        let counted = &reads;
+        let summary = run_status_with(state, run_id, 3, move || async move {
+            let summary = run_or_operation(state, run_id).await;
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                append_to_index(state, run_id, appended);
+            }
+            summary
+        })
+        .await
+        .expect("the run's status");
+        assert_eq!(summary["state"], "running", "{summary}");
+        reads.into_inner()
     }
 
     /// A runtime whose plan write reports its first planner call settled,

@@ -533,6 +533,191 @@ async fn settle_if_process_gone(state: &AppState, run_id: &str) -> Result<(), Ap
     Ok(())
 }
 
+/// The size and modification time of a file, or `None` when it cannot be
+/// read: what a read of it is keyed by.
+type FileMark = Option<(u64, SystemTime)>;
+
+/// What run `run_id`'s summary ([`summarize_run`]) is read from, as one look
+/// found it (ASYNC-09): what this server holds of the run in memory, the
+/// config the summary reads, where its event index's complete rows ended, and
+/// the size and modification time of each file of its run directory (its
+/// records, manifest and census) and of the workspace's `learn/costs.jsonl`
+/// (the rung report's refused calls).
+///
+/// `run_status` reads a run's summary once, then looks again once a second
+/// and reads it again only when a look finds something changed: a summary
+/// reads the run's index from its start and the whole costs log, while a look
+/// reads only the rows appended since the last one, skipping the output a run
+/// streams unparsed as the summary does, and a few `stat`s. A summary read
+/// under the same marks would be the same, so it is the cache of the costs
+/// reader, and of everything else the summary reads.
+///
+/// A plan write's operation is read again on every look: its answer comes
+/// from memory and says how long it has run. A look that cannot tell, such as
+/// one whose read of the index fails, counts as a change.
+pub(super) struct SummaryMarks {
+    /// The run table holds an operation of this id.
+    operation: bool,
+    /// The run's handle's state, or its place in the queue.
+    held: Option<(RunState, Option<usize>)>,
+    /// The config the summary reads, by the address of its snapshot.
+    config: usize,
+    /// The index the summary reads, and where its complete rows ended.
+    index: Option<(EventSource, u64)>,
+    /// The run directory's files by name, then the costs log.
+    files: Vec<(std::ffi::OsString, FileMark)>,
+    /// The last look could not tell what changed.
+    unknown: bool,
+}
+
+impl SummaryMarks {
+    /// The marks of run `run_id` now, taken before its summary is read: what
+    /// changes after them shows at the next look.
+    pub(super) async fn take(state: &Arc<AppState>, run_id: &str) -> Self {
+        let mut marks = Self {
+            operation: false,
+            held: None,
+            config: 0,
+            index: None,
+            files: Vec::new(),
+            unknown: true,
+        };
+        marks.look(state, run_id).await;
+        marks
+    }
+
+    /// Look at run `run_id` again: whether anything its summary is read from
+    /// changed since these marks, which then say how the run stands now.
+    pub(super) async fn changed(&mut self, state: &Arc<AppState>, run_id: &str) -> bool {
+        let before = (self.held, self.config, self.files.clone());
+        let appended = self.look(state, run_id).await;
+        appended
+            || self.operation
+            || self.unknown
+            || before != (self.held, self.config, self.files.clone())
+    }
+
+    /// Take the marks of run `run_id` now; whether rows a summary reads were
+    /// appended to its index since the last marks.
+    async fn look(&mut self, state: &Arc<AppState>, run_id: &str) -> bool {
+        self.unknown = false;
+        self.operation = state.runs.read().await.operation(run_id).is_some();
+        if self.operation || validate_id(run_id, "run id").is_err() {
+            self.unknown = true;
+            return false;
+        }
+        self.held = run_state_in_memory(state, run_id).await;
+        if self.held.is_none() && settle_if_process_gone(state, run_id).await.is_err() {
+            self.unknown = true;
+        }
+        self.config = Arc::as_ptr(&state.load_roko_config()) as usize;
+        let io_state = Arc::clone(state);
+        let io_run_id = run_id.to_string();
+        let index = self.index;
+        let looked = blocking_io(move || {
+            let (appended, index) = rows_since(&io_state, &io_run_id, index);
+            Ok((appended, index, run_file_marks(&io_state, &io_run_id)))
+        })
+        .await;
+        match looked {
+            Ok((appended, index, files)) => {
+                self.index = index;
+                self.files = files;
+                appended
+            }
+            Err(_) => {
+                self.unknown = true;
+                false
+            }
+        }
+    }
+}
+
+/// Whether rows a summary reads ([`read_for_summary`]) were appended to run
+/// `run_id`'s index since `marked`, its source and where its complete rows
+/// ended, and where they end now. An index the marks do not name (the first
+/// marks, an index that has just appeared or a new source), or one that cannot
+/// be read from the mark, counts as changed and is marked at its end.
+fn rows_since(
+    state: &AppState,
+    run_id: &str,
+    marked: Option<(EventSource, u64)>,
+) -> (bool, Option<(EventSource, u64)>) {
+    let Some((source, path)) = summary_index(state, run_id) else {
+        return (marked.is_some(), None);
+    };
+    let fresh = || committed_end(&path).ok().map(|end| (source, end));
+    let Some((_, cursor)) = marked.filter(|(marked, _)| *marked == source) else {
+        return (true, fresh());
+    };
+    let streamed = |line: &str| STREAM_TYPE_FIELDS.iter().any(|field| line.contains(field));
+    match read_index_page_scan(
+        &path,
+        run_id,
+        source,
+        cursor,
+        usize::MAX,
+        MAX_PAGE_SCAN_BYTES,
+        &BTreeSet::new(),
+        state.scrubber.as_ref(),
+        &|_| true,
+        &streamed,
+    ) {
+        // A row still being written stops the read short of the end; only
+        // whole rows beyond what one look reads count as more.
+        Ok(page) => (
+            !page.events.is_empty() || (page.has_more && !page.partial_tail),
+            Some((source, page.next_cursor)),
+        ),
+        Err(_) => (true, fresh()),
+    }
+}
+
+/// Where the complete rows of the index at `path` end: just after its last
+/// newline, or at its start when it has none.
+fn committed_end(path: &FsPath) -> std::io::Result<u64> {
+    const CHUNK: u64 = 64 * 1024;
+    let mut file = roko_fs::run_index::open_existing_run_index(path)?;
+    let mut end = file.metadata()?.len();
+    let mut chunk = vec![0u8; usize::try_from(CHUNK).unwrap_or(usize::MAX)];
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        let read = usize::try_from(end - start).unwrap_or(0);
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk[..read])?;
+        if let Some(newline) = chunk[..read].iter().rposition(|byte| *byte == b'\n') {
+            return Ok(start + newline as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+/// The marks of the files the rest of run `run_id`'s summary reads: each file
+/// of its run directory, by name, then the workspace's costs log.
+fn run_file_marks(state: &AppState, run_id: &str) -> Vec<(std::ffi::OsString, FileMark)> {
+    let mark = |path: &FsPath| {
+        std::fs::metadata(path).ok().map(|meta| {
+            (
+                meta.len(),
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            )
+        })
+    };
+    let mut marks: Vec<_> = std::fs::read_dir(state.layout.run_dir(run_id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| (entry.file_name(), mark(&entry.path())))
+        .collect();
+    marks.sort();
+    marks.push((
+        "costs.jsonl".into(),
+        mark(&state.layout.learn_dir().join("costs.jsonl")),
+    ));
+    marks
+}
+
 /// `GET /api/runs/{run_id}/events` — cursor-paginated JSON, or SSE when the
 /// request sends `Accept: text/event-stream`.
 async fn get_run_events(
@@ -1608,14 +1793,7 @@ fn read_for_summary_within(
     let summarized =
         |value: &Value| !event_type(value).is_some_and(|kind| STREAM_EVENT_TYPES.contains(&kind));
     let streamed = |line: &str| STREAM_TYPE_FIELDS.iter().any(|field| line.contains(field));
-    let found = [EventSource::Runner, EventSource::Runtime]
-        .into_iter()
-        .find_map(|source| {
-            source_path(state, run_id, source)
-                .filter(|path| roko_fs::run_index::open_existing_run_index(path).is_ok())
-                .map(|path| (source, path))
-        });
-    let Some((source, path)) = found else {
+    let Some((source, path)) = summary_index(state, run_id) else {
         return Ok(None);
     };
     let scrubber = state.scrubber.as_ref();
@@ -1658,6 +1836,18 @@ fn read_for_summary_within(
     page.skipped_records = page.skipped_records.saturating_add(tail.skipped_records);
     page.partial_tail = tail.partial_tail;
     Ok(Some(page))
+}
+
+/// The index a summary of run `run_id` reads, and its source: the runner
+/// index when the run has one, else its runtime index.
+fn summary_index(state: &AppState, run_id: &str) -> Option<(EventSource, PathBuf)> {
+    [EventSource::Runner, EventSource::Runtime]
+        .into_iter()
+        .find_map(|source| {
+            source_path(state, run_id, source)
+                .filter(|path| roko_fs::run_index::open_existing_run_index(path).is_ok())
+                .map(|path| (source, path))
+        })
 }
 
 /// Where a read of the last `tail_bytes` of the index at `path` starts: the
@@ -6610,5 +6800,89 @@ mod tests {
         .unwrap();
         std::fs::write(bundle.join("stdout.log"), "ok\n").unwrap();
         assert_eq!(find_bundle_dir(&state, "r1"), Some(bundle));
+    }
+
+    /// ASYNC-09: the marks a `run_status` wait looks at change with what a
+    /// run's summary is read from, and only then: a row the summary reads
+    /// appended to the run's index, a file of its run directory or the costs
+    /// log written, its handle's state. Output the run streams, a partial row
+    /// and a look with nothing new leave them as they were; the partial row
+    /// counts once it is whole.
+    #[tokio::test]
+    async fn summary_marks_change_with_what_a_summary_reads() {
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                roko_core::config::schema::RokoConfig::default(),
+                Arc::from(
+                    crate::deploy::create_backend("manual", None, None, None)
+                        .expect("manual backend"),
+                ),
+            )
+            .expect("AppState::new"),
+        );
+        let run_id = "marked";
+        let append = |text: &str| {
+            let (_, mut index) = roko_fs::run_index::open_run_index_append(
+                &state.layout.events_jsonl_path(),
+                run_id,
+            )
+            .expect("the run's index");
+            index.write_all(text.as_bytes()).expect("append");
+        };
+        let row = |kind: &str| {
+            format!(
+                "{}\n",
+                json!({"type": kind, "run_id": run_id, "plan_id": "p1", "task_id": "t1"})
+            )
+        };
+        state.runs.write().await.insert(
+            "p1".to_string(),
+            crate::run_table::Run::Plan(crate::state::PlanHandle {
+                id: run_id.to_string(),
+                plan_dir: state.workdir.join("plans/p1"),
+                members: vec!["p1".to_string()],
+                status: crate::state::RunStatus::running(),
+                handle: tokio::spawn(std::future::pending()),
+                cancel: roko_runtime::cancel::CancelToken::new(),
+                max_usd: None,
+                started_at: chrono::Utc::now(),
+            }),
+        );
+        append(&row("plan_started"));
+
+        let mut marks = SummaryMarks::take(&state, run_id).await;
+        assert!(!marks.changed(&state, run_id).await, "nothing new");
+        append(&row("agent_output"));
+        append(&row("agent_heartbeat"));
+        assert!(!marks.changed(&state, run_id).await, "streamed output");
+        let started = row("task_started");
+        let (head, tail) = started.split_at(started.len() / 2);
+        append(head);
+        assert!(!marks.changed(&state, run_id).await, "a partial row");
+        append(tail);
+        assert!(marks.changed(&state, run_id).await, "the row is whole");
+        assert!(!marks.changed(&state, run_id).await, "it counts once");
+
+        let records = state.layout.run_dir(run_id);
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join("attempts.jsonl"), "{}\n").unwrap();
+        assert!(marks.changed(&state, run_id).await, "a run record");
+        assert!(!marks.changed(&state, run_id).await);
+        let costs = state.layout.learn_dir().join("costs.jsonl");
+        std::fs::create_dir_all(costs.parent().unwrap()).unwrap();
+        std::fs::write(&costs, "{}\n").unwrap();
+        assert!(marks.changed(&state, run_id).await, "the costs log");
+        assert!(!marks.changed(&state, run_id).await);
+
+        if let Some(plan) = state.runs.write().await.plan_mut("p1") {
+            plan.status = crate::state::RunStatus::ended(RunState::Cancelled, None);
+        }
+        assert!(marks.changed(&state, run_id).await, "the run's handle");
+        assert!(!marks.changed(&state, run_id).await);
     }
 }

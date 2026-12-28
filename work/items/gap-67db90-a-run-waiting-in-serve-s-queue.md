@@ -15,6 +15,9 @@ source = "found while fixing bug-96c2df (ASYNC-01, refactor round 3, 2026-12-28)
 discovered_from = "item:bug-96c2df"
 anchors = ["crates/roko-serve/src/state.rs::AppState::shutdown_within", "crates/roko-serve/src/run_table.rs::RunTable", "crates/roko-serve/src/routes/plans/run_control.rs::cancel_queued_run", "crates/roko-serve/src/run_end.rs::refused_rows"]
 links = { depends_on = [], blocks = [], related = ["bug-96c2df"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_run_queued_at_shutdown_ends_interrupted_with_its_reason' crates/roko-serve/src && grep -q 'SERVE_STOPPED_BEFORE_START_REASON' crates/roko-serve/src/interrupted_runs.rs && cargo test -p roko-serve --lib a_run_queued_at_shutdown_ends_interrupted_with_its_reason"
 +++
 
 ## Problem

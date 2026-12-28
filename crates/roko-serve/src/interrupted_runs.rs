@@ -45,6 +45,12 @@ pub const INTERRUPTED_REASON: &str =
 /// `run_completed` row says so.
 pub const SERVE_STOPPED_REASON: &str = "roko serve stopped while this run was going";
 
+/// What happened to a run that was waiting in serve's queue when serve
+/// stopped (gap-67db90): it never started. Its own index ends it
+/// [`INTERRUPTED`] with this reason.
+pub const SERVE_STOPPED_BEFORE_START_REASON: &str =
+    "roko serve stopped before this run started; it waited in the queue";
+
 /// How many runs serve settles when it starts, the most recently written
 /// manifests first.
 const MAX_SETTLED_AT_START: usize = 256;

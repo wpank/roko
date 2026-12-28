@@ -51,7 +51,7 @@ use uuid::Uuid;
 
 use crate::events::ServerEvent;
 use crate::runtime::RepoInfo;
-use crate::state::{AppState, TemplateRunRecord};
+use crate::state::AppState;
 use crate::templates::{AgentTemplate, TemplateRegistry};
 use roko_fs::layout::RokoLayout;
 
@@ -1827,7 +1827,6 @@ async fn dispatch_template(
                 .tag("failed", "true")
                 .build();
             let result = AgentResult::fail(failure_output);
-            record_template_run(&state, &template.name, false).await;
             state.event_bus.publish(ServerEvent::OperationCompleted {
                 op_id: format!("{}:{}", template.name, signal.id.to_hex()),
                 kind: format!("template_dispatch:{}", template.name),
@@ -1902,7 +1901,6 @@ async fn dispatch_template(
         agent_latency_ms,
     )
     .await;
-    record_template_run(&state, &template.name, success).await;
 
     let completion_kind = format!("template_dispatch:{}", template.name);
     state.event_bus.publish(ServerEvent::OperationCompleted {
@@ -2345,20 +2343,6 @@ async fn run_template_gates(
 ) -> Vec<Verdict> {
     let _ = output;
     Vec::new()
-}
-
-async fn record_template_run(state: &Arc<AppState>, template_name: &str, success: bool) {
-    state
-        .template_runs
-        .write()
-        .await
-        .entry(template_name.to_string())
-        .or_default()
-        .push(TemplateRunRecord {
-            timestamp: chrono::Utc::now(),
-            trigger_kind: "webhook_dispatch".into(),
-            success,
-        });
 }
 
 async fn append_dispatch_episode(

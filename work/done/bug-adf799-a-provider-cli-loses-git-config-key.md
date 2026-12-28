@@ -2,7 +2,7 @@
 id = "bug-adf799"
 kind = "bug"
 title = "A provider CLI loses GIT_CONFIG_KEY_<n>, whose KEY word looks like a credential's, but keeps GIT_CONFIG_COUNT and GIT_CONFIG_VALUE_<n>, so git fails in every agent of a person whose environment sets git config that way"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/child_env"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "d426546f8"
 source = "found while fixing bug-751680 (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-751680"
 anchors = ["crates/roko-core/src/child_env.rs::is_secret_env_name", "crates/roko-core/src/child_env.rs::CredentialScrub::strips"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-751680"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn git_environment_config_stays_whole_in_a_child' crates/roko-core/src/child_env.rs && cargo test -p roko-core --lib child_env::tests::git_environment_config_stays_whole_in_a_child"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:33:37Z"
+commit = "d426546f8"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "GIT_CONFIG_KEY_<i> is no credential name (is_secret_env_name); an entry key or value is a credential when it is a URL with credentials, holds a secret shape (obs::scrub::holds_secret_shape) or is an HTTP header whose name is a credential (AUTHORIZATION: basic ...), in CredentialScrub::strips; CredentialScrub::git_config_env gives a child the config whole (surviving entries renumbered from 0 with their count; none when the count is stripped or unreadable or a counted entry is missing; never a variable git would not read), used by CredentialScrub::apply and apply_credential_scrub_from (crates/roko-core/src/child_env.rs). roko itself uses the triple only on the cloud worker clone and push, set explicitly. Red first: git_environment_config_stays_whole_in_a_child ran git in the child env and git 2.39.5 exited 128 (error: missing config key GIT_CONFIG_KEY_0, fatal: unable to parse command-line config); a_child_gets_git_s_environment_config_as_git_reads_it kept GIT_CONFIG_VALUE_0 with no count. Green: both pass; rcargo test -p roko-core -p roko-serve --lib 1992 and 959 passed, roko-agent mcp::client process:: harness:: 253 passed, clippy -D warnings clean on roko-core, roko-serve and roko-cli, nightly fmt applied."
 +++
 
 ## Problem

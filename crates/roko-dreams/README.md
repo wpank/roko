@@ -1,12 +1,13 @@
 # roko-dreams
 
-Offline consolidation: a dream replays past episodes, distils them into knowledge and playbooks, and writes a report.
+Offline consolidation: a dream replays past episodes, has a model distil them into knowledge, builds playbooks, and
+writes a report.
 
 ## What it is
 
 A dream is an offline batch over the episode log. It clusters completed episodes by plan and task shape, asks a model
-to review each batch, distils the groups into durable knowledge (roko-neuro), promotes reliable success clusters into
-playbooks (roko-learn), and writes a JSON report. It is a layer 2 library (`[package.metadata.roko] layer = 2`) over
+to review each batch, writes what the model distilled into durable knowledge (roko-neuro), promotes reliable success
+clusters into playbooks (roko-learn), and writes a JSON report. It is a layer 2 library (`[package.metadata.roko] layer = 2`) over
 roko-core, roko-neuro, roko-learn, roko-agent and roko-primitives.
 
 Dependents: roko-cli, roko-serve, roko-acp and roko-compose. Dreams run only when something asks for one:
@@ -33,8 +34,9 @@ No plan run starts a dream.
 - `imagine` and `counterfactual_episode` (`src/imagination.rs`): counterfactual episodes for later validation.
 - `enumerate_threats` and `threat_warning_entries` (`src/threat.rs`): failure scenarios from the episodes, and
   warning entries for the severe ones.
-- `StagingBuffer` (`src/staging.rs`): dream insights climb `ConfidenceStage`s before they reach the knowledge store;
-  entries that do not promote are garbage-collected.
+- `StagingBuffer` (`src/staging.rs`): the hypotheses a dream generates climb `ConfidenceStage`s there; nothing
+  promotes one into the knowledge store, since that takes waking validation the buffer cannot see (bug-7e0556), and
+  one left `Raw` for 7 days is garbage-collected.
 - `generate_routing_advice` and `load_dream_routing_advice` (`src/routing_advice.rs`): advice a dream leaves for
   routing. ACP reads it (`crates/roko-acp/src/bridge_events/provenance.rs`); plan runs do not.
 - `HypnagogiaEngine` (`src/hypnagogia.rs`): the sleep-onset association stage.
@@ -46,8 +48,11 @@ No plan run starts a dream.
 
 - A dream learns only from attempts that carry a settled learning label, and it applies the hindsight corrections
   that relabel a later-failed success.
-- A dream changes the knowledge store. Besides the entries it distils, `DreamRunner::consolidate` merges similar
-  entries, then runs the store's `decay`, a fixed balance tax (`demurrage`) and `gc_with_freeze`.
+- A dream changes the knowledge store. The entries it writes are what its review model distilled, at the Transient
+  tier and the dream channel's trust in the confidence the model stated; the regressions, strategies and hypotheses it
+  builds from templates stay in its report and staging buffer (bug-7e0556). Prompts keep a dream's entry out until a
+  run's lesson confirms it, and a dream's entry confirms no other. Besides its entries, `DreamRunner::consolidate`
+  merges similar entries, then runs the store's `decay`, a fixed balance tax (`demurrage`) and `gc_with_freeze`.
 - Each dream costs model calls, so nothing schedules one by default on a plan run.
 
 Files:

@@ -1827,6 +1827,39 @@ mod tests {
         );
     }
 
+    /// bug-7e0556: a dream's entry restates what the dream read, so it
+    /// confirms no entry, a run's lesson or a dream's; a run's lesson that
+    /// repeats a dream's entry confirms it.
+    #[test]
+    fn a_dream_entry_confirms_no_entry() {
+        let now = Utc::now();
+        let sourced = |id: &str, source: &str, episode: &str| {
+            let mut entry = entry(
+                KnowledgeKind::Insight,
+                id,
+                "Rust async actors are useful for concurrent pipelines",
+                &["rust", "async"],
+                0.9,
+                &[episode],
+                now,
+            );
+            entry.source = Some(source.to_string());
+            entry
+        };
+        let lesson = sourced("k-lesson", "runtime:gate_verdict", "ep-a");
+        let dream = sourced("k-dream", "dream", "ep-b");
+        let merged = sourced("k-merged", "dream-consolidation", "ep-c");
+
+        let confirmed = |existing: &KnowledgeEntry, new: &KnowledgeEntry| {
+            detect_confirmations(std::slice::from_ref(existing), std::slice::from_ref(new)).len()
+        };
+        assert_eq!(confirmed(&lesson, &dream), 0, "a dream confirms no lesson");
+        assert_eq!(confirmed(&dream, &merged), 0, "nor a dream's entry");
+        assert_eq!(confirmed(&dream, &lesson), 1, "a run's lesson confirms it");
+        assert!(dream.is_dream_sourced() && merged.is_dream_sourced());
+        assert!(!lesson.is_dream_sourced());
+    }
+
     #[test]
     fn detect_confirmations_skips_unrelated_entries() {
         let now = Utc::now();

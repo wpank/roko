@@ -541,7 +541,10 @@ pub(crate) fn dedupe_entries_for_ingest(
 /// Returns a list of confirmation records for each (existing, new) pair
 /// where the entries are similar enough to indicate independent
 /// confirmation of the same insight. An existing entry still in a run's
-/// batch, or one a person retired, is never confirmed (bug-2ad4fa).
+/// batch, or one a person retired, is never confirmed (bug-2ad4fa), and a
+/// dream's entry confirms none: it restates the episodes the dream read,
+/// which is no new evidence, so a dream that runs again cannot confirm what
+/// it wrote before ([`KnowledgeEntry::is_dream_sourced`], bug-7e0556).
 pub(crate) fn detect_confirmations(
     existing: &[KnowledgeEntry],
     new_entries: &[KnowledgeEntry],
@@ -549,7 +552,7 @@ pub(crate) fn detect_confirmations(
     let now = chrono::Utc::now();
     let mut confirmations = Vec::new();
 
-    for new_entry in new_entries {
+    for new_entry in new_entries.iter().filter(|entry| !entry.is_dream_sourced()) {
         for existing_entry in existing {
             if existing_entry.id == new_entry.id {
                 continue;

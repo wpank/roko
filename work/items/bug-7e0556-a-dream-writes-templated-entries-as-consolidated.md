@@ -19,10 +19,13 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-7257cb", "bug-dee062", "gap-01fb50", "bug-8c5d32"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn dream_sourced_knowledge_is_withheld_by_default' crates/roko-cli/ && cargo test -p roko-cli dream_sourced_knowledge_is_withheld_by_default"
+command = "grep -rqw 'fn dream_sourced_knowledge_is_withheld_by_default' crates/roko-cli/ && cargo test -p roko-cli --lib dream_sourced_knowledge_is_withheld_by_default"
 
 [[verify]]
 command = "grep -rqw 'fn dream_writes_no_templated_entries_without_model_content' crates/roko-dreams/ && cargo test -p roko-dreams dream_writes_no_templated_entries_without_model_content"
+
+[[verify]]
+command = "grep -rqw 'fn a_dream_entry_confirms_no_entry' crates/roko-neuro/src && cargo test -p roko-neuro --lib a_dream_entry_confirms_no_entry"
 +++
 
 ## Problem

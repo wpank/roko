@@ -1332,7 +1332,9 @@ pub enum ExcludedReason {
     HarnessPolicy,
     /// A bandit left it out.
     BanditExcluded,
-    /// A screen removed it.
+    /// A screen removed it before its loop chose. The knowledge reader
+    /// screens out a dream's entry that no run has confirmed, as L-dream's
+    /// default policy withholds dream-sourced artifacts (bug-7e0556).
     Screened,
     /// The role's prompt has no place for it.
     RoleFilter,

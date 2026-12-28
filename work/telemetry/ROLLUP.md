@@ -2,24 +2,24 @@
 
 Not for workers: no view, skill prompt or `work.py next` reads this, and no metric here is a target.
 
-DEFINITIONS.md sha256 `ee0525db5ff09afe9f0b1509cb0d22162b795f2beae153cf859a98b999f86720` · report date 2026-12-22 · HEAD `0fce7fe60` · prices `prices-2026-09-28`. Every figure is observational; costs are API-equivalent (subscription). Percentiles are by nearest rank; times are UTC.
+DEFINITIONS.md sha256 `ee0525db5ff09afe9f0b1509cb0d22162b795f2beae153cf859a98b999f86720` · report date 2026-12-28 · HEAD `264bb9e21` · prices `prices-2026-09-28`. Every figure is observational; costs are API-equivalent (subscription). Percentiles are by nearest rank; times are UTC.
 
-Inputs: 2508 live events, 705 backfill events (tabled apart), 0 invalid event rows skipped, 0 harvested call rows.
+Inputs: 2514 live events, 705 backfill events (tabled apart), 0 invalid event rows skipped, 0 harvested call rows.
 
 ## All merged items
 
 | Metric | Value | Coverage |
 |---|---|---|
-| Merged items | 610 | |
-| Attempts (1 / 2 / 3+; mean) | 346 / 5 / 4; 1.04 | 355 of 610 merged items (58%) |
-| First-try merges | 169/182 (93%) | 182 of 610 merged items (30%) |
-| Claim-to-merge hours (median / p90) | 7.82 / 55.03 | 355 of 610 merged items (58%) |
-| Conflict rate (abandoned over a conflict: 2) | 1/543 (0%) | 543 of 610 merged items (89%) |
-| Post-merge verify failures | 2/229 (1%) | 229 of 610 merged items (38%) |
-| Escapes (323 pending) | 1/287 (0%) | 287 of 610 merged items (47%) |
-| Interventions per item (items with one) | 0.03 (6/282 (2%)) | 282 of 610 merged items (46%) |
-| Unassisted merge share | 276/282 (98%) | 282 of 610 merged items (46%) |
-| Cost per merged item, USD (median / p90; total) | – / –; 0 | 0 of 610 merged items (0%) |
+| Merged items | 616 | |
+| Attempts (1 / 2 / 3+; mean) | 352 / 5 / 4; 1.04 | 361 of 616 merged items (59%) |
+| First-try merges | 169/182 (93%) | 182 of 616 merged items (30%) |
+| Claim-to-merge hours (median / p90) | 7.83 / 55.03 | 361 of 616 merged items (59%) |
+| Conflict rate (abandoned over a conflict: 2) | 1/549 (0%) | 549 of 616 merged items (89%) |
+| Post-merge verify failures | 2/229 (1%) | 229 of 616 merged items (37%) |
+| Escapes (166 pending) | 1/450 (0%) | 450 of 616 merged items (73%) |
+| Interventions per item (items with one) | 0.03 (6/288 (2%)) | 288 of 616 merged items (47%) |
+| Unassisted merge share | 282/288 (98%) | 288 of 616 merged items (47%) |
+| Cost per merged item, USD (median / p90; total) | – / –; 0 | 0 of 616 merged items (0%) |
 | Orchestration overhead, USD (per merged item) | 0 (0.00) | 0 unjoined call rows |
 
 ## By day of first merge
@@ -49,13 +49,14 @@ Inputs: 2508 live events, 705 backfill events (tabled apart), 0 invalid event ro
 | 2026-12-11 | 163 | 0/0 | 51.92 | – | 0 of 163 merged items (0%) |
 | 2026-12-17 | 157 | 0/0 | 28.19 | – | 0 of 157 merged items (0%) |
 | 2026-12-18 | 3 | 0/0 | – | – | 0 of 3 merged items (0%) |
+| 2026-12-28 | 6 | 0/0 | 137.77 | – | 0 of 6 merged items (0%) |
 
 
 ## By executor
 
 | Group | Merged | First-try | Claim→merge h (median) | Cost USD (median) | Coverage (first-try) |
 |---|---|---|---|---|---|
-| claude-agent | 489 | 169/182 (93%) | 7.83 | – | 182 of 489 merged items (37%) |
+| claude-agent | 495 | 169/182 (93%) | 8.04 | – | 182 of 495 merged items (37%) |
 | claude-session | 8 | 0/0 | – | – | 0 of 8 merged items (0%) |
 | unknown | 113 | 0/0 | 3.69 | – | 0 of 113 merged items (0%) |
 
@@ -67,7 +68,7 @@ Inputs: 2508 live events, 705 backfill events (tabled apart), 0 invalid event ro
 | bug × ? | 3 | 0/0 | 3.66 | – | 0 of 3 merged items (0%) |
 | bug × L | 1 | 0/0 | 2.30 | – | 0 of 1 merged items (0%) |
 | bug × M | 50 | 18/20 (90%) | 4.97 | – | 20 of 50 merged items (40%) |
-| bug × S | 193 | 59/61 (97%) | 6.00 | – | 61 of 193 merged items (32%) |
+| bug × S | 194 | 59/61 (97%) | 6.33 | – | 61 of 194 merged items (31%) |
 | decision × S | 1 | 0/0 | – | – | 0 of 1 merged items (0%) |
 | finding × ? | 2 | 0/0 | 3.69 | – | 0 of 2 merged items (0%) |
 | finding × L | 21 | 1/1 (100%) | 28.20 | – | 1 of 21 merged items (5%) |
@@ -75,8 +76,8 @@ Inputs: 2508 live events, 705 backfill events (tabled apart), 0 invalid event ro
 | finding × S | 85 | 2/3 (67%) | 28.20 | – | 3 of 85 merged items (4%) |
 | gap × ? | 3 | 0/0 | – | – | 0 of 3 merged items (0%) |
 | gap × L | 17 | 7/10 (70%) | 3.73 | – | 10 of 17 merged items (59%) |
-| gap × M | 70 | 30/31 (97%) | 4.62 | – | 31 of 70 merged items (44%) |
-| gap × S | 97 | 46/50 (92%) | 6.80 | – | 50 of 97 merged items (52%) |
+| gap × M | 73 | 30/31 (97%) | 4.97 | – | 31 of 73 merged items (42%) |
+| gap × S | 99 | 46/50 (92%) | 6.83 | – | 50 of 99 merged items (51%) |
 | question × ? | 2 | 0/0 | – | – | 0 of 2 merged items (0%) |
 | question × L | 1 | 0/0 | – | – | 0 of 1 merged items (0%) |
 | question × S | 3 | 2/2 (100%) | 15.91 | – | 2 of 3 merged items (67%) |
@@ -90,9 +91,9 @@ Inputs: 2508 live events, 705 backfill events (tabled apart), 0 invalid event ro
 | Group | Merged | First-try | Claim→merge h (median) | Cost USD (median) | Coverage (first-try) |
 |---|---|---|---|---|---|
 | bench | 41 | 34/38 (89%) | 4.97 | – | 38 of 41 merged items (93%) |
-| docs | 31 | 9/9 (100%) | 7.82 | – | 9 of 31 merged items (29%) |
+| docs | 32 | 9/9 (100%) | 8.04 | – | 9 of 32 merged items (28%) |
 | frontend | 4 | 4/4 (100%) | 3.60 | – | 4 of 4 merged items (100%) |
-| none | 331 | 63/67 (94%) | 25.05 | – | 67 of 331 merged items (20%) |
+| none | 336 | 63/67 (94%) | 25.05 | – | 67 of 336 merged items (20%) |
 | paper | 10 | 5/6 (83%) | 6.40 | – | 6 of 10 merged items (60%) |
 | rust-cold | 71 | 29/30 (97%) | 5.66 | – | 30 of 71 merged items (42%) |
 | rust-hot | 119 | 22/25 (88%) | 8.67 | – | 25 of 119 merged items (21%) |

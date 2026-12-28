@@ -4,7 +4,7 @@
 
 What to work on next: the top checked, open items of each goal, highest-priority goal first. Reorder or change goals in `goals.toml`; pin an item higher with `rank = 1` (lower first).
 
-**Drift:** 1 changed since checked. Re-check them before relying on this list: `DRIFT.md`.
+**Drift:** 13 changed since checked. Re-check them before relying on this list: `DRIFT.md`.
 
 ## 1. Public release: security, licence, CI, first run
 
@@ -12,7 +12,7 @@ What to work on next: the top checked, open items of each goal, highest-priority
 - **P0** [spec-ba7bea](items/spec-ba7bea-epic-secrets-and-git-guard.md) Epic: secrets and git guard [spec] · size L · verified 2026-12-22
 - **P1** [find-8cc7ac](items/find-8cc7ac-some-github-workflows-fail-on-main-and.md) Some GitHub workflows fail on main and required checks are undefined [finding] · size M · verified 2026-12-22
 
-_10 more open · on hold: gap-00e882, gap-7e375c, gap-8f8544, gap-fbd580 · `goal = "release"`_
+_9 more open · on hold: gap-00e882, gap-7e375c, gap-8f8544, gap-fbd580 · `goal = "release"`_
 
 ## 2. Whitepaper v1 and the research papers
 
@@ -60,7 +60,7 @@ _22 more open · on hold: gap-799698, gap-8a26fc, gap-93c748 · `goal = "cyberne
 - **P1** [gap-d58ae8](items/gap-d58ae8-tp2-36-p0-0-37-mori-shaped.md) Mori-shaped workflow contract unproven end-to-end · size L · verified 2026-12-22
 - **P2** [gap-5420f3](items/gap-5420f3-a-check-that-hides-its-test-runner.md) A check that hides its test runner's output fails silently; re-run the runner on its own to recover the failure text for the retry and the person · size M · verified 2026-12-22
 
-_36 more open · on hold: find-70edcb · `goal = "core"`_
+_37 more open · on hold: find-70edcb · `goal = "core"`_
 
 ## 8. Live visibility: serve, dashboard, portal
 
@@ -84,7 +84,7 @@ _11 more open · on hold: bug-429315, bug-8c5d32, bug-dd5dca, bug-dee062, find-3
 - **P2** [bug-4b17d9](items/bug-4b17d9-a-cargo-config-build-target-dir-outside.md) A cargo config build.target-dir outside the checkout still makes every checkout's checks share one target dir, so a gate can pass another checkout's build [bug] · size M · verified 2026-12-22
 - **P2** [bug-df2b12](items/bug-df2b12-agents-own-cargo-runs-still-build-in.md) Agents' own cargo runs still build in an exported CARGO_TARGET_DIR that every attempt worktree shares, so an agent can see a sibling attempt's build of a crate [bug] · size M · verified 2026-12-22
 
-_28 more open · on hold: gap-f36019 · `goal = "tooling"`_
+_29 more open · on hold: gap-f36019 · `goal = "tooling"`_
 
 ## 11. Feature ideas
 
@@ -102,4 +102,4 @@ _5 more open · on hold: gap-63055e, gap-8d80d3, gap-ebd656, spec-743a7e, spec-b
 
 _11 more open · on hold: gap-8636f8 · `goal = "hermes"`_
 
-15 open items have no goal (later); they are listed in `STATUS.md`.
+14 open items have no goal (later); they are listed in `STATUS.md`.

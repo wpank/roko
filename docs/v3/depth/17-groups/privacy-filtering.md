@@ -96,9 +96,11 @@ fn bidder_clamps_adversarial_inputs_and_rejects_non_finite_output() {
 
 ## 3. GroupContextBidder (roko-compose)
 
-The `GroupContextBidder` in `crates/roko-compose/src/group_context_bidder.rs`
-implements the `ContextBidder` trait to inject group context into
-agent prompts during dispatch.
+No code implements this section. roko-compose's `GroupContextBidder` implemented the
+`ContextBidder` trait to inject group context into agent prompts during dispatch; it
+had no caller, and its file was deleted (`crates/roko-compose/src/group_context_bidder.rs`)
+with compose's bidding retrieval stack (`55353028b`). roko-core's `GroupContextBidder`
+(section 2) still computes the bid. The section describes the design.
 
 ### 3.1 Entry Model
 
@@ -296,7 +298,6 @@ responses.
 | File | What it contains |
 |------|------------------|
 | `crates/roko-core/src/groups.rs` | `GroupContextBidder` (bid calculation), `MemberPermissions`, `MemberRole`, `Group::can_read`, `Group::can_write` |
-| `crates/roko-compose/src/group_context_bidder.rs` | `GroupContextBidder` (prompt injection), `GroupContextEntry`, `ContextBidder` impl |
 | `crates/roko-serve/src/group_runtime.rs` | `require_view`, `require_owner`, permission checks on all mutation and query paths |
 
 ---

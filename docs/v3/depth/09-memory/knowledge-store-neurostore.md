@@ -216,17 +216,12 @@ without a falsifier cannot be frozen at Consolidated tier.
 
 ## HDC Migration
 
-```rust
-// crates/roko-primitives/src/hdc_migration.rs
-pub struct HdcMigration {
-    pub from_version: u32,
-    pub to_version: u32,
-}
-```
-
-When the HDC encoding scheme changes, the migration framework re-encodes
-entries with the new version. The `hdc_encoder_version` field on each entry
-tracks which encoder produced its fingerprint.
+No migration framework exists: roko-primitives' `HdcMigration`
+(`hdc_migration.rs`) had no caller and was deleted (`a867eb828`). The
+`hdc_encoder_version` field on each entry records which encoder produced its
+fingerprint, and `roko knowledge backfill-hdc` fills in missing fingerprints.
+The design: when the HDC encoding scheme changes, re-encode each entry with
+the new version.
 
 ---
 

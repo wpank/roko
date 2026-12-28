@@ -20,7 +20,7 @@
 
 > **Source:** `crates/roko-core/src/pheromone.rs`, `crates/roko-core/src/kind.rs`,
 > `crates/roko-fs/src/file_substrate.rs`, `crates/roko-compose/src/system_prompt_builder.rs`,
-> `crates/roko-learn/src/quality_judge.rs` (c-factor summary),
+> `crates/roko-learn/src/cfactor.rs` (the c-factor),
 > `crates/roko-cli/src/runner/` (dispatch-time pheromone sensing)
 
 ### Four Coordination Modes

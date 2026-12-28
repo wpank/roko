@@ -2,7 +2,7 @@
 id = "bug-eb3553"
 kind = "bug"
 title = "A roko-gate test emptied PATH for the whole test process while the tests beside it spawned sh, cargo and git through it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-gate/compile"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "b27e91d68"
 source = "audit flaky-tests FLK-01 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-01"
 anchors = ["crates/roko-gate/src/compile.rs::CompileGate", "crates/roko-gate/src/payload.rs::is_available_to"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rn 'set_var(\"PATH\"' crates/ --include='*.rs' && grep -q 'fn is_available_to' crates/roko-gate/src/payload.rs && grep -qw 'fn a_commands_own_path_decides_whether_its_program_is_available' crates/roko-gate/src/payload.rs && cargo test -p roko-gate --lib -- --test-threads 16 compile::tests payload::tests::a_commands_own_path_decides_whether_its_program_is_available"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:06:13Z"
+commit = "086e78988"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "086e78988: BuildSystem::is_available_to(cmd) looks the program up on the PATH the command sets, or on the process PATH when it sets none, and CompileGate asks it after building its command and check environment. compile_gate_fails_when_build_tool_not_on_path gives its payload PATH=(an empty temp dir) through GatePayload::with_env, so no set_var(\"PATH\") is left in crates/ (grep finds none), and a unit test covers is_available_to. Red first: main compile tests beside a temporary canary test that spawned sh in a loop for 1.5 s, 80 runs at 16 threads: the canary failed in 17 runs (for example 23 of 243 spawns of sh failed). The same canary beside the new tests: 40 of 40 runs passed; the canary was never committed. The verify static part passes; its cargo step tests (compile::tests and the payload test) passed 40 of 40 and 10 of 10 runs at 16 threads. Suites under rcargo for roko-core, roko-gate, roko-runtime, roko-agent-server, roko-learn, roko-agent and roko-cli: 10945 passed, 0 failed, 60 ignored (163 binaries, doctests included); clippy -D warnings clean; nightly fmt."
 +++
 
 ## Problem

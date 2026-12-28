@@ -2,7 +2,7 @@
 id = "bug-0fc2bb"
 kind = "bug"
 title = "The daily-budget and costs-log tests stamped records with the clock and asked the clock for today separately, so a run across midnight UTC read the day after its records"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph_task_dispatch", "roko-learn/costs_log"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "b27e91d68"
 source = "audit flaky-tests FLK-11 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-11"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/budget.rs::GraphDailyBudget", "crates/roko-cli/src/graph_task_dispatch/budget.rs::test_day", "crates/roko-learn/src/costs_log.rs::daily_cost_through"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-3e2d76"], supersedes = [
 
 [[verify]]
 command = "grep -q 'today: fn() -> chrono::NaiveDate' crates/roko-cli/src/graph_task_dispatch/budget.rs && grep -qw 'fn test_day' crates/roko-cli/src/graph_task_dispatch/budget.rs && grep -q 'async fn daily_cost_through' crates/roko-learn/src/costs_log.rs && cargo test -p roko-learn --lib costs_log && cargo test -p roko-cli --lib graph_task_dispatch::budget::tests"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:06:32Z"
+commit = "8aafa39b3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "8aafa39b3: GraphDailyBudget holds today as fn() -> NaiveDate, the clock UTC day by default, and the budget reads the day only through it; the daily tests fix it to test_day() (2026-06-15) and stamp their costs logs at noon of that day or the day before. CostsLog::daily_cost is daily_cost_through(today, days) with the clock day; the costs-log fixtures are stamped on a fixed day and read that day. The fixed day is half a year from the wall clock, so the tests passing shows that nothing they check reads its day from the clock. Shown first with a temporary test (never committed) that stamped records from the clock day, as main did, and read the window ending one day later, as a run across midnight does: the record left the last day of the window. At 16 threads, graph_task_dispatch::budget (47 tests) and costs_log (8 tests) pass 10 of 10 runs. Suites under rcargo for the seven touched crates: 10945 passed, 0 failed, 60 ignored; clippy -D warnings clean; nightly fmt."
 +++
 
 ## Problem

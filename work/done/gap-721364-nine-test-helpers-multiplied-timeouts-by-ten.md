@@ -2,7 +2,7 @@
 id = "gap-721364"
 kind = "gap"
 title = "Nine test helpers multiplied timeouts by ten when CI=true: waits for an event were short off CI, timeouts that must fire were stretched, and sleeps stood in for conditions"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-gate", "roko-runtime", "roko-agent", "roko-agent-server", "ro
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "b27e91d68"
 source = "audit flaky-tests FLK-07 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-07"
 anchors = ["crates/roko-gate/src/shell.rs", "crates/roko-runtime/tests/process_supervisor.rs", "crates/roko-agent/src/openai_compat_backend.rs", "crates/roko-agent/tests/process_integration.rs", "crates/roko-agent-server/src/features/logs.rs", "crates/roko-learn/tests/cascade_router_integration.rs", "crates/roko-learn/tests/model_router_integration.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rnE 'fn scaled_test_timeout_ms|fn scaled_test_duration|fn test_timeout\\(' crates/ --include='*.rs' && grep -qw 'fn timeout_kills_shell_descendants' crates/roko-gate/src/shell.rs && cargo test -p roko-gate --lib -- --test-threads 16 shell::tests verify_chain_gate::tests integration_gate::tests && cargo test -p roko-runtime --test process_supervisor -- --test-threads 16 && cargo test -p roko-learn --test cascade_router_integration --test model_router_integration && cargo test -p roko-agent --test process_integration && cargo test -p roko-agent-server --lib -- features::logs"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:06:30Z"
+commit = "cc35223c1"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "cc35223c1: the nine CI-scaling helpers are gone (grep for scaled_test_timeout_ms, scaled_test_duration and test_timeout finds none in crates/) and no use needed a scale, so there is no shared helper to place: waits for an event poll under a fixed 30 s deadline, waits that must run out stay short and unscaled, the supervisor SIGTERM test waits for a file its child creates once its trap is set, the router tests date their seed file an hour back with File::set_modified, and the kill_tree test polls for the pid to go. CONTRIBUTING.md (Writing tests) states the convention (2291ba306). From the test binaries in the rcargo fenced environment at 16 threads with CI=true: the roko-gate shell, verify_chain_gate, integration_gate, compile and payload tests (103) pass 10 of 10 runs, and 5 of 5 with CI=false; process_supervisor (8), the sidecar logs tests (3), both router tests, process_integration and the two changed openai_compat_backend tests pass 10 of 10 each. Suites under rcargo for the seven touched crates: 10945 passed, 0 failed, 60 ignored; clippy -D warnings clean; nightly fmt."
 +++
 
 ## Problem

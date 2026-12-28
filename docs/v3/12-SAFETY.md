@@ -864,12 +864,17 @@ refuses a tool when:
 3. it needs a capability that is not granted. The tool loop's capabilities
    apply to every tool (they give the network to the researcher alone). A tool
    that is not one of roko-std's sixteen, such as an MCP server's or a
-   plugin's, also needs the role's own grant, unless a list in 2 names it. The
-   role grants a capability when it may run every roko-std tool that needs it,
-   so a researcher, which may not edit files, may not call an MCP server's
-   `write_file` either. roko-std's own tools are the definitions roko-std
-   marks as its own (`ToolSource::Std`), not any tool that takes one of their
-   names; roko-std's registry refuses such a tool (SR2-10).
+   plugin's, also needs the role's own grant, unless the contract's own
+   `allowed_tools` or the role's `[agent.roles.<role>] tools` names it
+   exactly. A glob never lifts the grant, and neither does the task's
+   `allowed_tools`, which the plan generator, a model, writes: both only
+   narrow (SR2-05). The role grants a capability when it may run every
+   roko-std tool that needs it, so a researcher, which may not edit files, may
+   not call an MCP server's `write_file` either, nor merge a pull request
+   because its task lists `github.*`. roko-std's own tools are the
+   definitions roko-std marks as its own (`ToolSource::Std`), not any tool
+   that takes one of their names; roko-std's registry refuses such a tool
+   (SR2-10).
 
 A role roko ships no contract for gets the restricted contract, whose empty
 `allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names
@@ -889,6 +894,7 @@ pub struct AgentContract {
     pub governance: Vec<GovernanceRule>,
     pub recovery: Vec<RecoveryAction>,
     pub allowed_tools: Option<Vec<String>>,
+    pub allowed_tools_from_task: bool,
     pub max_taint_level: CamelTaintLevel,
 }
 ```

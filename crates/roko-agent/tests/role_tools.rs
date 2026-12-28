@@ -140,30 +140,63 @@ tools = ["read_file"]
     }
 }
 
+/// An operator's glob names the tools it matches, so a tool it matches
+/// passes the role's name rules. It lifts no grant (SR2-05): a matched tool
+/// that needs `git`, which a role whose names are `git-*` alone does not
+/// grant, is refused, and only the exact name lifts the grant.
 #[tokio::test]
 async fn glob_allow_matches_git_star() {
     let workspace = tempfile::tempdir().unwrap();
-    let dispatcher = dispatcher_for(
+    let ctx = full_capability_ctx(workspace.path());
+    let config =
+        |tools: &str| format!("[agent.roles.git-only]\nmodel = \"mock\"\ntools = {tools}\n");
+
+    let result = dispatcher_for(
         "git-only",
-        r#"
-[agent.roles.git-only]
-model = "mock"
-tools = ["git-*"]
-"#,
-        "git-commit",
-        ToolPermission::git_ops(),
-    );
-
-    let result = dispatcher
-        .dispatch(
-            ToolCall::new("allow-git-star", "git-commit", json!({})),
-            &full_capability_ctx(workspace.path()),
-        )
-        .await;
-
+        &config(r#"["git-*"]"#),
+        "git-status",
+        ToolPermission::default(),
+    )
+    .dispatch(
+        ToolCall::new("allow-git-star", "git-status", json!({})),
+        &ctx,
+    )
+    .await;
     assert!(
         result.is_ok(),
         "expected git-* glob to match, got {result:?}"
+    );
+
+    let result = dispatcher_for(
+        "git-only",
+        &config(r#"["git-*"]"#),
+        "git-commit",
+        ToolPermission::git_ops(),
+    )
+    .dispatch(
+        ToolCall::new("glob-git-commit", "git-commit", json!({})),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(result, ToolResult::Err(ToolError::PermissionDenied(_))),
+        "a glob lifts no grant, got {result:?}"
+    );
+
+    let result = dispatcher_for(
+        "git-only",
+        &config(r#"["git-commit"]"#),
+        "git-commit",
+        ToolPermission::git_ops(),
+    )
+    .dispatch(
+        ToolCall::new("exact-git-commit", "git-commit", json!({})),
+        &ctx,
+    )
+    .await;
+    assert!(
+        result.is_ok(),
+        "an exact name lifts the role's grant, got {result:?}"
     );
 }
 

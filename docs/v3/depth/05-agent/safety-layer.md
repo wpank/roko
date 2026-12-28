@@ -140,6 +140,7 @@ pub struct AgentContract {
     pub governance: Vec<GovernanceRule>,
     pub recovery: Vec<RecoveryAction>,
     pub allowed_tools: Option<Vec<String>>,
+    pub allowed_tools_from_task: bool,
     pub max_taint_level: CamelTaintLevel,
 }
 ```

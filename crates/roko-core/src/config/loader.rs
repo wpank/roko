@@ -4227,6 +4227,35 @@ x-api-key = "live-header-key"
         assert!(!redacted.contains("live-header-key"), "{redacted}");
     }
 
+    /// SR2-04 (bug-751680): a free-form key that holds `api_key`,
+    /// `private_key` or `auth_token` anywhere is redacted, as the substring
+    /// rule had it before gap-9462b3; one that names the variable holding
+    /// the secret stays, and so does a setting.
+    #[test]
+    fn free_form_credential_keys_are_redacted() {
+        let redacted = redact_secrets_in_toml_str(
+            r#"
+[plugins.deploy]
+api_key_prod = "live-api-key-prod"
+private_key_hex = "live-private-key-hex"
+auth_token_v2 = "live-auth-token-v2"
+db_pass = "live-db-pass"
+api_key_env = "DEPLOY_API_KEY"
+region = "eu-west-1"
+"#,
+        );
+        for secret in [
+            "live-api-key-prod",
+            "live-private-key-hex",
+            "live-auth-token-v2",
+            "live-db-pass",
+        ] {
+            assert!(!redacted.contains(secret), "{secret}: {redacted}");
+        }
+        assert!(redacted.contains("DEPLOY_API_KEY"), "{redacted}");
+        assert!(redacted.contains("eu-west-1"), "{redacted}");
+    }
+
     #[test]
     fn discover_project_config_walks_up() {
         let dir = tempfile::tempdir().unwrap();

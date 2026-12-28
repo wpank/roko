@@ -630,10 +630,14 @@ before it, a Python hook and a substring denylist each refused what the other le
 children.
 
 - *Check commands* (verify steps, rungs, whole-plan and audit checks; `apply_check_env`) start from an empty
-  environment with an allowlist, and drop credential-looking names and names loaded from a `.env` file. They also get
-  an empty `GH_CONFIG_DIR`, so `gh` cannot act as the person (bug-3c4600). They never inherit a `CARGO_TARGET_DIR`
-  outside their own checkout (bug-be2a53). They drop cargo-llvm-cov's rustc wrapper (bug-62b77a).
+  environment with an allowlist, and drop credential-looking names, URLs with credentials and names loaded from a
+  `.env` file. They also get an empty `GH_CONFIG_DIR`, so `gh` cannot act as the person (bug-3c4600). They never
+  inherit a `CARGO_TARGET_DIR` outside their own checkout (bug-be2a53). They drop cargo-llvm-cov's rustc wrapper
+  (bug-62b77a).
 - *Provider CLIs and MCP servers* keep their environment, minus every credential they do not own (`CredentialScrub`).
+- What looks like a credential is one rule (`is_secret_env_name`, `is_secret_env_value`, `is_secret_config_key`),
+  which the log scrubber and the config loader apply too (bug-751680). A proxy variable keeps its URL: a child needs
+  it to reach the network.
 - *Key files* are refused by the built-in file tools (`crates/roko-std/src/tool/builtin/sandbox.rs`), the shell
   policy, and the Claude CLI hook's file check, all with the same Rust rules. The key files are `.roko/.env`,
   `~/.roko/.env`, and a config file that holds secrets. Their test corpus is

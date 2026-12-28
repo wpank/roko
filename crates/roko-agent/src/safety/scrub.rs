@@ -2,13 +2,12 @@
 //!
 //! Runs over `ToolResult::Ok { content, .. }` before the content is
 //! handed to the LLM, replacing secrets with a fixed redaction marker.
-//! The real impl ships a default pattern set covering:
-//!
-//! - API keys: `sk-*`, `sk-ant-*`, `sk-proj-*`, `AKIA…`, `ghp_*`,
-//!   `ghs_*`, `glpat-*`, etc.
-//! - JWTs: `eyJ…` triple-segment tokens.
-//! - Private keys: `-----BEGIN * PRIVATE KEY-----` blocks.
-//! - `.env`-style `SECRET=…`, `TOKEN=…`, `PASSWORD=…` lines.
+//! The default pattern set is roko's one table of credential formats,
+//! roko-core's [`secret_shapes`] (vendor key prefixes such as `sk-`,
+//! `ghp_`, `github_pat_`, `AKIA`, `AIza`, `xoxb-`; JWTs; PEM private keys),
+//! which roko-core's log scrubber redacts too, and one rule of its own:
+//! `.env`-style `SECRET=…`, `TOKEN=…`, `PASSWORD=…` assignments, whose value
+//! it replaces.
 //!
 //! The scrubber is **pure**: it allocates a new `String` and never
 //! mutates shared state. Callers apply it per-result in the dispatcher.
@@ -16,6 +15,7 @@
 use std::sync::OnceLock;
 
 use regex::{Regex, RegexBuilder};
+use roko_core::obs::scrub::{holds_secret_shape, secret_shapes};
 
 // ─── Public constants ──────────────────────────────────────────────────────
 
@@ -31,135 +31,41 @@ struct Pattern {
     /// `None` → replace the whole match. `Some(n)` → replace group `n`
     /// only (leaving the rest of the match in-place).
     replace_group: Option<usize>,
-    /// Whether a match is a secret by its exact format (a vendor key
-    /// prefix, a JWT, a private-key block) rather than by the name it is
-    /// assigned to. See [`high_confidence_secret`].
-    exact_format: bool,
 }
 
 /// Lazy-initialised default pattern set. Compiled exactly once per process.
 static DEFAULT_PATTERNS: OnceLock<Vec<Pattern>> = OnceLock::new();
 
-/// Return the default pattern list, compiling on first call.
+/// Return the default pattern list, compiling on first call: every one of
+/// roko-core's [`secret_shapes`], then the `NAME = value` assignment rule.
 ///
 /// # Panics
 ///
-/// Panics if any of the hard-coded default regex strings fail to compile
-/// (this is a programming error and will surface immediately in tests).
+/// Panics if the hard-coded assignment regex fails to compile (this is a
+/// programming error and will surface immediately in tests).
 #[allow(clippy::expect_used)] // compile-time constants; compile failures are bugs, not user errors
 fn default_patterns() -> &'static Vec<Pattern> {
     DEFAULT_PATTERNS.get_or_init(|| {
-        vec![
-            // 1. Anthropic API keys
-            Pattern {
-                re: Regex::new(r"\bsk-ant-api\d{2}-[A-Za-z0-9_-]{80,}\b")
-                    .expect("Anthropic key regex compiles"),
+        // Env-file assignments for high-risk keys (replace value only).
+        // Group 1: key  Group 2: value
+        let assignment = Pattern {
+            re: RegexBuilder::new(
+                r#"(?:^|[\s{\[,;:])[\"']?([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|DATABASE_URL))[\"']?\s*[:=]\s*(\"[^\"]*\"|'[^']*'|[^\s,\"'}\]]+)"#,
+            )
+            .case_insensitive(true)
+            .multi_line(true)
+            .build()
+            .expect("env assignment regex compiles"),
+            replace_group: Some(2),
+        };
+        secret_shapes()
+            .iter()
+            .map(|shape| Pattern {
+                re: shape.regex.clone(),
                 replace_group: None,
-                exact_format: true,
-            },
-            // 2. OpenAI API keys (sk-proj-… and bare sk-…)
-            Pattern {
-                re: Regex::new(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")
-                    .expect("OpenAI key regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 3a. AWS access key AKIA
-            Pattern {
-                re: Regex::new(r"\bAKIA[0-9A-Z]{16}\b")
-                    .expect("AWS AKIA regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 3b. AWS access key ASIA (STS temporary)
-            Pattern {
-                re: Regex::new(r"\bASIA[0-9A-Z]{16}\b")
-                    .expect("AWS ASIA regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 4a. GitHub PAT ghp_
-            Pattern {
-                re: Regex::new(r"\bghp_[A-Za-z0-9]{36}\b")
-                    .expect("GitHub ghp_ regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 4b. GitHub PAT ghs_
-            Pattern {
-                re: Regex::new(r"\bghs_[A-Za-z0-9]{36}\b")
-                    .expect("GitHub ghs_ regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 4c. GitHub PAT gho_
-            Pattern {
-                re: Regex::new(r"\bgho_[A-Za-z0-9]{36}\b")
-                    .expect("GitHub gho_ regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 4d. GitHub PAT ghu_
-            Pattern {
-                re: Regex::new(r"\bghu_[A-Za-z0-9]{36}\b")
-                    .expect("GitHub ghu_ regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 4e. GitHub PAT ghr_
-            Pattern {
-                re: Regex::new(r"\bghr_[A-Za-z0-9]{36}\b")
-                    .expect("GitHub ghr_ regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 5. GitLab PAT
-            Pattern {
-                re: Regex::new(r"\bglpat-[A-Za-z0-9_-]{20,}\b")
-                    .expect("GitLab PAT regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 6. Slack tokens
-            Pattern {
-                re: Regex::new(r"\bxox[abpsr]-[A-Za-z0-9-]{10,}\b")
-                    .expect("Slack token regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 7. JWTs (three base64url segments starting with eyJ)
-            Pattern {
-                re: Regex::new(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
-                    .expect("JWT regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 8. Generic private key blocks (multiline)
-            Pattern {
-                re: RegexBuilder::new(
-                    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----",
-                )
-                .multi_line(true)
-                .dot_matches_new_line(true)
-                .build()
-                .expect("private key block regex compiles"),
-                replace_group: None,
-                exact_format: true,
-            },
-            // 9. Env-file assignments for high-risk keys (replace value only)
-            // Group 1: key  Group 2: value
-            Pattern {
-                re: RegexBuilder::new(
-                    r#"(?:^|[\s{\[,;:])[\"']?([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|DATABASE_URL))[\"']?\s*[:=]\s*(\"[^\"]*\"|'[^']*'|[^\s,\"'}\]]+)"#,
-                )
-                .case_insensitive(true)
-                .multi_line(true)
-                .build()
-                .expect("env assignment regex compiles"),
-                replace_group: Some(2),
-                exact_format: false,
-            },
-        ]
+            })
+            .chain(std::iter::once(assignment))
+            .collect()
     })
 }
 
@@ -171,8 +77,9 @@ pub struct ScrubPolicy {
     /// Additional regex patterns the caller wants to treat as secrets.
     /// Each is compiled per-call; invalid patterns are silently skipped.
     pub extra_patterns: Vec<String>,
-    /// When `true`, the default pattern set (patterns 1-9) is skipped.
-    /// Only `extra_patterns` are applied. Rarely used; primarily for tests.
+    /// When `true`, the default pattern set (the credential shapes and the
+    /// `NAME = value` rule) is skipped. Only `extra_patterns` are applied.
+    /// Rarely used; primarily for tests.
     pub disable_defaults: bool,
 }
 
@@ -203,7 +110,6 @@ pub fn scrub_secrets(content: &str, policy: &ScrubPolicy) -> String {
         let extra = Pattern {
             re,
             replace_group: None,
-            exact_format: false,
         };
         result = apply_pattern(&result, &extra);
     }
@@ -211,18 +117,16 @@ pub fn scrub_secrets(content: &str, policy: &ScrubPolicy) -> String {
     result
 }
 
-/// Whether `content` holds a secret by its exact format: an API key with a
-/// vendor prefix, a JWT or a private-key block (default patterns 1-8).
+/// Whether `content` holds a secret by its exact format: one of roko-core's
+/// [`secret_shapes`], an API key with a vendor prefix, a JWT or a
+/// private-key block.
 ///
-/// Unlike [`scrub_secrets`], it leaves out the `NAME = value` rule (pattern
-/// 9), which also matches code such as `let token = next()` or
+/// Unlike [`scrub_secrets`], it leaves out the `NAME = value` rule, which
+/// also matches code such as `let token = next()` or
 /// `api_key: Option<String>`. A match here is worth blocking on.
 #[must_use]
 pub fn high_confidence_secret(content: &str) -> bool {
-    default_patterns()
-        .iter()
-        .filter(|pattern| pattern.exact_format)
-        .any(|pattern| pattern.re.is_match(content))
+    holds_secret_shape(content)
 }
 
 /// Apply a single `Pattern` to `text`, returning the result.
@@ -518,6 +422,33 @@ mod tests {
             p.extra_patterns.is_empty(),
             "extra_patterns must be empty by default"
         );
+    }
+
+    /// SR2-07 (gap-ad42f5): the tool-output scrubber redacts the shapes of
+    /// roko-core's one table that its own table lacked (a fine-grained
+    /// GitHub PAT, a GitHub OAuth token of another length, Google,
+    /// Perplexity and Cerebras keys, a Slack app token, a PEM key cut off
+    /// before its END line), and an output holding one is blocked on.
+    #[test]
+    fn redacts_and_blocks_on_every_shared_secret_shape() {
+        let pem_line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        for secret in [
+            format!("github_pat_11{}_{}", "A".repeat(20), "b".repeat(59)),
+            "gho_ABCDEFGHIJKLMNOPQRSTUVwxyz".to_string(),
+            "AIzaSyA-abcdefghijklmnopqrstuvwxyz01234".to_string(),
+            format!("pplx-{}", "a1b2c3d4".repeat(6)),
+            format!("csk-{}", "e5f6g7h8".repeat(6)),
+            "xapp-1-A0123456789-1234567890123-0123456789abcdef".to_string(),
+            format!("-----BEGIN RSA PRIVATE KEY-----\n{pem_line}\n{pem_line}"),
+        ] {
+            let content = format!("the tool printed {secret} here");
+            assert!(high_confidence_secret(&content), "{secret}");
+            assert_eq!(
+                scrub_secrets(&content, &default_policy()),
+                "the tool printed [REDACTED] here",
+                "{secret}"
+            );
+        }
     }
 
     #[test]

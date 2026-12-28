@@ -18,7 +18,7 @@ anchors = ["crates/roko-serve/src/interrupted_runs.rs::settle", "crates/roko-cli
 links = { depends_on = ["bug-c872f6"], blocks = [], related = ["bug-dceafd"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn a_resume_records_the_dead_invocations_interruption' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- plan_status_reports_a_dead_runs_interruption && cargo test -p roko-cli -- a_resume_records_the_dead_invocations_interruption"
+command = "grep -rqw 'fn a_resume_records_the_dead_invocations_interruption' crates/roko-cli/src && grep -rqw 'fn plan_status_reports_a_dead_runs_interruption' crates/roko-cli/src && grep -rqw 'fn global_plan_status_reads_a_dead_runners_status_as_interrupted' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- plan_status_reports_a_dead_runs_interruption global_plan_status_reads_a_dead_runners_status_as_interrupted && cargo test -p roko-cli --lib -- a_resume_records_the_dead_invocations_interruption"
 +++
 
 ## Problem

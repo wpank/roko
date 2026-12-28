@@ -15,7 +15,10 @@
 //! as a refused run's rows do (bug-09e21e): a live run's dashboard would take
 //! it for its own end. Serve
 //! settles the open runs when it starts ([`settle_open_runs`]), and a run it
-//! holds no handle of when its summary, detail or cancel is asked for.
+//! holds no handle of when its summary, detail or cancel is asked for. A
+//! resume does not end the run, but it records the interruption of the
+//! invocation it takes over in the same words ([`dead_invocation`],
+//! bug-df0e79).
 //!
 //! A process counts as gone only when that is certain: no process has its
 //! pid, or the one that has it started after the invocation did, so the pid
@@ -122,28 +125,12 @@ pub fn settle(workdir: &Path, run_id: &str) -> Option<Interrupted> {
             settled_now: false,
         });
     }
-    let owner = manifest
-        .invocations
-        .iter()
-        .max_by_key(|invocation| invocation.inv)?
-        .clone();
-    if !process_gone(&owner) {
-        return None;
-    }
-
+    let interruption = dead_invocation(workdir, &manifest)?;
+    let (at, pid) = (interruption.at.clone(), interruption.pid);
+    let at_ms = parse_ms(&at).unwrap_or_else(now_ms);
     let global_log = layout.events_jsonl_path();
-    let index = roko_fs::run_index::run_index_path(&global_log, run_id).ok();
-    let started_ms = parse_ms(&owner.started_at);
-    let at_ms = last_sign_of_life(&run_dir, index.as_deref(), started_ms);
-    let at = rfc3339(at_ms);
     let tally = AttemptTally::read(&run_dir).unwrap_or_default();
-    manifest.interruptions.push(RunInterruption {
-        at: at.clone(),
-        detected_at: rfc3339(now_ms()),
-        inv: owner.inv,
-        pid: owner.pid,
-        reason: INTERRUPTED_REASON.to_string(),
-    });
+    manifest.interruptions.push(interruption);
     manifest.closed = Some(RunClosed {
         ended_at: at.clone(),
         status: INTERRUPTED.to_string(),
@@ -171,7 +158,7 @@ pub fn settle(workdir: &Path, run_id: &str) -> Option<Interrupted> {
     }
     tracing::warn!(
         run_id,
-        pid = owner.pid,
+        pid,
         last_seen = %at,
         "the roko process running this run is gone; closed the run as interrupted"
     );
@@ -179,6 +166,46 @@ pub fn settle(workdir: &Path, run_id: &str) -> Option<Interrupted> {
         at,
         reason: INTERRUPTED_REASON.to_string(),
         settled_now: true,
+    })
+}
+
+/// How the last invocation of the run whose manifest is `manifest`, in the
+/// workspace at `workdir`, ended, when the manifest is open and that
+/// invocation's process is certainly gone: interrupted, at the run's last
+/// sign of life, with [`INTERRUPTED_REASON`]. [`settle`] records it as it
+/// ends the run, and a resume as it takes the run over (bug-df0e79). `None`
+/// when the manifest is closed, or names no invocation or one whose process
+/// may still run. It only reads.
+#[must_use]
+pub fn dead_invocation(
+    workdir: &Path,
+    manifest: &RunProvenanceManifest,
+) -> Option<RunInterruption> {
+    roko_fs::run_index::validate_scoped_id(&manifest.run_id).ok()?;
+    if manifest.closed.is_some() {
+        return None;
+    }
+    let owner = manifest
+        .invocations
+        .iter()
+        .max_by_key(|invocation| invocation.inv)?;
+    if !process_gone(owner) {
+        return None;
+    }
+    let layout = RokoLayout::for_project(workdir);
+    let index =
+        roko_fs::run_index::run_index_path(&layout.events_jsonl_path(), &manifest.run_id).ok();
+    let at_ms = last_sign_of_life(
+        &layout.run_dir(&manifest.run_id),
+        index.as_deref(),
+        parse_ms(&owner.started_at),
+    );
+    Some(RunInterruption {
+        at: rfc3339(at_ms),
+        detected_at: rfc3339(now_ms()),
+        inv: owner.inv,
+        pid: owner.pid,
+        reason: INTERRUPTED_REASON.to_string(),
     })
 }
 

@@ -268,8 +268,8 @@ struct PlaybookRulesFile {
 /// TOML-backed store for [`Rule`]s.
 ///
 /// All mutations go through a [`parking_lot::RwLock`] so the store is
-/// thread-safe. Persistence is atomic: [`PlaybookRules::save`] writes to a
-/// `.tmp` file and renames into place.
+/// thread-safe. Persistence is atomic: [`PlaybookRules::save`] replaces the
+/// file through [`roko_core::io::atomic_write_bytes`].
 pub struct PlaybookRules {
     path: PathBuf,
     rules: RwLock<Vec<Rule>>,
@@ -301,9 +301,8 @@ impl PlaybookRules {
         })
     }
 
-    /// Atomically persist all rules to disk.
-    ///
-    /// Writes to `{path}.tmp` then renames into place.
+    /// Atomically persist all rules to disk
+    /// ([`roko_core::io::atomic_write_bytes`]).
     ///
     /// # Errors
     ///
@@ -313,18 +312,7 @@ impl PlaybookRules {
         let file = PlaybookRulesFile { rules: snapshot };
         let text = toml::to_string_pretty(&file)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-        // Create parent directory if needed.
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-
-        let tmp = self.path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text.as_bytes())?;
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        roko_core::io::atomic_write_bytes(&self.path, text.as_bytes())
     }
 
     /// Return rules whose triggers match `ctx`, sorted by `(confidence desc,

@@ -1,7 +1,7 @@
 # 19 -- Tools and Plugins
 
 > The tool architecture, builtin catalog, plugin ecosystem, MCP integration, and
-> event source/feedback machinery. Tools are the bridge between reasoning and action:
+> event sources. Tools are the bridge between reasoning and action:
 > typed, described, trust-tiered functions that an agent invokes during the ACT step
 > of the cognitive loop. Plugins extend the tool surface without forking core code.
 
@@ -1013,7 +1013,7 @@ advertisements -- servers that list tools but cannot execute them -- fail closed
 
 ---
 
-## 12. Event Sources and Feedback Collectors
+## 12. Event Sources
 
 ### 12.1 EventSource Trait
 
@@ -1042,30 +1042,18 @@ timezone-aware source ([15-TRIGGERS](15-TRIGGERS.md)). `EventSourceKind::Custom(
 other source; only the SDK test's mock uses it. A plugin manifest cannot add an event source
 (section 5.1).
 
-### 12.2 FeedbackCollector Trait
+### 12.2 Feedback Collectors
 
-Feedback collectors periodically poll external systems for outcomes of past work:
-
-```rust
-#[async_trait]
-pub trait FeedbackCollector: Send + Sync + 'static {
-    fn name(&self) -> &str;
-    fn services(&self) -> Vec<String>;
-    fn interval(&self) -> std::time::Duration;
-    async fn collect(&self, since: DateTime<Utc>) -> Result<Vec<FeedbackSignal>>;
-}
-```
-
-Each `FeedbackSignal` carries the original episode ID, service name, outcome
-(`Approved`, `Rejected`, `Commented`, `Ignored`, `Merged`), metadata, and timestamp. No
-collector is implemented, and nothing outside roko-plugin's tests
-(`crates/roko-plugin/tests/sdk.rs`) calls one.
+roko has no feedback collectors. The SDK's `FeedbackCollector` trait, for polling an
+external service for the outcome of past work, had no implementation and no caller, and a
+plugin reaches roko only as a `plugin.toml` or a signed WASM package, so it was deleted
+(find-03841b).
 
 ### 12.3 Plugin Builder
 
-`PluginBuilder` assembles a `PluginManifest`: a name, a version, and boxed event sources and
-feedback collectors. It is a different type from the `plugin.toml` schema
-(`PluginManifestFile`, section 5.1), and only roko-plugin's tests build one:
+`PluginBuilder` assembles a `PluginManifest`: a name, a version, and boxed event sources.
+It is a different type from the `plugin.toml` schema (`PluginManifestFile`, section 5.1),
+and only roko-plugin's tests build one:
 
 ```rust
 let plugin = PluginBuilder::new("my-plugin")

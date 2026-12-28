@@ -43,14 +43,22 @@ is reported failed. Found while fixing SR2-01 (the worker's auth), not fixed the
 
 ## Current state
 
-Not reproduced live (it needs a push to GitHub); read from the code at the SR2-01 branch. No test covers the spawn's
-environment.
+Not reproduced live (it needs a push to GitHub); read from the code at the SR2-01 branch, and shown red on
+2026-12-28 with a stand-in server: it got no `GITHUB_TOKEN`.
+
+Fixed on branch `work/r3-worker-followups`:
+
+1. `github_create_pr` spawns the server with `StdioTransport::spawn_with_env(command, args,
+   {"GITHUB_TOKEN": <the job's token>})`: the overlay always reaches the server, past the scrub that strips every
+   credential it would inherit. The token is in no argument and no file.
+2. The overlay reads a `${NAME}` value as the worker's own variable `NAME` (`mcp::client::resolve_env_value`), so a
+   task's `github_token` must be a GitHub token's characters (letters, digits, `_`, `.`, `-`), refused otherwise
+   while the task is parsed; the refusal names the param, not the value.
+3. An error the server sends back reaches the task's result with the token masked (`***`), as a git error does.
 
 ## Plan
 
-1. Spawn the server with `StdioTransport::spawn_with_env(command, args, {"GITHUB_TOKEN": execution.github_token})`.
-2. A test with a stand-in MCP server (a script that records its environment and answers `initialize` and
-   `tools/call`) that checks the server got the job's token and no other credential.
+Done as above, red first.
 
 ## Done when
 

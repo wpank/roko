@@ -788,9 +788,16 @@ async fn record_prompt_learning<R, W>(
     let streamed = ran.stream.as_ref().ok();
     let task_error = ran.task_error.as_deref();
     let stream_error = ran.stream_error.as_deref();
-    // No dispatch path reports a measured cost here, so the records use the
-    // pricing-table estimate.
-    let cost_override: Option<f64> = None;
+    // A workflow pipeline's phases counted their cost on the prompt's guard
+    // as each ended, at what its Claude CLI reported (gap-9580c8): that is
+    // the prompt's cost, unknown once a phase's is. One dispatch's records
+    // use the pricing-table estimate of its usage.
+    let pipeline_spend = route
+        .pipeline_template
+        .as_ref()
+        .and(route.spend.as_ref())
+        .map(|spend| spend.unit_spent());
+    let cost_override = pipeline_spend.map(roko_learn::spend_ceilings::Unlogged::usd);
     append_acp_episode(
         roko_config,
         workdir,
@@ -819,7 +826,10 @@ async fn record_prompt_learning<R, W>(
     // The prompt's cost counts toward the session, unknown when no pricing
     // row prices it (bug-6e4288), and reaches the costs log, where the daily
     // ceiling reads it (bug-219ca7).
-    let priced = cost_override.is_some() || acp_cost_is_priced(&efficiency_event);
+    let priced = match pipeline_spend {
+        Some(spent) => spent.unpriced_calls == 0,
+        None => acp_cost_is_priced(&efficiency_event),
+    };
     session.record_prompt_cost(efficiency_event.cost_usd, priced);
     append_acp_cost_row(workdir, &session.session_id, &efficiency_event, priced).await;
     let budget_status = session.budget_status();

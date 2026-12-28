@@ -82,6 +82,7 @@ pub(super) fn launch_dispatch(
                 mcp_config: write_session_mcp_config(&session.mcp_servers, workdir),
                 sandbox_level: roko_config.runner.sandbox_level,
                 spend: route.spend.clone(),
+                claude_command: crate::runner::pipeline_claude_command(&route.resolved),
             },
             knowledge_context: knowledge.context_text(),
             provenance_card,

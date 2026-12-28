@@ -72,7 +72,8 @@ cargo test -p roko-conductor --test property_tests
   the provider call ends (gap-1a7f9c).
 - Seven watchers whose signal no Graph run produces were removed: review-loop, disk-pressure, retrieval-precision,
   spec-drift, time-overrun, context-window-pressure and stuck-pattern (find-06bbc6). Their `[conductor.watchers.*]`
-  keys and `context_window_*` settings still parse, and `plan run` and `roko config doctor` report them as inert.
+  sections and the `[conductor]` context-window settings were removed from the config schema: an old roko.toml that
+  sets one loads with a warning that says so.
   `iteration-loop` counts a task's failed verify runs and fires at `warning`, so it never masks the cause a
   specific watcher names for the same runs.
 - `Nudge`, `ForceAdvance` and a reaction to failing gates wait on gap-ebd656, which Will put on hold rather than

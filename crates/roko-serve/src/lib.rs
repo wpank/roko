@@ -64,7 +64,6 @@ pub mod routes;
 pub mod run_end;
 pub mod run_table;
 pub mod runtime;
-pub mod runtime_event_bridge;
 mod runtime_projection;
 pub mod sanitize;
 pub mod scheduler;

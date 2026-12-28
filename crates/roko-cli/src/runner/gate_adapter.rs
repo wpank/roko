@@ -264,8 +264,7 @@ impl RunnerProductionGateAdapter {
             cancel,
         );
 
-        let progress = Arc::new(roko_gate::production_service::NoopProgressSink);
-        match self.service.run(request, progress).await {
+        match self.service.run(request).await {
             Ok(verdict) => Self::verdict_to_completion(effect, plan_id, task_id, rung, &verdict),
             Err(err) => {
                 error!(%err, "production gate service error");
@@ -424,15 +423,12 @@ impl roko_core::SharedGateEvaluator for RunnerProductionGateAdapter {
         let verdict_v1 = match cached {
             Some(verdict) => verdict,
             None => {
-                let progress = Arc::new(roko_gate::production_service::NoopProgressSink);
-                let verdict = Arc::new(
-                    self.service
-                        .run(production_request, progress)
-                        .await
-                        .map_err(|err| SharedGateError::Internal {
+                let verdict =
+                    Arc::new(self.service.run(production_request).await.map_err(|err| {
+                        SharedGateError::Internal {
                             reason: err.to_string(),
-                        })?,
-                );
+                        }
+                    })?);
                 // A pipeline that ran no rung is not kept: a later request
                 // tries again.
                 if rung.as_index() < ceiling && !verdict.rung_verdicts.is_empty() {
@@ -508,7 +504,7 @@ mod tests {
     use std::collections::HashMap;
 
     use roko_core::{SharedGateEvaluator, SharedGateRequest};
-    use roko_gate::production_service::{ProductionGateRunner, ProgressSink};
+    use roko_gate::production_service::ProductionGateRunner;
 
     use super::*;
 
@@ -526,7 +522,6 @@ mod tests {
         async fn run(
             &self,
             request: roko_gate::ProductionGateRequest,
-            _progress_sink: Arc<dyn ProgressSink>,
         ) -> roko_core::Result<roko_gate::ProductionGateVerdictV1> {
             self.requests.lock().push((
                 request.run_id,
@@ -551,7 +546,6 @@ mod tests {
         async fn run(
             &self,
             request: roko_gate::ProductionGateRequest,
-            _progress_sink: Arc<dyn ProgressSink>,
         ) -> roko_core::Result<roko_gate::ProductionGateVerdictV1> {
             use roko_gate::production_verdict::{
                 EvidenceRef, PipelineOutcome, ProductionGateRungVerdict, RungState,

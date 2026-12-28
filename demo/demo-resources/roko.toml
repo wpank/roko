@@ -19,6 +19,3 @@ max_concurrent_tasks = 2
 
 [gates]
 max_iterations = 1
-
-[timeouts]
-task_attempt_secs = 60

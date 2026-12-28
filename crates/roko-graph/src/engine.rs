@@ -364,17 +364,6 @@ pub struct GraphEngine {
     replayer: Option<ActivityReplayer>,
     /// Optional passive lifecycle-event sink for the telemetry Lens runtime.
     telemetry: Option<Arc<dyn TelemetryEventSink>>,
-    /// Optional graph execution event sink (#246).
-    ///
-    /// When present, all execution paths (sequential, parallel, `start()`,
-    /// resume, Hot Graph) emit rich lifecycle events via a shared helper.
-    /// `TelemetryEventSink` is kept unchanged; the engine emits to both sinks.
-    event_sink: Option<Arc<dyn crate::events::GraphEventSink>>,
-    /// Monotonic sequence counter for graph event emission.
-    event_seq: crate::events::EventSeqCounter,
-    /// Events the event sink failed to take or dropped that no `Gap` it took
-    /// has reported yet (bug-4ba581).
-    lost_events: AtomicU64,
     /// Last complete per-node outputs for stateful Hot Graph ticks.
     tick_state: parking_lot::Mutex<HashMap<NodeId, Vec<roko_core::Signal>>>,
     /// Set to `true` after [`validate_for_start`] succeeds, so Hot Graph tick
@@ -399,9 +388,6 @@ impl GraphEngine {
             recorder: None,
             replayer: None,
             telemetry: None,
-            event_sink: None,
-            event_seq: crate::events::EventSeqCounter::new(),
-            lost_events: AtomicU64::new(0),
             tick_state: parking_lot::Mutex::new(HashMap::new()),
             pre_validated: std::sync::atomic::AtomicBool::new(false),
             allow_test_stubs: false,
@@ -477,17 +463,6 @@ impl GraphEngine {
         self
     }
 
-    /// Attach a graph execution event sink (#246).
-    ///
-    /// When present, all execution paths emit rich lifecycle events via a
-    /// shared helper. `TelemetryEventSink` is kept unchanged; the engine
-    /// emits to both sinks independently.
-    #[must_use]
-    pub fn with_event_sink(mut self, sink: Arc<dyn crate::events::GraphEventSink>) -> Self {
-        self.event_sink = Some(sink);
-        self
-    }
-
     /// Allow test-stub descriptors to pass validation.
     ///
     /// By default, `validate_for_start` rejects graphs containing nodes whose
@@ -539,15 +514,6 @@ impl GraphEngine {
                 node_id: node_id.to_string(),
                 reason: format!("persist Activity checkpoint: {error}"),
             })
-    }
-
-    /// Return a reference to the graph event sequence counter.
-    ///
-    /// Useful for callers that need to pre-allocate sequence numbers or
-    /// inspect the current sequence state.
-    #[must_use]
-    pub fn event_seq(&self) -> &crate::events::EventSeqCounter {
-        &self.event_seq
     }
 
     /// Validate the graph's edges for type-schema compatibility and return
@@ -672,8 +638,6 @@ impl GraphEngine {
         let mut outputs = self.initial_tick_outputs();
         let mut statuses: HashMap<NodeId, NodeStatus> = HashMap::new();
         let mut results: Vec<NodeResult> = Vec::with_capacity(order.len());
-        // How many results the event sink has been told about.
-        let mut published = 0;
         // Once set, no further node starts: why the rest are skipped.
         let mut abort: Option<String> = None;
         let mut resumed_emitted = false;
@@ -686,9 +650,6 @@ impl GraphEngine {
             if let Some(previous) = previous.replace(node_id) {
                 clock.settle(previous);
             }
-            published = self
-                .publish_settled(&run_id, &results, published, &outputs)
-                .await;
             // SAFETY: topological_order only returns IDs that are in the graph.
             let Some(node) = self.graph.get_node(node_id) else {
                 continue;
@@ -804,7 +765,6 @@ impl GraphEngine {
                 &cell_ancestry,
             )
             .await;
-            self.publish_node_started(&run_id, node).await;
 
             info!(node_id = %node_id, cell_type = %node.cell_type, "executing node");
             let timing = NodeTiming::dispatched_now(clock.ready_at_ms(&self.graph, node_id));
@@ -916,8 +876,6 @@ impl GraphEngine {
                 }
             }
         }
-        self.publish_settled(&run_id, &results, published, &outputs)
-            .await;
 
         let total_duration = start.elapsed();
         let success = graph_execution_succeeded(&results);
@@ -1117,8 +1075,6 @@ impl GraphEngine {
         }
         let mut outputs = self.initial_tick_outputs();
         let mut results: Vec<NodeResult> = Vec::with_capacity(queue.len());
-        // How many results the event sink has been told about.
-        let mut published = 0;
         let mut total_cost_usd = 0.0;
         let mut resumed_emitted = false;
         let mut was_cancelled = false;
@@ -1259,9 +1215,6 @@ impl GraphEngine {
 
                 runnable.insert(pos, input);
             }
-            published = self
-                .publish_settled(&run_id, &results, published, &outputs)
-                .await;
 
             // Start queued nodes, in topological order, while slots are free.
             while running.len() < max_concurrent {
@@ -1305,7 +1258,6 @@ impl GraphEngine {
                 }
                 let cell = self.registry.create(&node.cell_type, node.config.clone())?;
                 statuses.lock().insert(node.id.clone(), NodeStatus::Running);
-                self.publish_node_started(&run_id, node).await;
                 timings.insert(pos, NodeTiming::dispatched_now(queue.ready_at_ms(pos)));
                 let task = running.spawn(run_node(NodeLaunch {
                     node_id: node.id.clone(),
@@ -1408,12 +1360,7 @@ impl GraphEngine {
             statuses.lock().insert(node.id.clone(), run.result.status);
             results.push(run.result);
             queue.settle(pos);
-            published = self
-                .publish_settled(&run_id, &results, published, &outputs)
-                .await;
         }
-        self.publish_settled(&run_id, &results, published, &outputs)
-            .await;
 
         results.sort_by_key(|result| queue.position_of(&result.node_id));
         Ok(ReadyQueueRun {
@@ -1934,8 +1881,6 @@ impl GraphEngine {
 
         let mut outputs = self.initial_tick_outputs();
         let mut results: Vec<NodeResult> = Vec::with_capacity(order.len());
-        // How many results the event sink has been told about.
-        let mut published = 0;
         let mut total_cost_usd = 0.0;
         let mut was_cancelled = false;
         // Once set, no further node starts: why the rest are skipped.
@@ -1956,9 +1901,6 @@ impl GraphEngine {
             if let Some(previous) = previous.replace(node_id) {
                 clock.settle(previous);
             }
-            published = self
-                .publish_settled(&run_id, &results, published, &outputs)
-                .await;
             // Honour cancellation between nodes.
             if cancel.is_cancelled() {
                 info!(node_id = %node_id, "flow cancelled before node");
@@ -2093,7 +2035,6 @@ impl GraphEngine {
                 &ancestry,
             )
             .await;
-            self.publish_node_started(&run_id, node).await;
 
             info!(node_id = %node_id, cell_type = %node.cell_type, "flow: executing node");
             let timing = NodeTiming::dispatched_now(clock.ready_at_ms(&self.graph, node_id));
@@ -2197,8 +2138,6 @@ impl GraphEngine {
                 }
             }
         }
-        self.publish_settled(&run_id, &results, published, &outputs)
-            .await;
 
         let total_duration = start.elapsed();
         let success = !was_cancelled && graph_execution_succeeded(&results);
@@ -2379,147 +2318,6 @@ impl GraphEngine {
         };
         if let Err(error) = telemetry.emit(event, ancestry).await {
             warn!(%error, event_kind = ?event.kind(), "passive telemetry delivery failed");
-        }
-    }
-
-    /// Publish one graph execution event to the event sink, when one is
-    /// attached (reg-cbfff6). The sink observes the run and never stops it:
-    /// an event it fails to take, or drops, is lost, and the loss is reported
-    /// to it as a reliable `Gap` before its next event, right after the lost
-    /// one when it takes the `Gap` then (bug-4ba581).
-    async fn publish_graph_event(&self, event: crate::events::GraphExecutionEvent) {
-        let Some(sink) = &self.event_sink else {
-            return;
-        };
-        let run_id = event.common().run_id.clone();
-        self.report_lost_events(sink.as_ref(), &run_id).await;
-        if !Self::deliver_graph_event(sink.as_ref(), &event).await {
-            self.lost_events.fetch_add(1, Ordering::Relaxed);
-            self.report_lost_events(sink.as_ref(), &run_id).await;
-        }
-    }
-
-    /// Publish a `Gap` counting the events lost since the last one the sink
-    /// took, if any were.
-    async fn report_lost_events(&self, sink: &dyn crate::events::GraphEventSink, run_id: &str) {
-        let lost = self.lost_events.load(Ordering::Relaxed);
-        if lost == 0 {
-            return;
-        }
-        let gap = crate::events::GraphExecutionEvent::Gap {
-            common: crate::events::make_common(run_id, &self.graph.metadata.name, &self.event_seq),
-            lost_count: lost,
-        };
-        if Self::deliver_graph_event(sink, &gap).await {
-            self.lost_events.fetch_sub(lost, Ordering::Relaxed);
-        }
-    }
-
-    /// Whether `sink` took `event`: neither failed to deliver it nor dropped
-    /// it. Either is logged.
-    async fn deliver_graph_event(
-        sink: &dyn crate::events::GraphEventSink,
-        event: &crate::events::GraphExecutionEvent,
-    ) -> bool {
-        match sink.publish(event).await {
-            Ok(crate::events::GraphEventDisposition::Dropped) => {
-                warn!(
-                    event = event.variant_name(),
-                    "graph event sink dropped an event"
-                );
-                false
-            }
-            Ok(_) => true,
-            Err(error) => {
-                warn!(%error, event = event.variant_name(), "graph event delivery failed");
-                false
-            }
-        }
-    }
-
-    /// Publish that `node`'s cell started running (reg-cbfff6).
-    async fn publish_node_started(&self, run_id: &str, node: &Node) {
-        if self.event_sink.is_none() {
-            return;
-        }
-        let event = crate::events::GraphExecutionEvent::NodeStarted {
-            common: crate::events::make_common(run_id, &self.graph.metadata.name, &self.event_seq),
-            node: crate::events::make_node_fields(
-                &node.id,
-                &node.cell_type,
-                node.execution_class,
-                0,
-            ),
-        };
-        self.publish_graph_event(event).await;
-    }
-
-    /// Publish how each node result from index `published` on settled, and
-    /// return how many results are now published (reg-cbfff6). A completed
-    /// task node carries the outcome its gate verdict earns.
-    async fn publish_settled(
-        &self,
-        run_id: &str,
-        results: &[NodeResult],
-        published: usize,
-        outputs: &HashMap<NodeId, Vec<roko_core::Signal>>,
-    ) -> usize {
-        if self.event_sink.is_some() {
-            for result in results.iter().skip(published) {
-                let event = self.settled_event(run_id, result, outputs);
-                self.publish_graph_event(event).await;
-            }
-        }
-        results.len()
-    }
-
-    /// The event saying how `result`'s node settled: completed, failed or
-    /// skipped.
-    fn settled_event(
-        &self,
-        run_id: &str,
-        result: &NodeResult,
-        outputs: &HashMap<NodeId, Vec<roko_core::Signal>>,
-    ) -> crate::events::GraphExecutionEvent {
-        use crate::events::GraphExecutionEvent;
-
-        let execution_class = self
-            .graph
-            .get_node(&result.node_id)
-            .map(|node| node.execution_class)
-            .unwrap_or_default();
-        let common = crate::events::make_common(run_id, &self.graph.metadata.name, &self.event_seq);
-        let node =
-            crate::events::make_node_fields(&result.node_id, &result.cell_type, execution_class, 0);
-        let elapsed_ms = duration_ms(result.duration);
-        let reason = result.error.clone().unwrap_or_default();
-        match result.status {
-            NodeStatus::Complete => GraphExecutionEvent::NodeCompleted {
-                common,
-                node,
-                elapsed_ms,
-                outcome: completed_outcome(
-                    &result.cell_type,
-                    outputs.get(&result.node_id).map_or(&[][..], Vec::as_slice),
-                ),
-            },
-            NodeStatus::Failed => GraphExecutionEvent::NodeFailed {
-                common,
-                node,
-                elapsed_ms,
-                error: reason,
-            },
-            NodeStatus::Skipped
-            | NodeStatus::ConditionSkipped
-            | NodeStatus::Pending
-            | NodeStatus::Running => GraphExecutionEvent::NodeSkipped {
-                common,
-                node,
-                reason: match &result.blocked_by {
-                    Some(blocker) => format!("blocked by failed node '{blocker}': {reason}"),
-                    None => reason,
-                },
-            },
         }
     }
 }
@@ -3133,32 +2931,6 @@ async fn execute_cell_with_retries(
             Err(error) => return (Err(error), retry_attempt.saturating_add(1)),
         }
     }
-}
-
-/// Cell type of a plan task node.
-const TASK_EXECUTOR_CELL_TYPE: &str = "task-executor";
-
-/// The dashboard outcome a completed node settled with (reg-cbfff6): the one
-/// its gate verdict earns, `unverified` for a task node that carries no
-/// verdict, and none for any other node.
-fn completed_outcome(cell_type: &str, outputs: &[roko_core::Signal]) -> Option<String> {
-    use roko_core::dashboard_snapshot::{
-        TASK_OUTCOME_ACCEPTED_WITH_FAILURES, TASK_OUTCOME_ALREADY_SATISFIED, TASK_OUTCOME_PASSED,
-        TASK_OUTCOME_PASSED_WITH_PREEXISTING_FAILURES, TASK_OUTCOME_UNVERIFIED,
-    };
-
-    let outcome = match TaskGateVerdict::from_signals(outputs) {
-        Some(TaskGateVerdict::Passed) => TASK_OUTCOME_PASSED,
-        Some(TaskGateVerdict::PassedWithPreexistingFailures) => {
-            TASK_OUTCOME_PASSED_WITH_PREEXISTING_FAILURES
-        }
-        Some(TaskGateVerdict::AlreadySatisfied) => TASK_OUTCOME_ALREADY_SATISFIED,
-        Some(TaskGateVerdict::ForcedAccept) => TASK_OUTCOME_ACCEPTED_WITH_FAILURES,
-        Some(TaskGateVerdict::Unverified) => TASK_OUTCOME_UNVERIFIED,
-        None if cell_type == TASK_EXECUTOR_CELL_TYPE => TASK_OUTCOME_UNVERIFIED,
-        None => return None,
-    };
-    Some(outcome.to_string())
 }
 
 /// Collect the gate verdicts stamped on each node's outputs.

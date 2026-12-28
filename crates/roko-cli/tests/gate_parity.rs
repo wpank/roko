@@ -89,7 +89,6 @@ impl roko_gate::production_service::ProductionGateRunner for FixtureGateRunner {
     async fn run(
         &self,
         request: roko_gate::ProductionGateRequest,
-        _progress: Arc<dyn roko_gate::production_service::ProgressSink>,
     ) -> roko_core::Result<roko_gate::ProductionGateVerdictV1> {
         use roko_gate::production_verdict::*;
         use roko_gate::rung_selector::Rung;

@@ -18,7 +18,6 @@
 //! backend (`SQLite`, `sled`) behind the same `Store` trait — the callers
 //! won't change.
 
-pub mod archive;
 /// Shared atomic-write helpers (write-tmp-rename pattern).
 pub mod atomic;
 /// Archive-backed [`ColdStore`](roko_core::ColdStore) for aged-out signals.
@@ -29,9 +28,7 @@ pub mod file_substrate;
 /// The `.roko/` layout catalog, which lives in roko-core.
 pub use roko_core::layout;
 pub mod log_rotation;
-pub mod metrics;
 pub mod observability;
-pub mod pointer;
 pub mod run_index;
 pub mod target_cleanup;
 pub mod tool_audit;
@@ -39,7 +36,6 @@ pub mod trace_sink;
 /// Where a workspace keeps its plans: `plans/`, or the legacy `.roko/plans/`.
 pub mod workspace_plans;
 
-pub use archive::{ArchiveEntry, ArchiveKind, ArchiveStats, Archiver};
 pub use atomic::{
     atomic_write_bytes, atomic_write_json, lock_sibling, read_json_or_default_strict,
     read_json_or_default_strict_bounded, sibling_lock_path, with_locked_json_transaction,
@@ -52,13 +48,11 @@ pub use disk::{
 };
 pub use file_substrate::FileSubstrate;
 pub use layout::{LayoutVersion, RokoLayout};
-pub use metrics::MetricsLog;
 pub use observability::{
     CorrelationQuery, CorrelationResult, FsObservabilitySinks, MAX_METRIC_CARDINALITY,
     ObservabilityHealth, RetentionPolicy, RunScrubber, SinkTelemetry, SinkTelemetrySnapshot,
     validate_cardinality, validate_metric_key,
 };
-pub use pointer::PointerStore;
 pub use target_cleanup::{
     CacheCandidateKind, CacheCleanupCandidate, CacheCleanupPolicy, CacheCleanupReport,
     ColdBuildRisk, ProtectedCachePath, TargetDir, cleanup_workspace_caches, scan_target_dirs,

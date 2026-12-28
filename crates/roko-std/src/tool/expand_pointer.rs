@@ -1,9 +1,9 @@
 //! `expand_pointer` — meta-tool for retrieving full content by pointer ID.
 //!
-//! When a tool result exceeds the inline threshold, the dispatcher stores
-//! the full payload in a [`PointerStore`] and returns a compact
-//! [`MemoryPointer`] to the LLM. The LLM can then invoke
-//! `expand_pointer(pointer_id)` to fetch the full content on demand.
+//! A dispatcher that kept an oversized tool result aside would hand the LLM
+//! a short pointer instead, and `expand_pointer(pointer_id)` would fetch the
+//! full content on demand. No dispatcher does that today, and nothing
+//! registers this tool.
 //!
 //! This module provides:
 //!
@@ -11,9 +11,8 @@
 //! - [`ExpandPointerTool`] — a lightweight executor that resolves
 //!   pointer IDs against an in-memory content map
 //!
-//! The content map is populated by the dispatcher / tool loop and
-//! keyed by pointer ID. This avoids coupling the meta-tool to a
-//! specific storage backend.
+//! The caller passes the content map, keyed by pointer ID, which keeps the
+//! meta-tool off any storage backend.
 
 use std::collections::HashMap;
 
@@ -54,9 +53,8 @@ pub fn tool_def() -> ToolDef {
 
 /// Meta-tool executor that resolves pointer IDs to full content.
 ///
-/// The content store is an in-memory map populated by the dispatcher.
-/// This avoids disk I/O on the hot path — the dispatcher pre-loads
-/// pointer content from the [`PointerStore`] on demand.
+/// The content store is an in-memory map that the caller fills with each
+/// pointer's content, so expanding one reads no disk.
 #[derive(Debug, Clone)]
 pub struct ExpandPointerTool {
     _private: (),

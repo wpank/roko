@@ -59,7 +59,6 @@
 
 use crate::agent::AutonomyLevel;
 use crate::foundation::TokenUsage;
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -1046,52 +1045,6 @@ impl fmt::Display for WorkflowOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// Adapter traits
-// ---------------------------------------------------------------------------
-
-/// Result of publishing an event through a [`RuntimeEventPublisher`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RuntimeEventPublishDisposition {
-    /// The event was durably acknowledged by the subscriber.
-    Acknowledged,
-    /// The event was accepted on a best-effort basis (no durable ack).
-    AcceptedBestEffort,
-    /// The event was coalesced with a preceding event of the same kind.
-    Coalesced,
-    /// The event was dropped. Valid **only** for `BestEffort` events.
-    /// The publisher must enqueue one reliable `SequenceGap` after a drop.
-    Dropped,
-}
-
-/// Async publisher contract for runtime events.
-///
-/// Implementations receive envelopes and return a disposition that tells the
-/// caller whether the event was durably acknowledged, accepted best-effort,
-/// coalesced, or dropped.
-///
-/// A `Dropped` disposition is valid only for `BestEffort` events. When a
-/// publisher drops a best-effort event, it must enqueue one reliable
-/// `SequenceGap` to notify downstream consumers of the loss.
-#[async_trait]
-pub trait RuntimeEventPublisher: Send + Sync {
-    async fn publish(
-        &self,
-        envelope: &RuntimeEventEnvelope,
-    ) -> anyhow::Result<RuntimeEventPublishDisposition>;
-}
-
-/// Async projector contract for runtime events.
-///
-/// Projectors transform envelopes into side effects (dashboard updates,
-/// SSE messages, aggregate state, etc.). Implementations must be idempotent
-/// by `event_id`: processing the same envelope twice must produce the same
-/// observable result.
-#[async_trait]
-pub trait RuntimeEventProjector: Send + Sync {
-    async fn project(&self, envelope: &RuntimeEventEnvelope) -> anyhow::Result<()>;
-}
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1827,25 +1780,6 @@ mod tests {
     // -----------------------------------------------------------------------
     // Disposition enum
     // -----------------------------------------------------------------------
-
-    #[test]
-    fn publish_disposition_variants_are_distinct() {
-        let variants = [
-            RuntimeEventPublishDisposition::Acknowledged,
-            RuntimeEventPublishDisposition::AcceptedBestEffort,
-            RuntimeEventPublishDisposition::Coalesced,
-            RuntimeEventPublishDisposition::Dropped,
-        ];
-        for (i, a) in variants.iter().enumerate() {
-            for (j, b) in variants.iter().enumerate() {
-                if i == j {
-                    assert_eq!(a, b);
-                } else {
-                    assert_ne!(a, b);
-                }
-            }
-        }
-    }
 
     // -----------------------------------------------------------------------
     // Mode and delivery enums serialize

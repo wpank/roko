@@ -32,7 +32,7 @@
 
 | Surface | Source file |
 |---|---|
-| Protocol types (7 sources, binding, handle, event, filter, auth, history) | `crates/roko-core/src/trigger.rs` |
+| Protocol types (7 sources, binding, event, filter, auth, history) | `crates/roko-core/src/trigger.rs` |
 | Coordinator actor (arm/disarm, filter/concurrency, source lifecycle, chain handling) | `crates/roko-serve/src/trigger_runtime.rs` |
 | CA-verified mTLS transport | `crates/roko-serve/src/trigger_tls.rs` |
 | Webhook ingress route (`ANY /{*path}`) | `crates/roko-serve/src/routes/triggers.rs` |
@@ -93,42 +93,14 @@ Four background observers feed events into the coordinator:
 
 ## 2. Trigger Protocol
 
-The `TriggerProtocol` trait in `roko-core` defines two operations. Triggers are
-push-based: `arm()` sets up the event subscription and the trigger publishes a
+Triggers are push-based: the coordinator arms each binding's source (a timer,
+an Axum route, a file watcher, a Bus subscription) and publishes a
 `TriggerFired` Pulse on Bus when the condition fires. There is no poll loop.
+Arming and disarming are the coordinator's (`crates/roko-serve/src/trigger_runtime.rs`);
+`roko-core` holds the types it arms and fires with: the binding, the event and
+the source configurations.
 
-```rust
-#[async_trait]
-pub trait TriggerProtocol: Send + Sync {
-    /// Arm the trigger. Validates the binding config, sets up the
-    /// subscription/watcher/route/timer, returns a TriggerHandle in Armed state.
-    async fn arm(&self, binding: TriggerBinding) -> Result<TriggerHandle>;
-
-    /// Disarm the trigger. Tears down subscriptions and cleans up resources.
-    async fn disarm(&self, handle: TriggerHandle) -> Result<()>;
-}
-```
-
-### 2.1 TriggerHandle
-
-```rust
-pub struct TriggerHandle {
-    pub id: TriggerId,
-    pub binding: TriggerBinding,
-    pub armed_at_ms: u64,        // millis since UNIX epoch
-    pub state: TriggerState,
-}
-
-pub enum TriggerState {
-    Armed,                       // watching for conditions; ready to fire
-    Firing,                      // condition met, Flow being spawned
-    Cooldown { until_ms: u64 },  // temporarily suppressed
-    Disarmed,                    // explicitly disarmed
-    Failed { error: String },    // unrecoverable error; requires intervention
-}
-```
-
-### 2.2 TriggerEvent
+### 2.1 TriggerEvent
 
 Published as a Pulse on `trigger:{name}:fired`. The coordinator subscribes
 to the internal command channel and spawns the bound Graph as a Flow.
@@ -912,7 +884,7 @@ checks each variant in order. The `Store` variant uses the workspace's
 
 | Crate | Responsibility |
 |---|---|
-| `roko-core` | `TriggerProtocol` trait, `TriggerBinding`, `TriggerEvent`, `TriggerSource` (7 variants), `TriggerKind`, `TriggerState`, `TriggerHandle`, `TriggerFilter`, `TriggerAuth`, `SecretRef`, `ConcurrencyPolicy`, `TriggerHistory`, lifecycle event types, TOML persistence, validation |
+| `roko-core` | `TriggerBinding`, `TriggerEvent`, `TriggerSource` (7 variants), `TriggerKind`, `TriggerFilter`, `TriggerAuth`, `SecretRef`, `ConcurrencyPolicy`, `TriggerHistory`, lifecycle event types, TOML persistence, validation |
 | `roko-serve` | `TriggerCoordinator` actor, `TriggerRuntimeHandle`, source lifecycle management, filter/concurrency admission, Space/capability resolution, raw chain log processing, durable lifecycle evidence, mTLS transport, dynamic webhook ingress |
 | `roko-cli` | `roko trigger` subcommands (list, show, create, fire, history) |
 | `roko-plugin` | `TriggerDef`, a plugin manifest's `[[triggers]]` entry; nothing arms one, and `roko serve` reads only a webhook trigger's path and scope ([19-TOOLS-PLUGINS section 5.1](19-TOOLS-PLUGINS.md#51-manifest-format)) |
@@ -924,7 +896,7 @@ checks each variant in order. The `Store` variant uses the workspace's
 
 | # | Criterion | Status |
 |---|---|---|
-| TR-1 | `TriggerProtocol` trait compiles with `arm`, `disarm` (push-based, no poll) | PASS |
+| TR-1 | The coordinator arms each source push-based, with no poll loop | PASS |
 | TR-2 | `TriggerBinding` persists to `.roko/triggers/` and survives restart | PASS |
 | TR-3 | Cron trigger fires at scheduled time with IANA timezone | PASS |
 | TR-4 | Cron does not double-fire on restart (trace-id dedup) | PASS |

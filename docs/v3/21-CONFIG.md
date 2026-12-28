@@ -26,7 +26,7 @@
 | Unified loader | `crates/roko-core/src/config/loader.rs` | `load_config_unified`, `load_config_validated`, `LoadOptions`, `ConfigMigrator` |
 | Provenance tracking | `crates/roko-core/src/config/provenance.rs` | `ConfigSource`, `ConfigProvenance`, `FieldProvenance`, `MergeContext`, `ValidatedConfig` |
 | Seven invariants | `crates/roko-core/src/config/validation.rs` | `validate_invariants`, `validate_provider_semantics`, `validate_strict_config_toml` |
-| Hot reload | `crates/roko-core/src/config/hot_reload.rs` | `config_diff`, `apply_hot_reload`, `try_reload`, `ConfigFreshness`, `ReloadPolicy` |
+| Hot reload | `crates/roko-core/src/config/hot_reload.rs` | `config_diff`, `apply_hot_reload`, `try_reload`, `ConfigFreshness` |
 | Named presets | `crates/roko-core/src/config/presets.rs` | `Preset::Minimal`, `Preset::Balanced`, `Preset::Thorough` |
 | Env registry | `crates/roko-core/src/config/env_registry.rs` | `EnvVarSpec`, sensitivity, stability, deprecation warnings |
 | Legacy compat | `crates/roko-core/src/config/compat.rs` | `from_mori_toml` one-way Mori->Roko conversion |
@@ -346,28 +346,14 @@ config is left unchanged and an error is returned. On success:
 
 - Hot-reloadable sections are atomically swapped into `current`.
 - Non-hot-reloadable changes are included in `HotReloadResult::needs_restart`.
-- A `ConfigReloadRequest` struct captures old config, new config, changes, and
-  timestamp for auditing.
 
-### 6.2 Reload Policy
+### 6.2 Who Reloads
 
-```rust
-pub struct ReloadPolicy {
-    pub debounce_ms: u64,                // Default: 500ms
-    pub auto_reload: bool,               // Default: false
-    pub reject_on_invariant_error: bool,  // Default: true
-}
-```
-
-The CLI owns the filesystem watcher (via `notify`); `roko-core` deliberately does
-not depend on `notify`. The `ConfigWatchCallback` trait provides the hook:
-
-```rust
-pub trait ConfigWatchCallback {
-    fn on_config_changed(&self, result: HotReloadResult);
-    fn on_config_error(&self, error: String);
-}
-```
+`roko serve` reloads on `POST /api/config/reload` (`reload_config_from_disk` in
+`crates/roko-serve/src/routes/config.rs`): it loads `roko.toml` through the unified
+pipeline, diffs it against the running config (`config_diff`), swaps in the
+hot-reloadable sections (`apply_hot_reload`) and journals the change. `roko-core`
+watches no file; it does not depend on `notify`.
 
 ### 6.3 Config Journal
 
@@ -393,8 +379,6 @@ pub struct ConfigFreshness {
 ```
 
 `ConfigFreshness::touch()` updates the timestamp for a section.
-`ConfigFreshness::touch_changed()` updates timestamps for all sections
-included in a `Vec<ConfigChange>`.
 
 ### 7.2 Doctor Diagnostics
 

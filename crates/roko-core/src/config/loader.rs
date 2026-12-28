@@ -1708,6 +1708,59 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "serve.port was removed because [server].port sets the same port and roko serve \
          counted only one of them (bug-76085e); set the port in [server].port",
     ),
+    (
+        "timeouts.hard_run_secs",
+        "timeouts.hard_run_secs was removed because nothing read it after Runner-v2 went; \
+         [timeouts] plan_total_secs caps a plan run",
+    ),
+    (
+        "timeouts.task_attempt_secs",
+        "timeouts.task_attempt_secs was removed because nothing read it after Runner-v2 went; \
+         [timeouts] agent_dispatch_secs, or a task's timeout_secs, caps a task attempt",
+    ),
+    (
+        "timeouts.gate_effect_secs",
+        "timeouts.gate_effect_secs was removed because nothing read it after Runner-v2 went; \
+         gate_compile_secs, gate_test_secs and gate_clippy_secs, or a rung's timeout_secs, \
+         cap the gate steps",
+    ),
+    (
+        "timeouts.agent_silence_secs",
+        "timeouts.agent_silence_secs was removed because nothing read it after Runner-v2 went; \
+         [conductor] task_stall_secs ends an attempt that falls silent",
+    ),
+    (
+        "timeouts.scheduler_no_progress_secs",
+        "timeouts.scheduler_no_progress_secs was removed because nothing read it after \
+         Runner-v2 went",
+    ),
+    (
+        "timeouts.dream_consolidation_secs",
+        "timeouts.dream_consolidation_secs was removed because no dream consolidation read it",
+    ),
+    (
+        "timeouts.workspace_lock_secs",
+        "timeouts.workspace_lock_secs was removed because no workspace lock read it",
+    ),
+    (
+        "timeouts.post_run_cleanup_secs",
+        "timeouts.post_run_cleanup_secs was removed because nothing read it after Runner-v2's \
+         post-run cleanup went",
+    ),
+    (
+        "timeouts.acp_request_ms",
+        "timeouts.acp_request_ms was removed because nothing read it; an ACP tool call has \
+         a fixed two-minute timeout",
+    ),
+    (
+        "timeouts.graph_node_secs",
+        "timeouts.graph_node_secs was removed because no Graph node read it",
+    ),
+    (
+        "timeouts.lost_effect_secs",
+        "timeouts.lost_effect_secs was removed because nothing read it after Runner-v2's \
+         lost-effect timeout went",
+    ),
 ];
 
 /// Why the dotted `key` was removed, when [`REMOVED_CONFIG_KEYS`] lists it
@@ -2089,12 +2142,6 @@ fn build_schema_tree() -> toml::Value {
     watchers.time_overrun = from_empty_table();
     watchers.worktree_count = from_empty_table();
     config.learning.override_learning_dampening = Some(0.0);
-    let timeouts = &mut config.timeouts;
-    timeouts.hard_run_secs = Some(0);
-    timeouts.task_attempt_secs = Some(0);
-    timeouts.gate_effect_secs = Some(0);
-    timeouts.agent_silence_secs = Some(0);
-    timeouts.scheduler_no_progress_secs = Some(0);
     config.serve.event_ingest_allowlist = vec![String::new()];
     config.serve.tracing.otlp_endpoint = Some(String::new());
     let auth = &mut config.serve.auth;
@@ -4816,9 +4863,6 @@ repo = "roko"
 [server]
 auth_token = "server-token"
 
-[timeouts]
-hard_run_secs = 99
-
 [conductor.watchers.compile_fail_repeat]
 max_repeats = 5
 
@@ -4856,7 +4900,6 @@ override_learning_dampening = 0.5
         assert_eq!(auth.jwks_providers.len(), 1);
         assert_eq!(config.serve.deploy.webhooks.len(), 1);
         assert_eq!(config.server.auth_token.as_deref(), Some("server-token"));
-        assert_eq!(config.timeouts.hard_run_secs, Some(99));
         let repeats = config
             .conductor
             .watchers
@@ -5142,6 +5185,65 @@ workspace_gc_interval_secs = 300
         }
         let reason = removed_config_key_reason("serve.port").expect("serve.port is removed");
         assert!(reason.contains("[server].port"), "{reason}");
+    }
+
+    /// find-8208c3: the eleven `[timeouts]` keys only Runner-v2 read were removed.
+    /// A roko.toml that still sets them loads, strict parse included, each key
+    /// is reported as removed, and the timeouts beside them that roko reads
+    /// keep their values.
+    #[test]
+    fn removed_timeout_keys_still_load_and_are_reported() {
+        let text = r#"
+[timeouts]
+agent_dispatch_secs = 1200
+hard_run_secs = 3600
+task_attempt_secs = 600
+gate_effect_secs = 900
+agent_silence_secs = 180
+scheduler_no_progress_secs = 1800
+dream_consolidation_secs = 600
+workspace_lock_secs = 5
+post_run_cleanup_secs = 120
+acp_request_ms = 120000
+graph_node_secs = 300
+lost_effect_secs = 600
+plan_total_secs = 7200
+"#;
+        let config = RokoConfig::from_toml(text).expect("a config setting removed timeouts loads");
+        assert_eq!(config.timeouts.agent_dispatch_secs, 1200);
+        assert_eq!(config.timeouts.plan_total_secs, 7200);
+        let loaded = deserialize_migrated_toml(text).expect("load the old file");
+        assert_eq!(loaded.timeouts.agent_dispatch_secs, 1200);
+
+        let value: toml::Value = text.parse().expect("parse");
+        let mut removed: Vec<String> = validate_known_config_paths(&value)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.message.contains("was removed"))
+            .map(|diagnostic| diagnostic.key)
+            .collect();
+        removed.sort_unstable();
+        let mut expected = [
+            "timeouts.hard_run_secs",
+            "timeouts.task_attempt_secs",
+            "timeouts.gate_effect_secs",
+            "timeouts.agent_silence_secs",
+            "timeouts.scheduler_no_progress_secs",
+            "timeouts.dream_consolidation_secs",
+            "timeouts.workspace_lock_secs",
+            "timeouts.post_run_cleanup_secs",
+            "timeouts.acp_request_ms",
+            "timeouts.graph_node_secs",
+            "timeouts.lost_effect_secs",
+        ];
+        expected.sort_unstable();
+        assert_eq!(removed, expected);
+        let reason = removed_config_key_reason("timeouts.task_attempt_secs")
+            .expect("task_attempt_secs is removed");
+        assert!(reason.contains("agent_dispatch_secs"), "{reason}");
+        assert_eq!(
+            removed_config_key_reason("timeouts.agent_dispatch_secs"),
+            None
+        );
     }
 
     /// gap-9462b3: the loader decides secret keys by the shared word rule,

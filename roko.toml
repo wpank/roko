@@ -447,16 +447,10 @@ gate_compile_secs = 600
 gate_test_secs = 900
 gate_clippy_secs = 300
 llm_call_secs = 120
-dream_consolidation_secs = 600
 http_request_secs = 30
-workspace_lock_secs = 5
 health_check_secs = 3
 plan_total_secs = 10800
-post_run_cleanup_secs = 120
 tool_execution_ms = 120000
-acp_request_ms = 120000
-graph_node_secs = 300
-lost_effect_secs = 600
 
 [statehub]
 history_retention = "7d"

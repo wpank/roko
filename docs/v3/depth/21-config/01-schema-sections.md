@@ -457,6 +457,7 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `prompt.role` | v1 key that nothing read from roko.toml; `--role` chooses the agent role (bug-d5051e) |
 | `prompt.files`, `prompt.budgets`, `prompt.context_budgets` | v1 keys that nothing read (bug-d5051e) |
 | `serve.port` | `[server].port` sets the same port, and `roko serve` counted only one of the two; set the port in `[server].port` (bug-76085e) |
+| `timeouts.hard_run_secs`, `task_attempt_secs`, `gate_effect_secs`, `agent_silence_secs`, `scheduler_no_progress_secs`, `dream_consolidation_secs`, `workspace_lock_secs`, `post_run_cleanup_secs`, `acp_request_ms`, `graph_node_secs`, `lost_effect_secs` | Only Runner-v2 read them, or nothing did. `[timeouts] plan_total_secs` caps a plan run, `agent_dispatch_secs` (or a task's `timeout_secs`) a task attempt, the three gate-step keys the gates, `tool_execution_ms` an agent's tool call (an ACP tool call has a fixed two minutes), and `[conductor] task_stall_secs` ends an attempt that falls silent (find-8208c3) |
 
 ---
 

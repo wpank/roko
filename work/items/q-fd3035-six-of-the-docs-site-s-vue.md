@@ -15,7 +15,10 @@ source = "refactor round 3 worker r3-docs-site, doing bug-acba66, 2026-12-28"
 discovered_from = "bug-acba66"
 anchors = ["docs/v3/.vitepress/theme/index.ts", "docs/v3/.vitepress/components/CrateGraph3D.vue", "docs/v3/.vitepress/components/PipelineFlow3D.vue", "docs/v3/.vitepress/components/SpectreHero.vue", "docs/v3/.vitepress/components/InteractiveDiagram.vue", "docs/v3/.vitepress/components/CitationRef.vue", "docs/v3/.vitepress/components/CrateLink.vue"]
 lane = "docs"
-links = { depends_on = [], blocks = [], related = ["bug-acba66", "gap-b57fd6"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["bug-acba66", "gap-b57fd6", "bug-911361"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test ! -e docs/v3/.vitepress/components/CrateGraph3D.vue && test ! -e docs/v3/.vitepress/components/PipelineFlow3D.vue && test ! -e docs/v3/.vitepress/components/SpectreHero.vue && test ! -e docs/v3/.vitepress/components/InteractiveDiagram.vue && test ! -e docs/v3/.vitepress/components/CitationRef.vue && test ! -e docs/v3/.vitepress/components/CrateLink.vue && ! git grep -qE 'CrateGraph3D|PipelineFlow3D|SpectreHero|InteractiveDiagram|CitationRef|CrateLink|citation-ref|crate-link|interactive-diagram' -- docs/README.md docs/v3 tools/docs_integrity"
 +++
 
 ## Problem
@@ -57,3 +60,31 @@ Every component in `docs/v3/.vitepress/components/` is mounted by a page or the 
 
 Found while doing bug-acba66. CitationRef and CrateLink are inline components; `componentBlocks` lets a component
 through only on a line of its own, so using them inside a paragraph would need an inline rule as well.
+
+## Resolution (2026-12-28)
+
+The lead's decision: delete each component that no page uses and no doc plans to use, with its imports and
+registrations; mount one where a page's text refers to it. No page's text refers to any of the six, and
+`git log -S` finds no Markdown page that ever used one of their tags (all six came in with 9c6ec420c). So all six
+are deleted, with their imports and registrations in `docs/v3/.vitepress/theme/index.ts`:
+
+- **CrateGraph3D**: deleted. No page mentions a 3D crate graph, and the Architecture Explorer on
+  explorer/architecture.md draws the same crates.json. Its mentions went with it: crate_graph.py's docstring,
+  crates.toml's header, ArchitectureExplorer.vue's comment and docs/README.md's Docs Lint section; test_crate_graph's
+  `test_the_drawings_read_the_generated_data` is `test_the_drawing_reads_the_generated_data`, on
+  ArchitectureExplorer.vue alone.
+- **PipelineFlow3D**: deleted. No page mentions a 3D pipeline; explorer/data-flow.md shows the same eight stages
+  with DataFlowAnimator.
+- **SpectreHero**: deleted. The home page (docs/v3/index.md) uses VitePress's own hero and says nothing of a
+  Spectre, and the creature it drew exists in no crate: 25-TUI.md describes a Spectre for the TUI and the portal,
+  but no file under crates/ or apps/portal/src mentions one.
+- **InteractiveDiagram**: deleted, with its styles (custom.css's section 23 and its responsive and print rules).
+  No page wraps a diagram in it.
+- **CitationRef**: deleted, with its styles (section 24). Chapters cite in plain text, and an inline component would
+  also have needed an inline markdown-it rule beside componentBlocks.
+- **CrateLink**: deleted, with its styles (section 25). It linked to github.com/nunchi/roko (bug-911361).
+
+custom.css's later sections are renumbered. The components left are each mounted: ArchitectureExplorer,
+DataFlowAnimator and CitationDatabase by their explorer pages, SignalLifecycle3D by 01-SIGNAL.md, ParticleBackground
+by the theme's layout. In headless Chromium on the built site the explorer draws 29 crates, the animator its stages,
+the citation database 120 entries and SignalLifecycle3D its canvas.

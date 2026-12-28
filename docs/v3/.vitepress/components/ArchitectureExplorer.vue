@@ -191,12 +191,11 @@
 </template>
 
 <script setup>
-// The 2D crate graph on explorer/architecture.md: one row per tier, an edge per dependency.
+// The crate graph on explorer/architecture.md: one row per tier, an edge per dependency.
 //
 // Every crate's tier, docs page, description, layer and dependencies come from crates.json,
 // which tools/docs_integrity/crate_graph.py writes from data/crates.toml and the workspace
-// manifests, and Docs Lint checks; this component only draws them. CrateGraph3D.vue draws the
-// same data in 3D.
+// manifests, and Docs Lint checks; this component only draws them.
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { withBase } from 'vitepress'
 import crateGraph from '../data/crates.json'

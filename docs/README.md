@@ -117,8 +117,8 @@ The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a chan
 - **Every workspace member has a README** (`tools/docs_integrity/check_member_readmes.py`): each member of the root
   `Cargo.toml` has one, the chain workspace has `chain/README.md` naming its members, and this page links each of
   them.
-- **The docs site's crate data** (`tools/docs_integrity/crate_graph.py --check`): the two crate drawings
-  (`docs/v3/.vitepress/components/ArchitectureExplorer.vue` and `CrateGraph3D.vue`) read
+- **The docs site's crate data** (`tools/docs_integrity/crate_graph.py --check`): the crate drawing
+  (`docs/v3/.vitepress/components/ArchitectureExplorer.vue`) reads
   `docs/v3/.vitepress/data/crates.json`, which the tool writes from each crate's `Cargo.toml` (its layer and
   its dependencies) and from `docs/v3/.vitepress/data/crates.toml` (each crate's tier, docs page and
   description, written by hand). From the same data it writes the part of `docs/v3/explorer/architecture.md`

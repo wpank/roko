@@ -2,7 +2,7 @@
 id = "bug-343df3"
 kind = "bug"
 title = "The cloud worker's POST /task takes any caller on 0.0.0.0, logs the GitHub token, and runs a command and removes a directory the request names"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p0"
 goal = "release"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/worker", "roko-serve/deploy"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "4d2c95caf"
 source = "audit safety-r2 SR2-01 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/safety-r2.md#SR2-01"
 anchors = ["crates/roko-cli/src/worker/handler.rs::build_router", "crates/roko-cli/src/worker/handler.rs::run_task", "crates/roko-cli/src/worker/cloud.rs::CloudExecution", "crates/roko-cli/src/worker/mod.rs::run_worker", "crates/roko-serve/src/deploy/mod.rs::bearer_is_worker_token", "crates/roko-serve/src/routes/deployments.rs::proxy_task", "crates/roko-cli/src/commands/server.rs::railway_worker_env"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-144e17", "gap-46c6b6", "
 
 [[verify]]
 command = "grep -qw 'fn task_and_status_need_the_task_token' crates/roko-cli/src/worker/handler.rs && grep -qw 'fn a_repository_that_is_a_path_is_refused_before_any_filesystem_call' crates/roko-cli/src/worker/handler.rs && grep -qw 'fn the_task_log_names_the_params_and_holds_no_value' crates/roko-cli/src/worker/handler.rs && grep -qw 'fn deployments_task_proxy_needs_the_worker_s_task_token' crates/roko-serve/src/routes/deployments.rs && cargo test -p roko-cli --lib worker:: && cargo test -p roko-serve --lib deploy && cargo test -p roko-cli --bin roko railway_"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:11:28Z"
+commit = "4d2c95caf"
+forced = false
+evidence = "The worker POST /task and GET /status need Authorization: Bearer ROKO_WORKER_TOKEN, compared in constant time (roko_serve::deploy::bearer_is_worker_token); roko worker --bind (default 0.0.0.0) refuses a non-loopback address without a token and its startup line says when loopback admits any local caller; create_deployment and roko deploy railway --workers mint a token per worker (deploy::mint_worker_token), serve keeps it in memory only (Deployment::task_token) and proxy_task sends it (409 after a restart). A task naming github_mcp_command, github_mcp_args, workspace_dir or plan_dir is refused (the worker env ROKO_WORKER_GITHUB_MCP_COMMAND, ROKO_WORKER_GITHUB_MCP_ARGS and ROKO_WORKER_WORKSPACE_DIR set them; the plan is plan_slug in the clone plans dir); github_owner, github_repo (or repo_url) and plan_slug must match the plain-name pattern, checked in the handler before any filesystem call; the log names params only; the GITHUB_TOKEN fallback is now the explicit ROKO_WORKER_GITHUB_TOKEN. Red first: the 11 new worker tests failed on a scaffold keeping the old behaviour (422 instead of 401, the github_pat canary in the info log, /tmp/x and the four params accepted). Green: rcargo test -p roko-cli --lib worker:: 29 passed and --bin roko railway_ 5; roko-core and roko-serve full libs 1981 and 954; api_integration 72, route_coverage_matrix 5, cli_fallback 27, runner_v2_guard 3; clippy -D warnings on the three crates and nightly fmt clean. Filed bug-444a34 (the PR server gets no GitHub token)."
 +++
 
 ## Problem

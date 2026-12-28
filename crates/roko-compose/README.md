@@ -46,9 +46,8 @@ roko-daimon and roko-dreams serve the parked cross-cut functors.
   project conventions and model-aware token counts, which roko's chat uses.
 
 ```rust
-use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority};
+use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority, SectionScorer};
 use roko_core::{Budget, Compose, Context};
-use roko_std::NoOpScorer;
 
 let role = PromptSection::new("role", "You are a Rust engineer.")
     .with_priority(SectionPriority::Critical)
@@ -58,7 +57,7 @@ let task = PromptSection::new("task", user_request)
     .with_priority(SectionPriority::Critical)
     .with_placement(Placement::End)
     .into_signal()?;
-let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000), &NoOpScorer, &Context::now())?;
+let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000), &SectionScorer::new(), &Context::now())?;
 ```
 
 ## Invariants and files

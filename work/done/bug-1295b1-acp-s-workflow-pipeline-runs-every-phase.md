@@ -2,7 +2,7 @@
 id = "bug-1295b1"
 kind = "bug"
 title = "ACP's workflow pipeline runs every phase's Claude CLI with no contract: no MCP guard, no tier check, no role tool denials"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-acp/runner"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "287455f16"
 source = "audit safety-r2 SR2-02 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/safety-r2.md#SR2-02"
 anchors = ["crates/roko-acp/src/runner.rs::run_claude_cli_via_agent", "crates/roko-acp/src/runner.rs::run_agent_phase", "crates/roko-agent/src/provider/claude_cli.rs::ClaudeCliAdapter"]
@@ -18,6 +19,16 @@ links = { depends_on = [], blocks = [], related = ["gap-5a09e2", "gap-6cbbe6", "
 
 [[verify]]
 command = "! grep -rn 'build_settings_json()' crates/roko-acp/ && grep -qw 'fn the_strategist_phase_runs_claude_under_its_contract' crates/roko-acp/src/runner.rs && cargo test -p roko-acp --lib the_strategist_phase_runs_claude_under_its_contract"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T13:36:04Z"
+commit = "287455f16"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "287455f16: run_claude_cli_via_agent builds each ACP pipeline phase agent with ClaudeCliAdapter::create_agent under the phase SafetyLayer contract (the role bundled contract, as safety_layer_for_pipeline_role resolves it), with the session MCP config, the workdir, runner.dangerously_skip_permissions and bare mode; the hand-built ClaudeCliAgent with build_settings_json() is gone. So a phase gets the contract forbidden tools (and, with bug-1c8d6f, the web tools for every role but the researcher) as --disallowed-tools, its allow list as --tools, and settings whose mcp__.* PreToolUse hook holds every MCP call to the contract. Red first: the_strategist_phase_runs_claude_under_its_contract (a stand-in claude records its arguments) found no --disallowed-tools and only the Bash and file matchers on HEAD construction with only the command made a parameter; green after: Write and Edit denied, the mcp__.* matcher present. grep for build_settings_json() in crates/roko-acp finds nothing. rcargo test -p roko-acp 253 passed 0 failed; -p roko-agent 2251 passed 0 failed 28 ignored; -p roko-cli --lib dispatch 716 passed 1 ignored; clippy (acp, agent, cli, learn) -D warnings clean; nightly fmt."
 +++
 
 ## Problem

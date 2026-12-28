@@ -203,6 +203,10 @@ export function buildPlanRows(
           state = 'failed';
           break;
 
+        case 'interrupted':
+          state = 'interrupted';
+          break;
+
         case 'cancelled':
           state = 'skipped';
           break;

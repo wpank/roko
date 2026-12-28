@@ -55,8 +55,11 @@ pub async fn reload_bundles(State(state): State<Arc<AppState>>, req: Request) ->
     if let Err(response) = admit(&state, &req, "POST /api/showcase/admin/bundles/reload") {
         return response;
     }
-    let config = state.load_roko_config();
-    let catalog = state.showcase_bundles.reload(&bundle_root(&state, &config));
-    let bundles: Vec<_> = catalog.bundles.iter().map(summary).collect();
-    Json(json!({ "reloaded": true, "bundles": bundles })).into_response()
+    super::views::off_worker(state, |state| {
+        let config = state.load_roko_config();
+        let catalog = state.showcase_bundles.reload(&bundle_root(state, &config));
+        let bundles: Vec<_> = catalog.bundles.iter().map(summary).collect();
+        Json(json!({ "reloaded": true, "bundles": bundles })).into_response()
+    })
+    .await
 }

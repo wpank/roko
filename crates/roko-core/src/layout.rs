@@ -9,13 +9,13 @@
 //!   episodes.jsonl  # canonical episode log
 //!   plans/          # an older workspace's plans (new ones: <workspace>/plans/)
 //!     {plan_id}/
-//!   runs/           # per-run metrics, traces, snapshots
+//!   runs/           # per-run records: attempts.jsonl, manifest.json
 //!     {run_id}/
 //!   evidence/       # evidence bundles from scripts/run_evidence.py
 //!     {run_id}/
-//!   state/          # Graph checkpoints, run status, session state
-//!   config/         # config.toml, presets
-//!   cache/          # cargo-target, context-pack-cache
+//!   state/          # Graph checkpoints, run status
+//!   config/         # made at startup; roko writes nothing in it
+//!   cache/          # context-pack-cache
 //! ```
 //!
 //! [`RokoLayout`] names every path under `.roko/` that more than one place
@@ -145,7 +145,9 @@ impl RokoLayout {
         self.root.join("runtime")
     }
 
-    /// `.roko/memory/` — episodes, playbook, skills.
+    /// `.roko/memory/` — where a workspace older than layout V2 kept
+    /// `episodes.jsonl`; episode readers fall back to it, and the V3
+    /// migration folds it into the root log.
     #[must_use]
     pub fn memory_dir(&self) -> PathBuf {
         self.root.join("memory")
@@ -158,7 +160,7 @@ impl RokoLayout {
         self.root.join("plans")
     }
 
-    /// `.roko/runs/` — per-run metrics, traces, snapshots.
+    /// `.roko/runs/` — per-run records ([`run_dir`](Self::run_dir)).
     #[must_use]
     pub fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
@@ -176,8 +178,8 @@ impl RokoLayout {
         self.root.join("evidence")
     }
 
-    /// `.roko/state/` — Graph checkpoints (`graph/`), the run's `status.json`,
-    /// session state.
+    /// `.roko/state/` — Graph checkpoints (`graph/`) and the run's
+    /// `status.json`.
     #[must_use]
     pub fn state_dir(&self) -> PathBuf {
         self.root.join("state")
@@ -264,13 +266,14 @@ impl RokoLayout {
             .join(generation.to_string())
     }
 
-    /// `.roko/config/` — config.toml, presets.
+    /// `.roko/config/` — one of the directories a workspace starts with
+    /// ([`Self::create_startup_dirs`]); roko writes nothing in it.
     #[must_use]
     pub fn config_dir(&self) -> PathBuf {
         self.root.join("config")
     }
 
-    /// `.roko/cache/` — cargo-target, context-pack-cache.
+    /// `.roko/cache/` — the context-pack cache.
     #[must_use]
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
@@ -720,12 +723,6 @@ impl RokoLayout {
         self.learn_dir().join("gate-failures.jsonl")
     }
 
-    /// `.roko/learn/efficiency.jsonl` — per-turn efficiency events.
-    #[must_use]
-    pub fn efficiency_log_path(&self) -> PathBuf {
-        self.efficiency_path()
-    }
-
     /// `.roko/learn/cascade-router.json` — model routing bandit state.
     #[must_use]
     pub fn cascade_router_path(&self) -> PathBuf {
@@ -738,7 +735,8 @@ impl RokoLayout {
         self.learn_dir().join("gate-thresholds.json")
     }
 
-    /// `.roko/learn/experiments.json` — prompt experiment store.
+    /// `.roko/learn/experiments.json` — the prompt experiment store, which
+    /// Graph runs write and the dashboard snapshot reads its winners from.
     #[must_use]
     pub fn experiments_path(&self) -> PathBuf {
         self.learn_dir().join("experiments.json")
@@ -773,18 +771,6 @@ impl RokoLayout {
         self.runs_dir().join(run_id)
     }
 
-    /// `.roko/runs/{run_id}/metrics.jsonl` — metrics log for one run.
-    #[must_use]
-    pub fn run_metrics(&self, run_id: &str) -> PathBuf {
-        self.run_dir(run_id).join("metrics.jsonl")
-    }
-
-    /// `.roko/runs/{run_id}/traces/` — traces directory for one run.
-    #[must_use]
-    pub fn run_traces_dir(&self, run_id: &str) -> PathBuf {
-        self.run_dir(run_id).join("traces")
-    }
-
     /// `.roko/episodes.jsonl` — the canonical episodes log.
     ///
     /// Previously pointed at `.roko/memory/episodes.jsonl`. Converged to the
@@ -816,52 +802,10 @@ impl RokoLayout {
         self.root.join("witness.jsonl")
     }
 
-    /// `.roko/memory/playbook.toml` — the active playbook.
-    #[must_use]
-    pub fn playbook_path(&self) -> PathBuf {
-        self.memory_dir().join("playbook.toml")
-    }
-
-    /// `.roko/memory/skills/` — learned skills directory.
-    #[must_use]
-    pub fn skills_dir(&self) -> PathBuf {
-        self.memory_dir().join("skills")
-    }
-
-    /// `.roko/config/config.toml` — main configuration file.
-    #[must_use]
-    pub fn config_file(&self) -> PathBuf {
-        self.config_dir().join("config.toml")
-    }
-
-    /// `.roko/cache/cargo-target/` — shared cargo target directory.
-    #[must_use]
-    pub fn cargo_target_dir(&self) -> PathBuf {
-        self.cache_dir().join("cargo-target")
-    }
-
     /// `.roko/cache/context-pack-cache/` — cached context packs.
     #[must_use]
     pub fn context_pack_cache_dir(&self) -> PathBuf {
         self.cache_dir().join("context-pack-cache")
-    }
-
-    /// `.roko/state/sessions/` — per-session directories.
-    #[must_use]
-    pub fn sessions_dir(&self) -> PathBuf {
-        self.state_dir().join("sessions")
-    }
-
-    /// `.roko/state/sessions/{session_id}/` — one session's state.
-    #[must_use]
-    pub fn session_dir(&self, session_id: &str) -> PathBuf {
-        self.sessions_dir().join(session_id)
-    }
-
-    /// `.roko/runtime/roko.pid` — the PID file for the running process.
-    #[must_use]
-    pub fn pid_file(&self) -> PathBuf {
-        self.runtime_dir().join("roko.pid")
     }
 
     /// `.roko/runtime/roko.lock` — the advisory lock file.
@@ -1642,14 +1586,6 @@ mod tests {
     fn run_dir_and_children() {
         let layout = RokoLayout::new("/p/.roko");
         assert_eq!(layout.run_dir("r1"), PathBuf::from("/p/.roko/runs/r1"));
-        assert_eq!(
-            layout.run_metrics("r1"),
-            PathBuf::from("/p/.roko/runs/r1/metrics.jsonl")
-        );
-        assert_eq!(
-            layout.run_traces_dir("r1"),
-            PathBuf::from("/p/.roko/runs/r1/traces")
-        );
     }
 
     /// find-7a2c29: a plan's Graph checkpoint lives where roko-cli has always
@@ -1700,24 +1636,11 @@ mod tests {
             layout.episodes_path(),
             PathBuf::from("/x/.roko/episodes.jsonl")
         );
-        assert_eq!(
-            layout.playbook_path(),
-            PathBuf::from("/x/.roko/memory/playbook.toml")
-        );
-        assert_eq!(layout.skills_dir(), PathBuf::from("/x/.roko/memory/skills"));
     }
 
     #[test]
     fn config_and_cache_paths() {
         let layout = RokoLayout::new("/c/.roko");
-        assert_eq!(
-            layout.config_file(),
-            PathBuf::from("/c/.roko/config/config.toml")
-        );
-        assert_eq!(
-            layout.cargo_target_dir(),
-            PathBuf::from("/c/.roko/cache/cargo-target")
-        );
         assert_eq!(
             layout.context_pack_cache_dir(),
             PathBuf::from("/c/.roko/cache/context-pack-cache")
@@ -1745,10 +1668,6 @@ mod tests {
     #[test]
     fn runtime_paths() {
         let layout = RokoLayout::new("/r/.roko");
-        assert_eq!(
-            layout.pid_file(),
-            PathBuf::from("/r/.roko/runtime/roko.pid")
-        );
         assert_eq!(
             layout.lock_file(),
             PathBuf::from("/r/.roko/runtime/roko.lock")

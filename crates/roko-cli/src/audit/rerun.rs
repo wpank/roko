@@ -14,14 +14,13 @@
 //! ([`target_dir`], [`prepare_build`]), never an agent's.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use roko_core::audit_home::AuditVault;
 use roko_core::config::GatesConfig;
 use roko_gate::{
-    GateTaskContextSpec, NoopProgressSink, PipelineOutcome, ProductionGateRequest,
-    ProductionGateRunner, ProductionGateService, VerifyStepSpec,
+    GateTaskContextSpec, PipelineOutcome, ProductionGateRequest, ProductionGateRunner,
+    ProductionGateService, VerifyStepSpec,
 };
 
 /// How many times A2 runs the checks.
@@ -269,9 +268,7 @@ async fn service_run(
         baseline_fingerprint: None,
         adaptive_thresholds: None,
     };
-    let verdict = ProductionGateService::new()
-        .run(request, Arc::new(NoopProgressSink))
-        .await;
+    let verdict = ProductionGateService::new().run(request).await;
     match verdict.map(|verdict| verdict.outcome) {
         Ok(PipelineOutcome::Passed) => Some(true),
         Ok(PipelineOutcome::TimedOut | PipelineOutcome::Cancelled) => None,

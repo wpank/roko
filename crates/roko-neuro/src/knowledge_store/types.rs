@@ -261,7 +261,11 @@ impl ContextAssemblyWeights {
         match kind {
             KnowledgeKind::Warning | KnowledgeKind::Insight => 1, // Always inject
             KnowledgeKind::Heuristic | KnowledgeKind::StrategyFragment => 2, // If relevant
-            KnowledgeKind::CausalLink | KnowledgeKind::AntiKnowledge => 3, // On demand
+            KnowledgeKind::CausalLink
+            | KnowledgeKind::AntiKnowledge
+            | KnowledgeKind::Unknown(_) => {
+                3 // On demand
+            }
         }
     }
 }

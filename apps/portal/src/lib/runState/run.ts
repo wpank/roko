@@ -31,7 +31,7 @@ import { dropUnscreened } from './transcripts';
 
 export const MAX_ERRORS = 50;
 
-const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancelled']);
+const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancelled', 'interrupted']);
 
 /**
  * Transition a finished plan into a new run.
@@ -39,7 +39,7 @@ const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancell
  * After 'completed': fresh run — all task records and transcripts for the plan
  * are removed and all counters reset to zero.
  *
- * After 'failed' or 'cancelled': resume — task records whose status is
+ * After 'failed', 'cancelled' or 'interrupted': resume — task records whose status is
  * 'passed', 'passed_with_preexisting_failures', 'already_satisfied',
  * 'unverified', 'skipped' (but not blocked), or 'accepted_with_failures' are
  * kept and counted; every other task record (and its transcript) is removed.
@@ -304,10 +304,13 @@ export function runCompleted(state: RunState, event: EventOf<'run_completed'>, n
     }
   }
 
-  // Running plans → terminal phase based on outcome
+  // Running plans → terminal phase based on outcome. A run whose process
+  // stopped did not fail: its plans read interrupted, as the server's
+  // snapshot does (bug-a4b5bd).
   const planPhaseForOutcome = (outcome: string): PlanPhase => {
     if (outcome === 'succeeded') return 'completed';
     if (outcome === 'cancelled') return 'cancelled';
+    if (outcome === 'interrupted') return 'interrupted';
     return 'failed';
   };
 

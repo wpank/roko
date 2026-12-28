@@ -1211,6 +1211,7 @@ struct InspectBudgetConfigJson {
     max_turn_usd: f32,
     max_task_retry_usd: f32,
     max_daily_usd: f32,
+    max_session_usd: f32,
     prompt_token_budget: usize,
 }
 
@@ -1278,6 +1279,7 @@ async fn inspect_budget(workdir: &std::path::Path, json: bool) -> Result<i32> {
                 max_turn_usd: budget.max_turn_usd,
                 max_task_retry_usd: budget.max_task_retry_usd,
                 max_daily_usd: budget.max_daily_usd,
+                max_session_usd: budget.max_session_usd,
                 prompt_token_budget: budget.prompt_token_budget,
             },
             efficiency: InspectBudgetEfficiencyJson {
@@ -1308,6 +1310,10 @@ async fn inspect_budget(workdir: &std::path::Path, json: bool) -> Result<i32> {
             fmt_limit(budget.max_task_retry_usd)
         );
         println!("  max_daily_usd:      {}", fmt_limit(budget.max_daily_usd));
+        println!(
+            "  max_session_usd:    {}",
+            fmt_limit(budget.max_session_usd)
+        );
         println!("  prompt_token_budget: {}", budget.prompt_token_budget);
         println!();
         println!("Spend history ({})", eff_path.display());
@@ -4323,6 +4329,7 @@ mod tests {
                 max_turn_usd: 2.5,
                 max_task_retry_usd: 0.0,
                 max_daily_usd: 0.0,
+                max_session_usd: 0.0,
                 prompt_token_budget: 10_000,
             },
             efficiency: InspectBudgetEfficiencyJson {

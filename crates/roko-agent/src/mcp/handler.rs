@@ -143,13 +143,7 @@ impl<T: Transport + 'static> HandlerResolver for McpHandlerResolver<T> {
                 %reason,
                 "MCP tier check denied tool"
             );
-            let reason = format!(
-                "{reason}, which `{name}` needs by its MCP annotations (a tool with none may \
-                 write and reach the network): MCP server `{server_name}` is tier `{}` \
-                 (`sandboxed` when its MCP config sets no \"tier\"); a higher \"tier\" for it \
-                 there allows `{name}`",
-                tier.label()
-            );
+            let reason = tier_refusal(&reason, name, server_name, tier);
             return Some(Arc::new(DeniedToolHandler::new(name, reason)));
         }
 
@@ -196,6 +190,19 @@ pub fn check_tool_tier(tier: PluginTier, needs: ToolPermission) -> Result<(), St
         }
     }
     Ok(())
+}
+
+/// Why a call of `tool`, on the MCP server `server` of trust tier `tier`, is
+/// refused, for `reason`, what [`check_tool_tier`] said: the one wording of a
+/// tier refusal, in roko's own tool loop and in the Claude CLI's MCP hook.
+#[must_use]
+pub fn tier_refusal(reason: &str, tool: &str, server: &str, tier: PluginTier) -> String {
+    format!(
+        "{reason}, which `{tool}` needs by its MCP annotations (a tool with none may write and \
+         reach the network): MCP server `{server}` is tier `{}` (`sandboxed` when its MCP \
+         config sets no \"tier\"); a higher \"tier\" for it there allows `{tool}`",
+        tier.label()
+    )
 }
 
 /// A [`ToolHandler`] that always returns [`ToolError::PermissionDenied`].

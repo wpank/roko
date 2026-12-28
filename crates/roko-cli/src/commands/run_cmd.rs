@@ -1243,9 +1243,13 @@ async fn run_with_control_plane(
     let mut config = resolve_config_for_workdir(cli, &workdir)?;
     apply_agent_args(&mut config, agent);
 
-    // P2-BUD-1: Budget admission check before dispatch (daily plan ceiling
-    // and predicted turn cost; a cap of 0 means no cap).
-    roko_cli::run::check_budget_admission(&workdir, &config).await?;
+    // The plan run behind the prompt applies the plan, task, turn and daily
+    // ceilings to every model call. `max_plan_usd` caps that plan alone: a
+    // config that relied on it as a daily cap is told so once (bug-58ec32).
+    roko_learn::spend_ceilings::warn_plan_cap_scope_once(
+        &config.budget.core(),
+        roko_learn::spend_ceilings::PlanCapScope::Day,
+    );
 
     // Optionally start the HTTP control plane for external observability.
     // The run publishes to the server's hub, so API/SSE clients watch it live.

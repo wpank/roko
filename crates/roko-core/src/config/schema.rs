@@ -1924,25 +1924,6 @@ pub struct ConductorConfig {
     /// Seconds before a phase timeout escalation (default 1800).
     #[serde(default = "default_phase_timeout_secs")]
     pub phase_timeout_secs: u64,
-
-    // ── Removed context-window-pressure watcher (find-06bbc6) ────────────
-    // These three tuned a conductor watcher that no Graph run could feed. They
-    // still parse, so older roko.toml files load, and read nothing; `plan run`
-    // and `roko config validate` report a non-default value as inert.
-    /// Inert (find-06bbc6): the removed context-window-pressure watcher's
-    /// window for most models (default 200 000).
-    #[serde(default = "default_context_window_small_tokens")]
-    pub context_window_small_tokens: u64,
-
-    /// Inert (find-06bbc6): the removed context-window-pressure watcher's
-    /// window for Opus-family models (default 1 000 000).
-    #[serde(default = "default_context_window_opus_tokens")]
-    pub context_window_opus_tokens: u64,
-
-    /// Inert (find-06bbc6): how many `TokenUsage` signals the removed
-    /// context-window-pressure watcher read (default 3).
-    #[serde(default = "default_context_pressure_lookback")]
-    pub context_pressure_lookback: usize,
 }
 const fn default_max_agents() -> usize {
     8
@@ -1971,15 +1952,6 @@ const fn default_context_pressure_pct() -> u8 {
 const fn default_phase_timeout_secs() -> u64 {
     1800
 }
-const fn default_context_window_small_tokens() -> u64 {
-    200_000
-}
-const fn default_context_window_opus_tokens() -> u64 {
-    1_000_000
-}
-const fn default_context_pressure_lookback() -> usize {
-    3
-}
 const fn default_supervise() -> bool {
     true
 }
@@ -2001,9 +1973,6 @@ impl Default for ConductorConfig {
             report_at_end_stall_secs: default_report_at_end_stall_secs(),
             context_pressure_pct: default_context_pressure_pct(),
             phase_timeout_secs: default_phase_timeout_secs(),
-            context_window_small_tokens: default_context_window_small_tokens(),
-            context_window_opus_tokens: default_context_window_opus_tokens(),
-            context_pressure_lookback: default_context_pressure_lookback(),
         }
     }
 }
@@ -2014,44 +1983,21 @@ impl Default for ConductorConfig {
 /// built-in default. `Conductor::from_config` (roko-conductor) builds the
 /// watchers a Graph run's supervision evaluates from these thresholds.
 ///
-/// `context_window_pressure`, `cost_overrun`, `review_loop`, `spec_drift`,
-/// `stuck_pattern`, `time_overrun` and `worktree_count` are inert: their
-/// watchers were removed because no Graph run brings the signals they read to
-/// an evaluation (find-06bbc6, find-a2f66a). They still parse, so older
-/// roko.toml files load, and `plan run` and `roko config doctor` report them
-/// as inert.
+/// The sections of the watchers removed because no Graph run brings the
+/// signals they read to an evaluation (find-06bbc6, find-a2f66a) are in the
+/// loader's `REMOVED_CONFIG_KEYS`: an older roko.toml that sets one loads,
+/// with a warning that says it was removed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatcherThresholds {
     #[serde(default)]
     pub compile_fail_repeat: Option<CompileFailRepeatConfig>,
-    /// Inert (find-06bbc6): the removed context-window-pressure watcher.
-    #[serde(default)]
-    pub context_window_pressure: Option<ContextWindowPressureConfig>,
-    /// Inert (find-a2f66a): the removed cost-overrun watcher.
-    #[serde(default)]
-    pub cost_overrun: Option<CostOverrunConfig>,
     #[serde(default)]
     pub ghost_turn: Option<GhostTurnConfig>,
     #[serde(default)]
     pub iteration_loop: Option<IterationLoopConfig>,
-    /// Inert (find-06bbc6): the removed review-loop watcher.
-    #[serde(default)]
-    pub review_loop: Option<ReviewLoopConfig>,
-    /// Inert (find-06bbc6): the removed spec-drift watcher.
-    #[serde(default)]
-    pub spec_drift: Option<SpecDriftConfig>,
-    /// Inert (find-06bbc6): the removed stuck-pattern watcher.
-    #[serde(default)]
-    pub stuck_pattern: Option<StuckPatternConfig>,
     #[serde(default)]
     pub test_failure_budget: Option<TestFailureBudgetConfig>,
-    /// Inert (find-06bbc6): the removed time-overrun watcher.
-    #[serde(default)]
-    pub time_overrun: Option<TimeOverrunConfig>,
-    /// Inert (find-a2f66a): the removed worktree-count watcher.
-    #[serde(default)]
-    pub worktree_count: Option<WorktreeCountConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2063,36 +2009,6 @@ pub struct CompileFailRepeatConfig {
 
 const fn default_compile_fail_repeat_max() -> usize {
     3
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContextWindowPressureConfig {
-    #[serde(default = "default_context_pressure_warn")]
-    pub warn_threshold: f64,
-    #[serde(default = "default_context_pressure_critical")]
-    pub critical_threshold: f64,
-}
-
-const fn default_context_pressure_warn() -> f64 {
-    0.75
-}
-
-const fn default_context_pressure_critical() -> f64 {
-    0.90
-}
-
-/// `[conductor.watchers.cost_overrun]`: the threshold of the removed
-/// cost-overrun watcher. It parses and does nothing (find-a2f66a).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CostOverrunConfig {
-    #[serde(default = "default_cost_overrun_critical")]
-    pub critical_usd: f64,
-}
-
-const fn default_cost_overrun_critical() -> f64 {
-    5.0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2119,39 +2035,6 @@ const fn default_iteration_loop_max() -> usize {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReviewLoopConfig {
-    #[serde(default = "default_review_loop_max")]
-    pub max_rejections: usize,
-}
-
-const fn default_review_loop_max() -> usize {
-    3
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpecDriftConfig {
-    #[serde(default = "default_spec_drift_ratio")]
-    pub max_ratio: f64,
-}
-
-const fn default_spec_drift_ratio() -> f64 {
-    0.25
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StuckPatternConfig {
-    #[serde(default = "default_stuck_pattern_max")]
-    pub max_identical_actions: usize,
-}
-
-const fn default_stuck_pattern_max() -> usize {
-    4
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TestFailureBudgetConfig {
     #[serde(default = "default_test_failure_increase")]
     pub min_failure_increase: u32,
@@ -2159,41 +2042,6 @@ pub struct TestFailureBudgetConfig {
 
 const fn default_test_failure_increase() -> u32 {
     1
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TimeOverrunConfig {
-    #[serde(default = "default_time_overrun_alert_ratio")]
-    pub alert_ratio: f64,
-}
-
-const fn default_time_overrun_alert_ratio() -> f64 {
-    0.80
-}
-
-/// `[conductor.watchers.worktree_count]`: the threshold of the removed
-/// worktree-count watcher. It parses and does nothing (find-a2f66a).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorktreeCountConfig {
-    /// Maximum number of live worktrees before a warning is emitted.
-    ///
-    /// Default: 8.
-    #[serde(default = "default_worktree_count_max_live")]
-    pub max_live: usize,
-}
-
-const fn default_worktree_count_max_live() -> usize {
-    8
-}
-
-impl Default for WorktreeCountConfig {
-    fn default() -> Self {
-        Self {
-            max_live: default_worktree_count_max_live(),
-        }
-    }
 }
 
 /// Agent definition for multi-agent startup via `roko up`.

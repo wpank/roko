@@ -3,8 +3,10 @@
 //! [`run_prompt_phases`] answers a prompt in five phases, each a function of
 //! its own:
 //!
-//! 1. Two checks refuse the prompt before anything is drawn for it: the
-//!    session's budget and its provider runtime.
+//! 1. Two checks refuse the prompt before anything is drawn for it: its
+//!    spend ceilings (the session's `[budget] max_session_usd` and the
+//!    workspace's `[budget] max_daily_usd`, whose guard then holds each of
+//!    its model calls) and its provider runtime.
 //! 2. [`route_prompt`] picks how it runs: a slash command, a workflow
 //!    template's pipeline or one agent dispatch, and the model. It draws no
 //!    prompt-experiment arm: a prompt is a capture, with no check to settle a
@@ -38,14 +40,15 @@ use tracing::{debug, error, info, warn};
 use super::launch::{LaunchedDispatch, launch_dispatch};
 use super::routing::AcpCascadeSelection;
 use super::{
-    AcpCascadeRequest, BridgeEventsError, CognitiveEvent, Result, StreamResult,
-    acp_dispatch_succeeded, acp_efficiency_event, append_acp_episode, build_provenance,
-    calculate_cost_for_model_slug, cascade_select_model, embedded_resource_context,
-    emit_acp_efficiency_event, emit_knowledge_card, emit_provenance_card, extract_prompt_text,
-    extract_resource_uris, inject_image_parts, model_input_blocks_from_prompt,
-    model_input_messages_from_wire, read_file_context, render_provenance_card,
-    resolve_acp_dispatch_model, resolve_context_items, roko_meta_update, send_session_update,
-    session_safety_layer, stream_events_to_editor, truncate_assistant_history, truncate_to_title,
+    AcpCascadeRequest, BridgeEventsError, CognitiveEvent, Result, StreamResult, acp_cost_is_priced,
+    acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row, append_acp_episode,
+    build_provenance, calculate_cost_for_model_slug, cascade_select_model,
+    embedded_resource_context, emit_acp_efficiency_event, emit_knowledge_card,
+    emit_provenance_card, extract_prompt_text, extract_resource_uris, inject_image_parts,
+    model_input_blocks_from_prompt, model_input_messages_from_wire, read_file_context,
+    render_provenance_card, resolve_acp_dispatch_model, resolve_context_items, roko_meta_update,
+    send_session_update, session_safety_layer, stream_events_to_editor, truncate_assistant_history,
+    truncate_to_title,
 };
 use crate::knowledge::{DispatchKnowledge, append_context, query_dispatch_knowledge};
 use crate::pipeline::WorkflowTemplate;
@@ -73,15 +76,19 @@ where
     W: AsyncWrite + Unpin,
 {
     let input = PromptInput::read(&params.prompt);
-    if !input.is_slash_command && session.cost_budget_exceeded() {
-        return Err(BridgeEventsError::BudgetExceeded {
-            cost_budget_usd: session.cost_budget_usd.unwrap_or_default(),
-            accumulated_cost_usd: session.accumulated_cost_usd,
-        });
+    // The session's cap and the day's ceiling, before anything is drawn for
+    // the prompt; the guard then holds each of its model calls (bug-219ca7,
+    // bug-6e4288).
+    let spend = (!input.is_slash_command).then(|| session.spend_guard(workdir, roko_config));
+    if let Some(spend) = &spend
+        && let Err(stop) = spend.admit_async().await
+    {
+        return Err(BridgeEventsError::SpendCeiling(stop));
     }
     let runtime = ProviderRuntime::of(session)?;
 
-    let route = route_prompt(session, &input, workdir, roko_config, &runtime);
+    let mut route = route_prompt(session, &input, workdir, roko_config, &runtime);
+    route.spend = spend;
     let outcome = match admit_prompt_content(&params.prompt, &input, &route) {
         Ok(()) => {
             run_prompt(
@@ -176,6 +183,8 @@ pub(super) struct RoutedPrompt {
     pub(super) model_key: String,
     /// The cascade router's pick, when the router picked the model.
     pub(super) cascade_selection: Option<AcpCascadeSelection>,
+    /// What its model calls are held to; `None` for a slash command.
+    pub(super) spend: Option<Arc<roko_learn::spend_ceilings::SpendGuard>>,
 }
 
 /// Picks the prompt's path and model.
@@ -246,6 +255,7 @@ fn route_prompt(
         resolved,
         model_key,
         cascade_selection,
+        spend: None,
     }
 }
 
@@ -806,7 +816,12 @@ async fn record_prompt_learning<R, W>(
         acp_dispatch_succeeded(streamed, task_error, stream_error),
         cost_override,
     );
-    session.record_efficiency_cost(efficiency_event.cost_usd);
+    // The prompt's cost counts toward the session, unknown when no pricing
+    // row prices it (bug-6e4288), and reaches the costs log, where the daily
+    // ceiling reads it (bug-219ca7).
+    let priced = cost_override.is_some() || acp_cost_is_priced(&efficiency_event);
+    session.record_prompt_cost(efficiency_event.cost_usd, priced);
+    append_acp_cost_row(workdir, &session.session_id, &efficiency_event, priced).await;
     let budget_status = session.budget_status();
     if budget_status.cost_budget_usd.is_some()
         && let Err(error) = send_session_update(

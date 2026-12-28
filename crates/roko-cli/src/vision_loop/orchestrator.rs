@@ -88,6 +88,12 @@ impl LoopOrchestrator {
             .parent()
             .unwrap_or(roko_dir.as_path())
             .to_path_buf();
+        // The day's ceiling, read again before each iteration's model call;
+        // each call's cost row counts toward it (bug-219ca7).
+        let day = roko_learn::spend_ceilings::DailyCeiling::for_workspace(
+            &project_root,
+            &roko_config.budget,
+        );
         let evaluator = VisionEvaluator::new(
             roko_config,
             self.config.model_key.clone(),
@@ -131,6 +137,15 @@ impl LoopOrchestrator {
             // Check for cancellation.
             if *self.cancel_rx.borrow() {
                 stop_reason = StopReason::UserCancel;
+                break;
+            }
+            if let Err(stop) = day
+                .admit_async(roko_learn::spend_ceilings::Unlogged::default())
+                .await
+            {
+                stop_reason = StopReason::BudgetExhausted {
+                    detail: stop.to_string(),
+                };
                 break;
             }
 

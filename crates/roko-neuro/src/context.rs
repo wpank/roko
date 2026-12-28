@@ -149,8 +149,7 @@ pub enum ContextSource {
 
 /// Normalized PAD state used to bias retrieval when Daimon is available.
 ///
-/// Supports time-based exponential decay toward neutral (COMP-07) and
-/// serde-based disk persistence to `.roko/daimon/pad-state.json`.
+/// Supports time-based exponential decay toward neutral (COMP-07).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PadState {
     /// Pleasure dimension. Lower values favor cautionary / anti-knowledge.
@@ -170,9 +169,6 @@ pub const DEFAULT_PAD_HALF_LIFE_MS: u64 = 30 * 60 * 1000;
 
 /// Minimum absolute value below which a PAD axis is snapped to zero.
 const PAD_SNAP_TO_ZERO: f64 = 0.01;
-
-/// Persistence filename within `.roko/daimon/`.
-const PAD_STATE_FILENAME: &str = "pad-state.json";
 
 impl PadState {
     /// Construct a normalized PAD state.
@@ -231,34 +227,6 @@ impl PadState {
         self.pleasure.abs() < PAD_SNAP_TO_ZERO
             && self.arousal.abs() < PAD_SNAP_TO_ZERO
             && self.dominance.abs() < PAD_SNAP_TO_ZERO
-    }
-
-    /// Persist the PAD state to `.roko/daimon/pad-state.json`.
-    ///
-    /// Creates the directory if it does not exist. Returns an error if
-    /// serialization or file I/O fails.
-    pub fn persist(&self, roko_dir: &std::path::Path) -> std::io::Result<()> {
-        let dir = roko_dir.join("daimon");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join(PAD_STATE_FILENAME);
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(path, json)
-    }
-
-    /// Load the PAD state from `.roko/daimon/pad-state.json`.
-    ///
-    /// Returns `Ok(None)` if the file does not exist. Returns an error if
-    /// the file exists but cannot be parsed.
-    pub fn load(roko_dir: &std::path::Path) -> std::io::Result<Option<Self>> {
-        let path = roko_dir.join("daimon").join(PAD_STATE_FILENAME);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let data = std::fs::read_to_string(&path)?;
-        let state: Self = serde_json::from_str(&data)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        Ok(Some(state))
     }
 }
 
@@ -2754,31 +2722,6 @@ mod tests {
         assert_eq!(state.pleasure, 0.0);
         assert_eq!(state.arousal, 0.0);
         assert_eq!(state.dominance, 0.0);
-    }
-
-    #[test]
-    fn pad_persist_and_load_round_trips() {
-        let dir = TempDir::new().expect("tempdir");
-        let roko_dir = dir.path().join(".roko");
-        std::fs::create_dir_all(&roko_dir).expect("create roko dir");
-
-        let state = PadState::new(0.7, -0.3, 0.5).with_somatic_hint(-0.6, 0.8);
-        state.persist(&roko_dir).expect("persist");
-
-        let loaded = PadState::load(&roko_dir).expect("load").expect("Some");
-        assert!((loaded.pleasure - 0.7).abs() < f64::EPSILON);
-        assert!((loaded.arousal - (-0.3)).abs() < f64::EPSILON);
-        assert!((loaded.dominance - 0.5).abs() < f64::EPSILON);
-        assert!((loaded.somatic_valence - (-0.6)).abs() < f64::EPSILON);
-        assert!((loaded.somatic_intensity - 0.8).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn pad_load_returns_none_when_file_missing() {
-        let dir = TempDir::new().expect("tempdir");
-        let roko_dir = dir.path().join(".roko");
-        let loaded = PadState::load(&roko_dir).expect("load");
-        assert!(loaded.is_none());
     }
 
     #[test]

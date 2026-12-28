@@ -2284,6 +2284,52 @@ fn a_mark_whose_write_failed_is_written_by_the_next_one() {
     drop(checkpoint);
 }
 
+/// bug-f61fca: a raise of the plan ceiling whose commit failed is not kept,
+/// as `persist_raised_ceiling` tells the operator, so the next commit that
+/// lands, an Activity record's, writes the ceiling as it was; the spend the
+/// failed commit counted stays counted.
+#[test]
+fn a_raise_whose_commit_failed_is_not_written_later() {
+    let dir = tempdir().expect("tempdir");
+    let graph = graph("p", 1);
+    let mut checkpoint = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+        .expect("fresh checkpoint");
+    let manifest = checkpoint.paths().manifest.clone();
+    let mut ledger = checkpoint.take_cost_ledger();
+    // A directory where the manifest goes: the raise's write fails.
+    std::fs::remove_file(&manifest).expect("remove the manifest");
+    std::fs::create_dir(&manifest).expect("a directory in its place");
+    std::fs::write(manifest.join("keep"), b"").expect("keep it non-empty");
+
+    ledger
+        .persist_raised_ceiling(200_000, 150_000, 0, Vec::new())
+        .expect_err("the raise's commit fails");
+    assert_eq!(
+        ledger.raised_ceiling_micro_usd(),
+        None,
+        "the raise is not kept"
+    );
+
+    std::fs::remove_dir_all(&manifest).expect("clear the way");
+    checkpoint
+        .take_recorder()
+        .record("p", "task-1", 0, Vec::new())
+        .expect("record");
+    let committed = read_manifest(&manifest)
+        .expect("manifest")
+        .committed
+        .expect("the committed generation");
+    assert_eq!(
+        committed.raised_ceiling_micro_usd, None,
+        "the next commit wrote the raise that failed"
+    );
+    assert_eq!(
+        committed.spent_micro_usd, 150_000,
+        "the spend stays counted"
+    );
+    drop(checkpoint);
+}
+
 /// A file size limit for this process (`RLIMIT_FSIZE`), with `SIGXFSZ`
 /// ignored: a write past it writes what fits and then fails with `EFBIG`, as
 /// a write to a full disk does. The old limit comes back on drop. Only a

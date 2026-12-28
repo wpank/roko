@@ -8926,7 +8926,6 @@ exec sleep 60
         async fn run(
             &self,
             request: roko_gate::ProductionGateRequest,
-            _progress_sink: Arc<dyn roko_gate::production_service::ProgressSink>,
         ) -> roko_core::Result<roko_gate::ProductionGateVerdictV1> {
             self.0.lock().push(request.gates_config);
             Err(roko_core::RokoError::Invalid("recorded".to_string()))

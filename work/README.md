@@ -61,6 +61,10 @@ The tool is `python3 tools/work.py` (run it from the repo root; `--help` lists e
 - **Batch:** one session runs `/work-batch N` (a Claude Code skill in `.claude/skills/`). It picks `next --n N`,
   claims the items, gives each to an agent in its own worktree, and merges the branches that pass.
 - **Independent sessions:** any number of sessions run `/work-next`. Each claims one item and does steps 3-9.
+- **One writer at a time per checkout:** every command that changes items or the views (`new`, `close`, `sync`,
+  `park`, `unpark`, `tidy`, `retire-verify`, `apply-verdicts`, `render`) holds the checkout's item lock
+  (`.roko/work.lock`) from its first read to its last write, so the commit hook's `sync` and a worker's `close` never
+  overwrite each other. Every file is replaced whole, and a move renames the item, so it is never in two folders.
 - **No collisions:** `next` never hands out an item that is claimed, never two items whose anchors point at
   the same file, and never an item anchored on a file that another worktree is changing (committed on its branch
   since it forked, or uncommitted; `work/` and build output excepted). The skip reasons name that worktree;

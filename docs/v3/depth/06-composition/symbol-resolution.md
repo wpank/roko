@@ -115,7 +115,7 @@ impl NAME for TARGET        -> SymbolKind::Impl
 Resolved symbols are injected into the task context layer (Layer 4) as a
 dedicated section:
 
-```
+````markdown
 ## Resolved Symbols
 
 The following type signatures are relevant to your task:
@@ -137,7 +137,7 @@ pub trait Compose: Send + Sync {
                scorer: &dyn Score, ctx: &Context) -> Result<Signal>;
 }
 ```
-```
+````
 
 This eliminates a common failure mode: agents guessing at type signatures,
 function parameters, or trait bounds. With resolved symbols, the agent has

@@ -46,8 +46,9 @@
 > overrun, context-window pressure, repeated actions, cost overrun or worktree count to an
 > evaluation, so the Conductor has no watcher for them (find-06bbc6, find-a2f66a). A plan's
 > spend is held to its budget before each model call, and disk admission serialises attempts
-> under disk pressure. The `[conductor.watchers.*]` keys of those watchers parse and do
-> nothing, and `plan run` and `roko config validate` report a set one as inert.
+> under disk pressure. The `[conductor.watchers.*]` sections of those watchers were
+> removed: an old roko.toml that sets one loads with a warning that says so, and
+> `roko config validate` reports it.
 
 ### Implementation sources
 

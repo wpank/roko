@@ -13,8 +13,11 @@ use chrono::{DateTime, Utc};
 use roko_agent::rate_limit::{ProviderHealthChecker, ProviderRateLimiter};
 use roko_compose::{PromptSurface, RoleSystemPromptSpec, TaskContext};
 use roko_learn::{
-    budget::{BudgetAction, BudgetGuardrail},
     provider_health::ProviderHealthRegistry,
+    spend_ceilings::{
+        Ceiling, DailyCeiling, PlanCapScope, SessionCeiling, SpendGuard, SpendStop,
+        plan_cap_scope_note, warn_plan_cap_scope_once,
+    },
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -368,12 +371,17 @@ pub struct AcpSession {
     /// Files pinned into every turn's system prompt (session-scoped, not persisted to disk).
     #[serde(default)]
     pub pinned_context: Vec<PinnedFile>,
-    /// Configured session cost ceiling in USD; `None` means unlimited.
+    /// Configured session cost ceiling in USD, `[budget] max_session_usd`;
+    /// `None` means unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_budget_usd: Option<f64>,
     /// Cost accumulated from completed ACP efficiency events.
     #[serde(default)]
     pub accumulated_cost_usd: f64,
+    /// Prompts whose cost was never priced: the session's spend is then
+    /// unknown, which refuses the next prompt under a cap (bug-6e4288).
+    #[serde(default)]
+    pub unpriced_prompts: usize,
     /// Runtime-scoped provider health shared by ACP sessions.
     #[serde(skip, default)]
     pub(crate) provider_health_registry: Option<Arc<ProviderHealthRegistry>>,
@@ -400,9 +408,10 @@ fn default_true() -> bool {
     true
 }
 
+/// The session cap `[budget] max_session_usd` sets, in USD; `None` when it
+/// is off. A plan's ceiling caps plans alone (gap-027d52).
 fn configured_session_budget(roko_config: &roko_core::config::schema::RokoConfig) -> Option<f64> {
-    let limit = f64::from(roko_config.budget.max_plan_usd);
-    (limit.is_finite() && limit > 0.0).then_some(limit)
+    Ceiling::from_usd(roko_config.budget.max_session_usd).usd()
 }
 
 fn build_provider_rate_limiter(
@@ -447,6 +456,7 @@ impl AcpSession {
             pinned_context: Vec::new(),
             cost_budget_usd: None,
             accumulated_cost_usd: 0.0,
+            unpriced_prompts: 0,
             provider_health_registry: None,
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
@@ -480,6 +490,12 @@ impl AcpSession {
             effort.as_deref(),
         );
         validate_mcp_servers(&mcp_servers, &mut warnings);
+        // A config that relied on the plan ceiling to cap its sessions is
+        // told so once, here and in the log (gap-027d52).
+        if let Some(note) = plan_cap_scope_note(&roko_config.budget, PlanCapScope::Session) {
+            warn_plan_cap_scope_once(&roko_config.budget, PlanCapScope::Session);
+            warnings.push(note);
+        }
         let config_options = build_config_options(&config_state, roko_config);
         Self {
             session_id: format!("sess_{}", Uuid::new_v4()),
@@ -502,6 +518,7 @@ impl AcpSession {
             pinned_context: Vec::new(),
             cost_budget_usd: configured_session_budget(roko_config),
             accumulated_cost_usd: 0.0,
+            unpriced_prompts: 0,
             provider_health_registry: None,
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
@@ -613,37 +630,74 @@ impl AcpSession {
         }
     }
 
-    /// Return the budget fields exposed on ACP session status surfaces.
+    /// Return the budget fields exposed on ACP session status surfaces. A
+    /// session whose spend is unknown has nothing left.
     #[must_use]
     pub fn budget_status(&self) -> SessionBudgetStatus {
         let Some(limit) = self.cost_budget_usd else {
             return SessionBudgetStatus::default();
         };
         let spent = self.accumulated_cost_usd.max(0.0);
+        let left = if self.unpriced_prompts > 0 {
+            0.0
+        } else {
+            (limit - spent).max(0.0)
+        };
         SessionBudgetStatus {
             cost_budget_usd: Some(limit),
             accumulated_cost_usd: Some(spent),
-            budget_remaining_usd: Some((limit - spent).max(0.0)),
+            budget_remaining_usd: Some(left),
         }
     }
 
-    /// Return whether the canonical budget guardrail rejects another paid turn.
-    #[must_use]
-    pub fn cost_budget_exceeded(&self) -> bool {
-        let Some(limit) = self.cost_budget_usd else {
-            return false;
-        };
-        let mut guardrail = BudgetGuardrail::new(0.0, limit, 0.0, 0.8);
-        matches!(
-            guardrail.record_cost(self.accumulated_cost_usd.max(0.0), "session"),
-            BudgetAction::Block
+    /// The session's spend so far under `[budget] max_session_usd`.
+    fn session_ceiling(
+        &self,
+        roko_config: &roko_core::config::schema::RokoConfig,
+    ) -> SessionCeiling {
+        SessionCeiling::resumed(
+            roko_config.budget.max_session_usd,
+            self.accumulated_cost_usd.max(0.0),
+            self.unpriced_prompts,
         )
     }
 
-    /// Accumulate the exact cost carried by a completed ACP efficiency event.
-    pub fn record_efficiency_cost(&mut self, cost_usd: f64) {
-        if cost_usd.is_finite() && cost_usd > 0.0 {
+    /// Why the session admits no further prompt under `[budget]
+    /// max_session_usd`, before the day's ceiling is read: its spend reached
+    /// the cap, or is unknown.
+    #[must_use]
+    pub fn session_spend_stop(
+        &self,
+        roko_config: &roko_core::config::schema::RokoConfig,
+    ) -> Option<SpendStop> {
+        self.session_ceiling(roko_config).admit().err()
+    }
+
+    /// What one prompt's model calls are held to (bug-219ca7, bug-6e4288):
+    /// the session's cap, with what it spent so far, and the workspace's
+    /// daily ceiling.
+    pub(crate) fn spend_guard(
+        &mut self,
+        workdir: &Path,
+        roko_config: &roko_core::config::schema::RokoConfig,
+    ) -> Arc<SpendGuard> {
+        // The status the editor sees names the cap this prompt is held to.
+        self.cost_budget_usd = configured_session_budget(roko_config);
+        Arc::new(
+            SpendGuard::new(DailyCeiling::for_workspace(workdir, &roko_config.budget))
+                .with_session(Arc::new(self.session_ceiling(roko_config)))
+                .with_turn_cap(roko_config.budget.max_turn_usd),
+        )
+    }
+
+    /// Count a finished prompt's cost toward the session: `cost_usd`, or,
+    /// unless `priced`, an unknown cost, which leaves the session's spend
+    /// unknown (bug-6e4288).
+    pub fn record_prompt_cost(&mut self, cost_usd: f64, priced: bool) {
+        if priced && cost_usd.is_finite() && cost_usd >= 0.0 {
             self.accumulated_cost_usd += cost_usd;
+        } else {
+            self.unpriced_prompts = self.unpriced_prompts.saturating_add(1);
         }
     }
 
@@ -2216,7 +2270,7 @@ context_window = 8192
     fn cost_budget_status_persists_and_blocks_when_exhausted() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let config =
-            roko_core::config::schema::RokoConfig::from_toml("[budget]\nmax_plan_usd = 1.25\n")
+            roko_core::config::schema::RokoConfig::from_toml("[budget]\nmax_session_usd = 1.25\n")
                 .expect("parse budget config");
         let mut sessions = SessionManager::new(tmp.path().to_path_buf(), config.clone());
         let created = sessions.create_session(session_params("budgeted"));
@@ -2228,8 +2282,8 @@ context_window = 8192
         let session = sessions
             .get_session_mut(&session_id)
             .expect("created session");
-        session.record_efficiency_cost(0.40);
-        assert!(!session.cost_budget_exceeded());
+        session.record_prompt_cost(0.40, true);
+        assert_eq!(session.session_spend_stop(&config), None);
         assert!((session.budget_status().budget_remaining_usd.unwrap() - 0.85).abs() < 1e-9);
         sessions.persist_session(&session_id);
         drop(sessions);
@@ -2242,13 +2296,13 @@ context_window = 8192
             .get_session_mut(&session_id)
             .expect("resumed session");
         assert!((session.accumulated_cost_usd - 0.40).abs() < 1e-9);
-        session.record_efficiency_cost(0.85);
-        assert!(session.cost_budget_exceeded());
+        session.record_prompt_cost(0.85, true);
+        assert!(session.session_spend_stop(&config).is_some());
         assert_eq!(session.budget_status().budget_remaining_usd, Some(0.0));
         resumed.persist_session(&session_id);
         drop(resumed);
 
-        let mut reloaded = SessionManager::new(tmp.path().to_path_buf(), config);
+        let mut reloaded = SessionManager::new(tmp.path().to_path_buf(), config.clone());
         let result = reloaded
             .load_session(&session_id)
             .expect("reload exhausted session");
@@ -2266,17 +2320,51 @@ context_window = 8192
             reloaded
                 .get_session(&session_id)
                 .expect("reloaded session")
-                .cost_budget_exceeded()
+                .session_spend_stop(&config)
+                .is_some()
         );
+    }
+
+    /// bug-6e4288: a prompt whose cost was never priced leaves the session's
+    /// spend unknown, which refuses the next prompt under a cap, and the
+    /// unknown survives a resume. Without a cap it refuses nothing.
+    #[test]
+    fn an_unpriced_prompt_leaves_a_capped_session_unknown() {
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        let config =
+            roko_core::config::schema::RokoConfig::from_toml("[budget]\nmax_session_usd = 5.0\n")
+                .expect("parse budget config");
+        let mut sessions = SessionManager::new(tmp.path().to_path_buf(), config.clone());
+        let session_id = sessions
+            .create_session(session_params("unpriced"))
+            .session_id;
+        let session = sessions
+            .get_session_mut(&session_id)
+            .expect("created session");
+        session.record_prompt_cost(0.0, false);
+        let stop = session
+            .session_spend_stop(&config)
+            .expect("the session's spend is unknown");
+        assert!(
+            stop.to_string().contains("budget.max_session_usd"),
+            "{stop}"
+        );
+        assert_eq!(session.budget_status().budget_remaining_usd, Some(0.0));
+        sessions.persist_session(&session_id);
+        drop(sessions);
+
+        let mut resumed = SessionManager::new(tmp.path().to_path_buf(), config);
+        resumed.load_session(&session_id).expect("load");
+        let session = resumed.get_session(&session_id).expect("resumed session");
+        let unlimited = roko_core::config::schema::RokoConfig::default();
+        assert!(session.session_spend_stop(&unlimited).is_none());
     }
 
     #[test]
     fn cost_budget_unconfigured_is_unlimited_and_omitted() {
-        let session = AcpSession::new_with_config(
-            session_params("unlimited"),
-            &roko_core::config::schema::RokoConfig::default(),
-        );
-        assert!(!session.cost_budget_exceeded());
+        let config = roko_core::config::schema::RokoConfig::default();
+        let session = AcpSession::new_with_config(session_params("unlimited"), &config);
+        assert!(session.session_spend_stop(&config).is_none());
         let value = serde_json::to_value(session.new_result()).expect("serialize session result");
         assert!(value.get("costBudgetUsd").is_none());
         assert!(value.get("accumulatedCostUsd").is_none());

@@ -159,11 +159,15 @@ impl Default for ConfigMigrator {
 ///
 /// The v1 -> v2 migration renames them when it loads an older file, and
 /// config editors use the table to write the v2 name for a v1 key.
+///
+/// v1's `budget.max_session_usd` is not renamed: schema v2 names the session
+/// cap so (`BudgetConfig::max_session_usd`), and a file without
+/// `schema_version` loads as v1, so renaming it would turn a session cap into
+/// a plan cap.
 pub const V1_RENAMED_KEYS: &[(&str, &str, &str)] = &[
     ("agent", "model", "default_model"),
     ("agent", "backend", "default_backend"),
     ("agent", "effort", "default_effort"),
-    ("budget", "max_session_usd", "max_plan_usd"),
     ("budget", "max_agent_usd", "max_turn_usd"),
 ];
 
@@ -1637,9 +1641,54 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "conductor.auto_fix_model was removed because nothing read it",
     ),
     (
-        "conductor.watchers.cost_overrun.warn_usd",
-        "conductor.watchers.cost_overrun.warn_usd was removed because the watcher never read it; \
-         critical_usd is its threshold",
+        "conductor.watchers.context_window_pressure",
+        "conductor.watchers.context_window_pressure was removed with its watcher, which no Graph \
+         run could feed (find-06bbc6)",
+    ),
+    (
+        "conductor.watchers.cost_overrun",
+        "conductor.watchers.cost_overrun was removed with its watcher, which no Graph run could \
+         feed (find-a2f66a); a plan's spend is held to its budget before each model call",
+    ),
+    (
+        "conductor.watchers.review_loop",
+        "conductor.watchers.review_loop was removed with its watcher, which no Graph run could \
+         feed (find-06bbc6)",
+    ),
+    (
+        "conductor.watchers.spec_drift",
+        "conductor.watchers.spec_drift was removed with its watcher, which no Graph run could \
+         feed (find-06bbc6)",
+    ),
+    (
+        "conductor.watchers.stuck_pattern",
+        "conductor.watchers.stuck_pattern was removed with its watcher, which no Graph run could \
+         feed (find-06bbc6)",
+    ),
+    (
+        "conductor.watchers.time_overrun",
+        "conductor.watchers.time_overrun was removed with its watcher, which no Graph run could \
+         feed (find-06bbc6)",
+    ),
+    (
+        "conductor.watchers.worktree_count",
+        "conductor.watchers.worktree_count was removed with its watcher, which no Graph run could \
+         feed (find-a2f66a)",
+    ),
+    (
+        "conductor.context_window_small_tokens",
+        "conductor.context_window_small_tokens was removed with the context-window-pressure \
+         watcher it tuned (find-06bbc6)",
+    ),
+    (
+        "conductor.context_window_opus_tokens",
+        "conductor.context_window_opus_tokens was removed with the context-window-pressure \
+         watcher it tuned (find-06bbc6)",
+    ),
+    (
+        "conductor.context_pressure_lookback",
+        "conductor.context_pressure_lookback was removed with the context-window-pressure \
+         watcher it tuned (find-06bbc6)",
     ),
     (
         "conductor.watchers.ghost_turn.min_output_tokens",
@@ -1656,6 +1705,15 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
     (
         "learning.warning_max_entries",
         "learning.warning_max_entries was removed because nothing read it",
+    ),
+    (
+        "learning.knowledge.consolidated_age_days",
+        "learning.knowledge.consolidated_age_days was removed because nothing read it: no \
+         knowledge entry is promoted past Consolidated",
+    ),
+    (
+        "learning.knowledge.demotion_balance_threshold",
+        "learning.knowledge.demotion_balance_threshold was removed because nothing read it",
     ),
     (
         "resources.per_plan_disk_budget_mb",
@@ -1707,6 +1765,59 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "serve.port",
         "serve.port was removed because [server].port sets the same port and roko serve \
          counted only one of them (bug-76085e); set the port in [server].port",
+    ),
+    (
+        "timeouts.hard_run_secs",
+        "timeouts.hard_run_secs was removed because nothing read it after Runner-v2 went; \
+         [timeouts] plan_total_secs caps a plan run",
+    ),
+    (
+        "timeouts.task_attempt_secs",
+        "timeouts.task_attempt_secs was removed because nothing read it after Runner-v2 went; \
+         [timeouts] agent_dispatch_secs, or a task's timeout_secs, caps a task attempt",
+    ),
+    (
+        "timeouts.gate_effect_secs",
+        "timeouts.gate_effect_secs was removed because nothing read it after Runner-v2 went; \
+         gate_compile_secs, gate_test_secs and gate_clippy_secs, or a rung's timeout_secs, \
+         cap the gate steps",
+    ),
+    (
+        "timeouts.agent_silence_secs",
+        "timeouts.agent_silence_secs was removed because nothing read it after Runner-v2 went; \
+         [conductor] task_stall_secs ends an attempt that falls silent",
+    ),
+    (
+        "timeouts.scheduler_no_progress_secs",
+        "timeouts.scheduler_no_progress_secs was removed because nothing read it after \
+         Runner-v2 went",
+    ),
+    (
+        "timeouts.dream_consolidation_secs",
+        "timeouts.dream_consolidation_secs was removed because no dream consolidation read it",
+    ),
+    (
+        "timeouts.workspace_lock_secs",
+        "timeouts.workspace_lock_secs was removed because no workspace lock read it",
+    ),
+    (
+        "timeouts.post_run_cleanup_secs",
+        "timeouts.post_run_cleanup_secs was removed because nothing read it after Runner-v2's \
+         post-run cleanup went",
+    ),
+    (
+        "timeouts.acp_request_ms",
+        "timeouts.acp_request_ms was removed because nothing read it; an ACP tool call has \
+         a fixed two-minute timeout",
+    ),
+    (
+        "timeouts.graph_node_secs",
+        "timeouts.graph_node_secs was removed because no Graph node read it",
+    ),
+    (
+        "timeouts.lost_effect_secs",
+        "timeouts.lost_effect_secs was removed because nothing read it after Runner-v2's \
+         lost-effect timeout went",
     ),
 ];
 
@@ -2078,23 +2189,10 @@ fn build_schema_tree() -> toml::Value {
     // a serde default, so an empty table builds each one.
     let watchers = &mut config.conductor.watchers;
     watchers.compile_fail_repeat = from_empty_table();
-    watchers.context_window_pressure = from_empty_table();
-    watchers.cost_overrun = from_empty_table();
     watchers.ghost_turn = from_empty_table();
     watchers.iteration_loop = from_empty_table();
-    watchers.review_loop = from_empty_table();
-    watchers.spec_drift = from_empty_table();
-    watchers.stuck_pattern = from_empty_table();
     watchers.test_failure_budget = from_empty_table();
-    watchers.time_overrun = from_empty_table();
-    watchers.worktree_count = from_empty_table();
     config.learning.override_learning_dampening = Some(0.0);
-    let timeouts = &mut config.timeouts;
-    timeouts.hard_run_secs = Some(0);
-    timeouts.task_attempt_secs = Some(0);
-    timeouts.gate_effect_secs = Some(0);
-    timeouts.agent_silence_secs = Some(0);
-    timeouts.scheduler_no_progress_secs = Some(0);
     config.serve.event_ingest_allowlist = vec![String::new()];
     config.serve.tracing.otlp_endpoint = Some(String::new());
     let auth = &mut config.serve.auth;
@@ -3296,7 +3394,11 @@ max_agent_usd = 2.0
             Some("legacy-model")
         );
         assert!(value["agent"].get("model").is_none());
-        assert_eq!(value["budget"]["max_plan_usd"].as_float(), Some(25.0));
+        assert_eq!(value["budget"]["max_turn_usd"].as_float(), Some(2.0));
+        // gap-027d52: the session cap keeps its name, so a file that sets it
+        // without `schema_version` does not cap plans instead.
+        assert_eq!(value["budget"]["max_session_usd"].as_float(), Some(25.0));
+        assert!(value["budget"].get("max_plan_usd").is_none());
     }
 
     #[test]
@@ -4816,9 +4918,6 @@ repo = "roko"
 [server]
 auth_token = "server-token"
 
-[timeouts]
-hard_run_secs = 99
-
 [conductor.watchers.compile_fail_repeat]
 max_repeats = 5
 
@@ -4856,7 +4955,6 @@ override_learning_dampening = 0.5
         assert_eq!(auth.jwks_providers.len(), 1);
         assert_eq!(config.serve.deploy.webhooks.len(), 1);
         assert_eq!(config.server.auth_token.as_deref(), Some("server-token"));
-        assert_eq!(config.timeouts.hard_run_secs, Some(99));
         let repeats = config
             .conductor
             .watchers
@@ -5071,8 +5169,6 @@ workspace_gc_interval_secs = 300
         assert_eq!(config.server.port, 7001);
         assert_eq!(config.resources.min_free_disk_mb, 1024);
         assert_eq!(config.conductor.max_auto_fix_attempts, 2);
-        let critical = config.conductor.watchers.cost_overrun.as_ref();
-        assert_eq!(critical.map(|watcher| watcher.critical_usd), Some(4.0));
 
         let value: toml::Value = text.parse().expect("parse");
         let diagnostics = validate_known_config_paths(&value);
@@ -5088,7 +5184,7 @@ workspace_gc_interval_secs = 300
             "routing.weights.focused.knowledge_bias",
             "pipeline.default_template",
             "conductor.auto_fix_model",
-            "conductor.watchers.cost_overrun.warn_usd",
+            "conductor.watchers.cost_overrun",
             "conductor.watchers.ghost_turn.min_output_tokens",
             "learning.knowledge_wave_context",
             "learning.file_intel_max_entries",
@@ -5142,6 +5238,153 @@ workspace_gc_interval_secs = 300
         }
         let reason = removed_config_key_reason("serve.port").expect("serve.port is removed");
         assert!(reason.contains("[server].port"), "{reason}");
+    }
+
+    /// find-bc8c2f: the `[learning.knowledge]` keys nothing read, the sections
+    /// of the conductor watchers no Graph run could feed and the three
+    /// `[conductor]` keys of the context-window-pressure watcher were removed.
+    /// A roko.toml that still sets them loads, strict parse included, each is
+    /// reported as removed, and the keys beside them that roko reads keep
+    /// their values.
+    #[test]
+    fn removed_knowledge_and_watcher_keys_still_load_and_are_reported() {
+        let text = r#"
+[conductor]
+task_stall_secs = 240
+context_window_small_tokens = 200000
+context_window_opus_tokens = 1000000
+context_pressure_lookback = 3
+
+[conductor.watchers.ghost_turn]
+max_consecutive = 4
+
+[conductor.watchers.context_window_pressure]
+warn_threshold = 0.75
+critical_threshold = 0.9
+
+[conductor.watchers.cost_overrun]
+critical_usd = 5.0
+
+[conductor.watchers.review_loop]
+max_rejections = 3
+
+[conductor.watchers.spec_drift]
+max_ratio = 0.25
+
+[conductor.watchers.stuck_pattern]
+max_identical_actions = 4
+
+[conductor.watchers.time_overrun]
+alert_ratio = 0.8
+
+[conductor.watchers.worktree_count]
+max_live = 8
+
+[learning.knowledge]
+transient_confirmations = 4
+working_contexts = 5
+consolidated_age_days = 14
+demotion_balance_threshold = 0.1
+"#;
+        let config = RokoConfig::from_toml(text).expect("a config setting removed keys loads");
+        assert_eq!(config.conductor.task_stall_secs, 240);
+        let ghost = config.conductor.watchers.ghost_turn.as_ref();
+        assert_eq!(ghost.map(|watcher| watcher.max_consecutive), Some(4));
+        assert_eq!(config.learning.knowledge.transient_confirmations, 4);
+        assert_eq!(config.learning.knowledge.working_contexts, 5);
+        let loaded = deserialize_migrated_toml(text).expect("load the old file");
+        assert_eq!(loaded.learning.knowledge.working_contexts, 5);
+
+        let value: toml::Value = text.parse().expect("parse");
+        let mut removed: Vec<String> = validate_known_config_paths(&value)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.message.contains("was removed"))
+            .map(|diagnostic| diagnostic.key)
+            .collect();
+        removed.sort_unstable();
+        let mut expected = [
+            "conductor.context_window_small_tokens",
+            "conductor.context_window_opus_tokens",
+            "conductor.context_pressure_lookback",
+            "conductor.watchers.context_window_pressure",
+            "conductor.watchers.cost_overrun",
+            "conductor.watchers.review_loop",
+            "conductor.watchers.spec_drift",
+            "conductor.watchers.stuck_pattern",
+            "conductor.watchers.time_overrun",
+            "conductor.watchers.worktree_count",
+            "learning.knowledge.consolidated_age_days",
+            "learning.knowledge.demotion_balance_threshold",
+        ];
+        expected.sort_unstable();
+        assert_eq!(removed, expected);
+        assert!(
+            removed_config_key_reason("conductor.watchers.review_loop.max_rejections").is_some(),
+            "a key inside a removed watcher section is refused"
+        );
+        assert_eq!(
+            removed_config_key_reason("conductor.watchers.ghost_turn.max_consecutive"),
+            None
+        );
+    }
+
+    /// find-8208c3: the eleven `[timeouts]` keys only Runner-v2 read were removed.
+    /// A roko.toml that still sets them loads, strict parse included, each key
+    /// is reported as removed, and the timeouts beside them that roko reads
+    /// keep their values.
+    #[test]
+    fn removed_timeout_keys_still_load_and_are_reported() {
+        let text = r#"
+[timeouts]
+agent_dispatch_secs = 1200
+hard_run_secs = 3600
+task_attempt_secs = 600
+gate_effect_secs = 900
+agent_silence_secs = 180
+scheduler_no_progress_secs = 1800
+dream_consolidation_secs = 600
+workspace_lock_secs = 5
+post_run_cleanup_secs = 120
+acp_request_ms = 120000
+graph_node_secs = 300
+lost_effect_secs = 600
+plan_total_secs = 7200
+"#;
+        let config = RokoConfig::from_toml(text).expect("a config setting removed timeouts loads");
+        assert_eq!(config.timeouts.agent_dispatch_secs, 1200);
+        assert_eq!(config.timeouts.plan_total_secs, 7200);
+        let loaded = deserialize_migrated_toml(text).expect("load the old file");
+        assert_eq!(loaded.timeouts.agent_dispatch_secs, 1200);
+
+        let value: toml::Value = text.parse().expect("parse");
+        let mut removed: Vec<String> = validate_known_config_paths(&value)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.message.contains("was removed"))
+            .map(|diagnostic| diagnostic.key)
+            .collect();
+        removed.sort_unstable();
+        let mut expected = [
+            "timeouts.hard_run_secs",
+            "timeouts.task_attempt_secs",
+            "timeouts.gate_effect_secs",
+            "timeouts.agent_silence_secs",
+            "timeouts.scheduler_no_progress_secs",
+            "timeouts.dream_consolidation_secs",
+            "timeouts.workspace_lock_secs",
+            "timeouts.post_run_cleanup_secs",
+            "timeouts.acp_request_ms",
+            "timeouts.graph_node_secs",
+            "timeouts.lost_effect_secs",
+        ];
+        expected.sort_unstable();
+        assert_eq!(removed, expected);
+        let reason = removed_config_key_reason("timeouts.task_attempt_secs")
+            .expect("task_attempt_secs is removed");
+        assert!(reason.contains("agent_dispatch_secs"), "{reason}");
+        assert_eq!(
+            removed_config_key_reason("timeouts.agent_dispatch_secs"),
+            None
+        );
     }
 
     /// gap-9462b3: the loader decides secret keys by the shared word rule,

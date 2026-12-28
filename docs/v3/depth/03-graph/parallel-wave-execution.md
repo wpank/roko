@@ -232,13 +232,11 @@ let engine = GraphEngine::new(graph, registry)
     .with_recorder(recorder)           // Activity recording to JSONL
     .with_replayer(replayer)           // Activity replay on resume
     .with_telemetry(telemetry)         // Passive lifecycle sink (Lens)
-    .with_event_sink(sink)             // Rich graph execution events (#246)
     .with_allow_test_stubs(false);     // Reject stubs in production
 ```
 
 Additional engine state:
 
-- `event_seq: EventSeqCounter` -- monotonic sequence for graph event emission.
 - `tick_state: Mutex<HashMap<NodeId, Vec<Signal>>>` -- last complete per-node
   outputs for stateful Hot Graph ticks.
 - `pre_validated: AtomicBool` -- cached validation result for tick loops.

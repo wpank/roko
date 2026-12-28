@@ -118,9 +118,9 @@ The log supports:
 > **Config section:** `[budget]` in `roko.toml`
 > **Cross-references:** [depth/23-payments/budget-enforcement.md](depth/23-payments/budget-enforcement.md)
 
-Budget enforcement prevents runaway spend. Six independent ceilings operate at
-different granularities. A ceiling of `0.0` means **unlimited** -- the runner
-does not enforce any cap for that dimension.
+Budget enforcement prevents runaway spend. Independent ceilings operate at
+different granularities. A ceiling of `0.0` means **unlimited** -- no cap is
+enforced for that dimension.
 
 ### 2.1 BudgetConfig
 
@@ -130,7 +130,8 @@ pub struct BudgetConfig {
     pub max_task_usd: f32,           // base per-task ceiling
     pub max_turn_usd: f32,           // per-turn ceiling
     pub max_task_retry_usd: f32,     // cumulative across all retries (default $5.00)
-    pub max_daily_usd: f32,          // per-calendar-day, across all plan runs
+    pub max_daily_usd: f32,          // per-calendar-day (UTC), across the workspace's runs and commands
+    pub max_session_usd: f32,        // per ACP or chat session
     pub prompt_token_budget: usize,  // token budget for prompt composition
     pub tier_multipliers: TaskBudgetMultipliers,
     pub max_agent_lifetime_usd: f32, // per-agent cumulative lifetime ceiling
@@ -161,15 +162,16 @@ flowchart TD
     style ALLOW fill:#5db8a3,color:#fff
 ```
 
-### 2.2 Six Budget Dimensions
+### 2.2 Budget Dimensions
 
 | Dimension | Config key | Default | Scope | Enforcement |
 |---|---|---|---|---|
-| **Plan** | `max_plan_usd` | 0.0 (unlimited) | One plan execution | Runner blocks dispatch when cumulative plan cost exceeds ceiling |
+| **Plan** | `max_plan_usd` | 0.0 (unlimited) | One plan execution, nothing else | Runner blocks dispatch when cumulative plan cost exceeds ceiling |
 | **Task** | `max_task_usd` | 0.0 (unlimited) | One task attempt | Multiplied by tier multiplier for effective limit |
 | **Turn** | `max_turn_usd` | 0.0 (unlimited) | One agent turn | Runner aborts turn if single-call cost exceeds ceiling |
 | **Task retry** | `max_task_retry_usd` | 5.0 | All attempts for one task | Suppresses retry, marks task failed with "cumulative cost cap exceeded" |
-| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC) | Reads costs log; blocks new dispatches when daily total reached |
+| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC), the workspace's runs and commands | Reads the costs log again, rotated archives included, before every model call of plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools; distillation is skipped quietly. An unpriced call or an unreadable log refuses (unknown spend) |
+| **Session** | `max_session_usd` | 0.0 (unlimited) | One ACP or chat session | Checked before each model call of the session; an unpriced call leaves its spend unknown, which refuses |
 | **Agent lifetime** | `max_agent_lifetime_usd` | 0.0 (unlimited) | Agent's cumulative history | Emits `AgentBudgetExhausted` event, drains agent |
 
 ### 2.3 Tier Multipliers
@@ -198,9 +200,13 @@ When the tier is unknown, it infers from the model name: haiku-class maps to
 
 ### 2.4 Ceiling Validation
 
-Negative, `NaN`, and `Inf` values are rejected at pre-flight validation
-(`event_loop::validate_budget_ceilings`). The runner refuses to start if any
-budget value is malformed.
+A negative, `NaN` or infinite ceiling is malformed: the session and daily
+ceilings then refuse every call, and a plan run's dispatch is refused with
+`... is not a ceiling`. The session and daily ceilings are one helper,
+roko-learn's `spend_ceilings`, which plan runs, chat, ACP, research, plan
+generation, the vision loop, roko serve and distillation ask before a model
+call; the per-agent sidecar, dream cycles and serve's provider probe neither
+write cost rows nor ask it yet (gap-48fca4).
 
 ### 2.5 Configuration Example
 
@@ -211,6 +217,7 @@ max_task_usd = 2.0
 max_turn_usd = 1.0
 max_task_retry_usd = 5.0
 max_daily_usd = 100.0
+max_session_usd = 10.0
 max_agent_lifetime_usd = 500.0
 prompt_token_budget = 10000
 

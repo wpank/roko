@@ -302,17 +302,16 @@ pub fn save_dream_routing_advice(
     save_dream_routing_advice_at(&dream_routing_advice_path(workdir), advice)
 }
 
-/// Save dream routing advice to an explicit path.
+/// Save dream routing advice to an explicit path, atomically and durably
+/// ([`roko_core::io::atomic_write_bytes`]): a reader never sees half a file.
 ///
 /// # Errors
 ///
 /// Returns an error if the advice file cannot be written.
 pub fn save_dream_routing_advice_at(path: &Path, advice: &DreamRoutingAdvice) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
     let bytes = serde_json::to_vec_pretty(advice).context("serialize dream routing advice")?;
-    fs::write(path, bytes).with_context(|| format!("write {}", path.display()))
+    roko_core::io::atomic_write_bytes(path, &bytes)
+        .with_context(|| format!("write {}", path.display()))
 }
 
 fn recommendation_for_model(model: &str, success_rate: f64) -> Option<(String, Vec<String>)> {

@@ -4,6 +4,9 @@
 //! `--mcp-config`. HTTP backends cannot do that, so they must discover MCP
 //! tools up front, convert them into canonical [`ToolDef`] values, and let the
 //! normal translator render them into backend-specific function definitions.
+//! A Claude CLI run under a contract has its servers' tools listed as well
+//! ([`list_mcp_server_tools`]), for the annotations its MCP hook judges each
+//! call by, without roko keeping their clients.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -16,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Duration, timeout};
 
 use super::{
-    MCP_TOOL_SEPARATOR, McpClient, McpConfig, McpHandlerResolver, McpTransportConfig,
+    MCP_TOOL_SEPARATOR, McpClient, McpConfig, McpHandlerResolver, McpToolDef, McpTransportConfig,
     StdioTransport, Transport, dedup_tools, mcp_to_tool_def,
 };
 use crate::dispatcher::HandlerResolver;
@@ -322,46 +325,10 @@ pub async fn discover_mcp_runtime(config: &McpConfig) -> Result<McpRuntime, McpB
             });
         }
 
-        let transport = StdioTransport::spawn_with_env(&server.command, &server.args, &server.env)
-            .map_err(|source| McpBridgeError::Spawn {
-                server: server.name.clone(),
-                source,
-            })?;
-        let transport: McpRuntimeTransport = Arc::new(transport);
+        let transport: McpRuntimeTransport = Arc::new(spawn_server(server)?);
         let client = Arc::new(McpClient::new(transport));
-
-        let negotiated_capabilities =
-            match timeout(MCP_DISCOVERY_TIMEOUT, client.initialize()).await {
-                Ok(Ok(caps)) => Some(caps),
-                Ok(Err(source)) => {
-                    return Err(McpBridgeError::Initialize {
-                        server: server.name.clone(),
-                        source,
-                    });
-                }
-                Err(_) => {
-                    return Err(McpBridgeError::InitializeTimeout {
-                        server: server.name.clone(),
-                        timeout_secs: MCP_DISCOVERY_TIMEOUT.as_secs(),
-                    });
-                }
-            };
-
-        let mcp_tools = match timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools()).await {
-            Ok(Ok(tools)) => tools,
-            Ok(Err(source)) => {
-                return Err(McpBridgeError::ListTools {
-                    server: server.name.clone(),
-                    source,
-                });
-            }
-            Err(_) => {
-                return Err(McpBridgeError::ListToolsTimeout {
-                    server: server.name.clone(),
-                    timeout_secs: MCP_DISCOVERY_TIMEOUT.as_secs(),
-                });
-            }
-        };
+        let (negotiated_capabilities, mcp_tools) =
+            initialize_and_list(&server.name, &client).await?;
 
         let tool_names: Vec<String> = mcp_tools.iter().map(|t| t.name.clone()).collect();
         let defs = mcp_tools
@@ -402,6 +369,76 @@ pub async fn discover_mcp_tools(config: &McpConfig) -> Result<Vec<ToolDef>, McpB
     discover_mcp_runtime(config)
         .await
         .map(|runtime| runtime.tools().as_ref().clone())
+}
+
+/// The tools `server` lists (`initialize`, then `tools/list`), its process
+/// stopped once it has answered: what a caller needs that judges calls of
+/// the tools without making them, such as the Claude CLI's MCP hook, which
+/// reads their annotations. Only a stdio server can be listed.
+///
+/// # Errors
+///
+/// The server's transport is not stdio, or it cannot be spawned, or a step
+/// fails or outlasts [`MCP_DISCOVERY_TIMEOUT`].
+pub async fn list_mcp_server_tools(
+    server: &super::McpServerConfig,
+) -> Result<Vec<McpToolDef>, McpBridgeError> {
+    if server.transport != McpTransportConfig::Stdio {
+        return Err(McpBridgeError::UnsupportedTransport {
+            server: server.name.clone(),
+            transport: format!("{:?}", server.transport).to_ascii_lowercase(),
+        });
+    }
+    let transport = Arc::new(spawn_server(server)?);
+    let client = McpClient::new(Arc::clone(&transport));
+    let listed = initialize_and_list(&server.name, &client).await;
+    transport.shutdown().await;
+    listed.map(|(_, tools)| tools)
+}
+
+/// Spawn the stdio process of `server`.
+fn spawn_server(server: &super::McpServerConfig) -> Result<StdioTransport, McpBridgeError> {
+    StdioTransport::spawn_with_env(&server.command, &server.args, &server.env).map_err(|source| {
+        McpBridgeError::Spawn {
+            server: server.name.clone(),
+            source,
+        }
+    })
+}
+
+/// `initialize` and then `tools/list` on `client`, the server called
+/// `server`, each bounded by [`MCP_DISCOVERY_TIMEOUT`]: the capabilities the
+/// server negotiated and the tools it lists.
+async fn initialize_and_list<T: Transport>(
+    server: &str,
+    client: &McpClient<T>,
+) -> Result<(Option<serde_json::Value>, Vec<McpToolDef>), McpBridgeError> {
+    let capabilities = match timeout(MCP_DISCOVERY_TIMEOUT, client.initialize()).await {
+        Ok(Ok(capabilities)) => capabilities,
+        Ok(Err(source)) => {
+            return Err(McpBridgeError::Initialize {
+                server: server.to_string(),
+                source,
+            });
+        }
+        Err(_) => {
+            return Err(McpBridgeError::InitializeTimeout {
+                server: server.to_string(),
+                timeout_secs: MCP_DISCOVERY_TIMEOUT.as_secs(),
+            });
+        }
+    };
+    match timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools()).await {
+        Ok(Ok(tools)) => Ok((Some(capabilities), tools)),
+        Ok(Err(source)) => Err(McpBridgeError::ListTools {
+            server: server.to_string(),
+            source,
+        }),
+        Err(_) => Err(McpBridgeError::ListToolsTimeout {
+            server: server.to_string(),
+            timeout_secs: MCP_DISCOVERY_TIMEOUT.as_secs(),
+        }),
+    }
 }
 
 /// Test a single configured MCP server by running initialize + tools/list

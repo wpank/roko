@@ -28,6 +28,9 @@ here rather than in roko-serve because it needs the event bus and only roko-core
   (`crates/roko-cli/src/graph_execution/control_adapter.rs`) and dashboard hold one to stop agents. A child's stdin
   is closed and its stdout and stderr go to bounded logs in `SpawnConfig::output_dir`, or nowhere
   (`src/process/output.rs`): never into a pipe nobody reads, where the child would block once ~64 KiB were written.
+  Each child belongs to one task from its spawn to its exit (`watch_child`): it reaps the child the moment it exits,
+  so an exited child leaves the supervisor's table with its exit recorded, and it stops the child when its handle
+  asks or its own cancellation token fires.
 - `StateHub`, `SharedStateHub` and `StateHubSender` (`src/state_hub.rs`): `DashboardEvent`s go in; a `watch` channel
   of the folded `DashboardSnapshot`, a broadcast channel of events and a replay ring for late subscribers come out.
   `StateHub::with_event_log` also appends each event to a JSONL log, written by a thread of the log's own
@@ -66,8 +69,8 @@ here rather than in roko-serve because it needs the event bus and only roko-core
   writer of the file takes, for each batch. A queue that holds more than 8 MiB of lines drops lines, counted and
   logged; the log is best-effort. The thread counts the file's lines incrementally and reads the whole file only to
   compact it.
-- `ProcessSupervisor` keeps the handles of its cancellation watchers and reaps them, so a watcher that panics is
-  logged rather than lost.
+- `ProcessSupervisor` keeps the handles of the tasks that own its children, which also watch their cancellation
+  tokens, and reaps them, so a task that panics is logged rather than lost. Each ends with its child.
 
 Files it reads and writes:
 
@@ -116,6 +119,9 @@ cargo check -p roko-runtime --features channels
   serve's run routes (bug-02f151, 6c0113045).
 - `ProcessSupervisor`'s cancellation watchers were fire-and-forget tasks; keeping their handles makes a failure
   visible (gap-7b065c, e6304ffa7).
+- Nothing noticed a supervised child exit by itself: it stayed in the table, counted as a running agent by health,
+  metrics, the dashboard and the daemon, and its cancellation watcher waited for a token that might never fire. A
+  task that owns the child and waits for it fixes both (ASYNC-06, bug-9e4ab2).
 - Runtime events become dashboard events in one projector, not in each producer, so two producers cannot map the
   same event differently (#248).
 - The cognitive clock and the channel layer are parked because nothing on the plan path, in serve or in the CLI

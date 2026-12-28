@@ -1270,17 +1270,60 @@ fn parse_ipc_request(raw: &str) -> Result<DaemonCmd, String> {
     }
 }
 
+/// The most a daemon IPC request may hold.
+const MAX_IPC_REQUEST_BYTES: u64 = 64 * 1024;
+
+/// How long a client has to send its request once it has connected.
+const IPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Answer the one request a client sends on `stream` ([`read_ipc_request`]).
 async fn handle_ipc_command(
-    mut stream: UnixStream,
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     state: Arc<AppState>,
     shutdown_request: CancellationToken,
 ) -> Result<()> {
-    let mut buf = vec![0u8; 4096];
-    let n = stream
-        .read(&mut buf)
+    answer_ipc_request(stream, state, shutdown_request, IPC_REQUEST_TIMEOUT).await
+}
+
+/// The request on `stream` (ASYNC-11): one line, up to a newline or the
+/// client's end of its side, whichever comes first, however many reads it
+/// takes to arrive. `None` when it is longer than [`MAX_IPC_REQUEST_BYTES`].
+///
+/// # Errors
+///
+/// When the client sends nothing within `within`, or the read fails.
+async fn read_ipc_request(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    within: Duration,
+) -> Result<Option<String>> {
+    let mut request = Vec::new();
+    let mut limited = BufReader::new(stream.take(MAX_IPC_REQUEST_BYTES + 1));
+    timeout(within, limited.read_until(b'\n', &mut request))
         .await
+        .map_err(|_| anyhow!("no daemon IPC request within {}s", within.as_secs()))?
         .context("read daemon IPC request")?;
-    let raw = String::from_utf8_lossy(&buf[..n]);
+    if request.len() as u64 > MAX_IPC_REQUEST_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&request).into_owned()))
+}
+
+/// [`handle_ipc_command`] with `within` as the time the client has to send
+/// its request.
+async fn answer_ipc_request(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    state: Arc<AppState>,
+    shutdown_request: CancellationToken,
+    within: Duration,
+) -> Result<()> {
+    let Some(raw) = read_ipc_request(&mut stream, within).await? else {
+        let error = format!("request longer than {MAX_IPC_REQUEST_BYTES} bytes");
+        let resp = DaemonResponse::failure("unknown", &error);
+        let bytes = serde_json::to_vec(&resp).unwrap_or_default();
+        stream.write_all(&bytes).await?;
+        stream.write_all(b"\n").await?;
+        return Ok(());
+    };
 
     let cmd = match parse_ipc_request(&raw) {
         Ok(cmd) => cmd,
@@ -2429,6 +2472,149 @@ mod tests {
 
         shutdown.cancel();
         server.await.expect("the IPC server stops");
+    }
+
+    /// A client of the daemon's socket as the server sees it: it sends
+    /// `pieces`, one per read, then ends its side (`then_silent`: sends
+    /// nothing more and never ends), and keeps what the server writes.
+    struct ScriptedClient {
+        pieces: std::collections::VecDeque<Vec<u8>>,
+        then_silent: bool,
+        written: Vec<u8>,
+    }
+
+    impl ScriptedClient {
+        fn sending(pieces: &[&[u8]]) -> Self {
+            Self {
+                pieces: pieces.iter().map(|piece| piece.to_vec()).collect(),
+                then_silent: false,
+                written: Vec::new(),
+            }
+        }
+
+        fn silent() -> Self {
+            Self {
+                then_silent: true,
+                ..Self::sending(&[])
+            }
+        }
+
+        /// The reply the server wrote.
+        fn reply(&self) -> DaemonResponse {
+            serde_json::from_slice(&self.written).expect("a JSON reply")
+        }
+    }
+
+    impl tokio::io::AsyncRead for ScriptedClient {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            match self.pieces.pop_front() {
+                Some(mut piece) => {
+                    // What does not fit the reader's buffer comes on its next read.
+                    let rest = piece.split_off(piece.len().min(buf.remaining()));
+                    buf.put_slice(&piece);
+                    if !rest.is_empty() {
+                        self.pieces.push_front(rest);
+                    }
+                    std::task::Poll::Ready(Ok(()))
+                }
+                // A silent client never wakes the server.
+                None if self.then_silent => std::task::Poll::Pending,
+                None => std::task::Poll::Ready(Ok(())),
+            }
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ScriptedClient {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.written.extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// ASYNC-11: a request that reaches the socket in pieces is read whole,
+    /// up to its end, and answered.
+    #[tokio::test]
+    async fn daemon_ipc_reads_a_request_sent_in_pieces() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (state, _shutdown, _server) = daemon_ipc_for(dir.path()).await;
+        let mut client = ScriptedClient::sending(&[b"{\"cmd\":", b"\"status\"}"]);
+
+        handle_ipc_command(&mut client, state, CancellationToken::new())
+            .await
+            .expect("the request is answered");
+
+        let reply = client.reply();
+        assert!(reply.ok, "{reply:?}");
+        assert_eq!(reply.command, "status");
+    }
+
+    /// ASYNC-11: a request longer than the daemon reads is refused as too
+    /// long, rather than parsed cut short.
+    #[tokio::test]
+    async fn daemon_ipc_refuses_a_request_too_long() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (state, _shutdown, _server) = daemon_ipc_for(dir.path()).await;
+        let long = format!(
+            "{{\"cmd\":\"status\",\"pad\":\"{}\"}}",
+            "x".repeat(70 * 1024)
+        );
+        let mut client = ScriptedClient::sending(&[long.as_bytes()]);
+
+        handle_ipc_command(&mut client, state, CancellationToken::new())
+            .await
+            .expect("the request is answered");
+
+        let reply = client.reply();
+        assert!(!reply.ok, "{reply:?}");
+        let error = reply.error.unwrap_or_default();
+        assert!(error.contains("longer than"), "{error}");
+    }
+
+    /// ASYNC-11: a client that connects and sends nothing is dropped once the
+    /// request's time runs out, instead of holding its task forever.
+    #[tokio::test]
+    async fn daemon_ipc_drops_a_client_that_sends_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (state, _shutdown, _server) = daemon_ipc_for(dir.path()).await;
+        let mut client = ScriptedClient::silent();
+
+        // A wait that must run out stays short: the client never sends.
+        let served = answer_ipc_request(
+            &mut client,
+            state,
+            CancellationToken::new(),
+            Duration::from_millis(100),
+        )
+        .await;
+
+        let error = served.expect_err("the server gave up on the silent client");
+        assert!(
+            error.to_string().contains("no daemon IPC request"),
+            "{error:#}"
+        );
+        assert!(client.written.is_empty(), "nothing was answered");
     }
 
     /// Verify that a dead PID results in `Stale` and that stale runtime files

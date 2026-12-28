@@ -47,6 +47,7 @@ use uuid::Uuid;
 
 use crate::auth_audit::{AuthAuditAction, AuthAuditEvent, AuthOutcome};
 
+use super::blocking::blocking_io;
 use super::middleware::AuthContext;
 use super::middleware::hash_api_key;
 use crate::error::ApiError;
@@ -292,19 +293,36 @@ where
 /// a plain read sees one whole version and needs no lock.
 async fn refresh_registry<T>(lock: &RwLock<RegistryCache<T>>) -> Result<(), ApiError>
 where
-    T: for<'de> Deserialize<'de>,
+    T: for<'de> Deserialize<'de> + Send + 'static,
 {
     {
         let cache = lock.read().await;
-        if cache.read_from == Some(registry_file_stamp(&cache.path)?) {
+        if cache.read_from == Some(stamp_off_worker(&cache.path).await?) {
             return Ok(());
         }
     }
     let mut cache = lock.write().await;
-    let (entries, stamp) = read_registry_file(&cache.path)?;
+    let (entries, stamp) = read_off_worker(&cache.path).await?;
     cache.entries = entries;
     cache.read_from = Some(stamp);
     Ok(())
+}
+
+/// [`registry_file_stamp`] on the blocking pool (gap-6199dd): an
+/// authenticated request asks for it, to see whether a cached registry is
+/// current.
+async fn stamp_off_worker(path: &Path) -> Result<Option<FileStamp>, ApiError> {
+    let path = path.to_path_buf();
+    blocking_io(move || registry_file_stamp(&path)).await
+}
+
+/// [`read_registry_file`] on the blocking pool (gap-6199dd).
+async fn read_off_worker<T>(path: &Path) -> Result<(Vec<T>, Option<FileStamp>), ApiError>
+where
+    T: for<'de> Deserialize<'de> + Send + 'static,
+{
+    let path = path.to_path_buf();
+    blocking_io(move || read_registry_file(&path).map_err(ApiError::from)).await
 }
 
 /// This process's cached view of `.roko/api-keys.json`.
@@ -391,7 +409,7 @@ impl AuthRegistry {
     /// version and needs no lock.
     async fn current_api_keys(&self) -> Result<Vec<ApiKeyEntry>, ApiError> {
         let path = api_keys_path(&self.workdir);
-        let on_disk = registry_file_stamp(&path)?;
+        let on_disk = stamp_off_worker(&path).await?;
         {
             let state = self.api_keys.read().await;
             if state.read_from == Some(on_disk) {
@@ -399,7 +417,7 @@ impl AuthRegistry {
             }
         }
         let mut state = self.api_keys.write().await;
-        let (keys, stamp) = read_registry_file(&path)?;
+        let (keys, stamp) = read_off_worker(&path).await?;
         state.absorb(keys, Some(stamp));
         Ok(state.entries.clone())
     }

@@ -2677,8 +2677,6 @@ pub enum KnowledgeQuery {
     ByTag(String),
 }
 
-pub use roko_core::gitops::{ConfigDrift, GitOpsConfig, GitOpsRetryPolicy};
-
 // ─── Budget tracking ─────────────────────────────────────────────────────
 
 /// Runtime budget status after checking accumulated costs.

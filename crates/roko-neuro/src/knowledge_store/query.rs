@@ -428,13 +428,9 @@ impl KnowledgeStore {
                 .entry(knowledge_kind_label(entry.kind).to_owned())
                 .or_insert(0) += 1;
 
-            let tier_label = match entry.tier {
-                KnowledgeTier::Transient => "transient",
-                KnowledgeTier::Working => "working",
-                KnowledgeTier::Consolidated => "consolidated",
-                KnowledgeTier::Persistent => "persistent",
-            };
-            *tier_counts.entry(tier_label.to_owned()).or_insert(0) += 1;
+            *tier_counts
+                .entry(entry.tier.as_str().to_owned())
+                .or_insert(0) += 1;
 
             if let Some(source) = entry.source.as_deref() {
                 let trimmed = source.trim();

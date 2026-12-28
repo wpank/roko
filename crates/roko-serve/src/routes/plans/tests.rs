@@ -4591,3 +4591,104 @@ async fn shutdown_reports_a_run_that_ignores_its_cancel_and_starts_no_more() {
     );
     assert_eq!(runtime.tokens().len(), 1, "the refused run never ran");
 }
+
+/// The messages of the `error` events `state`'s bus carries.
+fn bus_errors(state: &AppState) -> Vec<String> {
+    state
+        .event_bus
+        .replay_from(0)
+        .into_iter()
+        .filter_map(|envelope| match envelope.payload {
+            ServerEvent::Error { message } => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+/// bug-7256b9: a plan run that ends unsuccessful because it was cancelled
+/// publishes no "completed with task-level failures" error: the person chose
+/// to stop it, and nothing failed. The run here settles as soon as its token
+/// fires, so its task ends on its own, not by the cancel route's abort.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_run_publishes_no_task_failure_error() {
+    let runtime = UntilStopped::new(std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let (_dir, state) = test_state_with_runtime(runtime.clone());
+    let started = start_plan_run(&state, "stopped".into(), false)
+        .await
+        .expect("start the run");
+    wait_until(|| !runtime.tokens().is_empty()).await;
+
+    runtime.tokens()[0].cancel();
+    let status = ended_plan_status(&state, "stopped").await;
+
+    assert_eq!(status["run_id"], started.run_id.as_str(), "{status}");
+    assert_eq!(status["status"], "cancelled", "{status}");
+    let errors = bus_errors(&state);
+    assert!(
+        errors.iter().all(|message| !message.contains("failures")),
+        "{errors:?}"
+    );
+}
+
+/// gap-67db90: a run waiting in the queue when serve stops never starts, and
+/// says so. The shutdown takes it off the queue and ends it in its own index,
+/// `interrupted`, with why, so a later serve over the workspace answers its id
+/// instead of 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_queued_at_shutdown_ends_interrupted_with_its_reason() {
+    let runtime = UntilStopped::new(std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let (dir, state) = test_state_with_runtime(runtime.clone());
+    start_plan_run(&state, "live".into(), false)
+        .await
+        .expect("start the run");
+    wait_until(|| !runtime.tokens().is_empty()).await;
+    let waiting = start_plan_run(&state, "waiting".into(), false)
+        .await
+        .expect("queue a run behind it");
+    assert_eq!(waiting.queued, Some(1));
+
+    let report = state.shutdown().await;
+    assert!(report.unsettled.is_empty(), "{report:?}");
+    assert_eq!(runtime.tokens().len(), 1, "the queued run never started");
+
+    let later = Arc::new(
+        AppState::new(
+            dir.path().to_path_buf(),
+            runtime.clone(),
+            roko_core::config::schema::RokoConfig::default(),
+            Arc::from(create_backend("manual", None, None, None).expect("manual backend")),
+        )
+        .expect("a later serve's state"),
+    );
+    let summary = crate::routes::runs::summarize_run(&later, &waiting.run_id)
+        .await
+        .expect("a later serve knows the queued run");
+    assert_eq!(summary["state"], "interrupted", "{summary}");
+    assert_eq!(summary["active"], false, "{summary}");
+    assert_eq!(
+        summary["interrupted"]["reason"],
+        crate::interrupted_runs::SERVE_STOPPED_BEFORE_START_REASON,
+        "{summary}"
+    );
+}
+
+/// bug-7256b9: nor does a plan run serve's shutdown stopped (ASYNC-01): it
+/// ends `interrupted`, and nothing failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_the_shutdown_stops_publishes_no_task_failure_error() {
+    let runtime = UntilStopped::new(std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let (_dir, state) = test_state_with_runtime(runtime.clone());
+    start_plan_run(&state, "stopped".into(), false)
+        .await
+        .expect("start the run");
+    wait_until(|| !runtime.tokens().is_empty()).await;
+
+    let report = state.shutdown().await;
+
+    assert!(report.unsettled.is_empty(), "{report:?}");
+    let errors = bus_errors(&state);
+    assert!(
+        errors.iter().all(|message| !message.contains("failures")),
+        "{errors:?}"
+    );
+}

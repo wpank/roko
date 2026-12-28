@@ -31,6 +31,7 @@ use axum::routing::{get, post};
 use roko_core::immune::QuarantineVault;
 use serde::{Deserialize, Serialize};
 
+use super::blocking::blocking_io;
 use super::middleware::AuthContext;
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -175,10 +176,17 @@ struct QuarantineEntrySummary {
     vault: String,
 }
 
+/// [`load_vaults`] of `workdir`, on the blocking pool (gap-6199dd): it walks
+/// the attempt checkouts and reads every vault.
+async fn load_vaults_off_worker(workdir: &Path) -> Result<(Vec<LoadedVault>, String), ApiError> {
+    let workdir = workdir.to_path_buf();
+    blocking_io(move || load_vaults(&workdir)).await
+}
+
 async fn quarantine_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<QuarantineResponse>, ApiError> {
-    let (vaults, workspace_vault) = load_vaults(&state.workdir)?;
+    let (vaults, workspace_vault) = load_vaults_off_worker(&state.workdir).await?;
     let vault_exists = !vaults.is_empty();
 
     let mut response = QuarantineResponse {
@@ -245,7 +253,7 @@ struct IncidentSummary {
 async fn incidents_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<IncidentsResponse>, ApiError> {
-    let (vaults, workspace_vault) = load_vaults(&state.workdir)?;
+    let (vaults, workspace_vault) = load_vaults_off_worker(&state.workdir).await?;
     let vault_exists = !vaults.is_empty();
 
     let mut incidents = Vec::new();
@@ -296,8 +304,12 @@ struct ControlsResponse {
 async fn controls_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ControlsResponse>, ApiError> {
-    let controls = roko_agent::list_agent_controls(&state.workdir)
-        .map_err(|error| ApiError::internal(format!("read isolation controls: {error}")))?;
+    let workdir = state.workdir.clone();
+    let controls = blocking_io(move || {
+        roko_agent::list_agent_controls(&workdir)
+            .map_err(|error| ApiError::internal(format!("read isolation controls: {error}")))
+    })
+    .await?;
     Ok(Json(ControlsResponse {
         ledger: CONTROL_LEDGER_PATH,
         total: controls.len(),
@@ -344,15 +356,18 @@ async fn release_control_handler(
         by_source,
         terminal: None,
     };
-    let released =
-        roko_agent::release_agent_control(&state.workdir, &agent_id, &by, &request.reason, via)
+    let workdir = state.workdir.clone();
+    let released = blocking_io(move || {
+        roko_agent::release_agent_control(&workdir, &agent_id, &by, &request.reason, via)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::InvalidInput => ApiError::bad_request(error.to_string()),
                 _ => ApiError::internal(format!("release isolation control: {error}")),
             })?
             .ok_or_else(|| {
                 ApiError::not_found(format!("no isolation control for agent {agent_id}"))
-            })?;
+            })
+    })
+    .await?;
     Ok(Json(ReleaseResponse {
         released,
         audit: CONTROL_RELEASES_PATH,

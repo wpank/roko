@@ -332,21 +332,30 @@ provider's native image encoding.
 
 ## 6. Persisted and Enforced USD Budgets
 
-Each ACP session has an optional cost ceiling in USD. When the budget is exhausted,
-the session refuses further prompts.
+Each ACP session has an optional cost ceiling in USD, and every prompt is held to the
+workspace's daily ceiling too. When either is spent, the session refuses further prompts.
 
 ### 6.1 Budget Lifecycle
 
-1. **Configuration**: `budget.max_plan_usd` in `roko.toml` sets the per-session
-   ceiling. `None` or zero means unlimited.
+1. **Configuration**: `budget.max_session_usd` in `roko.toml` sets the per-session
+   ceiling, and `budget.max_daily_usd` the workspace's per-day one. Zero means
+   unlimited. `budget.max_plan_usd` caps plan runs only; a session whose config sets
+   it without `max_session_usd` gets a warning that says so at its start.
 
-2. **Per-turn accounting**: After each prompt completes, `acp_efficiency_event`
-   calculates the cost from the pricing table (or from the workflow engine's actual
-   cost report). The session's `accumulated_cost_usd` is incremented.
+2. **Per-prompt accounting**: After each prompt completes, `acp_efficiency_event`
+   calculates the cost from the pricing table. The session's `accumulated_cost_usd`
+   is incremented, and the prompt's cost row (role `acp`) is written to
+   `.roko/learn/costs.jsonl`, where the daily ceiling reads it. A prompt whose model
+   has no pricing row has an unknown cost: it counts in `unpriced_prompts`, which
+   refuses the next prompt under a cap.
 
-3. **Pre-prompt check**: Before each non-slash-command prompt, `cost_budget_exceeded()`
-   compares accumulated cost against the ceiling. If exceeded, the server returns
-   `SESSION_BUDGET_EXCEEDED` (-32002) without making an API call.
+3. **Pre-prompt and per-call checks**: Before each non-slash-command prompt, the
+   session's `SpendGuard` (roko-learn's `spend_ceilings`) checks the session cap and
+   reads the day's spend again. If either admits no more, the server returns
+   `SESSION_BUDGET_EXCEEDED` (-32002) without making an API call. During the prompt
+   the guard is asked again before each model call: roko's tool loops ask it as a
+   `TurnBudget`, the plain model-call path asks before its call, and a workflow
+   pipeline before each step. A call it refuses ends the prompt with the reason.
 
 4. **Budget status notification**: After each efficiency event, a
    `session_info_update` is pushed to the editor whose `_meta.roko.budget` holds the

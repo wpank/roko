@@ -314,13 +314,19 @@ pub(super) async fn first_reply(
         }
 
         // bug-187c5c: a planner call stopped at what was left of the cap
-        // is not made again, and no plan was written.
+        // is not made again, and no plan was written. So is one the day's
+        // ceiling stopped (bug-219ca7).
         if matches!(crash_class, AgentCrashClass::BudgetExhausted) {
+            let hint = if output.contains(roko_learn::spend_ceilings::DAILY_KEY) {
+                "raise `[budget] max_daily_usd`, or plan again on the next UTC day"
+            } else {
+                "raise `[authoring] max_generation_usd`, or pass `--max-usd` to `roko plan \
+                 generate`"
+            };
             return Err(anyhow!(
                 "plan generation reached its spend cap: its {} planner call(s) cost ${:.4}, \
                  and the planner stopped before it wrote the plan: {}; no plan was written. \
-                 Hint: raise `[authoring] max_generation_usd`, or pass `--max-usd` to `roko \
-                 plan generate`",
+                 Hint: {hint}",
                 spend.calls(),
                 spend.spent_usd(),
                 output.trim()

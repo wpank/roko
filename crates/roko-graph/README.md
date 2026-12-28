@@ -35,9 +35,13 @@ injects live work through the `TaskDispatcher` trait and the workspace, delivery
 - `ActivityRecorder` and `ActivityReplayer` (`src/replay.rs`): record each settled Activity node's output, and
   substitute recorded outputs on resume instead of running those nodes again.
 - `start_hot_resumable` and `HotGraphHandle` (`src/hot.rs`): a graph that runs once per tick until cancelled.
-- Host ports: `ExecutionWorkspaceProvider` (`src/workspace.rs`), `CompletionDeliveryService` (`src/delivery.rs`),
-  `ExecutionControlService` (`src/control.rs`) and `GraphEventSink` (`src/events.rs`). roko-cli implements them in
-  `crates/roko-cli/src/graph_execution/`.
+- `CheckpointFiles` and `PendingMove` (`src/checkpoint_files.rs`): set a checkpoint's files aside
+  (`<file>.bak.<unix ms>`) and put them back together, journaled in `<manifest>.moving` and finished by whatever acts
+  on the checkpoint next. Hot Graph checkpoints and roko-cli's plan checkpoints (`graph_checkpoint/set_aside.rs`)
+  both move their files through it.
+- Host ports: `ExecutionWorkspaceProvider` (`src/workspace.rs`), `CompletionDeliveryService` (`src/delivery.rs`)
+  and `ExecutionControlService` (`src/control.rs`). roko-cli implements them in `crates/roko-cli/src/graph_execution/`.
+  The engine publishes no event stream of its own: a run's events reach the dashboard through roko-cli's event log.
 - `AuthoredGraphProfile` (`src/profile.rs`): the capability matrix of `roko graph run`. `ShellExecCell`
   (`src/cells/shell_exec.rs`) is the `shell.exec` and `verify.command` cells, and the `gate.compile`, `gate.test`
   and `gate.clippy` cells that `register_cargo_gates` registers (`CARGO_GATES`: each runs its cargo command unless

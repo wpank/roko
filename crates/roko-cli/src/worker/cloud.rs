@@ -12,7 +12,9 @@
 //! it, not in the clone: the agent could write the clone's hooks and its
 //! `.git/config` (a proxy, `sslVerify = false`, an `insteadOf`, a credential
 //! helper), and none of them may reach the push that carries the credential
-//! (gap-46c6b6).
+//! (gap-46c6b6). The pull request is opened through the GitHub MCP server,
+//! which gets the token as its `GITHUB_TOKEN`, in its environment alone
+//! ([`github_create_pr`]).
 //!
 //! A task's params name its work and nothing else (SR2-01): the repository,
 //! as a GitHub owner and name, the plan, as a slug, the PR's base, title and
@@ -20,12 +22,14 @@
 //! the directories the worker works in come from the worker's own environment
 //! ([`CloudSettings`]); a task that names one is refused
 //! ([`WORKER_OWNED_PARAMS`]). The owner, name and slug become path segments
-//! (the clone is `<workspace_dir>/<repo>`, the plan `<plans>/<slug>`) and a
-//! URL, so [`CloudExecution::from_params`] lets through only plain names,
-//! before anything touches the disk. With no token of its own, a task uses
-//! the worker's only when its environment sets one explicitly
-//! (`ROKO_WORKER_GITHUB_TOKEN`); never `GITHUB_TOKEN`, which a deploy may
-//! forward for other reasons.
+//! (the clone is `<workspace_dir>/task-<id>/<repo>`, the plan
+//! `<plans>/<slug>`) and a URL, so [`CloudExecution::from_params`] lets
+//! through only plain names, and a token of a GitHub token's characters,
+//! before anything touches the disk. Each task clones into a directory of
+//! its own and removes only that ([`TaskWorkspace`]): the worker runs tasks
+//! at once. With no token of its own, a task uses the worker's only when its
+//! environment sets one explicitly (`ROKO_WORKER_GITHUB_TOKEN`); never
+//! `GITHUB_TOKEN`, which a deploy may forward for other reasons.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -186,13 +190,15 @@ impl CloudExecution {
     /// The repository is `github_owner` and `github_repo`, or `repo_url`
     /// (`https://github.com/<owner>/<repo>` or `git@github.com:<owner>/<repo>`),
     /// and the plan `plan_slug`; each must be a plain name
-    /// (`[A-Za-z0-9][A-Za-z0-9._-]*`). The token is the task's `github_token`, or else
-    /// the worker's `ROKO_WORKER_GITHUB_TOKEN`. No error holds a param's value.
+    /// (`[A-Za-z0-9][A-Za-z0-9._-]*`). The token is the task's `github_token`,
+    /// a GitHub token's characters ([`token_characters`]), or else the
+    /// worker's `ROKO_WORKER_GITHUB_TOKEN`. No error holds a param's value.
     ///
     /// # Errors
     ///
-    /// When a param is missing or not a plain name, or when the task carries
-    /// no token and the worker has none of its own.
+    /// When a param is missing or not a plain name, when the task's token is
+    /// not a token's characters, or when the task carries no token and the
+    /// worker has none of its own.
     pub fn from_params(params: &HashMap<String, String>, settings: &CloudSettings) -> Result<Self> {
         let (owner, repo) = match (params.get("github_owner"), params.get("github_repo")) {
             (Some(owner), Some(repo)) => {
@@ -216,7 +222,10 @@ impl CloudExecution {
         plain_name("plan_slug", plan_slug)?;
 
         let github_token = match params.get("github_token").filter(|token| !token.is_empty()) {
-            Some(token) => token.clone(),
+            Some(token) => {
+                token_characters("github_token", token)?;
+                token.clone()
+            }
             None => {
                 let token = settings.github_token.clone().ok_or_else(|| {
                     anyhow!(
@@ -285,6 +294,21 @@ fn plain_name(param: &str, value: &str) -> Result<()> {
         return Ok(());
     }
     bail!("{param} must be a plain name: a letter or digit, then letters, digits, '.', '_' or '-'")
+}
+
+/// `token`, a task's `param`, is a GitHub token's characters: ASCII letters,
+/// digits, `_`, `.` and `-` (`ghp_…`, `github_pat_…`, `ghs_…`, an older
+/// `v1.…`). The job's token reaches the PR server through an environment
+/// overlay, which reads a `${NAME}` value as the worker's own variable
+/// `NAME` ([`github_create_pr`]), so any other token could hand the server
+/// another of the worker's secrets. The error names the param, not the
+/// value.
+fn token_characters(param: &str, token: &str) -> Result<()> {
+    let token_char = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-');
+    if token.bytes().all(token_char) {
+        return Ok(());
+    }
+    bail!("{param} must be a GitHub token: letters, digits, '_', '.' or '-'")
 }
 
 /// The owner and repository `repo_url` names; the error does not repeat it.
@@ -788,6 +812,35 @@ impl PushRepository {
     }
 }
 
+/// Where one cloud task works: a directory of its own under the worker's
+/// workspace root, `<root>/task-<id>`, with the job's clone in it as
+/// `<root>/task-<id>/<repo>`. The worker runs tasks at once, so two for the
+/// same repository must never share a clone: each starts in a new directory
+/// and removes only its own when it ends, the plan run's worktrees with it
+/// (they live in the clone's `.roko/worktrees/`).
+struct TaskWorkspace {
+    /// The task's own directory, which it removes when it ends.
+    dir: PathBuf,
+    /// The job's clone, in [`Self::dir`], named as the repository is.
+    clone: PathBuf,
+}
+
+impl TaskWorkspace {
+    /// A new task's directory under `root`, for a clone of `repo`, a plain
+    /// name ([`CloudExecution::from_params`]). Nothing is created yet: the
+    /// clone creates it.
+    fn new(root: &Path, repo: &str) -> Self {
+        let dir = root.join(format!("task-{}", uuid::Uuid::new_v4().as_simple()));
+        let clone = dir.join(repo);
+        Self { dir, clone }
+    }
+
+    /// Remove the task's directory and everything in it.
+    async fn remove(&self) -> Result<()> {
+        git_cleanup(&self.dir).await
+    }
+}
+
 /// Remove the workspace directory after execution.
 pub async fn git_cleanup(workspace: &Path) -> Result<()> {
     match tokio::fs::remove_dir_all(workspace).await {
@@ -797,16 +850,35 @@ pub async fn git_cleanup(workspace: &Path) -> Result<()> {
     }
 }
 
+/// The variable the GitHub MCP server reads its token from
+/// (`roko-mcp-github`'s `GitHubClient::from_env`).
+const GITHUB_MCP_TOKEN_ENV: &str = "GITHUB_TOKEN";
+
 /// Call the GitHub MCP `github.create_pr` tool.
+///
+/// The server gets the job's token as its `GITHUB_TOKEN`, in its environment
+/// and nowhere else (bug-444a34): an MCP server's spawn strips every
+/// credential it would inherit from the worker, a `GITHUB_TOKEN` included,
+/// and keeps what its overlay sets; an argument would show the token to
+/// `ps`. An error the server sends back reaches the task's result with the
+/// token masked, as a git error does.
 pub async fn github_create_pr(workspace: &Path, execution: &CloudExecution) -> Result<String> {
-    let transport =
-        StdioTransport::spawn(&execution.github_mcp_command, &execution.github_mcp_args)
-            .map_err(|err| anyhow!("spawn GitHub MCP server: {err}"))?;
+    let token = execution.github_token.as_str();
+    let failed = |action: &str, error: &dyn std::fmt::Display| {
+        anyhow!("{action}: {}", scrub_token(&error.to_string(), token))
+    };
+    let env = HashMap::from([(GITHUB_MCP_TOKEN_ENV.to_string(), token.to_string())]);
+    let transport = StdioTransport::spawn_with_env(
+        &execution.github_mcp_command,
+        &execution.github_mcp_args,
+        &env,
+    )
+    .map_err(|err| failed("spawn GitHub MCP server", &err))?;
     let client = McpClient::new(transport);
     client
         .initialize()
         .await
-        .map_err(|err| anyhow!("initialize GitHub MCP server: {err}"))?;
+        .map_err(|err| failed("initialize GitHub MCP server", &err))?;
 
     let response = client
         .call_tool(
@@ -821,7 +893,7 @@ pub async fn github_create_pr(workspace: &Path, execution: &CloudExecution) -> R
             }),
         )
         .await
-        .map_err(|err| anyhow!("github.create_pr call failed: {err}"))?;
+        .map_err(|err| failed("github.create_pr call failed", &err))?;
 
     let text = response
         .content
@@ -839,8 +911,9 @@ pub async fn github_create_pr(workspace: &Path, execution: &CloudExecution) -> R
     Ok(text)
 }
 
-/// Execute the cloud code-implementer flow end-to-end, in a clone under
-/// `workspace_root`.
+/// Execute the cloud code-implementer flow end-to-end, in a clone in a
+/// directory of the task's own under `workspace_root` ([`TaskWorkspace`]),
+/// which it removes when it ends.
 ///
 /// # Errors
 ///
@@ -851,12 +924,9 @@ pub async fn run_code_implementer_cloud(
 ) -> Result<super::handler::TaskResult> {
     let started = std::time::Instant::now();
     // The repository is a plain name (`CloudExecution::from_params`), so the
-    // clone, and what the cleanup removes, is a child of the root.
-    let workspace = workspace_root.join(&execution.repo);
-
-    if workspace.exists() {
-        git_cleanup(&workspace).await.ok();
-    }
+    // clone is in the task's own directory, which the cleanup removes.
+    let task = TaskWorkspace::new(workspace_root, &execution.repo);
+    let workspace = task.clone.clone();
 
     let result = async {
         git_clone(&execution.repo_url(), &workspace, &execution.github_token).await?;
@@ -930,7 +1000,7 @@ pub async fn run_code_implementer_cloud(
     }
     .await;
 
-    git_cleanup(&workspace).await.ok();
+    task.remove().await.ok();
 
     result
 }
@@ -1152,6 +1222,171 @@ mod tests {
             !shown.contains("ghs_job-token") && !shown.contains("ghs_worker-own"),
             "{shown}"
         );
+    }
+
+    /// bug-444a34: the job's GitHub token reaches the PR server through an
+    /// environment overlay, which reads a `${NAME}` value as roko's own
+    /// variable `NAME`. A token is a GitHub token's characters only, so a
+    /// task cannot hand the server another of the worker's variables; the
+    /// refusal names the param, not the value.
+    #[test]
+    fn a_github_token_with_other_characters_is_refused() {
+        for token in [
+            "ghp_notReal0123",
+            "github_pat_11notReal_0123",
+            "ghs_job-token",
+            "v1.0123abcdef",
+        ] {
+            let mut params = valid_task();
+            params.insert("github_token".to_string(), token.to_string());
+            assert!(
+                CloudExecution::from_params(&params, &settings()).is_ok(),
+                "{token}"
+            );
+        }
+        for token in [
+            "${ANTHROPIC_API_KEY}",
+            "ghs_a b",
+            "ghs_a\nb",
+            "ghs_a:b@evil.example",
+        ] {
+            let mut params = valid_task();
+            params.insert("github_token".to_string(), token.to_string());
+            let error = CloudExecution::from_params(&params, &settings())
+                .expect_err(token)
+                .to_string();
+            assert!(error.contains("github_token"), "{token:?}: {error}");
+            assert!(!error.contains(token), "{token:?}: {error}");
+        }
+    }
+
+    /// Two tasks for the same repository, which the worker may run at once,
+    /// clone into directories of their own, and one's cleanup leaves the
+    /// other's clone alone. They once shared `<root>/<repo>`, which a task
+    /// removed when it started and again when it ended.
+    #[tokio::test]
+    async fn two_tasks_for_one_repository_keep_their_own_clones() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let first = TaskWorkspace::new(root.path(), "widget");
+        let second = TaskWorkspace::new(root.path(), "widget");
+        assert_ne!(
+            first.clone, second.clone,
+            "both tasks clone into one directory"
+        );
+        for task in [&first, &second] {
+            assert!(
+                task.clone.starts_with(&task.dir),
+                "{}",
+                task.clone.display()
+            );
+            assert_eq!(task.dir.parent(), Some(root.path()));
+            assert_eq!(task.clone.file_name(), Some(std::ffi::OsStr::new("widget")));
+            std::fs::create_dir_all(&task.clone).expect("clone dir");
+            std::fs::write(task.clone.join("README.md"), "widget\n").expect("clone file");
+        }
+
+        second.remove().await.expect("the second task's cleanup");
+        assert!(
+            first.clone.join("README.md").exists(),
+            "the second task's cleanup removed the first task's clone"
+        );
+        assert!(!second.dir.exists());
+        first.remove().await.expect("the first task's cleanup");
+        assert_eq!(
+            std::fs::read_dir(root.path()).expect("root").count(),
+            0,
+            "a task leaves nothing behind"
+        );
+    }
+
+    /// A stand-in GitHub MCP server: it writes its environment and its
+    /// arguments beside itself, answers `initialize`, and answers the
+    /// `github.create_pr` call with a pull request's URL, or, run with
+    /// `--fail`, with an error that repeats its `GITHUB_TOKEN`.
+    #[cfg(unix)]
+    const STAND_IN_GITHUB_MCP: &str = r##"#!/bin/sh
+here=$(dirname "$0")
+env > "$here/env.txt"
+printf '%s\n' "$@" > "$here/argv.txt"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'"method":"tools/call"'*)
+      if [ "$1" = "--fail" ]; then
+        printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"GitHub refused %s"}}\n' "$GITHUB_TOKEN"
+      else
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"https://github.com/acme/widget/pull/7"}]}}'
+      fi ;;
+  esac
+done
+"##;
+
+    /// bug-444a34: the GitHub MCP server the pull request is opened through
+    /// gets the job's token as the `GITHUB_TOKEN` it reads, and no other
+    /// credential: the credential scrub strips every one the worker's
+    /// environment holds, `GITHUB_TOKEN` included. The token is in none of
+    /// the server's arguments, which `ps` shows, and an error the server
+    /// sends back reaches the task's result without it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_pr_server_gets_the_job_s_token() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        const TOKEN: &str = "ghs_prserverjobtoken0444a34";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = dir.path().join("github-mcp");
+        std::fs::write(&server, STAND_IN_GITHUB_MCP).expect("server");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755))
+            .expect("server mode");
+        let workspace = dir.path().join("clone");
+        std::fs::create_dir(&workspace).expect("clone dir");
+        let execution = |args: &[&str]| CloudExecution {
+            owner: "acme".into(),
+            repo: "widget".into(),
+            github_token: TOKEN.into(),
+            plan_slug: "ship-it".into(),
+            base_branch: "main".into(),
+            pr_title: "Implement ship-it".into(),
+            pr_body: "body".into(),
+            github_mcp_command: server.display().to_string(),
+            github_mcp_args: args.iter().map(|arg| (*arg).to_string()).collect(),
+        };
+
+        let pr = github_create_pr(&workspace, &execution(&["--stdio"]))
+            .await
+            .expect("the pull request");
+        assert_eq!(pr, "https://github.com/acme/widget/pull/7");
+        let env = std::fs::read_to_string(dir.path().join("env.txt")).expect("server env");
+        let vars: Vec<(&str, &str)> = env
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            .collect();
+        assert!(
+            vars.contains(&("GITHUB_TOKEN", TOKEN)),
+            "the server got no GITHUB_TOKEN of the job's"
+        );
+        let credentials: Vec<&str> = vars
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| roko_core::child_env::is_secret_env_name(name))
+            .collect();
+        assert_eq!(credentials, ["GITHUB_TOKEN"], "the server's credentials");
+        let argv = std::fs::read_to_string(dir.path().join("argv.txt")).expect("server argv");
+        assert_eq!(argv, "--stdio\n");
+
+        let error = github_create_pr(&workspace, &execution(&["--fail"]))
+            .await
+            .expect_err("the server refused")
+            .to_string();
+        assert!(error.contains("GitHub refused ***"), "{error}");
+        assert!(!error.contains(TOKEN), "{error}");
     }
 
     // ── #373 git safety tests ─────────────────────────────────────────

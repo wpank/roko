@@ -2,10 +2,12 @@
 //! could not write it (bug-dceafd, bug-9a5970).
 //!
 //! A Graph run records its events in `.roko/events-by-run/<sha256(run id)>.jsonl`
-//! as it goes and ends them with `run_completed`. Two kinds of run never get
-//! that far: one whose roko process died ([`crate::interrupted_runs`]), and
-//! one roko refused to start, such as a run that found the workspace's runner
-//! lock taken ([`refused_rows`]). Serve writes their end into the run's own
+//! as it goes and ends them with `run_completed`. Some runs never get that
+//! far: one whose roko process died ([`crate::interrupted_runs`]), one roko
+//! refused to start, such as a run that found the workspace's runner lock
+//! taken ([`refused_rows`]), and one that never left serve's queue, because it
+//! was cancelled there or serve stopped (gap-67db90, [`unstarted_rows`]).
+//! Serve writes their end into the run's own
 //! index. It never writes it into the shared hub or `.roko/events.jsonl`,
 //! whose readers would take it for the end of whichever run is live
 //! (bug-09e21e).
@@ -103,29 +105,55 @@ pub(crate) fn append(
 /// runtime for a prompt run.
 #[must_use]
 pub fn refused_rows(run_id: &str, message: &str, reason: &str, duration_ms: u64) -> Vec<Value> {
+    let mut rows = unstarted_rows(run_id, Some(message), REFUSED, Some(reason), duration_ms);
+    if let Some(fields) = rows.last_mut().and_then(Value::as_object_mut) {
+        fields.insert("stage".into(), json!(START_STAGE));
+    }
+    rows
+}
+
+/// The rows that end run `run_id`, which never started.
+///
+/// They are an `error` row with `message` when one says why, then a
+/// `run_completed` row with `outcome`, `reason` when one is given, and
+/// `duration_ms`. A run refused at its start ends [`REFUSED`] ([`refused_rows`]); a queued
+/// run that was cancelled ends `cancelled`; one waiting in the queue when serve
+/// stopped ends [`INTERRUPTED`](crate::interrupted_runs::INTERRUPTED), with
+/// [`SERVE_STOPPED_BEFORE_START_REASON`](crate::interrupted_runs::SERVE_STOPPED_BEFORE_START_REASON)
+/// (gap-67db90), which a run summary reads as `interrupted` and says why.
+#[must_use]
+pub fn unstarted_rows(
+    run_id: &str,
+    message: Option<&str>,
+    outcome: &str,
+    reason: Option<&str>,
+    duration_ms: u64,
+) -> Vec<Value> {
     let now = chrono::Utc::now().timestamp_millis();
-    let error = json!({
-        "type": "error",
-        "run_id": run_id,
-        "message": message,
-        "ts_millis": now,
-    });
+    let mut rows = Vec::with_capacity(2);
+    if let Some(message) = message {
+        rows.push(json!({
+            "type": "error",
+            "run_id": run_id,
+            "message": message,
+            "ts_millis": now,
+        }));
+    }
     let mut end = serde_json::to_value(roko_core::DashboardEvent::RunCompleted {
         run_id: Some(run_id.to_string()),
-        outcome: REFUSED.to_string(),
+        outcome: outcome.to_string(),
         duration_ms,
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
-        reason: None,
+        reason: reason.map(str::to_string),
     })
-    .unwrap_or_else(|_| json!({"type": "run_completed", "run_id": run_id, "outcome": REFUSED}));
+    .unwrap_or_else(|_| json!({"type": "run_completed", "run_id": run_id, "outcome": outcome}));
     if let Some(fields) = end.as_object_mut() {
-        fields.insert("stage".into(), json!(START_STAGE));
-        fields.insert("reason".into(), json!(reason));
         fields.insert("ts_millis".into(), json!(now));
     }
-    vec![error, end]
+    rows.push(end);
+    rows
 }
 
 /// How much of the start of a run's index is searched for what the spec gate

@@ -183,7 +183,7 @@ curl -X POST https://<worker>/task \
 | `ROKO_WORKER_CALLBACK_TOKEN` | Sent as `X-Roko-Worker-Token` with each callback (set automatically) |
 | `ROKO_WORKER_GITHUB_TOKEN` | Optional: the worker's own GitHub token, for a task that carries no `github_token`; it never falls back to `GITHUB_TOKEN` |
 | `ROKO_WORKER_GITHUB_MCP_COMMAND`, `ROKO_WORKER_GITHUB_MCP_ARGS` | Optional: the GitHub MCP server pull requests are opened through (default `roko-mcp-github`) |
-| `ROKO_WORKER_WORKSPACE_DIR` | Optional: where clones go (default `/tmp/roko-workspace`) |
+| `ROKO_WORKER_WORKSPACE_DIR` | Optional: where each task's directory, and its clone, goes (default `/tmp/roko-workspace`) |
 | `ANTHROPIC_API_KEY` | LLM provider key |
 | `OPENAI_API_KEY` | For OpenAI-compat backends |
 

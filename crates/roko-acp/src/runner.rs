@@ -51,6 +51,10 @@ pub struct PipelineConfig {
     pub mcp_config: Option<std::path::PathBuf>,
     /// Sandbox level inherited from the authoritative workspace config.
     pub sandbox_level: RunnerSandboxLevel,
+    /// What the prompt's model calls are held to: the session's cap and the
+    /// day's ceiling, asked before each step (bug-219ca7). `None` holds it
+    /// to nothing.
+    pub spend: Option<std::sync::Arc<roko_learn::spend_ceilings::SpendGuard>>,
 }
 
 const CLAUDE_CLI_BIN: &str = "claude";
@@ -610,6 +614,9 @@ pub async fn run_workflow_pipeline(
     loop {
         if cancel_token.is_cancelled() {
             action = run.pipeline.step(PipelineEvent::UserCancel);
+        } else if let Some(stop) = config.spend.as_ref().and_then(|spend| spend.admit().err()) {
+            warn!(run_id = %run.run_id, %stop, "the spend ceiling stops the workflow pipeline");
+            action = run.pipeline.step(PipelineEvent::BudgetExceeded);
         }
 
         debug!(

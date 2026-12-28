@@ -245,6 +245,8 @@ function stateOf(live: PlanRun | undefined, rows: readonly TaskRowModel[], held:
       return rows.some((r) => r.status === 'interrupted') && !rows.some((r) => r.status === 'failed')
         ? 'interrupted'
         : 'failed';
+    case 'interrupted':
+      return 'interrupted';
     case 'cancelled':
       return 'stopped';
     default:

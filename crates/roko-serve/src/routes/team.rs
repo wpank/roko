@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::blocking::blocking_io;
 use super::middleware::{AuthContext, AuthMethod, constant_time_eq};
 use crate::auth_audit::{AuthAuditAction, AuthAuditEvent, AuthOutcome};
 use crate::error::ApiError;
@@ -145,24 +146,43 @@ pub fn join_routes() -> Router<Arc<AppState>> {
     Router::new().route("/team/join", post(accept_invitation))
 }
 
-/// Return the persisted role for an authenticated member.
+/// Return the persisted role for an authenticated member, read on the
+/// blocking pool (gap-6199dd): the RBAC middleware asks it for each JWT
+/// caller of the team routes.
 ///
 /// Storage errors and unknown users both resolve to `None`, allowing callers
 /// such as auth middleware to fail closed.
-pub(crate) fn role_for_member(workdir: &Path, user_id: &str) -> Option<Role> {
-    load_members(&members_path(workdir))
+pub(crate) async fn role_for_member(workdir: &Path, user_id: &str) -> Option<Role> {
+    let path = members_path(workdir);
+    let user_id = user_id.to_string();
+    blocking_io(move || Ok(read_role(&path, &user_id)))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The role the membership file at `path` gives `user_id`.
+fn read_role(path: &Path, user_id: &str) -> Option<Role> {
+    load_members(path)
         .ok()?
         .into_iter()
         .find(|member| member.id == user_id)
         .map(|member| member.role)
 }
 
+// Each handler's work reads and writes the team's files under the store's
+// lock, so it runs whole on the blocking pool (gap-6199dd): `<handler>_now`.
+
 async fn get_me(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let caller = extract_caller_id(&headers);
-    let caller_email = extract_caller_email(&headers);
+    blocking_io(move || get_me_now(&state, &headers)).await
+}
+
+fn get_me_now(state: &AppState, headers: &HeaderMap) -> Result<Json<Value>, ApiError> {
+    let caller = extract_caller_id(headers);
+    let caller_email = extract_caller_email(headers);
     let _guard = team_store_guard();
     let path = members_path(&state.workdir);
     let mut members = load_members(&path)?;
@@ -188,21 +208,28 @@ async fn get_me(
 }
 
 async fn list_members(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let _guard = team_store_guard();
-    let members = load_members(&members_path(&state.workdir))?;
-    Ok(Json(json!({ "members": members })))
+    blocking_io(move || {
+        let _guard = team_store_guard();
+        let members = load_members(&members_path(&state.workdir))?;
+        Ok(Json(json!({ "members": members })))
+    })
+    .await
 }
 
 async fn list_invitations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let caller = extract_caller_id(&headers);
+    blocking_io(move || list_invitations_now(&state, &headers)).await
+}
+
+fn list_invitations_now(state: &AppState, headers: &HeaderMap) -> Result<Json<Value>, ApiError> {
+    let caller = extract_caller_id(headers);
     let expiry_days = state.load_roko_config().serve.auth.invite_expiry_days;
     let _guard = team_store_guard();
     let members = load_members(&members_path(&state.workdir))?;
     require_team_manage(&members, &caller)?;
-    let invitations = load_and_purge_expired(&state, expiry_days, &caller)?;
+    let invitations = load_and_purge_expired(state, expiry_days, &caller)?;
     let pending: Vec<_> = invitations
         .iter()
         .filter(|invitation| !invitation.consumed)
@@ -217,12 +244,20 @@ async fn invite_member(
     headers: HeaderMap,
     Json(req): Json<InviteRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    blocking_io(move || invite_member_now(&state, &headers, req)).await
+}
+
+fn invite_member_now(
+    state: &AppState,
+    headers: &HeaderMap,
+    req: InviteRequest,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let email = req.email.trim().to_ascii_lowercase();
     if email.is_empty() {
         return Err(ApiError::bad_request("email must not be empty"));
     }
 
-    let caller = extract_caller_id(&headers);
+    let caller = extract_caller_id(headers);
     let expiry_days = state.load_roko_config().serve.auth.invite_expiry_days;
     let _guard = team_store_guard();
     let members = load_members(&members_path(&state.workdir))?;
@@ -236,7 +271,7 @@ async fn invite_member(
         return Err(ApiError::conflict("user is already a team member"));
     }
 
-    let mut invitations = load_and_purge_expired(&state, expiry_days, &caller)?;
+    let mut invitations = load_and_purge_expired(state, expiry_days, &caller)?;
     if invitations
         .iter()
         .any(|invitation| !invitation.consumed && invitation.email.eq_ignore_ascii_case(&email))
@@ -277,7 +312,7 @@ async fn invite_member(
     save_invitations(&state.workdir, &invitations)?;
 
     append_audit_event(
-        &state,
+        state,
         AuthAuditEvent::new(
             caller,
             AuthAuditAction::InviteCreated,
@@ -301,6 +336,14 @@ async fn accept_invitation(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<JoinRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    blocking_io(move || accept_invitation_now(&state, auth, req)).await
+}
+
+fn accept_invitation_now(
+    state: &AppState,
+    auth: Option<Extension<AuthContext>>,
+    req: JoinRequest,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let auth = auth
         .map(|Extension(context)| context)
         .filter(|context| context.method == AuthMethod::Jwt)
@@ -310,13 +353,13 @@ async fn accept_invitation(
         .filter(|user_id| !user_id.trim().is_empty())
         .ok_or_else(|| ApiError::unauthorized("authenticated JWT is missing a subject"))?;
     let supplied_hash = validated_invite_token_hash(&req.invite_token).ok_or_else(|| {
-        audit_join_denied(&state, &caller);
+        audit_join_denied(state, &caller);
         ApiError::unauthorized("invalid, expired, or already consumed invitation")
     })?;
     let expiry_days = state.load_roko_config().serve.auth.invite_expiry_days;
 
     let _guard = team_store_guard();
-    let mut invitations = load_and_purge_expired(&state, expiry_days, &caller)?;
+    let mut invitations = load_and_purge_expired(state, expiry_days, &caller)?;
     let Some(index) = invitations.iter().position(|invitation| {
         !invitation.consumed
             && constant_time_eq(
@@ -324,7 +367,7 @@ async fn accept_invitation(
                 supplied_hash.as_bytes(),
             )
     }) else {
-        audit_join_denied(&state, &caller);
+        audit_join_denied(state, &caller);
         return Err(ApiError::unauthorized(
             "invalid, expired, or already consumed invitation",
         ));
@@ -365,7 +408,7 @@ async fn accept_invitation(
     members.push(member.clone());
     if let Err(error) = save_members(&members_path(&state.workdir), &members) {
         append_audit_event(
-            &state,
+            state,
             AuthAuditEvent::new(
                 caller,
                 AuthAuditAction::InviteAccepted,
@@ -377,7 +420,7 @@ async fn accept_invitation(
     }
 
     append_audit_event(
-        &state,
+        state,
         AuthAuditEvent::new(
             caller,
             AuthAuditAction::InviteAccepted,
@@ -399,7 +442,16 @@ async fn update_member(
     AxumPath(did): AxumPath<String>,
     Json(req): Json<UpdateRoleRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let caller = extract_caller_id(&headers);
+    blocking_io(move || update_member_now(&state, &headers, &did, req)).await
+}
+
+fn update_member_now(
+    state: &AppState,
+    headers: &HeaderMap,
+    did: &str,
+    req: UpdateRoleRequest,
+) -> Result<Json<Value>, ApiError> {
+    let caller = extract_caller_id(headers);
     let _guard = team_store_guard();
     let path = members_path(&state.workdir);
     let mut members = load_members(&path)?;
@@ -419,7 +471,7 @@ async fn update_member(
     let updated = target.clone();
     save_members(&path, &members)?;
     append_audit_event(
-        &state,
+        state,
         AuthAuditEvent::new(
             caller,
             AuthAuditAction::RoleChanged,
@@ -437,7 +489,15 @@ async fn remove_member(
     headers: HeaderMap,
     AxumPath(did): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let caller = extract_caller_id(&headers);
+    blocking_io(move || remove_member_now(&state, &headers, &did)).await
+}
+
+fn remove_member_now(
+    state: &AppState,
+    headers: &HeaderMap,
+    did: &str,
+) -> Result<StatusCode, ApiError> {
+    let caller = extract_caller_id(headers);
     let _guard = team_store_guard();
     let path = members_path(&state.workdir);
     let mut members = load_members(&path)?;
@@ -737,12 +797,15 @@ mod tests {
         assert!(serde_json::from_str::<UpdateRoleRequest>(r#"{"role":"root"}"#).is_err());
     }
 
-    #[test]
-    fn role_resolver_returns_typed_role_and_fails_closed() {
+    #[tokio::test]
+    async fn role_resolver_returns_typed_role_and_fails_closed() {
         let dir = tempfile::tempdir().expect("tempdir");
         seed_owner(dir.path());
-        assert_eq!(role_for_member(dir.path(), "owner-1"), Some(Role::Owner));
-        assert_eq!(role_for_member(dir.path(), "missing"), None);
+        assert_eq!(
+            role_for_member(dir.path(), "owner-1").await,
+            Some(Role::Owner)
+        );
+        assert_eq!(role_for_member(dir.path(), "missing").await, None);
     }
 
     #[tokio::test]

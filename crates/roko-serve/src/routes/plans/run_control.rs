@@ -862,6 +862,7 @@ fn launch_single_plan_run(
                 ..PlanRunOptions::default()
             };
             let outcome = run_plans(&state_for_task, &plan_dir, options, revalidate).await;
+            let stopped = RunState::of_stop(&task_cancel);
             let (success, failure) = match outcome {
                 Ok(PlanExecutionResult { success, .. }) => {
                     // Emit an explicit failure event so the portal's alert
@@ -871,7 +872,9 @@ fn launch_single_plan_run(
                     // embedded in the message string because
                     // DashboardEvent::Error carries no structured plan_id
                     // field; the portal cannot recover it separately.
-                    let failure = if success {
+                    // A run a cancel or serve's shutdown stopped returns
+                    // unsuccessful, and nothing in it failed (bug-7256b9).
+                    let failure = if success || stopped.is_some() {
                         None
                     } else {
                         Some(match spec_gate_refusal(&state_for_task, &run_id).await {
@@ -899,7 +902,7 @@ fn launch_single_plan_run(
                 &hub,
                 first_run_seq,
                 std::slice::from_ref(&plan_id),
-                RunState::of_stop(&task_cancel),
+                stopped,
                 success,
                 failure,
             );

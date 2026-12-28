@@ -805,8 +805,11 @@ part way, so a manifest never ends up apart from its Activity log.
 
 For Hot Graphs (persistent cognitive loops), the `HotGraphCheckpointManifest`
 commits tick state, Activity logs, and cumulative budget after each
-successful tick. A crash between Activity write and manifest commit replays
-that Activity from the run-scoped log.
+successful tick, through the same shared atomic writer. A crash between
+Activity write and manifest commit replays that Activity from the run-scoped
+log. A fresh or forced start sets a Hot Graph checkpoint's files aside with
+the same journaled move as a plan's (`roko_graph::checkpoint_files`), and a
+start first finishes a move a crash left part way.
 
 ---
 

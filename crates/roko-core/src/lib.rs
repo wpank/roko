@@ -104,11 +104,9 @@ pub mod feed_bus_bridge;
 pub mod feed_cell;
 /// Supervised feed lifecycle and discovery.
 pub mod feed_runtime;
-/// Built-in and derived feed implementations.
+/// Built-in feed implementations.
 pub mod feeds;
 pub mod foundation;
-/// Shared GitOps types: `GitOpsConfig`, `GitOpsRetryPolicy`, `ConfigDrift`.
-pub mod gitops;
 pub mod groups;
 pub mod hash;
 /// Heartbeat protocol types for health monitoring.
@@ -195,8 +193,6 @@ pub mod retention;
 /// The security of roko's workspace directory, `.roko`: created private,
 /// tightened when others can write it, judged for the secure opens.
 pub mod roko_dir;
-/// ULID-based plan-scoped run identifier.
-pub mod run_id;
 pub use core_event::{CoreEvent, core_event_to_dashboard_events};
 pub mod runtime_event;
 pub mod score;
@@ -216,8 +212,8 @@ pub mod temperament;
 pub mod todo_dag;
 pub mod tool;
 pub mod traits;
-/// Trigger protocol types — TriggerProtocol, TriggerBinding, TriggerEvent, TriggerHandle,
-/// TriggerState, TriggerSource, and related configuration types.
+/// Trigger types: TriggerBinding, TriggerEvent, TriggerSource, and related
+/// configuration types.
 pub mod trigger;
 pub mod usage;
 pub mod verdict;
@@ -246,7 +242,6 @@ pub use capabilities::{
 };
 pub use cell::*;
 pub use cell_payloads::{GateResult, RungResult};
-pub use cfactor::{CFactorPolicy, CFactorSource, CFactorSummary};
 pub use chat_types::{
     ChatMessage, ChatRequest, ChatResponse, ContentBlock, FinishReason, ImageUrl, MessageContent,
     RequestOptions, ResponseFormat, ResponseMetadata, SessionState, ToolCallFunction,
@@ -291,17 +286,17 @@ pub use feed_cell::{
 };
 pub use feed_runtime::{FeedHandle, ReconnectPolicy, RuntimeRegistry};
 pub use feeds::{
-    DerivedFeedCell, EpisodeOutcomeFeed, EpisodeOutcomeFeedConfig, FeedTransform, FileWatchFeed,
-    ProviderHealthFeed, ProviderHealthSample, ProviderHealthSnapshot,
+    EpisodeOutcomeFeed, EpisodeOutcomeFeedConfig, FileWatchFeed, ProviderHealthFeed,
+    ProviderHealthSample, ProviderHealthSnapshot,
 };
 pub use foundation::{
-    BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
-    EventConsumer, FeedbackEvent, FeedbackSink, GateClassification, GateConfig, GateReport,
-    GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
-    ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputImage, ModelInputMessage,
-    ModelStreamEvent, SharedGateError, SharedGateEvaluator, SharedGateRequest, SharedGateVerdict,
-    ShellGateCommand, TokenUsage, model_call_failure_to_stream, model_call_response_to_stream,
-    validate_model_input_images, validate_model_input_messages,
+    BoxModelStream, ChatMessage as FoundationChatMessage, EventConsumer, FeedbackEvent,
+    FeedbackSink, GateClassification, GateConfig, GateReport, GateVerdict, GenerationSettings,
+    KnowledgeQuery, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ModelInputBlock,
+    ModelInputImage, ModelInputMessage, ModelStreamEvent, SharedGateError, SharedGateEvaluator,
+    SharedGateRequest, SharedGateVerdict, ShellGateCommand, TokenUsage,
+    model_call_failure_to_stream, model_call_response_to_stream, validate_model_input_images,
+    validate_model_input_messages,
 };
 pub use groups::{
     AssignmentStrategy, CoordinationMode, Group, GroupConfig, GroupContextBidder, GroupEvent,
@@ -364,10 +359,8 @@ pub use query::{Budget, Query};
 pub use recipe::{Recipe, RecipeEdge, RecipeNode, ScoreOp};
 pub use recipe_store::RecipeStore;
 pub use roko_primitives::HdcVector;
-pub use run_id::{RunId, RunIdParseError};
 pub use runtime_event::{
-    RuntimeEvent, RuntimeEventDelivery, RuntimeEventMode, RuntimeEventProjector,
-    RuntimeEventPublishDisposition, RuntimeEventPublisher, ToolCallSummary, WorkflowOutcome,
+    RuntimeEvent, RuntimeEventDelivery, RuntimeEventMode, ToolCallSummary, WorkflowOutcome,
 };
 pub use score::Score;
 pub use signal::{ArtifactKind, ArtifactLineage, ArtifactRef};
@@ -414,14 +407,13 @@ pub use todo_dag::{
     TodoChanges, TodoDag, TodoDagError, TodoDelta, TodoItem, TodoSnapshot, TodoSource, TodoStatus,
 };
 pub use tool::{
-    Artifact, AuditSink, CancelSource, CancelToken, FailureTrace, KeywordOverlapScorer,
-    MemoryPointer, MetricsKey, MetricsSink, RewardConfig, ToolCall, ToolCategory, ToolConcurrency,
-    ToolContext, ToolDef, ToolError, ToolExecutionEnvelope, ToolExecutionRecord, ToolFormat,
-    ToolFormatProfile, ToolHandler, ToolLifecycleStatus, ToolMetrics, ToolOutcome, ToolPermission,
-    ToolRegistry, ToolRelevanceScorer, ToolResult, ToolResultContent, ToolSchema, ToolSource,
-    ToolTrace, ToolTraceEvent, TraceBuilder, TraceFinishGuard, TraceId, TraceSink, TraceStep,
-    TranscriptEvent, TranscriptEventMeta, TranscriptRecord, VecToolRegistry, classify_tool_error,
-    compute_reward, galileo_tsq, profile_for_model,
+    Artifact, AuditSink, CancelSource, CancelToken, FailureTrace, MetricsKey, MetricsSink,
+    RewardConfig, ToolCall, ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolError,
+    ToolFormat, ToolFormatProfile, ToolHandler, ToolLifecycleStatus, ToolMetrics, ToolOutcome,
+    ToolPermission, ToolRegistry, ToolResult, ToolResultContent, ToolSchema, ToolSource, ToolTrace,
+    ToolTraceEvent, TraceBuilder, TraceId, TraceSink, TraceStep, TranscriptEvent,
+    TranscriptEventMeta, TranscriptRecord, VecToolRegistry, classify_tool_error, compute_reward,
+    galileo_tsq, profile_for_model,
 };
 pub use traits::{Bus, ColdStore, Compose, Connect, React, Store, Verify};
 pub use trigger::{
@@ -430,9 +422,8 @@ pub use trigger::{
     SecretRef, SignalPatternTrigger, SignalRef, SpaceId, TRIGGER_AUTH_FAILED, TRIGGER_CREATED,
     TRIGGER_DELETED, TRIGGER_FIRED, TRIGGER_RATE_LIMITED, TraceId as TriggerTraceId, TriggerAuth,
     TriggerBinding, TriggerEvent, TriggerEventKind, TriggerFilter, TriggerGraduationPolicy,
-    TriggerHandle, TriggerHistory, TriggerHistoryRecord, TriggerId, TriggerInputMapping,
-    TriggerKind, TriggerProtocol, TriggerSource, TriggerState, WebhookTrigger,
-    load_trigger_history, trigger_topic,
+    TriggerHistory, TriggerHistoryRecord, TriggerId, TriggerInputMapping, TriggerKind,
+    TriggerSource, WebhookTrigger, load_trigger_history, trigger_topic,
 };
 // Note: The `Score` protocol trait (formerly `Scorer`) is NOT re-exported at
 // the crate root to avoid colliding with the `Score` value struct. Access it

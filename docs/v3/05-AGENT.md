@@ -315,7 +315,7 @@ graph LR
 | **Capabilities** | Cursor's own agent loop runs the whole turn, in one HTTPS request (`CursorAgent`); roko's `SafetyLayer` scrubs the reply's text |
 | **Models** | Any model available through Cursor's agent runtime |
 | **Config** | `command` (e.g., `"cursor-agent"`), `timeout_ms` |
-| **Limitations** | The turn cap is advisory, since the request takes no turn limit; the response reports token counts only, no cost |
+| **Limitations** | The turn cap is advisory, since the request takes no turn limit; the response reports token counts only, no cost. The request names no tool, so roko cannot hold Cursor's loop to a contract: a task whose contract forbids tools, names the only ones it may call or keeps its role off the network is refused for it, and failover moves it on (`provider/contract_support.rs`) |
 
 ### 3.6 CursorCli
 
@@ -326,7 +326,7 @@ graph LR
 | **Capabilities** | Cursor's own agent loop runs the whole turn, over ACP on a subprocess's stdio (`CursorCliAgent`); under a contract, roko's declarative-plugin tools reach it through a per-call MCP endpoint (section 7) |
 | **Models** | Same as CursorAcp |
 | **Config** | `command`, `args`, `timeout_ms` |
-| **Limitations** | Subprocess variant; a run that starts more tool calls than its turn cap is stopped |
+| **Limitations** | Subprocess variant; a run that starts more tool calls than its turn cap is stopped. The CLI runs its own tools under `--force` and the MCP servers of the user's Cursor configuration under `--approve-mcps`, so a task whose contract restricts anything is refused for it (`provider/contract_support.rs`) |
 
 ### 3.7 PerplexityApi
 
@@ -382,7 +382,7 @@ graph LR
 | **Capabilities** | Gateway-style dispatch to Hermes-managed model fleet |
 | **Models** | Any model available through the Hermes gateway |
 | **Config** | `base_url` or `command`, `api_key_env`, `timeout_ms` |
-| **Limitations** | Requires a running Hermes gateway instance |
+| **Limitations** | Requires a running Hermes gateway instance. Hermes runs its own tools on every transport, with the toolsets of its own configuration, so a task whose contract restricts anything is refused for it (`provider/contract_support.rs`) |
 
 ### 3.12 OpenClaw
 
@@ -393,7 +393,7 @@ graph LR
 | **Capabilities** | OpenClaw inference runtime integration |
 | **Models** | Models served by the OpenClaw runtime |
 | **Config** | `command`, `args`, `timeout_ms` |
-| **Limitations** | WIT/Component-model hostcalls and legacy adapter parity remain separate roadmap work |
+| **Limitations** | WIT/Component-model hostcalls and legacy adapter parity remain separate roadmap work. `openclaw infer model run` calls no tool, so it takes any contract; an ACP session runs the gateway's own loop, so a task whose contract restricts anything is refused for it (`provider/contract_support.rs`) |
 
 ### TOML configuration examples
 

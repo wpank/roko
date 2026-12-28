@@ -305,8 +305,6 @@ impl Default for RestartBackoff {
     }
 }
 
-pub use roko_core::gitops::{ConfigDrift, GitOpsConfig, GitOpsRetryPolicy};
-
 /// Type-state marker: manifest has not been validated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Unvalidated;

@@ -43,7 +43,7 @@ roko-daimon and roko-dreams serve the parked cross-cut functors.
 - `MultiPatchForager`, `SourceForagingProfile` (`src/foraging.rs`): the predictive-foraging helpers the plan path's
   context retrieval uses.
 - `BudgetPredictor` (`src/budget_predictor.rs`): predicts a task's token budget from its features and efficiency
-  history.
+  history. Nothing outside the crate calls it.
 - `detect_conventions`, `ProjectConventions` (`src/conventions.rs`) and `TokenCounter` (`src/token_counter.rs`):
   project conventions and model-aware token counts, which roko's chat uses.
 
@@ -73,8 +73,8 @@ let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000),
 - Under budget pressure sections drop lowest priority first. A `Critical` section is never dropped: if one alone
   exceeds the budget, `PromptComposer` returns an error.
 - Files: `budget_predictor::load_or_calibrate` reads `budget-predictor.json` in the learn directory it is given, or
-  calibrates from that directory's `efficiency.jsonl`. roko-cli's `check_budget_admission`
-  (`crates/roko-cli/src/run.rs`) passes `.roko/learn/`. The crate reads and writes no other `.roko/` file.
+  calibrates from that directory's `efficiency.jsonl`; no caller passes it one. The crate reads and writes no other
+  `.roko/` file.
 
 ## Cargo features
 

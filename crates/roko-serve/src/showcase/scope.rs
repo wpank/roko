@@ -18,6 +18,17 @@ use axum::http::Method;
 /// not the config. The route 9357 builds enforces the caps and opens the posts.
 const LIVE_POSTS_OPEN: bool = false;
 
+/// Whether the live slices are in force.
+///
+/// They are when `[showcase] live_enabled` is on and the live posts are open
+/// ([`LIVE_POSTS_OPEN`]), which they are not yet. What a session may post
+/// ([`session_may_access`]) and what the manifest reports as `live_enabled` both go by this, so
+/// the showcase never offers a live control that would be refused.
+#[must_use]
+pub const fn live_in_force(live_enabled: bool) -> bool {
+    LIVE_POSTS_OPEN && live_enabled
+}
+
 /// The live actions a session may post once they are open ([`LIVE_POSTS_OPEN`]) and the live
 /// slices are on (S10 §5.3); a `*` segment matches any one segment.
 const LIVE_POSTS: [&str; 6] = [
@@ -54,7 +65,7 @@ pub fn session_may_access(method: &Method, path: &str, live_enabled: bool) -> bo
     if matches!(*method, Method::GET | Method::HEAD) {
         return true;
     }
-    LIVE_POSTS_OPEN && live_enabled && *method == Method::POST && is_live_post(path)
+    live_in_force(live_enabled) && *method == Method::POST && is_live_post(path)
 }
 
 /// Whether `path` is one of the live actions.

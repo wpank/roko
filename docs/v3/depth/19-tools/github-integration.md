@@ -133,7 +133,8 @@ environment of the clone and the push, as an `http.extraheader` for the reposito
 file holds it, and the clone's `origin` is the plain URL. The push goes to the job's repository URL from a bare
 repository roko makes outside the clone (`PushRepository`), whose git commands read no system or global config, so
 no hook, proxy, URL rewrite or credential helper the agent could set in the clone reaches the push that carries the
-token (`crates/roko-cli/src/worker/cloud.rs`).
+token. The `roko-mcp-github` server the pull request is opened through gets the same token as its `GITHUB_TOKEN`, in
+its environment only; it inherits no credential of the worker's (`crates/roko-cli/src/worker/cloud.rs`).
 
 ---
 

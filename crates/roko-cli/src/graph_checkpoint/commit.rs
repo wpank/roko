@@ -12,7 +12,9 @@
 //! (a run's manifest, an `interrupted` mark) take effect only once a write lands: a failed one
 //! leaves [`CommitState::manifest`] as last committed, so the next attempt writes them again.
 //! What [`CommitState::committed`] counts stays counted: an Activity record's bytes are in the
-//! log already, so the next generation must name them, and spend once made stays spent.
+//! log already, so the next generation must name them, and spend once made stays spent. A
+//! raised plan ceiling is a decision, not a count: it takes effect only once its write lands, so
+//! a raise the operator was told failed is never written by a later commit (bug-f61fca).
 
 use super::*;
 
@@ -77,16 +79,24 @@ impl CheckpointCommits {
     }
 
     /// Commit the plan's cost: its spend, reservation, holds and raised
-    /// ceiling.
+    /// ceiling. A failed write keeps the spend, reservation and holds
+    /// counted and the ceiling as last committed (see the module docs).
     pub(super) fn commit_cost(&self, cost: CommittedCost) -> Result<()> {
         let mut guard = self.state.lock();
         let state = &mut *guard;
         state.committed.spent_micro_usd = cost.spent_micro_usd;
         state.committed.reserved_micro_usd = cost.reserved_micro_usd;
-        state.committed.raised_ceiling_micro_usd = cost.raised_ceiling_micro_usd;
         state.committed.holds = cost.holds;
+        let ceiling = std::mem::replace(
+            &mut state.committed.raised_ceiling_micro_usd,
+            cost.raised_ceiling_micro_usd,
+        );
         let manifest = state.manifest.clone();
-        self.write(state, manifest)
+        let written = self.write(state, manifest);
+        if written.is_err() {
+            state.committed.raised_ceiling_micro_usd = ceiling;
+        }
+        written
     }
 
     /// Mark the checkpoint `interrupted` by the stop request `by` if it still

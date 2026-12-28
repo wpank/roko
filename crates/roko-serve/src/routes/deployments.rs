@@ -457,32 +457,6 @@ async fn proxy_task(
     Ok(Json(resp_body))
 }
 
-/// Infer the backing template name for a deployment, if it follows the worker naming convention.
-async fn template_name_for_deployment(deployment_id: &str, state: &AppState) -> Option<String> {
-    let deps = state.deployments.read().await;
-    let deployment = deps.get(deployment_id).or_else(|| {
-        deps.values()
-            .find(|deployment| deployment.callback_id.as_deref() == Some(deployment_id))
-    })?;
-    deployment
-        .name
-        .strip_prefix("roko-worker-")
-        .map(|name| name.to_string())
-        .or_else(|| Some(deployment.name.clone()))
-}
-
-/// Constant-time byte-slice equality to prevent timing-side-channel attacks.
-fn token_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (lhs, rhs) in a.iter().zip(b.iter()) {
-        diff |= lhs ^ rhs;
-    }
-    core::hint::black_box(diff) == 0
-}
-
 fn callback_token_hash(token: &str) -> String {
     crate::routes::middleware::hash_api_key(token)
 }
@@ -525,7 +499,8 @@ pub(crate) async fn authenticate_worker_callback_token(
 
     let expected_hash = expected_hash?;
     let supplied_hash = callback_token_hash(supplied);
-    token_eq(supplied_hash.as_bytes(), expected_hash.as_bytes()).then_some(canonical_id)
+    crate::routes::middleware::constant_time_eq(supplied_hash.as_bytes(), expected_hash.as_bytes())
+        .then_some(canonical_id)
 }
 
 /// `POST /api/deployments/:id/callback` — receive results from a worker callback.
@@ -561,20 +536,6 @@ async fn receive_callback(
         .unwrap_or(false);
 
     info!(%id, %success, "received worker callback");
-
-    if let Some(template_name) = template_name_for_deployment(&id, &state).await {
-        state
-            .template_runs
-            .write()
-            .await
-            .entry(template_name)
-            .or_default()
-            .push(crate::state::TemplateRunRecord {
-                timestamp: chrono::Utc::now(),
-                trigger_kind: "worker_callback".into(),
-                success,
-            });
-    }
 
     state.event_bus.publish(ServerEvent::WorkerTaskCompleted {
         deployment_id: canonical_deployment_id,
@@ -1219,24 +1180,30 @@ mod tests {
             "POST /api/deployments/:id/callback should acknowledge that the callback was recorded"
         );
 
-        let template_runs = state.template_runs.read().await;
-        let reviewer_runs = template_runs.get("reviewer").ok_or_else(|| {
-            anyhow!("worker callback should create a template run record for the backing template")
-        })?;
         assert_eq!(
-            reviewer_runs.len(),
-            1,
-            "worker callback should record exactly one template run for the deployment template"
-        );
-        assert_eq!(
-            reviewer_runs[0].trigger_kind, "worker_callback",
-            "worker callback should tag the recorded template run with trigger_kind=worker_callback"
-        );
-        assert!(
-            reviewer_runs[0].success,
-            "worker callback should store the success flag from the callback payload"
+            completed_worker_tasks(&state),
+            [("dep-1".to_string(), "task-123".to_string(), true)],
+            "a worker callback says the deployment's task completed, and how"
         );
         Ok(())
+    }
+
+    /// The `(deployment_id, task_id, success)` of each `WorkerTaskCompleted`
+    /// `state`'s bus carries.
+    fn completed_worker_tasks(state: &AppState) -> Vec<(String, String, bool)> {
+        state
+            .event_bus
+            .replay_from(0)
+            .into_iter()
+            .filter_map(|envelope| match envelope.payload {
+                ServerEvent::WorkerTaskCompleted {
+                    deployment_id,
+                    task_id,
+                    success,
+                } => Some((deployment_id, task_id, success)),
+                _ => None,
+            })
+            .collect()
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1328,11 +1295,14 @@ mod tests {
             StatusCode::OK,
             "callback with correct token must be accepted"
         );
-        let runs = state.template_runs.read().await;
+        let completed = completed_worker_tasks(&state);
         assert_eq!(
-            runs.get("reviewer").map(Vec::len),
-            Some(1),
-            "rejected callback attempts must not mutate template run history"
+            completed
+                .iter()
+                .map(|(_, task, _)| task.as_str())
+                .collect::<Vec<_>>(),
+            ["t3"],
+            "a refused callback says nothing completed"
         );
         Ok(())
     }

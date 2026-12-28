@@ -198,7 +198,13 @@ pub(crate) fn error_suggestions(err: &str) -> Vec<(&'static str, &'static str)> 
     let err_lower = err.to_lowercase();
     let mut suggestions = Vec::new();
 
-    if err_lower.contains("connection refused") || err_lower.contains("connect error") {
+    if err_lower.contains("budget.max_daily_usd") {
+        suggestions.push(("see today's spend", "roko status"));
+        suggestions.push(("raise the ceiling", "[budget] max_daily_usd in roko.toml"));
+    } else if err_lower.contains("budget.max_session_usd") {
+        suggestions.push(("start a new session", "exit and restart"));
+        suggestions.push(("raise the cap", "[budget] max_session_usd in roko.toml"));
+    } else if err_lower.contains("connection refused") || err_lower.contains("connect error") {
         suggestions.push(("start server", "roko serve"));
         suggestions.push(("check port", "lsof -i :6677"));
         suggestions.push(("use direct mode", "roko (no subcommand)"));

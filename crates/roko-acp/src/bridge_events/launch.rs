@@ -81,6 +81,7 @@ pub(super) fn launch_dispatch(
                 model_slug: route.resolved.slug.clone(),
                 mcp_config: write_session_mcp_config(&session.mcp_servers, workdir),
                 sandbox_level: roko_config.runner.sandbox_level,
+                spend: route.spend.clone(),
             },
             knowledge_context: knowledge.context_text(),
             provenance_card,
@@ -108,6 +109,7 @@ pub(super) fn launch_dispatch(
             health: Arc::clone(&runtime.health),
             rate_limiter: Arc::clone(&runtime.rate_limiter),
             ran_instead: Arc::clone(&ran_instead),
+            spend: route.spend.clone(),
         }))
     };
     let dispatch = Dispatch {
@@ -178,6 +180,9 @@ struct AgentDispatch {
     health: Arc<ProviderHealthRegistry>,
     rate_limiter: Arc<ProviderRateLimiter>,
     ran_instead: RanInstead,
+    /// What the prompt's model calls are held to: the session's cap and the
+    /// day's ceiling, shared by every attempt of its failover (bug-6e4288).
+    spend: Option<Arc<roko_learn::spend_ceilings::SpendGuard>>,
 }
 
 /// Runs a launched prompt the way its path says, or reports its safety
@@ -419,6 +424,7 @@ async fn run_attempt(
                 agent.tools_enabled,
                 agent.tool_capabilities,
                 &agent.contract_role,
+                agent.spend.clone(),
                 cancel_token,
                 events,
             )
@@ -439,6 +445,7 @@ async fn run_attempt(
                 agent.tools_enabled,
                 agent.tool_capabilities,
                 &agent.contract_role,
+                agent.spend.clone(),
                 cancel_token,
                 events,
             )

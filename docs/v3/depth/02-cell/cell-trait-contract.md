@@ -202,16 +202,14 @@ pub struct CellContext {
 | `cancel` | `tokio_util::CancellationToken` for cooperative shutdown |
 | `trace_id` | Distributed tracing context identifier |
 | `run_id` | Graph/Flow run identifier for grouping |
-| `budget_remaining` | USD budget remaining (checked via `is_over_budget()`) |
-| `deadline_ms` | Unix ms deadline (checked via `time_remaining_ms()`) |
+| `budget_remaining` | USD budget remaining |
+| `deadline_ms` | Unix ms deadline |
 | `parent_graph_id` | Enclosing Graph ID for nested execution tracing |
 | `cell_id` | ID of the executing Cell (set by engine before dispatch) |
 
-### Helper Methods
+### Builder Methods
 
-- `is_over_budget()` -- `true` when budget is `Some(x)` and `x <= 0.0`
-- `time_remaining_ms()` -- milliseconds until deadline; negative if past
-- Builder methods: `with_deadline()`, `with_parent_graph()`, `with_cell_id()`
+`with_deadline()` and `with_cell_id()`.
 
 ---
 

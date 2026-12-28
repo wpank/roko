@@ -139,50 +139,17 @@ left unchanged.
 
 ---
 
-## 5. Reload Policy
+## 5. Who Reloads
 
-```rust
-pub struct ReloadPolicy {
-    pub debounce_ms: u64,                // Default: 500ms
-    pub auto_reload: bool,               // Default: false
-    pub reject_on_invariant_error: bool,  // Default: true
-}
-```
-
-- **debounce_ms**: Minimum interval between reload attempts.
-- **auto_reload**: When true, automatically apply changes on file modification.
-  When false (default), changes require explicit `try_reload()` call.
-- **reject_on_invariant_error**: When true (default), invariant errors abort
-  the reload. When false, invariant errors are logged as warnings.
+`roko serve` reloads on `POST /api/config/reload` (`reload_config_from_disk` in
+`crates/roko-serve/src/routes/config.rs`): it loads `roko.toml` through the unified
+pipeline, diffs it against the running config (`config_diff`), swaps in the
+hot-reloadable sections (`apply_hot_reload`) and journals the change. `roko-core`
+watches no file; it does not depend on `notify`.
 
 ---
 
-## 6. Config Watcher Integration
-
-The CLI owns the filesystem watcher; `roko-core` deliberately does not depend
-on `notify`. The callback trait provides the hook:
-
-```rust
-pub trait ConfigWatchCallback {
-    fn on_config_changed(&self, result: HotReloadResult);
-    fn on_config_error(&self, error: String);
-}
-```
-
-A `ConfigReloadRequest` captures the full context of each reload:
-
-```rust
-pub struct ConfigReloadRequest {
-    pub old_config: RokoConfig,
-    pub new_config: RokoConfig,
-    pub changes: Vec<ConfigChange>,
-    pub requested_at: DateTime<Utc>,
-}
-```
-
----
-
-## 7. Config Journal
+## 6. Config Journal
 
 Every reload and `config set` operation appends a timestamped JSON entry to
 the config journal:
@@ -209,7 +176,7 @@ Each entry contains:
 
 ---
 
-## 8. Freshness Tracking
+## 7. Freshness Tracking
 
 Per-section review timestamps are persisted at
 `.roko/state/config-freshness.json`:
@@ -221,7 +188,6 @@ pub struct ConfigFreshness {
 ```
 
 - `touch(section)` updates the timestamp to `Utc::now()`.
-- `touch_changed(changes)` updates timestamps for all affected sections.
 - `config_freshness_diagnostics()` warns when any tracked section exceeds
   the staleness threshold (default: 30 days).
 

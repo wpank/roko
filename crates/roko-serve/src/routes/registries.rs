@@ -125,6 +125,10 @@ impl RegistryRuntime {
         })
     }
 
+    /// Change the local state with `operation` and persist it before the
+    /// change counts. The write fsyncs the file and its directory, so it runs
+    /// on the blocking pool (gap-6199dd), with the state locked until it has
+    /// landed.
     async fn mutate<T>(
         &self,
         operation: impl FnOnce(&mut LocalRegistryState) -> Result<T, ApiError>,
@@ -139,11 +143,17 @@ impl RegistryRuntime {
                 return Err(error);
             }
         };
-        if let Err(error) = persist_local_state(&self.state_path, &state) {
+        let path = self.state_path.clone();
+        let changed = state.clone();
+        let persisted = super::blocking::blocking_io(move || {
+            persist_local_state(&path, &changed).map_err(|error| {
+                ApiError::internal(format!("persist local registry state: {error}"))
+            })
+        })
+        .await;
+        if let Err(error) = persisted {
             *state = previous;
-            return Err(ApiError::internal(format!(
-                "persist local registry state: {error}"
-            )));
+            return Err(error);
         }
         Ok(output)
     }

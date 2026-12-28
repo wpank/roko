@@ -2,14 +2,16 @@
 id = "bug-e0eab7"
 kind = "bug"
 title = "The Cursor CLI, Cursor ACP, Hermes and OpenClaw adapters read no agent contract, so a role's forbidden tools, its allowlist and the researcher-only network never reach those agents"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p1"
 goal = "truth"
 size = "M"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "f8d1d157b"
 source = "refactor round 3 cli-agent-policy worker, bug-1c8d6f Notes (2026-12-28)"
 discovered_from = "work:bug-1c8d6f"
 anchors = ["crates/roko-agent/src/provider/contract_support.rs::unenforced_restriction", "crates/roko-agent/src/provider/cursor_cli.rs::CursorCliAdapter", "crates/roko-agent/src/provider/cursor_acp.rs::CursorAcpAdapter", "crates/roko-agent/src/provider/hermes.rs::HermesProviderAdapter", "crates/roko-agent/src/provider/openclaw.rs::OpenClawProviderAdapter", "crates/roko-cli/src/dispatch/provider.rs::validate_contract_support"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = ["bug-1c8d6f", "gap-baab0a", "
 
 [[verify]]
 command = "grep -qw 'pub fn unenforced_restriction' crates/roko-agent/src/provider/contract_support.rs && grep -rqw 'fn cursor_cli_adapter_refuses_a_contract_it_cannot_enforce' crates/roko-agent/src && grep -rqw 'fn cursor_acp_adapter_refuses_a_contract_it_cannot_enforce' crates/roko-agent/src && grep -rqw 'fn hermes_adapter_refuses_a_contract_it_cannot_enforce' crates/roko-agent/src && grep -rqw 'fn openclaw_adapter_refuses_a_contract_only_its_acp_session_cannot_enforce' crates/roko-agent/src && grep -rqw 'fn the_factory_refuses_a_contract_its_provider_cannot_enforce' crates/roko-agent/src && grep -rqw 'fn agents_held_to_no_restriction_cannot_take_a_restricting_contract' crates/roko-cli/src && cargo test -p roko-agent --lib -- cursor_cli_adapter_refuses_a_contract_it_cannot_enforce cursor_acp_adapter_refuses_a_contract_it_cannot_enforce hermes_adapter_refuses_a_contract_it_cannot_enforce openclaw_adapter_refuses_a_contract_only_its_acp_session_cannot_enforce the_factory_refuses_a_contract_its_provider_cannot_enforce && cargo test -p roko-cli --lib agents_held_to_no_restriction_cannot_take_a_restricting_contract"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:29:32Z"
+commit = "f8d1d157b"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "f8d1d157b: provider/contract_support.rs says what a contract restricts in an agent that runs its own tools (allowlist, forbidden tools, network via role_network) and ProviderAdapter::contract_enforcement what each adapter holds its agent to (default: all for a roko tool-loop adapter, none otherwise). Claude and Gemini CLIs hold all three, Codex all but an allowlist (its ToolAllowlistUnsupported check is now this one), an OpenClaw infer run all three (no tool); the Cursor CLI, the Cursor ACP fallback, Hermes on every transport and an OpenClaw ACP session hold none, so create_agent_for_model, each such adapter and roko-cli validate_contract_support refuse a contract that restricts anything, naming the restriction (AgentCreationError::ContractUnenforceable, ProviderDispatchError::ContractUnsupported), and failover passes over them. Red first: the four adapter tests failed on HEAD adapters, each building its agent under the implementer contract; green after. rcargo test -p roko-agent 2274 passed 0 failed 28 ignored; -p roko-acp 253 passed; -p roko-cli --lib dispatch 717 passed 1 ignored; failover 32 passed; clippy on the three crates -D warnings clean; nightly fmt. Mapping the Cursor CLI and Hermes one-shot is gap-bafc59 and gap-637817; bug-cc24e9 filed."
 +++
 
 ## Problem

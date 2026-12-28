@@ -653,6 +653,43 @@ mod tests {
         assert_eq!(kept.status.state, RunState::Interrupted);
     }
 
+    /// bug-a0f01e: an interrupted operation's kept row is one an older
+    /// binary reads: its status parses as the `failed` row it knows, with the
+    /// shutdown as its error, and this binary reads it back as interrupted.
+    #[test]
+    fn an_interrupted_row_reads_as_failed_in_the_older_shape() {
+        /// The row status older binaries read, before `interrupted` existed.
+        #[allow(dead_code)]
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case", tag = "state")]
+        enum OlderRowStatus {
+            Running,
+            Completed { result: Option<String> },
+            Failed { error: String },
+            Cancelled,
+        }
+        let finished = FinishedOperation {
+            id: "op".to_string(),
+            kind: "research".to_string(),
+            status: RunStatus::ended(RunState::Interrupted, Some("serve stopped".to_string())),
+            progress: None,
+        };
+        let row = serde_json::to_value(OperationRow::from(&finished)).expect("a row");
+        assert_eq!(row["status"]["interrupted"], true, "{row}");
+        let older: OlderRowStatus =
+            serde_json::from_value(row["status"].clone()).expect("an older binary reads it");
+        assert_eq!(
+            older,
+            OlderRowStatus::Failed {
+                error: "serve stopped".to_string()
+            }
+        );
+        let read_back: OperationRow = serde_json::from_value(row).expect("this binary reads it");
+        let read_back = FinishedOperation::from(read_back);
+        assert_eq!(read_back.status.state, RunState::Interrupted);
+        assert_eq!(read_back.status.error.as_deref(), Some("serve stopped"));
+    }
+
     /// bug-a0f01e: the kept record of finished operations holds only its
     /// newest entries.
     #[test]

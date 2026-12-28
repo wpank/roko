@@ -492,8 +492,7 @@ impl ContextAssembler {
 
         apply_somatic_bias(&mut chunks, self.affect_state);
         self.rank(&task_text, &mut chunks);
-        let compressed = self.compress(chunks);
-        compressed
+        self.compress(chunks)
     }
 
     /// Rank gathered chunks by descending score.

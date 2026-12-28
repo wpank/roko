@@ -20,6 +20,9 @@ links = { depends_on = [], blocks = [], related = ["gap-b57fd6", "gap-2bdfb0"], 
 
 [[verify]]
 command = "! grep -qE 'CORE --> (FS|STD)|GRAPH --> (AGENT|COMPOSE|GATE|CONDUCTOR)|AGENT --> LEARN|LEARN --> NEURO|NEURO --> DREAMS|LANG(RS|TS|GO) --> IDX|(SERVE|ACP) --> EXEC|EXEC --> RUNTIME' docs/v3/explorer/architecture.md && ! grep -qE '85\\+ commands|14 routes|19 gate types|9-layer|12 LLM provider' docs/v3/explorer/architecture.md"
+
+[[verify]]
+command = "grep -q '<!-- crate-graph: written by tools/docs_integrity/crate_graph.py' docs/v3/explorer/architecture.md && grep -qw 'test_the_page_section_draws_each_edge_no_longer_path_implies' tools/docs_integrity/test_crate_graph.py && python3 tools/docs_integrity/crate_graph.py --check && python3 -m unittest tools.docs_integrity.test_crate_graph"
 +++
 
 ## Problem
@@ -57,3 +60,7 @@ fallback's edges too, so Docs Lint keeps them true.
 ## Done when
 
 The `[[verify]]` passes: none of the 15 edges and none of the counts above remain on the page.
+
+The second `[[verify]]` passes too: `crate_graph.py` writes the page's fallback, and its `--check` and tests
+pass. The first one greps the old node ids (`CORE`, `GRAPH`), so it would pass on any diagram with new ids,
+right or wrong.

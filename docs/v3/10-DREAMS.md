@@ -31,7 +31,7 @@
 | Staging buffer | `crates/roko-dreams/src/staging.rs` | `StagingBuffer`, `StagingEntry`, `ConfidenceStage` |
 | Routing advice | `crates/roko-dreams/src/routing_advice.rs` | `DreamRoutingAdvice`, `RoutingRecommendation`, `PatternSummary` |
 | Threat rehearsal | `crates/roko-dreams/src/threat.rs` | `ThreatScenario`, `enumerate_threats`, `threat_warning_entries` |
-| Phase 2 stubs | `crates/roko-dreams/src/phase2/` | Sleep-time compute budget tracker, dream journal, advanced dream constructs |
+| Phase 2 parts in use | `crates/roko-dreams/src/phase2/` | `DreamJournal`, `DreamArchive`, the per-phase compute budget (`DreamBudgetTracker`), the heuristic fitness classes |
 | Episode logger (input) | `crates/roko-learn/src/episode_logger.rs` | `Episode`, `EpisodeLogger` -- source data for replay |
 | Pattern discovery | `crates/roko-learn/src/pattern_discovery.rs` | `CrossEpisodeConsolidator`, `PatternMiner` |
 | Knowledge store (output) | `crates/roko-neuro/` | `KnowledgeStore`, `KnowledgeEntry`, `KnowledgeTier`, tier progression |

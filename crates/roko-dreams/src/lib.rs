@@ -21,7 +21,6 @@ pub mod cycle;
 pub mod hypnagogia;
 pub mod imagination;
 pub mod phase2;
-pub mod rehearsal;
 pub mod replay;
 pub mod routing_advice;
 pub mod runner;
@@ -38,7 +37,6 @@ pub use imagination::{
     CausalModel, CounterfactualQuery, ImaginationMode, ImaginationOutcome, counterfactual_episode,
     imagine, synthesize_hypotheses,
 };
-pub use rehearsal::{RehearsalOutcome, RehearsalReport, rehearse_threats};
 pub use replay::{
     DreamReplayBatch, DreamReplayMode, DreamReplayPolicy, MattarDawConfig, ReplayUtility,
     compute_replay_utility, select_replay_episodes, select_replay_episodes_with_affect,

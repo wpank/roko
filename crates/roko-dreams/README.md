@@ -31,15 +31,16 @@ No plan run starts a dream.
 - `select_replay_episodes` and `compute_replay_utility` (`src/replay.rs`): which episodes a dream replays, weighted by
   utility (Mattar and Daw), with an affect-aware variant.
 - `imagine` and `counterfactual_episode` (`src/imagination.rs`): counterfactual episodes for later validation.
-- `enumerate_threats` and `rehearse_threats` (`src/threat.rs`, `src/rehearsal.rs`): failure scenarios from the
-  episodes, and warning entries for the severe ones.
+- `enumerate_threats` and `threat_warning_entries` (`src/threat.rs`): failure scenarios from the episodes, and
+  warning entries for the severe ones.
 - `StagingBuffer` (`src/staging.rs`): dream insights climb `ConfidenceStage`s before they reach the knowledge store;
   entries that do not promote are garbage-collected.
 - `generate_routing_advice` and `load_dream_routing_advice` (`src/routing_advice.rs`): advice a dream leaves for
   routing. ACP reads it (`crates/roko-acp/src/bridge_events/provenance.rs`); plan runs do not.
 - `HypnagogiaEngine` (`src/hypnagogia.rs`): the sleep-onset association stage.
-- `phase2` (`src/phase2/`): type shells for designed dream surfaces that have no runtime, plus the `DreamJournal` that
-  `DreamRunner` appends to and `roko knowledge dream journal` reads.
+- `phase2` (`src/phase2/`): what the cycle uses of the phase-2 designs: the `DreamJournal` that `DreamRunner` appends
+  to and `roko knowledge dream journal` reads, the `DreamArchive` that `roko knowledge dream archive` reads, the
+  per-phase compute budget (`sleep_time`) and the heuristic fitness classes (`evolution`).
 
 ## Invariants and files
 

@@ -606,14 +606,12 @@ stored, and reused.
          |
          v
   +------+--------+  Phase 4: REHEARSAL
-  | ThreatReplay   |  crates/roko-dreams/src/rehearsal.rs
-  | (roko-dreams)  |  crates/roko-dreams/src/threat.rs
-  |                |
-  | enumerate      |  Replay failure scenarios:
-  |  _threats()    |    - What failures could recur?
-  | rehearse       |    - How would we detect them earlier?
-  |  _threats()    |    - What warning entries should we create?
-  | -> threat      |
+  | ThreatReplay   |  crates/roko-dreams/src/threat.rs
+  | (roko-dreams)  |
+  |                |  Replay failure scenarios:
+  | enumerate      |    - What failures could recur?
+  |  _threats()    |    - How would we detect them earlier?
+  | -> threat      |    - What warning entries should we create?
   |  _warnings     |  Output: KnowledgeEntry warnings for future prompts
   +------+--------+
          |

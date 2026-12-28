@@ -46,14 +46,14 @@ pub mod somatic_ta;
 
 pub use self::goals::{GoalNode, GoalSeed, GoalStatus, GoalTree};
 pub use self::phase2_stubs::{
-    AffectBehaviorModulation, AffectBehaviorStrategy, AffectOctant, AffectWeightedQuery, AgentId,
+    AffectBehaviorModulation, AffectBehaviorStrategy, AffectOctant, AgentId,
     BehavioralStateThresholds, BehavioralStateTracker, BorrowedAffect, ContagionEvent,
     ContagionTrigger, ContrarianConfig, ContrarianTracker, CrateConfidence, CrateFatigueSuggestion,
     DimensionDef, DimensionSource, DimensionWeights, DomainRegistration, EfficiencyEvent,
     EmotionalProvenance, ErrorPatternTracker, FatigueAction, FatigueDetector, FatigueState,
-    ResourcePressure, ScoredEntry, SomaticField, SomaticMarkerFiredEvent, StrategyTransferMapper,
-    TierBias, TierThresholds, ValidationArc, adjusted_thresholds, contagion,
-    contagion_susceptibility, fatigue_response, pad_cosine_similarity,
+    ResourcePressure, SomaticField, SomaticMarkerFiredEvent, StrategyTransferMapper, TierBias,
+    TierThresholds, ValidationArc, adjusted_thresholds, contagion, contagion_susceptibility,
+    fatigue_response, pad_cosine_similarity,
 };
 #[cfg(feature = "cross-cut-functors")]
 pub use self::somatic_ta::{

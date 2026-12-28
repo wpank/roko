@@ -7,7 +7,7 @@
  * row notes on its collapsed line that the server kept only the tail, and a
  * transcript left with no entries says why it is empty.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanTask, WirePlanTasks } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
@@ -20,7 +20,10 @@ import { buildTaskRows } from '@/lib/taskRows';
 import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const VERIFY = [
   { phase: 'compile', command: 'cargo build' },
@@ -143,6 +146,11 @@ describe('the transcript (§5)', () => {
   });
 
   it('counts how long the agent has worked in roko’s duration words (§6), as every other time reads', () => {
+    // The test and the component each read the clock: a fixed one keeps a
+    // second from passing between the two reads (a cold worker, a loaded
+    // runner).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-12-01T09:00:00Z'));
     render(<Transcript transcript={undefined} working={{ sinceMs: Date.now() - 134_000 }} />);
     expect(textOf(document.querySelector('.transcript-working'))).toBe('agent working · 2m 14s');
   });

@@ -2,16 +2,16 @@
 id = "bug-acba66"
 kind = "bug"
 title = "docs/v3's Markdown pages never mount their Vue components: the site config turns off raw HTML, so the explorer pages show their ClientOnly tags as text"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["docs"]
 created = 2026-12-22
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "ef229894b"
 source = "refactor round 3 worker r3-small, building the docs site for gap-b57fd6, 2026-12-22"
 discovered_from = "gap-b57fd6"
 anchors = ["docs/v3/.vitepress/config.ts", "docs/v3/explorer/architecture.md", "docs/v3/explorer/data-flow.md", "docs/v3/explorer/citations.md"]
@@ -20,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-b57fd6"], supersedes = [
 
 [[verify]]
 command = "(cd docs/v3 && npm ci && npm run docs:build) && ! grep -q '&lt;ClientOnly&gt;' docs/v3/.vitepress/dist/explorer/architecture.html && ! grep -q '&lt;ClientOnly&gt;' docs/v3/.vitepress/dist/explorer/data-flow.html && ! grep -q '&lt;CitationDatabase' docs/v3/.vitepress/dist/explorer/citations.html && ! grep -q '&lt;SignalLifecycle3D' docs/v3/.vitepress/dist/01-SIGNAL.html"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T16:43:09Z"
+commit = "ef229894b"
+forced = false
+evidence = "ef229894b: docs/v3/.vitepress/config.ts keeps raw HTML off and adds componentBlocks, a markdown-it block rule that lets through only script and style blocks, lines that each hold one tag of a site component (a file in .vitepress/components/, or ClientOnly) and closed HTML comments. The escapeRustGenerics transform is deleted: redundant with raw HTML off, it put a literal &lt; into code on 14 pages. depth/06-composition/symbol-resolution.md nests its rust fences in a four-backtick fence; it was the one page that failed with raw HTML on (a survey of all 482 pages through VitePress and the Vue SFC compiler). npm ci && npm run docs:build passes and the verify greps pass. In headless Chromium the explorer draws 29 crates and 113 edges and opens the roko-cli panel, the data-flow animator steps, the citation database loads 120 entries, SignalLifecycle3D draws its canvas, and CrateGraph3D mounts on a scratch page (29 spheres)."
 +++
 
 ## Problem

@@ -32,7 +32,6 @@ pub mod error;
 pub mod attention;
 pub mod auction;
 pub mod budget;
-pub mod budget_predictor;
 pub mod context_assembler;
 pub mod conventions;
 #[cfg(feature = "cross-cut-functors")]
@@ -70,7 +69,6 @@ pub use budget::{
     AdjustedBudget, Complexity, PromptBudget, REFERENCE_CONTEXT_WINDOW_TOKENS, adaptive_budget_for,
     adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
 };
-pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
 pub use context_assembler::{ContextAssembler, ContextChunk, ContextSource, PadState, TaskInput};
 pub use conventions::{ProjectConventions, detect_conventions};
 #[cfg(feature = "cross-cut-functors")]

@@ -468,7 +468,15 @@ pub(crate) async fn start_plan_generation(
             let generated = match generation {
                 Ok(gen_result) if gen_result.plan_targets.is_empty() => Err(no_plan()),
                 Ok(gen_result) => {
-                    name_generated_plan(&workdir, &slug_for_task, title.as_deref());
+                    // It rewrites the plan's files: on the blocking pool
+                    // (gap-6199dd).
+                    let (io_workdir, io_slug, io_title) =
+                        (workdir.clone(), slug_for_task.clone(), title.clone());
+                    let _named = crate::routes::blocking::blocking_io(move || {
+                        name_generated_plan(&io_workdir, &io_slug, io_title.as_deref());
+                        Ok(())
+                    })
+                    .await;
                     match runtime.load_plan_summary(&workdir, &slug_for_task).await {
                         Ok(Some(summary)) => Ok((
                             summary.task_count,

@@ -718,6 +718,7 @@ fn make_agent_session(workdir: std::path::PathBuf) -> ChatAgentSession {
         claude_command: None,
         env_passthrough: Vec::new(),
         dangerously_skip_permissions: false,
+        spend: crate::chat_session::ChatSpend::off(),
     }
 }
 
@@ -1325,4 +1326,130 @@ slug = "beta-big"
             .contains("no model configured for provider 'gamma'"),
         "{refused}"
     );
+}
+
+/// A workspace whose `roko.toml` sets `budget` lines and a `claude_cli`
+/// provider, `mock`, whose command is a fake `claude` that adds a line to
+/// `ran` each time it runs and answers "ok" for $0.01. Its costs log holds
+/// one call today that cost `spent_today_usd`.
+fn spend_capped_workspace(budget: &str, spent_today_usd: f64) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ran = dir.path().join("ran");
+    let script = dir.path().join("claude-fake.sh");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+cat >/dev/null
+echo run >> '{ran}'
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-cap","model":"mock-chat","tools":[]}}'
+printf '%s\n' '{{"type":"assistant","subtype":"message","message":{{"content":[{{"type":"text","text":"ok"}}]}}}}'
+printf '%s\n' '{{"type":"result","session_id":"sess-cap","is_error":false,"total_cost_usd":0.01,"usage":{{"input_tokens":10,"output_tokens":2}}}}'
+"#,
+            ran = ran.display()
+        ),
+    )
+    .expect("write the fake claude");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod the fake claude");
+    }
+    std::fs::write(
+        dir.path().join("roko.toml"),
+        format!(
+            "schema_version = 2\nconfig_version = 2\n\n[budget]\n{budget}\n\n[agent]\n\
+             default_model = \"mock-chat\"\n\n[providers.mock]\nkind = \"claude_cli\"\n\
+             command = \"{}\"\n\n[models.mock-chat]\nprovider = \"mock\"\nslug = \"mock-chat\"\n\
+             max_output = 4096\n",
+            script.display()
+        ),
+    )
+    .expect("write roko.toml");
+    if spent_today_usd > 0.0 {
+        // Today's and tomorrow's: the turn reads the clock's day, which may
+        // be tomorrow by then (CONTRIBUTING, "The clock").
+        let now = chrono::Utc::now();
+        let rows = [now, now + chrono::Duration::days(1)]
+            .iter()
+            .map(|at| {
+                serde_json::json!({
+                    "timestamp": at.to_rfc3339(),
+                    "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                    "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                    "complexity_band": "focused", "input_tokens": 1000, "output_tokens": 200,
+                    "cached_tokens": 0, "cost_usd": spent_today_usd, "duration_ms": 1000,
+                    "success": true, "session_id": "", "priced": true,
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        let learn = dir.path().join(".roko/learn");
+        std::fs::create_dir_all(&learn).expect("learn dir");
+        std::fs::write(learn.join("costs.jsonl"), rows).expect("costs log");
+    }
+    dir
+}
+
+/// bug-219ca7: once today's spend reaches `budget.max_daily_usd`, a chat turn is
+/// refused before its model is called, on the Claude CLI and on an API
+/// provider alike, and the turn leaves the conversation as it was.
+#[tokio::test(flavor = "current_thread")]
+async fn a_spent_day_refuses_a_chat_turn() {
+    let dir = spend_capped_workspace("max_daily_usd = 1.0", 1.0);
+    let (mut session, _) =
+        super::session::build_agent_session(dir.path().to_path_buf(), Some("mock"), None)
+            .expect("agent session");
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let refused = session
+        .send_turn_streaming("hi", tx)
+        .await
+        .expect_err("the day is spent");
+    assert!(
+        refused.to_string().contains("budget.max_daily_usd"),
+        "{refused}"
+    );
+    let refused = session
+        .send_turn_api("hi")
+        .await
+        .expect_err("the day is spent");
+    assert!(
+        refused.to_string().contains("budget.max_daily_usd"),
+        "{refused}"
+    );
+    assert!(
+        !dir.path().join("ran").exists(),
+        "the model was never called"
+    );
+    assert!(session.api_history.is_empty(), "{:?}", session.api_history);
+}
+
+/// gap-027d52: `budget.max_session_usd` caps one chat session: the turn that
+/// spends it runs, and the next is refused before its model is called. The
+/// session's spend survives the copy each turn runs on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_session_stops_at_its_session_cap() {
+    let dir = spend_capped_workspace("max_session_usd = 0.01", 0.0);
+    let (session, _) =
+        super::session::build_agent_session(dir.path().to_path_buf(), Some("mock"), None)
+            .expect("agent session");
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let mut first = session.clone();
+    first
+        .send_turn_streaming("hi", tx.clone())
+        .await
+        .expect("the first turn runs");
+    let mut second = session.clone();
+    let refused = second
+        .send_turn_streaming("again", tx)
+        .await
+        .expect_err("the session spent its cap");
+    assert!(
+        refused.to_string().contains("budget.max_session_usd"),
+        "{refused}"
+    );
+    let runs = std::fs::read_to_string(dir.path().join("ran")).expect("the first turn ran");
+    assert_eq!(runs.lines().count(), 1, "{runs}");
 }

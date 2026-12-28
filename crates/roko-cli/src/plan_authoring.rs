@@ -8,7 +8,9 @@
 //! as `plan run` and the runner's plan loader refuse it: the plan's
 //! [`PlanDiagnostics::blocking`] findings. Every other finding, a warning or
 //! an error of a rule that does not block a run (`PLAN_CONCURRENT_OVERLAP`),
-//! is returned with the save and refuses nothing.
+//! is returned with the save and refuses nothing. A plan of the workspace's
+//! plans directory is checked as one of its plans, as `plan run plans` runs
+//! it: a file a plan it depends on writes is no missing read.
 //!
 //! # API surface
 //!
@@ -34,7 +36,10 @@ use roko_learn::efficiency::AgentEfficiencyEvent;
 
 use crate::agent_exec::{AgentCapture, AgentExecOpts, run_agent};
 use crate::model_selection::resolve_planner_model;
-use crate::plan_validate::{PlanDiagnostics, Severity, validate_plan_text};
+use crate::plan_policy::PlanOutputs;
+use crate::plan_validate::{
+    PlanDiagnostics, Severity, collect_set_output_paths, validate_plan_text,
+};
 use crate::runner::tui_bridge::TuiBridge;
 use crate::task_parser::{TasksFile, repair_toml};
 
@@ -102,24 +107,38 @@ impl PlanSourceReport {
 ///
 /// `plan_dir` is where the plan lives or is about to: its plan-relative files
 /// (a `[task.accept]` test) resolve there, so a plan validates here exactly
-/// as `roko plan validate` checks it on its own once saved
-/// ([`validate_plan_text`]), and is refused on what `plan run` and the
-/// runner's plan loader refuse it on ([`PlanDiagnostics::blocking`]): a
-/// source that does not parse (PLAN_001, PLAN_034), and a missing read
-/// prerequisite, which the lint shows as a PLAN_030/031 warning and a run
-/// refuses as `PLAN_CONTEXT_MISSING`, among them.
+/// as `roko plan validate` checks it once saved ([`validate_plan_text`]),
+/// and is refused on what `plan run` and the runner's plan loader refuse it
+/// on ([`PlanDiagnostics::blocking`]): a source that does not parse
+/// (PLAN_001, PLAN_034), and a missing read prerequisite, which the lint
+/// shows as a PLAN_030/031 warning and a run refuses as
+/// `PLAN_CONTEXT_MISSING`, among them.
+///
+/// A plan in the workspace's plans directory, where the editor, serve's
+/// plan routes and `roko plan revise` find a plan, is checked as one of the
+/// plans there, as `plan validate plans` and `plan run plans` check it
+/// ([`collect_set_output_paths`], with `toml` in place of its file): a task
+/// may read a file that a plan it depends on (`depends_on_plan`) writes,
+/// since the set runs that plan first. A plan elsewhere is checked on its
+/// own.
 pub fn validate_plan_source(
     workdir: &Path,
     plan_dir: &Path,
     toml: &str,
     models: &IndexMap<String, ModelProfile>,
 ) -> PlanSourceReport {
+    let plans = crate::plan::plans_dir(workdir);
+    let plan_outputs = if plan_dir.starts_with(&plans) {
+        collect_set_output_paths(&plans, &plan_dir.join("tasks.toml"), toml)
+    } else {
+        PlanOutputs::new()
+    };
     PlanSourceReport::of(&validate_plan_text(
         plan_dir,
         toml,
         Some(models),
         Some(workdir),
-        &crate::plan_policy::PlanOutputs::new(),
+        &plan_outputs,
     ))
 }
 
@@ -857,7 +876,10 @@ impl AuthoringSpend {
             api_equiv_usd: call.api_equiv_usd,
             price_snapshot_id: call.price_snapshot_id.clone(),
         };
-        self.append("costs.jsonl", &cost_record).await;
+        let costs = roko_learn::costs_log::CostsLog::at(self.learn_dir.join("costs.jsonl"));
+        if let Err(error) = costs.append(&cost_record).await {
+            self.warn_unwritten(costs.path(), &error);
+        }
 
         let efficiency_event = AgentEfficiencyEvent {
             agent_id: scope.clone(),
@@ -897,7 +919,7 @@ impl AuthoringSpend {
             strategy_attempted: String::new(),
             timestamp,
         };
-        self.append("efficiency.jsonl", &efficiency_event).await;
+        self.append_efficiency(&efficiency_event).await;
 
         if let Some(live) = &self.live {
             live.token_usage(
@@ -934,9 +956,10 @@ impl AuthoringSpend {
         }
     }
 
-    async fn append(&self, file_name: &str, record: &impl serde::Serialize) {
-        let path = self.learn_dir.join(file_name);
-        let line = match serde_json::to_string(record) {
+    /// Append `event` to `efficiency.jsonl`.
+    async fn append_efficiency(&self, event: &impl serde::Serialize) {
+        let path = self.learn_dir.join("efficiency.jsonl");
+        let line = match serde_json::to_string(event) {
             Ok(line) => line,
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "authoring spend serialization failed");
@@ -953,14 +976,18 @@ impl AuthoringSpend {
             .map_err(std::io::Error::other)
             .and_then(|result| result.map(|_| ()))
         {
-            tracing::warn!(
-                path = %path.display(),
-                plan_id = %self.plan_id,
-                task_id = %self.task_id,
-                %error,
-                "authoring spend write failed (best-effort)"
-            );
+            self.warn_unwritten(&path, &error);
         }
+    }
+
+    fn warn_unwritten(&self, path: &Path, error: &std::io::Error) {
+        tracing::warn!(
+            path = %path.display(),
+            plan_id = %self.plan_id,
+            task_id = %self.task_id,
+            %error,
+            "authoring spend write failed (best-effort)"
+        );
     }
 }
 
@@ -1401,6 +1428,78 @@ command = "grep -q '///' src/parser.rs"
             assert_eq!(run, saved, "{name}: a run's validation and the save");
             assert_eq!(loaded, saved, "{name}: the loader and the save");
         }
+    }
+
+    /// Plan `a`, which writes `b-input.md`, and plan `b`, which reads it and
+    /// depends on `a` (`depends_on_plan`), so a set of both runs `a` first.
+    const WRITES_THE_INPUT: &str = r#"[meta]
+plan = "a"
+
+[[task]]
+id = "T1"
+title = "Write the input"
+role = "implementer"
+files = ["b-input.md"]
+
+[[task.verify]]
+phase = "test"
+command = "test -f b-input.md"
+"#;
+    const READS_THE_INPUT: &str = r#"[meta]
+plan = "b"
+
+[[task]]
+id = "T1"
+title = "Summarize the input"
+role = "implementer"
+files = ["b-summary.md"]
+depends_on_plan = ["a"]
+
+[task.context]
+read_files = [{ path = "b-input.md", why = "plan a writes it" }]
+
+[[task.verify]]
+phase = "test"
+command = "test -f b-summary.md"
+"#;
+
+    /// gap-574794: the save checks a plan of the workspace's plans as one of
+    /// that set, as `plan validate plans` and `plan run plans` check it: `b`
+    /// reads `b-input.md`, which `a`, the plan it depends on, writes, so `b`
+    /// saves beside `a`, new or over its own file. With no `a` beside it,
+    /// nothing `b` waits for writes the file, and the save refuses `b`.
+    #[test]
+    fn the_save_takes_a_plan_that_reads_what_a_plan_beside_it_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path();
+        let plans = workdir.join("plans");
+        std::fs::create_dir_all(plans.join("a")).unwrap();
+        std::fs::write(plans.join("a/tasks.toml"), WRITES_THE_INPUT).unwrap();
+        let tasks_path = plans.join("b/tasks.toml");
+
+        // New beside `a`, then over its own file.
+        for _ in 0..2 {
+            let report =
+                save_plan_source(workdir, &tasks_path, READS_THE_INPUT, &empty_models()).unwrap();
+            assert!(report.valid, "{:?}", report.diagnostics);
+            assert_eq!(
+                std::fs::read_to_string(&tasks_path).unwrap(),
+                READS_THE_INPUT
+            );
+        }
+
+        let alone = tempfile::tempdir().unwrap();
+        let tasks_path = alone.path().join("plans/b/tasks.toml");
+        let report =
+            save_plan_source(alone.path(), &tasks_path, READS_THE_INPUT, &empty_models()).unwrap();
+        let errors: Vec<String> = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| finding(&diagnostic.rule_id, diagnostic.task_id.as_deref()))
+            .collect();
+        assert_eq!(errors, ["PLAN_CONTEXT_MISSING [T1]"], "{report:?}");
+        assert!(!tasks_path.exists());
     }
 
     /// The starter plan validates without errors.

@@ -475,7 +475,12 @@ impl GraphTaskDispatcher {
             role,
             tui: self.tui_bridge.as_ref(),
         };
-        rows.write(call).await;
+        // The task ledger recorded the call; once its row lands, the daily
+        // ceiling reads that spend from the log (bug-219ca7).
+        if rows.write(call).await {
+            self.task_spend
+                .record_logged(f64::from(call.usage.cost_usd), call.priced);
+        }
     }
 
     /// The audit workers' [`CallLog`] ([`AuditCallRows`], gap-dd9c2e): the
@@ -519,8 +524,9 @@ struct SideCallRows<'a> {
 impl SideCallRows<'_> {
     /// Append `call`'s cost row and efficiency row, best-effort: a row that
     /// is not written is logged. The hub hears its cost as a
-    /// `side_call_usd.<role>` efficiency event (bug-11e54b).
-    async fn write(&self, call: &SideCall) {
+    /// `side_call_usd.<role>` efficiency event (bug-11e54b). Returns whether
+    /// the cost row reached the costs log.
+    async fn write(&self, call: &SideCall) -> bool {
         let Self {
             costs_path,
             efficiency_path,
@@ -538,7 +544,7 @@ impl SideCallRows<'_> {
             u64::from(call.usage.output_tokens),
         );
         let cost_usd = f64::from(call.usage.cost_usd);
-        let mut lines = Vec::new();
+        let mut cost_logged = false;
         if let Some(path) = costs_path {
             let record = CostRecord {
                 timestamp: timestamp.clone(),
@@ -564,7 +570,20 @@ impl SideCallRows<'_> {
                 attempt_key: attempt_key.to_string(),
                 row: call.served_row(&record),
             };
-            lines.push((path, serde_json::to_string(&row)));
+            match roko_learn::costs_log::CostsLog::at(path)
+                .append_row(&row)
+                .await
+            {
+                Ok(()) => cost_logged = true,
+                Err(error) => tracing::warn!(
+                    plan_id,
+                    task_id,
+                    role,
+                    path = %path.display(),
+                    %error,
+                    "side call row not written (best-effort)"
+                ),
+            }
         }
         if let Some(path) = efficiency_path {
             let event = roko_learn::efficiency::AgentEfficiencyEvent {
@@ -598,10 +617,7 @@ impl SideCallRows<'_> {
                 attempt_key: attempt_key.to_string(),
                 row: call.served_row(&event),
             };
-            lines.push((path, serde_json::to_string(&row)));
-        }
-        for (path, line) in lines {
-            let written = match line {
+            let written = match serde_json::to_string(&row) {
                 Ok(line) => append_jsonl_line_async(path.to_path_buf(), line)
                     .await
                     .map_err(|error| error.to_string()),
@@ -625,6 +641,7 @@ impl SideCallRows<'_> {
                 .map(|key| key.attempt);
             tui.try_efficiency_event(plan_id, task_id, attempt, &metric, cost_usd);
         }
+        cost_logged
     }
 }
 

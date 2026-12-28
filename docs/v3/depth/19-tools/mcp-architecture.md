@@ -152,9 +152,13 @@ header; `${NAME}` placeholders are left for Claude Code to expand; and an
 it is. `--strict-mcp-config` keeps out every MCP server roko does not pass (on a
 machine with a managed MCP config Claude Code refuses both flags, and roko refuses
 to start a run that has an MCP config). Claude Code runs the servers and their tool
-calls itself, so no tier but `untrusted` reaches those calls; under a role's contract,
-a PreToolUse hook (`roko hook pre-tool-use mcp`) holds each MCP tool call to the
-contract's tool policy. `roko agent chat`'s streaming turn passes the config file
+calls itself; under a role's contract, a PreToolUse hook (`roko hook pre-tool-use
+mcp`) holds each MCP tool call to the contract's tool policy and to its server's
+tier, as roko's own loop does: roko lists the servers' tools when it spawns the run,
+once per config in a process, and hands the hook what each tool needs by its
+annotations and each server's tier in a file of the run's own, its SHA-256 on the
+hook's command line (`claude_cli_agent/mcp_grants.rs`, SR2-06). Without a contract
+no tier but `untrusted` reaches those calls. `roko agent chat`'s streaming turn passes the config file
 to Claude Code as it is (bug-ca30d6), so a file in roko's `servers` shape gives that
 turn no servers.
 

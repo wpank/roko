@@ -159,11 +159,15 @@ impl Default for ConfigMigrator {
 ///
 /// The v1 -> v2 migration renames them when it loads an older file, and
 /// config editors use the table to write the v2 name for a v1 key.
+///
+/// v1's `budget.max_session_usd` is not renamed: schema v2 names the session
+/// cap so (`BudgetConfig::max_session_usd`), and a file without
+/// `schema_version` loads as v1, so renaming it would turn a session cap into
+/// a plan cap.
 pub const V1_RENAMED_KEYS: &[(&str, &str, &str)] = &[
     ("agent", "model", "default_model"),
     ("agent", "backend", "default_backend"),
     ("agent", "effort", "default_effort"),
-    ("budget", "max_session_usd", "max_plan_usd"),
     ("budget", "max_agent_usd", "max_turn_usd"),
 ];
 
@@ -3390,7 +3394,11 @@ max_agent_usd = 2.0
             Some("legacy-model")
         );
         assert!(value["agent"].get("model").is_none());
-        assert_eq!(value["budget"]["max_plan_usd"].as_float(), Some(25.0));
+        assert_eq!(value["budget"]["max_turn_usd"].as_float(), Some(2.0));
+        // gap-027d52: the session cap keeps its name, so a file that sets it
+        // without `schema_version` does not cap plans instead.
+        assert_eq!(value["budget"]["max_session_usd"].as_float(), Some(25.0));
+        assert!(value["budget"].get("max_plan_usd").is_none());
     }
 
     #[test]

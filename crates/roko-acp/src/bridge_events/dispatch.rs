@@ -49,6 +49,71 @@ use super::{
 use roko_agent::safety::DataLlmBoundary;
 use roko_agent::safety::SafetyLayer;
 use roko_agent::safety::capabilities::PluginTier;
+use roko_agent::tool_loop::TurnBudget;
+use roko_learn::spend_ceilings::SpendGuard;
+
+// ── The prompt's spend ceilings ──────────────────────────────────────
+
+/// A prompt's spend guard as roko's tool loop asks it before each model
+/// call (bug-6e4288): each call is priced by the cost its usage reports,
+/// else by ACP's pricing row for `slug`, as the prompt's cost is; a call
+/// neither prices is unknown spend.
+#[derive(Debug)]
+struct PromptSpend {
+    guard: Arc<SpendGuard>,
+    slug: String,
+}
+
+impl TurnBudget for PromptSpend {
+    fn refuse_turn(&self) -> Option<String> {
+        self.guard.refuse_turn()
+    }
+
+    fn record_turn(&self, usage: &roko_agent::Usage) {
+        let (input, output, cached) = (
+            u64::from(usage.input_tokens),
+            u64::from(usage.output_tokens),
+            u64::from(usage.cache_read_tokens),
+        );
+        let cost = if usage.cost_usd > 0.0 {
+            Some(f64::from(usage.cost_usd))
+        } else if input + output + cached == 0 {
+            Some(0.0)
+        } else {
+            super::calculate_cost_for_model_slug(&self.slug, input, output, cached)
+        };
+        self.guard.record_call(cost.unwrap_or(0.0), cost.is_some());
+    }
+}
+
+/// What a tool loop on `slug` asks before each model call, when the prompt
+/// is held to a ceiling.
+fn prompt_turn_budget(spend: Option<&Arc<SpendGuard>>, slug: &str) -> Option<Arc<dyn TurnBudget>> {
+    spend.map(|guard| {
+        Arc::new(PromptSpend {
+            guard: Arc::clone(guard),
+            slug: slug.to_string(),
+        }) as Arc<dyn TurnBudget>
+    })
+}
+
+/// Refuse a model call outside roko's tool loop once `spend` admits no more:
+/// the editor hears why, and the prompt ends.
+async fn admit_model_call(
+    spend: Option<&Arc<SpendGuard>>,
+    event_sender: &mpsc::Sender<CognitiveEvent>,
+) -> Result<()> {
+    let Some(spend) = spend else {
+        return Ok(());
+    };
+    match spend.admit_async().await {
+        Ok(_) => Ok(()),
+        Err(stop) => {
+            emit_dispatch_failure(event_sender, format!("Error: {stop}")).await;
+            Err(BridgeEventsError::SpendCeiling(stop))
+        }
+    }
+}
 
 // ── Anthropic Messages API dispatch ──────────────────────────────────
 
@@ -71,6 +136,8 @@ pub(crate) async fn run_anthropic_cognitive_task(
     // The session's contract role, whose contract the tool loop's dispatcher
     // holds every tool call to. Passed verbatim to run_anthropic_tool_loop.
     role: &str,
+    // What the prompt's model calls are held to, when it has ceilings.
+    spend: Option<Arc<SpendGuard>>,
     cancel_token: CancelToken,
     event_sender: mpsc::Sender<CognitiveEvent>,
 ) -> Result<()> {
@@ -111,6 +178,7 @@ pub(crate) async fn run_anthropic_cognitive_task(
             tool_capabilities,
             None, // single-agent chat path: all tools allowed
             role,
+            spend.as_ref(),
             Arc::clone(&provider_health),
             Arc::clone(&rate_limiter),
             cancel_token.clone(),
@@ -123,6 +191,7 @@ pub(crate) async fn run_anthropic_cognitive_task(
     }
 
     // Fallback: plain streaming with no tool execution loop.
+    admit_model_call(spend.as_ref(), &event_sender).await?;
     let caller = ModelCallService::new(model_key.to_string())
         .with_config(model_call_config.clone())
         .with_working_dir(workdir)
@@ -167,6 +236,8 @@ pub(crate) async fn run_anthropic_tool_loop(
     // The session's contract role: the dispatcher holds every tool call to its
     // contract, and an MCP tool whose own name it forbids is refused.
     role: &str,
+    // What the prompt's model calls are held to: the loop asks before each.
+    spend: Option<&Arc<SpendGuard>>,
     provider_health: Arc<ProviderHealthRegistry>,
     rate_limiter: Arc<ProviderRateLimiter>,
     cancel_token: CancelToken,
@@ -266,7 +337,8 @@ pub(crate) async fn run_anthropic_tool_loop(
     let tool_loop = ToolLoop::new(translator, dispatcher, backend)
         .with_max_iterations(DEFAULT_MAX_TOOL_ITERATIONS)
         .with_context_token_limit(context_limit)
-        .with_optional_data_llm(data_llm);
+        .with_optional_data_llm(data_llm)
+        .with_optional_turn_budget(prompt_turn_budget(spend, slug));
 
     let (chunk_sender, chunk_receiver) = mpsc::channel::<roko_agent::tool_loop::StreamEvent>(256);
     let forwarder = tokio::spawn(forward_tool_loop_stream_chunks(
@@ -639,6 +711,8 @@ pub(crate) async fn run_openai_compat_cognitive_task(
     // The session's contract role, whose contract the tool loops' dispatcher
     // holds every tool call to.
     role: &str,
+    // What the prompt's model calls are held to, when it has ceilings.
+    spend: Option<Arc<SpendGuard>>,
     cancel_token: CancelToken,
     event_sender: mpsc::Sender<CognitiveEvent>,
 ) -> Result<()> {
@@ -690,6 +764,7 @@ pub(crate) async fn run_openai_compat_cognitive_task(
             role,
             tool_safety.clone(),
             data_llm.clone(),
+            spend.as_ref(),
             cancel_token.clone(),
             event_sender.clone(),
         )
@@ -714,6 +789,7 @@ pub(crate) async fn run_openai_compat_cognitive_task(
             tool_safety,
             data_llm,
             &roko_config.agent.env_passthrough,
+            spend.as_ref(),
             cancel_token.clone(),
             event_sender.clone(),
         )
@@ -726,6 +802,7 @@ pub(crate) async fn run_openai_compat_cognitive_task(
     // Thread session MCP servers as a --mcp-config file for Claude CLI dispatch.
     // If no session-attached servers produced a written config, fall back to the
     // auto-discovered workspace `.mcp.json` path resolved at session creation time.
+    admit_model_call(spend.as_ref(), &event_sender).await?;
     let mut caller = ModelCallService::new(model_key.to_string())
         .with_config(roko_config.clone())
         .with_working_dir(workdir)
@@ -903,6 +980,8 @@ pub(crate) async fn run_openai_compat_mcp_tool_loop(
     safety: SafetyLayer,
     // The boundary tainted tool output goes through (`acp_data_llm`).
     data_llm: Option<Arc<DataLlmBoundary>>,
+    // What the prompt's model calls are held to: the loop asks before each.
+    spend: Option<&Arc<SpendGuard>>,
     cancel_token: CancelToken,
     event_sender: mpsc::Sender<CognitiveEvent>,
 ) -> Result<bool> {
@@ -987,7 +1066,8 @@ pub(crate) async fn run_openai_compat_mcp_tool_loop(
     let tool_loop = ToolLoop::new(translator, dispatcher, backend)
         .with_max_iterations(DEFAULT_MAX_TOOL_ITERATIONS)
         .with_context_token_limit(context_limit)
-        .with_optional_data_llm(data_llm);
+        .with_optional_data_llm(data_llm)
+        .with_optional_turn_budget(prompt_turn_budget(spend, &resolved.slug));
 
     let (chunk_sender, chunk_receiver) = mpsc::channel::<roko_agent::tool_loop::StreamEvent>(256);
     let forwarder = tokio::spawn(forward_tool_loop_stream_chunks(
@@ -1097,6 +1177,8 @@ pub(crate) async fn run_openai_compat_builtin_tool_loop(
     data_llm: Option<Arc<DataLlmBoundary>>,
     // `[agent] env_passthrough`: variables the `bash` tool may inherit.
     env_passthrough: &[String],
+    // What the prompt's model calls are held to: the loop asks before each.
+    spend: Option<&Arc<SpendGuard>>,
     cancel_token: CancelToken,
     event_sender: mpsc::Sender<CognitiveEvent>,
 ) -> Result<bool> {
@@ -1146,7 +1228,8 @@ pub(crate) async fn run_openai_compat_builtin_tool_loop(
     let tool_loop = ToolLoop::new(translator, dispatcher, backend)
         .with_max_iterations(DEFAULT_MAX_TOOL_ITERATIONS)
         .with_context_token_limit(context_limit)
-        .with_optional_data_llm(data_llm);
+        .with_optional_data_llm(data_llm)
+        .with_optional_turn_budget(prompt_turn_budget(spend, &resolved.slug));
 
     let (chunk_sender, chunk_receiver) = mpsc::channel::<roko_agent::tool_loop::StreamEvent>(256);
     let forwarder = tokio::spawn(forward_tool_loop_stream_chunks(

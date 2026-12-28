@@ -1445,7 +1445,8 @@ fn merge_knowledge_group(entries: &[&KnowledgeEntry]) -> KnowledgeEntry {
     let tier = match highest_tier {
         KnowledgeTier::Transient => KnowledgeTier::Working,
         KnowledgeTier::Working => KnowledgeTier::Consolidated,
-        KnowledgeTier::Consolidated => KnowledgeTier::Consolidated,
+        // An entry this binary makes never takes a tier it does not know.
+        KnowledgeTier::Consolidated | KnowledgeTier::Unknown(_) => KnowledgeTier::Consolidated,
         KnowledgeTier::Persistent => KnowledgeTier::Persistent,
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

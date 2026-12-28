@@ -43,6 +43,8 @@ pub(crate) async fn require_route_permission(
         )
             .into_response();
     };
+    // Owned, so no borrow of the request lives across the role's read.
+    let context = context.clone();
 
     // These identities have already passed their narrower protocol-specific
     // checks in `require_api_key`: concrete AgentCapability for agents and an
@@ -53,11 +55,12 @@ pub(crate) async fn require_route_permission(
 
     let actor = context.user_id.as_deref().unwrap_or("unknown");
     let role = if context.method == AuthMethod::Jwt {
-        context
-            .user_id
-            .as_deref()
-            .and_then(|user_id| super::team::role_for_member(&state.workdir, user_id))
-            .unwrap_or(Role::Viewer)
+        match context.user_id.as_deref() {
+            Some(user_id) => super::team::role_for_member(&state.workdir, user_id)
+                .await
+                .unwrap_or(Role::Viewer),
+            None => Role::Viewer,
+        }
     } else {
         scope_to_role(&context.scope)
     };

@@ -78,6 +78,7 @@ pub mod anthropic_api;
 pub mod cerebras;
 pub mod claude_cli;
 pub mod codex_cli;
+pub mod contract_support;
 pub mod cursor_acp;
 pub mod cursor_cli;
 pub mod error_classify;
@@ -91,6 +92,7 @@ pub mod pre_flight;
 pub use anthropic_api::AnthropicApiAdapter;
 pub use cerebras::CerebrasAdapter;
 pub use claude_cli::{ClaudeCliAdapter, CodexCliAdapter};
+pub use contract_support::{ContractEnforcement, ContractRestriction, unenforced_restriction};
 pub use cursor_acp::CursorAcpAdapter;
 pub use cursor_cli::CursorCliAdapter;
 pub use gemini_cli::GeminiCliAdapter;
@@ -194,9 +196,51 @@ pub fn adapter_for_kind(kind: ProviderKind) -> &'static dyn ProviderAdapter {
     }
 }
 
+/// [`create_agent_for_model`] for async callers (ASYNC-10).
+///
+/// An agent whose options name an MCP config ([`AgentOptions::mcp_config`])
+/// and carry no MCP tools found before discovers them as it is built: it
+/// starts each server and waits for its `initialize` and `tools/list`. Built
+/// in place, that would hold the calling thread for the whole discovery, and
+/// on a current-thread runtime (a Graph run's) every task beside it. Such an
+/// agent is built on tokio's blocking pool, under the safety layer the
+/// caller's thread has in scope, while the caller awaits it; any other is
+/// built in place, as building it is quick.
+///
+/// # Errors
+///
+/// As [`create_agent_for_model`].
+pub async fn create_agent_for_model_async(
+    config: &RokoConfig,
+    model_key: &str,
+    options: AgentOptions,
+) -> Result<Box<dyn Agent>, AgentCreationError> {
+    let discovers_mcp_tools = options.mcp_config.is_some()
+        && options.pre_discovered_mcp_runtime.is_none()
+        && options.pre_discovered_mcp_tools.is_none();
+    if !discovers_mcp_tools {
+        return create_agent_for_model(config, model_key, options);
+    }
+    let config = config.clone();
+    let model_key = model_key.to_string();
+    let layer = current_safety_layer();
+    tokio::task::spawn_blocking(move || {
+        with_safety_layer(layer, || {
+            create_agent_for_model(&config, &model_key, options)
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(AgentCreationError::MissingConfig(format!(
+            "building the agent stopped: {error}"
+        )))
+    })
+}
+
 /// Resolve a model key and create a configured agent for it.
 ///
 /// This is the unified entrypoint for provider-aware agent construction.
+/// Async callers use [`create_agent_for_model_async`].
 #[must_use]
 pub fn create_agent_for_model(
     config: &RokoConfig,
@@ -353,6 +397,10 @@ pub fn create_agent_for_model(
     }
 
     let adapter = adapter_for_kind(provider_config.kind);
+    // An agent its adapter cannot hold to the run's contract is never built
+    // (`contract_support`): the run fails closed instead of running the
+    // agent without the restriction.
+    contract_support::refuse_unenforced_contract(adapter, &provider_config, &options)?;
 
     // Every Graph task carries its tier's turn cap. Say so when this
     // provider cannot bound its own loop, instead of dropping the cap.
@@ -918,6 +966,22 @@ pub trait ProviderAdapter: Send + Sync {
     /// [`create_agent_for_model`] reports a setting the adapter ignores.
     fn honours_thinking_config(&self, _model: &ModelProfile) -> bool {
         false
+    }
+
+    /// Which of a contract's restrictions this adapter's agent for
+    /// `provider` is held to ([`contract_support`]); a contract that
+    /// restricts one it is not held to is refused.
+    ///
+    /// Defaults to all of them for an adapter whose agents run roko's own
+    /// tool loop ([`Self::supports_local_tool_runtime`]), which holds every
+    /// call to the run's contract, and to none for one whose agent runs its
+    /// own tools, so that a newly added adapter fails closed.
+    fn contract_enforcement(&self, _provider: &ProviderConfig) -> ContractEnforcement {
+        if self.supports_local_tool_runtime() {
+            ContractEnforcement::ALL
+        } else {
+            ContractEnforcement::NONE
+        }
     }
 }
 
@@ -1495,9 +1559,17 @@ pub enum AgentCreationError {
     )]
     LocalToolsUnsupported(ProviderKind),
     #[error(
-        "Provider {0:?} cannot enforce a tool allowlist: its built-in tools have no binding allowlist"
+        "Provider {provider:?} cannot hold its agent to {}, so roko does not run it there: a \
+         provider that cannot enforce a contract fails closed",
+        contract_support::contract_restriction_text(.role, .restriction)
     )]
-    ToolAllowlistUnsupported(ProviderKind),
+    ContractUnenforceable {
+        provider: ProviderKind,
+        /// The contract's role.
+        role: String,
+        /// What the contract restricts that the provider cannot enforce.
+        restriction: ContractRestriction,
+    },
     #[error(
         "Provider {provider:?} cannot take the argument {argument:?} under a contract that \
          restricts its tools: it would widen what the agent may call"

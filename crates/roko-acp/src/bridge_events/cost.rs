@@ -465,6 +465,61 @@ pub(crate) fn acp_efficiency_event(
     }
 }
 
+/// Whether `event`'s cost is known: its call used no tokens, or ACP's
+/// pricing table has a row for its model. Otherwise its $0 is an unknown
+/// cost (bug-6e4288).
+pub(crate) fn acp_cost_is_priced(event: &AgentEfficiencyEvent) -> bool {
+    let (input, output, cached) = (
+        event.input_tokens,
+        event.output_tokens,
+        event.cache_read_tokens,
+    );
+    input + output + cached == 0
+        || calculate_cost_for_model_slug(&event.model, input, output, cached).is_some()
+}
+
+/// Append a prompt's cost row, from its efficiency event, to
+/// `.roko/learn/costs.jsonl`, where the daily ceiling and `roko status`
+/// read spend (bug-219ca7), and wait for the write. A failure is logged and
+/// swallowed.
+pub(crate) async fn append_acp_cost_row(
+    workdir: &Path,
+    session_id: &str,
+    event: &AgentEfficiencyEvent,
+    priced: bool,
+) {
+    let record = roko_learn::costs_db::CostRecord {
+        timestamp: event.timestamp.clone(),
+        model: event.model.clone(),
+        provider: event.backend.clone(),
+        role: "acp".to_string(),
+        plan_id: String::new(),
+        task_id: String::new(),
+        complexity_band: "standard".to_string(),
+        input_tokens: event.input_tokens,
+        output_tokens: event.output_tokens,
+        cached_tokens: event.cache_read_tokens,
+        cost_usd: event.cost_usd,
+        duration_ms: event.duration_ms,
+        success: event.outcome == "success",
+        session_id: session_id.to_string(),
+        cost_source: roko_learn::telemetry::CostSource::Unknown,
+        priced: Some(priced),
+        api_equiv_usd: None,
+        price_snapshot_id: None,
+    };
+    let costs = roko_learn::costs_log::CostsLog::at(
+        roko_core::layout::RokoLayout::for_project(workdir).costs_path(),
+    );
+    if let Err(error) = costs.append(&record).await {
+        tracing::warn!(
+            path = %costs.path().display(),
+            %error,
+            "an ACP prompt's cost row was not written"
+        );
+    }
+}
+
 /// Append an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl` and
 /// wait for the write.
 ///
@@ -643,12 +698,7 @@ pub(crate) fn truncate_assistant_history(text: &str) -> String {
 
 /// Maps a knowledge tier to its human-readable label.
 pub(crate) fn knowledge_tier_label(tier: KnowledgeTier) -> &'static str {
-    match tier {
-        KnowledgeTier::Transient => "transient",
-        KnowledgeTier::Working => "working",
-        KnowledgeTier::Consolidated => "consolidated",
-        KnowledgeTier::Persistent => "persistent",
-    }
+    tier.as_str()
 }
 
 pub(crate) fn score_to_confidence(score: f64) -> f64 {

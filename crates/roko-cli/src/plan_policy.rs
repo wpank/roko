@@ -344,6 +344,9 @@ pub struct PlanPolicyViolation {
     pub task_id: Option<String>,
     pub rule: &'static PlanRule,
     pub message: String,
+    /// The declared read a missing read prerequisite (`PLAN_CONTEXT_MISSING`)
+    /// is about, which the lint's form of the finding names too.
+    pub file: Option<String>,
 }
 
 impl PlanPolicyViolation {
@@ -352,6 +355,7 @@ impl PlanPolicyViolation {
             task_id: None,
             rule,
             message: message.into(),
+            file: None,
         }
     }
 
@@ -360,6 +364,7 @@ impl PlanPolicyViolation {
             task_id: Some(task.id.clone()),
             rule,
             message: message.into(),
+            file: None,
         }
     }
 }
@@ -881,14 +886,18 @@ pub fn validate_plan_context(
             let full_path = workspace_root.join(&relative);
             if !full_path.exists() {
                 if !dependency_outputs.contains(&read_file.path) {
-                    issues.push(PlanPolicyViolation::task(
-                        task,
-                        &rules::PLAN_CONTEXT_MISSING,
-                        format!(
-                            "declared context file `{}` does not exist and no dependency produces it",
-                            read_file.path
-                        ),
-                    ));
+                    issues.push(PlanPolicyViolation {
+                        file: Some(read_file.path.clone()),
+                        ..PlanPolicyViolation::task(
+                            task,
+                            &rules::PLAN_CONTEXT_MISSING,
+                            format!(
+                                "declared context file `{}` does not exist and no dependency \
+                                 produces it",
+                                read_file.path
+                            ),
+                        )
+                    });
                 }
                 continue;
             }

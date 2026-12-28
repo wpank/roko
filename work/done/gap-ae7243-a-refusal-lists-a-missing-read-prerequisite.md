@@ -2,14 +2,15 @@
 id = "gap-ae7243"
 kind = "gap"
 title = "A refusal lists a missing read prerequisite twice: as_refusal keeps the lint's PLAN_030/031 warning beside the PLAN_CONTEXT_MISSING error, so plan run and the save count 1 error and 1 warning for one file"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/plan_validate"]
 created = 2026-12-22
-updated = 2026-12-22
-last_verified = 2026-12-22
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "5cf41106e"
 source = "work/r3-plan-prereqs (gap-58670f), 2026-12-22: roko plan run plans/reads --dry-run"
 discovered_from = "gap-58670f"
 anchors = ["crates/roko-cli/src/plan_validate.rs::PlanDiagnostics::as_refusal"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["gap-9310eb", "gap-58670f"], 
 
 [[verify]]
 command = "grep -rqw 'fn a_refusal_lists_a_missing_read_once' crates/roko-cli/src && cargo test -p roko-cli --lib a_refusal_lists_a_missing_read_once"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:41:32Z"
+commit = "5cf41106e"
+by = "r3-plan-followups (refactor round 3)"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "5cf41106e: PlanDiagnostics::as_refusal lists a missing read prerequisite once, as the PLAN_CONTEXT_MISSING that refuses the run, and leaves out the PLAN_030/PLAN_031 warning the lint shows for the same task and file. It keeps the policy form because that is the one PlanDiagnostics::blocking holds (gap-9310eb): every refusing layer counts it as its error and the runner plan loader names it, while PLAN_030/PLAN_031 are warnings of rules that block nothing. A finding about a missing read names its file (Diagnostic::file, PlanPolicyViolation::file, not in --json), and PlanRule::lint_reports_as lists both lint forms (PLAN_030 and PLAN_031; it named PLAN_031 alone). plan validate text, --json and --strict unchanged. Red first on main: a_refusal_lists_a_missing_read_once failed (2 errors and 2 warnings for two missing reads), and the main binary printed both lines and 1 error and 1 warning for roko plan run plans/reads --dry-run; the branch binary prints the read once and 1 error. At 5cf41106e: cargo test -p roko-cli --lib a_refusal_lists_a_missing_read_once passes (1 passed, refusal text pinned); tests/plan_validate.rs plan_run_lists_a_missing_read_prerequisite_once checks the binary. With the next commit: rcargo test -p roko-cli --no-fail-fast 4421 passed, 0 failed (tests/plan_validate.rs 31, tests/plan_validation.rs 44); roko-serve routes::plans 82 and tests/plan_authoring.rs 19 passed; clippy -p roko-cli --no-deps -D warnings and nightly fmt clean."
 +++
 
 ## Problem

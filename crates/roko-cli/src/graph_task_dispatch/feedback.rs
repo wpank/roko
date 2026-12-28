@@ -608,17 +608,23 @@ impl GraphTaskDispatcher {
             };
             match serde_json::to_string(&row) {
                 Ok(line) => {
-                    let path = costs_path.clone();
+                    let costs = roko_learn::costs_log::CostsLog::at(costs_path);
                     let plan_id = spec.plan_id.clone();
                     let task_id = task.id.clone();
-                    crate::background_writes::spawn(&costs_path, async move {
-                        if let Err(error) = append_jsonl_line_async(path, line).await {
-                            tracing::warn!(
+                    // Once the row lands, the daily ceiling reads the call's
+                    // spend from the log, as the task ledger recorded it
+                    // (bug-219ca7).
+                    let task_spend = Arc::clone(&self.task_spend);
+                    let ledger_priced = self.dispatch_priced(dispatch);
+                    crate::background_writes::spawn(costs_path, async move {
+                        match costs.append_line(line).await {
+                            Ok(()) => task_spend.record_logged(cost_usd, ledger_priced),
+                            Err(error) => tracing::warn!(
                                 plan_id = %plan_id,
                                 task_id = %task_id,
                                 %error,
                                 "graph cost record write failed (best-effort)"
-                            );
+                            ),
                         }
                     });
                 }

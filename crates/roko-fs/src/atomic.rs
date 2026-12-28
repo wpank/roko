@@ -5,7 +5,8 @@
 //! their crash-durability contract is documented in `roko_core::io`. This
 //! module adds [`with_locked_json_transaction`]: a read, mutate and
 //! atomic-write cycle under a stable sibling lock file, for state files that
-//! several writers update.
+//! several writers update, and [`lock_sibling`], that lock alone, for a
+//! file whose writers read and replace it some other way.
 
 use fs2::FileExt;
 use serde::de::DeserializeOwned;
@@ -64,18 +65,7 @@ where
             "JSON transaction byte limit must be positive",
         )));
     }
-    let parent = parent_dir_for(path);
-    std::fs::create_dir_all(parent).map_err(E::from)?;
-
-    let lock_path = sibling_lock_path(path);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock_path)
-        .map_err(E::from)?;
-    FileExt::lock_exclusive(&lock).map_err(E::from)?;
+    let _lock = lock_sibling(path).map_err(E::from)?;
 
     let mut value = read_json_or_default_strict_bounded(path, max_bytes).map_err(E::from)?;
     let before = serde_json::to_vec(&value)
@@ -166,6 +156,30 @@ pub fn sibling_lock_path(target: &Path) -> PathBuf {
         .unwrap_or_else(|| OsString::from("artifact"));
     name.push(".lock");
     target.with_file_name(name)
+}
+
+/// Take the exclusive advisory lock on `target`'s stable sibling lock file
+/// ([`sibling_lock_path`]), held until the returned file is dropped.
+///
+/// It creates the lock file and `target`'s directory when missing, and waits
+/// while another holder has the lock. Every writer that reads, changes and
+/// replaces `target` takes it for the whole cycle, in this process or
+/// another, so no two cycles interleave and none loses the other's change.
+/// The lock file is its own inode, so replacing `target` never moves it.
+///
+/// # Errors
+///
+/// The directory or the lock file cannot be created, or the lock taken.
+pub fn lock_sibling(target: &Path) -> io::Result<std::fs::File> {
+    std::fs::create_dir_all(parent_dir_for(target))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(sibling_lock_path(target))?;
+    FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
 }
 
 /// The directory `path` lives in: its parent, or `.` for a bare file name.

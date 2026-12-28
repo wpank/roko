@@ -23,7 +23,8 @@ re-exported by `src/atomic.rs`) are roko-core's.
   directory it opens. serve and `roko knowledge archive` open it on `.roko/cold/`.
 - `with_locked_json_transaction` and its bounded variant (`src/atomic.rs`): read, change and atomically rewrite a
   JSON state file under a sibling lock file (`sibling_lock_path`). roko-learn's shared stores (cascade router,
-  provider health, playbooks, prompt experiments) and gate thresholds write through it.
+  provider health, playbooks, prompt experiments) and gate thresholds write through it. `lock_sibling` takes that
+  lock alone, for a file read and replaced some other way: roko-cli's `set_env_file_var` holds it on a `.env` file.
 - `src/log_rotation.rs`: `append_jsonl_line_sync` appends one line under the file's append lock (`lock_jsonl`) and
   rotates the file to `<stem>.<timestamp>.jsonl` once it passes a size limit; `discover_archives` finds the rotated
   files. Episodes and efficiency rows append through it, and the knowledge store takes its lock.

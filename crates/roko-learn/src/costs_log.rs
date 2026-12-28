@@ -1,17 +1,35 @@
-//! Append-only JSONL persistence for [`crate::costs_db::CostRecord`].
+//! `.roko/learn/costs.jsonl`: one [`CostRecord`] per paid model call, appended
+//! by the paths that make one (plan runs, chat, ACP, research, plan writing,
+//! distillation, roko serve; gap-48fca4 lists those that do not yet), and
+//! read back by `roko status`, the daily ceiling ([`crate::spend_ceilings`])
+//! and serve's views.
 //!
-//! `CostsDb` is intentionally in-memory. This module provides the durable,
-//! file-backed companion used by runtime wiring: append each completed call as
-//! one JSON line, then reload on process start.
+//! # One appender
+//!
+//! Every writer appends through [`CostsLog`]: one record per line, under the
+//! file's `<file>.lock`, rotated to a timestamped archive at the default
+//! `[resources] log_rotation_max_mb` (`roko_fs::log_rotation::append_jsonl_line_sync`).
+//! A writer that appended without the lock could land its row in an archive a
+//! concurrent rotation had just renamed away, and a reader of the live file
+//! would never see it.
+//!
+//! # Reading a day
+//!
+//! A record is appended before the rotation that archives it, so the rows of
+//! one UTC day are in the live file and in the archives rotated that day or
+//! later. [`CostsLog::spend_on`], [`CostsLog::daily_cost`] and [`DayLog`], the
+//! incremental reader behind the daily ceiling, read those, so a rotation
+//! hides no spend from them. [`CostsLog::read_all`] and the totals built on
+//! it read the live file only.
 
-use std::io;
+use std::collections::BTreeMap;
+use std::io::{self, BufRead as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{collections::HashMap, hash::Hash};
 
 use chrono::{DateTime, Utc};
-use tokio::fs::OpenOptions;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::costs_db::CostRecord;
 use crate::telemetry::CostSource;
@@ -27,21 +45,28 @@ pub struct DaySpend {
     pub unpriced_calls: usize,
 }
 
-/// Append-only JSONL log for [`CostRecord`] values.
+impl DaySpend {
+    /// Count `record` in this day's spend.
+    fn add(&mut self, record: &CostRecord) {
+        if is_unpriced(record) {
+            self.unpriced_calls += 1;
+        } else {
+            self.cost_usd += record.cost_usd;
+        }
+    }
+}
+
+/// The append-only JSONL log of [`CostRecord`] values (see the module docs).
 #[derive(Debug, Clone)]
 pub struct CostsLog {
     path: PathBuf,
-    fsync: bool,
 }
 
 impl CostsLog {
-    /// Construct a log at `path`.
+    /// The log at `path`. Its directory is made by the first append.
     #[must_use]
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            fsync: true,
-        }
+        Self { path: path.into() }
     }
 
     /// Create parent directories and return a log at `path`.
@@ -54,7 +79,7 @@ impl CostsLog {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        Ok(Self { path, fsync: true })
+        Ok(Self { path })
     }
 
     /// Path to the underlying JSONL file.
@@ -63,79 +88,70 @@ impl CostsLog {
         &self.path
     }
 
-    /// Disable fsync after appends.
-    #[must_use]
-    pub const fn without_fsync(mut self) -> Self {
-        self.fsync = false;
-        self
-    }
-
     /// Append one [`CostRecord`] as one JSON line.
-    ///
-    /// Each call opens, writes, optionally fsyncs, and closes the file.
-    /// For high-throughput paths (many concurrent agents), prefer collecting
-    /// records into a `Vec` and calling [`append_all`] in a periodic flush
-    /// to amortize the syscall overhead.
     ///
     /// # Errors
     ///
     /// Returns an error for serialization or file I/O failures.
     pub async fn append(&self, record: &CostRecord) -> io::Result<()> {
-        let mut line = serde_json::to_string(record)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        line.push('\n');
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .await?;
-        file.write_all(line.as_bytes()).await?;
-        file.flush().await?;
-        if self.fsync {
-            file.sync_data().await?;
-        }
-        Ok(())
+        self.append_row(record).await
     }
 
-    /// Append many records with one open/close cycle.
+    /// Append `records`, one line each.
     ///
     /// # Errors
     ///
     /// Returns an error for serialization or file I/O failures.
     pub async fn append_all(&self, records: &[CostRecord]) -> io::Result<()> {
-        if records.is_empty() {
+        let lines = records
+            .iter()
+            .map(serialize_row)
+            .collect::<io::Result<Vec<_>>>()?;
+        if lines.is_empty() {
             return Ok(());
         }
-        let mut buf = String::new();
-        for record in records {
-            let line = serde_json::to_string(record)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            buf.push_str(&line);
-            buf.push('\n');
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .await?;
-        file.write_all(buf.as_bytes()).await?;
-        file.flush().await?;
-        if self.fsync {
-            file.sync_data().await?;
-        }
-        Ok(())
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            lines.iter().try_for_each(|line| append_line(&path, line))
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
-    /// Return whether the log has fsync enabled.
+    /// Append `row`, a [`CostRecord`] or a row that flattens one beside more
+    /// fields (a plan run's attempt-keyed row), as one JSON line.
     ///
-    /// Callers that do high-frequency appends can check this and batch
-    /// records themselves before calling [`append_all`].
-    #[must_use]
-    pub const fn fsync_enabled(&self) -> bool {
-        self.fsync
+    /// # Errors
+    ///
+    /// Returns an error for serialization or file I/O failures.
+    pub async fn append_row(&self, row: &impl serde::Serialize) -> io::Result<()> {
+        self.append_line(serialize_row(row)?).await
     }
 
-    /// Read all valid records; malformed lines are skipped.
+    /// Append `line`, one row already serialized.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for file I/O failures.
+    pub async fn append_line(&self, line: String) -> io::Result<()> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || append_line(&path, &line))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// [`Self::append_line`] on the calling thread, for a caller outside the
+    /// async runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for file I/O failures.
+    pub fn append_line_sync(&self, line: &str) -> io::Result<()> {
+        append_line(&self.path, line)
+    }
+
+    /// Read all valid records of the live file; malformed lines are skipped.
+    /// Rotated archives are not read (see the module docs).
     ///
     /// # Errors
     ///
@@ -236,7 +252,8 @@ impl CostsLog {
     }
 
     /// Return a zero-filled daily cost breakdown for the most recent `days`
-    /// calendar days, ordered oldest-to-newest.
+    /// calendar days, ordered oldest-to-newest: each day's priced spend,
+    /// rotated archives included.
     ///
     /// # Errors
     ///
@@ -254,21 +271,27 @@ impl CostsLog {
         if days == 0 {
             return Ok(Vec::new());
         }
-
-        let records = self.read_all().await?;
-        let mut totals: HashMap<chrono::NaiveDate, f64> = HashMap::new();
-        for record in records {
-            if let Some(date) = record_timestamp(&record).map(|ts| ts.date_naive()) {
-                *totals.entry(date).or_default() += record.cost_usd;
-            }
-        }
+        let first = u64::try_from(days - 1)
+            .ok()
+            .and_then(|back| today.checked_sub_days(chrono::Days::new(back)))
+            .unwrap_or(chrono::NaiveDate::MIN);
+        let path = self.path.clone();
+        let totals = tokio::task::spawn_blocking(move || {
+            let mut log = DayLog::new(path);
+            log.rescan(first)?;
+            Ok::<_, io::Error>(log.days)
+        })
+        .await
+        .map_err(io::Error::other)??;
 
         let mut out = Vec::with_capacity(days);
         for offset in (0..days).rev() {
             let day = today - chrono::Duration::days(offset as i64);
             out.push((
                 day.format("%Y-%m-%d").to_string(),
-                totals.get(&day).copied().unwrap_or(0.0).max(0.0),
+                totals
+                    .get(&day)
+                    .map_or(0.0, |spend| spend.cost_usd.max(0.0)),
             ));
         }
         Ok(out)
@@ -290,26 +313,18 @@ impl CostsLog {
             .unwrap_or(0.0))
     }
 
-    /// What the log recorded on `day` (UTC calendar day): the priced
-    /// spend, and how many calls have an unknown cost. Records whose
-    /// timestamp does not parse belong to no day.
+    /// What the log recorded on `day` (UTC calendar day), rotated archives
+    /// included: the priced spend, and how many calls have an unknown cost.
+    /// Records whose timestamp does not parse belong to no day.
     ///
     /// # Errors
     ///
     /// Returns an error if the underlying log cannot be read.
     pub async fn spend_on(&self, day: chrono::NaiveDate) -> io::Result<DaySpend> {
-        let mut spend = DaySpend::default();
-        for record in self.read_all().await? {
-            if record_timestamp(&record).map(|timestamp| timestamp.date_naive()) != Some(day) {
-                continue;
-            }
-            if is_unpriced(&record) {
-                spend.unpriced_calls += 1;
-            } else {
-                spend.cost_usd += record.cost_usd;
-            }
-        }
-        Ok(spend)
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || DayLog::new(path).spend_on(day))
+            .await
+            .map_err(io::Error::other)?
     }
 
     /// Return the recent cost rate for the last `window` of wall-clock time.
@@ -333,6 +348,192 @@ impl CostsLog {
     /// Returns an error if the underlying log cannot be read.
     pub async fn is_cost_spike(&self, threshold: f64) -> io::Result<bool> {
         Ok(self.recent_cost_rate(DEFAULT_COST_SPIKE_WINDOW).await? > threshold)
+    }
+}
+
+/// `row` as one JSON line.
+fn serialize_row(row: &impl serde::Serialize) -> io::Result<String> {
+    serde_json::to_string(row).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Append `line` to the log at `path`, the one way a row reaches it (see the
+/// module docs).
+fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    roko_fs::log_rotation::append_jsonl_line_sync(path, line.as_bytes(), max_mb).map(|_| ())
+}
+
+/// An incremental reader of the spend a [`CostsLog`] holds by UTC day,
+/// rotated archives included, behind the daily ceiling. Each read takes the
+/// rows appended to the live file since the last; after the live file is
+/// rotated, replaced or truncated, it reads the day's generations again from
+/// the start. A line still being written is left for the next read.
+#[derive(Debug)]
+pub struct DayLog {
+    path: PathBuf,
+    /// The live file it read last and how far.
+    live: Option<LiveRead>,
+    /// The earliest day its reads cover: the archives rotated that day or
+    /// later were read.
+    from: Option<chrono::NaiveDate>,
+    /// The spend of every row read so far, by day.
+    days: BTreeMap<chrono::NaiveDate, DaySpend>,
+}
+
+/// How far a [`DayLog`] read one generation of the live file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LiveRead {
+    /// The file's identity, to tell a rotation from an append.
+    identity: Option<(u64, u64)>,
+    offset: u64,
+}
+
+impl DayLog {
+    /// A reader of the log at `path` that has read nothing yet.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            live: None,
+            from: None,
+            days: BTreeMap::new(),
+        }
+    }
+
+    /// What the log holds for `day`, after reading what was appended since
+    /// the last read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the log or one of its archives exists and
+    /// cannot be read.
+    pub fn spend_on(&mut self, day: chrono::NaiveDate) -> io::Result<DaySpend> {
+        let continues = self.from.is_some_and(|from| from <= day) && self.read_tail()?;
+        if !continues {
+            self.rescan(day)?;
+        }
+        // Days before the one asked for are not asked for again.
+        let yesterday = day.pred_opt().unwrap_or(day);
+        self.days.retain(|kept, _| *kept >= yesterday);
+        Ok(self.days.get(&day).copied().unwrap_or_default())
+    }
+
+    /// Read the live file's rows appended since the last read. `false` when
+    /// the file it read was rotated, replaced or truncated since: then only
+    /// a rescan counts the day.
+    fn read_tail(&mut self) -> io::Result<bool> {
+        let Some(read) = self.live else {
+            return Ok(false);
+        };
+        let Some(meta) = live_metadata(&self.path)? else {
+            return Ok(read.offset == 0 && read.identity.is_none());
+        };
+        if file_identity(&meta) != read.identity || meta.len() < read.offset {
+            return Ok(false);
+        }
+        if meta.len() > read.offset {
+            let offset = self.read_file(read.offset, true)?;
+            self.live = Some(LiveRead { offset, ..read });
+        }
+        Ok(true)
+    }
+
+    /// Forget what was read, and read the archives rotated on `from` or
+    /// later and the live file from their starts.
+    fn rescan(&mut self, from: chrono::NaiveDate) -> io::Result<()> {
+        self.days.clear();
+        self.live = None;
+        self.from = Some(from);
+        for archive in roko_fs::log_rotation::discover_archives_sync(&self.path)? {
+            if roko_fs::log_rotation::archive_rotation_date(&archive).is_some_and(|on| on >= from) {
+                let file = std::fs::File::open(&archive)?;
+                fold_lines(&mut self.days, file, 0, false)?;
+            }
+        }
+        let live = live_metadata(&self.path)?;
+        let offset = match live {
+            Some(_) => self.read_file(0, true)?,
+            None => 0,
+        };
+        self.live = Some(LiveRead {
+            identity: live.as_ref().and_then(file_identity),
+            offset,
+        });
+        Ok(())
+    }
+
+    /// Fold the live file's rows from `offset` into the days; returns how far
+    /// it read: to the end of its last complete line when `whole_lines`.
+    fn read_file(&mut self, offset: u64, whole_lines: bool) -> io::Result<u64> {
+        let file = match std::fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(offset),
+            Err(error) => return Err(error),
+        };
+        fold_lines(&mut self.days, file, offset, whole_lines)
+    }
+}
+
+/// The live file's metadata, `None` when it does not exist. Anything but a
+/// file there cannot be read as the log.
+fn live_metadata(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "it is not a regular file",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The device and inode of a file, which a rotation's rename gives to the
+/// archive and a fresh live file does not share.
+#[cfg(unix)]
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// Without inodes, a rotation shows only as a live file shorter than what
+/// was read of the last.
+#[cfg(not(unix))]
+fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// Fold the rows of `file` from `offset` into `days`, by the UTC day of each
+/// row's timestamp; malformed lines are skipped. Returns the offset after the
+/// last line folded: with `whole_lines`, a last line without its newline is
+/// left unread, for a writer may still be writing it.
+fn fold_lines(
+    days: &mut BTreeMap<chrono::NaiveDate, DaySpend>,
+    mut file: std::fs::File,
+    offset: u64,
+    whole_lines: bool,
+) -> io::Result<u64> {
+    file.seek(io::SeekFrom::Start(offset))?;
+    let mut reader = io::BufReader::new(file);
+    let mut line = Vec::new();
+    let mut read_to = offset;
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 || (whole_lines && line.last() != Some(&b'\n')) {
+            return Ok(read_to);
+        }
+        read_to += read as u64;
+        let text = String::from_utf8_lossy(&line);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_str::<CostRecord>(trimmed)
+            && let Some(day) = record_timestamp(&record).map(|at| at.date_naive())
+        {
+            days.entry(day).or_default().add(&record);
+        }
     }
 }
 
@@ -501,6 +702,115 @@ mod tests {
 
         let missing = CostsLog::at(tmp.path().join("missing.jsonl"));
         assert_eq!(missing.spend_on(day()).await.unwrap(), DaySpend::default());
+    }
+
+    /// bug-cc81ce: a day's rows still count once the log rotates them into an
+    /// archive, and a row appended after the rotation counts beside them.
+    #[tokio::test]
+    async fn a_days_rows_count_after_the_log_rotates() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("costs.jsonl");
+        let log = CostsLog::at(&path);
+        log.append_all(&[record("before-1", 0.25), record("before-2", 0.5)])
+            .await
+            .unwrap();
+        let rotated = roko_fs::log_rotation::rotate_if_needed(&path, 0)
+            .await
+            .unwrap()
+            .expect("a zero-megabyte threshold rotates the log");
+        assert!(rotated.archive_path.exists());
+        log.append(&record("after", 1.0)).await.unwrap();
+
+        let spend = log.spend_on(day()).await.unwrap();
+        assert!((spend.cost_usd - 1.75).abs() < 1e-9, "{spend:?}");
+        let daily = log.daily_cost_through(day(), 1).await.unwrap();
+        assert!((daily[0].1 - 1.75).abs() < 1e-9, "{daily:?}");
+    }
+
+    /// A [`DayLog`] reads the rows appended since its last read; a line still
+    /// being written waits for its newline, and other days' rows count for
+    /// their own day.
+    #[tokio::test]
+    async fn a_day_log_reads_the_new_rows_and_waits_for_a_whole_line() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("costs.jsonl");
+        let log = CostsLog::at(&path);
+        let mut reader = DayLog::new(&path);
+        assert_eq!(reader.spend_on(day()).unwrap(), DaySpend::default());
+
+        log.append(&record("one", 0.25)).await.unwrap();
+        let yesterday = CostRecord {
+            timestamp: (noon() - ChronoDuration::days(1)).to_rfc3339(),
+            ..record("yesterday", 9.0)
+        };
+        log.append(&yesterday).await.unwrap();
+        assert!((reader.spend_on(day()).unwrap().cost_usd - 0.25).abs() < 1e-9);
+
+        // Half a line: it counts once its newline lands.
+        let line = serde_json::to_string(&record("two", 0.5)).unwrap();
+        let (start, rest) = line.split_at(line.len() / 2);
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(start.as_bytes()).unwrap();
+            assert!((reader.spend_on(day()).unwrap().cost_usd - 0.25).abs() < 1e-9);
+            file.write_all(rest.as_bytes()).unwrap();
+            file.write_all(b"\n").unwrap();
+        }
+        let spend = reader.spend_on(day()).unwrap();
+        assert!((spend.cost_usd - 0.75).abs() < 1e-9, "{spend:?}");
+    }
+
+    /// bug-cc81ce: a [`DayLog`] that read the live file before it rotated reads
+    /// the day's generations again, so the rows the rotation archived, and
+    /// those appended since, all count once.
+    #[tokio::test]
+    async fn a_day_log_counts_each_row_once_across_a_rotation() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("costs.jsonl");
+        let log = CostsLog::at(&path);
+        let mut reader = DayLog::new(&path);
+        log.append(&record("before", 0.25)).await.unwrap();
+        assert!((reader.spend_on(day()).unwrap().cost_usd - 0.25).abs() < 1e-9);
+
+        roko_fs::log_rotation::rotate_if_needed(&path, 0)
+            .await
+            .unwrap()
+            .expect("rotated");
+        log.append(&record("after", 0.5)).await.unwrap();
+        let spend = reader.spend_on(day()).unwrap();
+        assert!((spend.cost_usd - 0.75).abs() < 1e-9, "{spend:?}");
+        log.append(&record("later", 1.0)).await.unwrap();
+        let spend = reader.spend_on(day()).unwrap();
+        assert!((spend.cost_usd - 1.75).abs() < 1e-9, "{spend:?}");
+    }
+
+    /// Every writer appends through the one locked appender: a plan run's
+    /// attempt-keyed row reads back as the record it flattens.
+    #[tokio::test]
+    async fn an_attempt_keyed_row_reads_back_as_its_record() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("learn").join("costs.jsonl");
+        let log = CostsLog::at(&path);
+        let mut row = serde_json::to_value(record("keyed", 0.5)).unwrap();
+        row.as_object_mut()
+            .unwrap()
+            .insert("attempt_key".into(), "run:plan-1:keyed:1".into());
+        log.append_row(&row).await.unwrap();
+        log.append_line_sync(&serde_json::to_string(&record("sync", 0.25)).unwrap())
+            .unwrap();
+        assert!(
+            path.with_extension("jsonl.lock").exists(),
+            "appended under the lock"
+        );
+
+        let all = log.read_all().await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].task_id, "keyed");
+        assert!((log.spend_on(day()).await.unwrap().cost_usd - 0.75).abs() < 1e-9);
     }
 
     #[tokio::test]

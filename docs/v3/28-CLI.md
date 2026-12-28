@@ -775,10 +775,12 @@ the editor's save (`POST /api/plans/{id}/validate`, `PUT /api/plans/{id}/source`
 Every other finding, a warning or an error of a rule that does not block (`PLAN_CONCURRENT_OVERLAP`: such tasks run one
 after the other), is shown and refuses nothing: the save writes the plan and returns it as a warning, and the portal's
 Run button stays on. A read prerequisite that is missing is refused as `PLAN_CONTEXT_MISSING`, which the lint shows as
-its `PLAN_030` or `PLAN_031` warning. A file that a plan the task depends on (`depends_on_plan`) writes is not missing
-when the two plans are checked, loaded or run as one set (`plan validate plans`, `plan run plans`), since the set runs
-that plan first; checked on its own, the task's plan has nothing that writes it. `plan validate` itself exits 1 on any
-error, and with `--strict` on any warning, whatever the rule. A test keeps this table equal to the code's:
+its `PLAN_030` or `PLAN_031` warning; a refusal lists it once, as `PLAN_CONTEXT_MISSING`. A file that a plan the task
+depends on (`depends_on_plan`) writes is not missing when the two plans are checked, loaded or run as one set
+(`plan validate plans`, `plan run plans`), since the set runs that plan first, and the editor's save checks a plan of
+the workspace's plans directory as one of that set. Checked on its own (`plan run plans/<plan>`), the task's plan has
+nothing that writes it. `plan validate` itself exits 1 on any error, and with `--strict` on any warning, whatever the
+rule. A test keeps this table equal to the code's:
 
 <!-- plan-rules: generated from crates/roko-cli/src/plan_rules.rs -->
 | Rule | Severity | Blocks a run | Layer | What it finds |
@@ -2333,16 +2335,19 @@ with each task it proxies (`POST /api/deployments/{id}/task`).
 A task is `{"params": {...}}`. Its params name the work, never a command or a path: a task that sets
 `github_mcp_command`, `github_mcp_args`, `workspace_dir` or `plan_dir` is refused with 400. For the
 `code-implementer` template, `github_owner` and `github_repo` (or `repo_url`) and `plan_slug` must each be a
-plain name (`[A-Za-z0-9][A-Za-z0-9._-]*`), and are refused otherwise before the worker touches its disk. The
-worker clones `https://github.com/<owner>/<repo>.git` into `<workspace>/<repo>`, runs the clone's
-`plans/<plan_slug>` (or `.roko/plans/<plan_slug>`) and opens a pull request from `impl/<plan_slug>`. The log
-names a task's params, never their values. What the worker's own environment sets:
+plain name (`[A-Za-z0-9][A-Za-z0-9._-]*`), and `github_token` a GitHub token's characters (letters, digits,
+`_`, `.`, `-`); they are refused otherwise before the worker touches its disk. The worker clones
+`https://github.com/<owner>/<repo>.git` into a directory of the task's own, `<workspace>/task-<id>/<repo>`,
+runs the clone's `plans/<plan_slug>` (or `.roko/plans/<plan_slug>`) and opens a pull request from
+`impl/<plan_slug>` through the GitHub MCP server, which gets the job's token as its `GITHUB_TOKEN`, in its
+environment only. When the task ends it removes its own directory, so two tasks for one repository never touch
+each other's clone. The log names a task's params, never their values. What the worker's own environment sets:
 
 | Variable | Meaning |
 |---|---|
 | `ROKO_WORKER_TOKEN` | The task token `POST /task` and `GET /status` need (secret) |
 | `ROKO_WORKER_CALLBACK_TOKEN` | Sent as `X-Roko-Worker-Token` with the result it posts to `ROKO_CONTROL_PLANE_URL` |
-| `ROKO_WORKER_WORKSPACE_DIR` | Where clones go (default `/tmp/roko-workspace`) |
+| `ROKO_WORKER_WORKSPACE_DIR` | Where the tasks' directories, and their clones, go (default `/tmp/roko-workspace`) |
 | `ROKO_WORKER_GITHUB_MCP_COMMAND`, `ROKO_WORKER_GITHUB_MCP_ARGS` | The GitHub MCP server the pull request is opened through (default `roko-mcp-github`, no arguments) |
 | `ROKO_WORKER_GITHUB_TOKEN` | The worker's own GitHub token, for a task that carries no `github_token`. Unset, such a task is refused; the worker never falls back to `GITHUB_TOKEN` |
 

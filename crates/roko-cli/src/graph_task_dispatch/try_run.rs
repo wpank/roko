@@ -293,7 +293,7 @@ impl GraphTaskDispatcher {
         // asks the reservation's hold before each model call (bug-4fabd0),
         // and an agent that runs its own loop is priced as it streams
         // (gap-ca1c92).
-        let plan_allowance = reservation.allowance(&self.budget_ledger);
+        let plan_allowance = reservation.allowance(&self.budget_ledger, self.attempt_daily_view());
 
         let task = self.task_for_try(spec)?;
         let key = TaskRunKey::of(spec, &task);

@@ -381,13 +381,12 @@ impl PreparedGraphCheckpoint {
         if lines.is_empty() {
             return;
         }
-        let path = RokoLayout::for_project(workdir)
-            .learn_dir()
-            .join("costs.jsonl");
+        let costs =
+            roko_learn::costs_log::CostsLog::at(RokoLayout::for_project(workdir).costs_path());
         for line in lines {
-            if let Err(error) = roko_core::io::append_jsonl_line(&path, &line) {
+            if let Err(error) = costs.append_line_sync(&line) {
                 tracing::warn!(
-                    path = %path.display(),
+                    path = %costs.path().display(),
                     %error,
                     "resume: an abandoned attempt's cost row was not written"
                 );

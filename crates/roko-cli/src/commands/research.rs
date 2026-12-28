@@ -647,6 +647,18 @@ fn research_list(workdir: &Path, json: bool, include_generated: bool) -> Result<
     Ok(0)
 }
 
+/// Refuse a research request once today's spend reached `[budget]
+/// max_daily_usd` (bug-219ca7): a Perplexity, Gemini or search request is
+/// checked before it is sent; the research agent's calls are checked by
+/// `agent_exec`, before each of its model calls.
+async fn admit_research_call(workdir: &Path, config: &RokoConfig) -> Result<()> {
+    roko_learn::spend_ceilings::DailyCeiling::for_workspace(workdir, &config.budget)
+        .admit_async(roko_learn::spend_ceilings::Unlogged::default())
+        .await
+        .map(|_| ())
+        .map_err(|stop| anyhow::anyhow!("research was refused: {stop}"))
+}
+
 /// `roko research search`: one Perplexity Search API request for
 /// `query_str`, its results printed, saved to `--output` (or
 /// `.roko/research/`) unless `--no-save`, its spend and a research episode
@@ -664,6 +676,7 @@ async fn research_search(
     if query_str.trim().is_empty() {
         anyhow::bail!("provide a search query");
     }
+    admit_research_call(&ctx.workdir, &ctx.config).await?;
 
     let api_key = std::env::var("PERPLEXITY_API_KEY").context("PERPLEXITY_API_KEY not set")?;
 
@@ -822,6 +835,7 @@ async fn run_perplexity_deep(
     use roko_cli::research::{ResearchMode, build_research_prompt_perplexity};
     use roko_core::Body;
 
+    admit_research_call(workdir, config).await?;
     let model_slug = config
         .perplexity
         .default_research_model
@@ -967,6 +981,7 @@ async fn run_gemini_grounded(
     };
     use roko_core::Body;
 
+    admit_research_call(workdir, config).await?;
     let model_slug = config
         .gemini
         .grounding_model
@@ -1174,6 +1189,7 @@ async fn run_perplexity_standard(
     use roko_cli::research::{ResearchMode, build_research_prompt_perplexity};
     use roko_core::Body;
 
+    admit_research_call(workdir, config).await?;
     let model_slug = config
         .perplexity
         .default_search_model
@@ -1465,6 +1481,89 @@ pub(crate) fn with_perplexity_research_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// bug-219ca7: once today's spend reaches `budget.max_daily_usd`, research is
+    /// refused before any model is called: Perplexity deep research and the
+    /// research agent alike.
+    #[tokio::test]
+    async fn a_spent_day_refuses_research_before_any_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let workdir = dir.path();
+        let ran = workdir.join("ran");
+        let script = workdir.join("claude-fake.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\necho run >> '{}'\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            workdir.join("roko.toml"),
+            format!(
+                "schema_version = 2\nconfig_version = 2\n\n[budget]\nmax_daily_usd = 1.0\n\n\
+                 [agent]\ndefault_model = \"mock-chat\"\n\n[perplexity]\n\
+                 default_research_model = \"sonar-deep-research\"\n\n[providers.mock]\n\
+                 kind = \"claude_cli\"\ncommand = \"{}\"\n\n[providers.perplexity]\n\
+                 kind = \"perplexity_api\"\nbase_url = \"http://127.0.0.1:9\"\n\
+                 api_key_env = \"PATH\"\ntimeout_ms = 2000\n\n[models.mock-chat]\n\
+                 provider = \"mock\"\nslug = \"mock-chat\"\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        // Today's and tomorrow's: research reads the clock's day, which may
+        // be tomorrow by then (CONTRIBUTING, "The clock").
+        let now = chrono::Utc::now();
+        let rows = [now, now + chrono::Duration::days(1)]
+            .iter()
+            .map(|at| {
+                serde_json::json!({
+                    "timestamp": at.to_rfc3339(),
+                    "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                    "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                    "complexity_band": "focused", "input_tokens": 1000, "output_tokens": 200,
+                    "cached_tokens": 0, "cost_usd": 1.0, "duration_ms": 1000, "success": true,
+                    "session_id": "", "priced": true,
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        let learn = workdir.join(".roko/learn");
+        std::fs::create_dir_all(&learn).unwrap();
+        std::fs::write(learn.join("costs.jsonl"), rows).unwrap();
+        let ctx = ResearchContext {
+            workdir: workdir.to_path_buf(),
+            config: roko_core::config::loader::load_config_unified(workdir).unwrap(),
+            model: None,
+            resume_session: None,
+            agent_command: "claude".to_string(),
+            agent_env: Vec::new(),
+            role: "researcher",
+            effort: "low".to_string(),
+        };
+
+        for (deep, backend) in [
+            (false, ResearchBackend::Agent),
+            (true, ResearchBackend::Perplexity),
+        ] {
+            let error = research_topic(&ctx, "spend", deep, backend)
+                .await
+                .expect_err("the day is spent");
+            assert!(
+                format!("{error:#}").contains("budget.max_daily_usd"),
+                "{backend:?}: {error:#}"
+            );
+        }
+        assert!(!ran.exists(), "no model was called");
+    }
 
     /// bug-232a67, bug-bf7bb8: a research call's episode starts at the start
     /// its call site read and lasts the call's wall time; it does not start

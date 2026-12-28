@@ -3,7 +3,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.docs_integrity.crate_graph import EDITORIAL, OUTPUT, REPO_ROOT, build, check, render
+from tools.docs_integrity.crate_graph import (
+    EDITORIAL,
+    NO_SECTION,
+    OUTPUT,
+    PAGE,
+    REPO_ROOT,
+    SECTION_END,
+    SECTION_START,
+    build,
+    check,
+    render_section,
+    write,
+)
 
 
 ROOT_MANIFEST = """\
@@ -99,7 +111,10 @@ PAGES = {
     "docs/v3/01-A.md": "# A\n",
     "docs/v3/depth/b.md": "# B\n",
     "docs/v3/guide/index.md": "# Guide\n",
+    PAGE: f"# Explorer\n\nBefore.\n\n{SECTION_START}\n{SECTION_END}\n\nAfter.\n",
 }
+
+STALE_PAGE = f"{PAGE}'s crate-graph section is not what {EDITORIAL} and the manifests give: run "
 
 
 class CrateGraphTests(unittest.TestCase):
@@ -149,17 +164,80 @@ class CrateGraphTests(unittest.TestCase):
         files = self.complete()
         root = self.fixture(files)
         stale = f"{OUTPUT} is not what {EDITORIAL} and the manifests give: run "
-        self.assertEqual(check(root), [stale + "python3 tools/docs_integrity/crate_graph.py"])
-        (root / OUTPUT).write_text(render(build(root)[0]), encoding="utf-8")
+        tool = "python3 tools/docs_integrity/crate_graph.py"
+        self.assertEqual(check(root), [stale + tool, STALE_PAGE + tool])
+        self.assertEqual(write(root)[1], [])
         self.assertEqual(check(root), [])
 
         manifest = root / "crates/a/Cargo.toml"
         manifest.write_text(MANIFESTS["crates/a/Cargo.toml"] + '[dependencies]\nroko-c = { path = "../c" }\n')
-        self.assertEqual(len(check(root)), 1)
-        (root / OUTPUT).write_text(render(build(root)[0]), encoding="utf-8")
+        # A new dependency changes both the data and the page's diagram.
+        self.assertEqual(check(root), [stale + tool, STALE_PAGE + tool])
+        self.assertEqual(write(root)[1], [])
         self.assertEqual(check(root), [])
         written = json.loads((root / OUTPUT).read_text(encoding="utf-8"))
         self.assertEqual(written["crates"][0]["deps"], ["roko-c"])
+        self.assertIn("    roko_a --> roko_c\n", (root / PAGE).read_text(encoding="utf-8"))
+
+    def test_the_page_section_draws_each_edge_no_longer_path_implies(self) -> None:
+        files = self.complete()
+        # An optional dependency that the required path roko-b -> roko-c -> roko-d already implies.
+        files["crates/b/Cargo.toml"] = MANIFESTS["crates/b/Cargo.toml"].replace(
+            'serde = "1"\n', 'serde = "1"\nroko-d = { path = "../d", optional = true }\n'
+        )
+        document, problems = build(self.fixture(files))
+        self.assertEqual(problems, [])
+        section = render_section(document)
+        diagram = section[section.index("```mermaid\n") : section.index("\n```\n")]
+        self.assertEqual(
+            [line.strip() for line in diagram.splitlines() if "->" in line],
+            [
+                # roko-b -> roko-a is left out: roko-b -> roko-c -> roko-a implies it. So is roko-b's
+                # optional roko-d, which roko-b -> roko-c -> roko-d implies.
+                "roko_b --> roko_c",
+                # Kept: the only longer path, roko-c -> roko-d -.-> roko-a, needs one of roko-d's features.
+                "roko_c --> roko_a",
+                "roko_c --> roko_d",
+                'roko_d -.->|"extra, fast"| roko_a',
+                'roko_d -.->|"roko-b"| roko_b',
+                'roko_d -.->|"with-c"| roko_c',
+            ],
+        )
+        # A box per tier, holding its crates in crates.toml's order; each crate links to its page.
+        self.assertIn(
+            '    subgraph tier_low["Low"]\n        direction LR\n        roko_a["roko-a"]\n        roko_b["roko-b"]\n    end\n',
+            diagram,
+        )
+        self.assertIn('    click roko_d "/01-A#part"', diagram)
+        # A table per tier of each crate's layer and description, and no count of anything.
+        self.assertIn(
+            "### High {#tier-high}\n\n| Crate | Layer | What it is |\n|-------|-------|------------|\n"
+            "| [roko-c](/guide/) | 1 | C. |\n| [roko-d](/01-A#part) | 2 | D. |",
+            section,
+        )
+
+    def test_the_check_covers_the_page_section(self) -> None:
+        root = self.fixture(self.complete())
+        self.assertEqual(write(root)[1], [])
+        page = root / PAGE
+        written = page.read_text(encoding="utf-8")
+        # The tool writes only between the markers.
+        self.assertTrue(written.startswith(f"# Explorer\n\nBefore.\n\n{SECTION_START}\n\n::: details "))
+        self.assertTrue(written.endswith(f" | D. |\n\n{SECTION_END}\n\nAfter.\n"))
+        self.assertEqual(write(root)[1], [])
+        self.assertEqual(page.read_text(encoding="utf-8"), written)
+
+        # A hand-drawn edge is stale.
+        page.write_text(written.replace("    roko_c --> roko_d\n", "    roko_d --> roko_c\n"), encoding="utf-8")
+        self.assertEqual(check(root), [STALE_PAGE + "python3 tools/docs_integrity/crate_graph.py"])
+
+        # Without its markers the page has no place for the section, and nothing is written.
+        page.write_text("# Explorer\n", encoding="utf-8")
+        (root / OUTPUT).unlink()
+        self.assertEqual(check(root)[-1], NO_SECTION)
+        self.assertEqual(write(root)[1], [NO_SECTION])
+        self.assertFalse((root / OUTPUT).exists())
+        self.assertEqual(page.read_text(encoding="utf-8"), "# Explorer\n")
 
     def test_crates_toml_must_describe_every_layered_member_and_only_members(self) -> None:
         files = self.complete()

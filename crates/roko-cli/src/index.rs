@@ -216,10 +216,7 @@ pub fn render_plans_index(workdir: &Path) -> Result<String> {
 /// all plan directories. Creates the plans directory when it does not exist.
 pub fn rebuild_plans_index(workdir: &Path) -> Result<()> {
     let path = plans_index_path(workdir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, render_plans_index(workdir)?)?;
+    roko_core::io::atomic_write_bytes(&path, render_plans_index(workdir)?.as_bytes())?;
     Ok(())
 }
 
@@ -488,11 +485,7 @@ pub fn rebuild_research_index(workdir: &Path) -> Result<()> {
         let _ = writeln!(out, "| _(none)_ | | |");
     }
 
-    let idx = research_index_path(workdir);
-    if let Some(parent) = idx.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&idx, &out)?;
+    roko_core::io::atomic_write_bytes(&research_index_path(workdir), out.as_bytes())?;
     Ok(())
 }
 
@@ -571,7 +564,7 @@ pub fn rebuild_master_index(workdir: &Path) -> Result<()> {
         }
     );
 
-    std::fs::write(master_index_path(workdir), &out)?;
+    roko_core::io::atomic_write_bytes(&master_index_path(workdir), out.as_bytes())?;
     Ok(())
 }
 

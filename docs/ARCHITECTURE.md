@@ -635,6 +635,9 @@ children.
   inherit a `CARGO_TARGET_DIR` outside their own checkout (bug-be2a53). They drop cargo-llvm-cov's rustc wrapper
   (bug-62b77a).
 - *Provider CLIs and MCP servers* keep their environment, minus every credential they do not own (`CredentialScrub`).
+  git's environment config (`GIT_CONFIG_COUNT` and its `GIT_CONFIG_KEY_<i>`/`GIT_CONFIG_VALUE_<i>` entries) reaches
+  them whole, less the entries that carry a credential, because git refuses to run on a count whose entries are not
+  all there (bug-adf799).
 - What looks like a credential is one rule (`is_secret_env_name`, `is_secret_env_value`, `is_secret_config_key`),
   which the log scrubber and the config loader apply too (bug-751680). A proxy variable keeps its URL: a child needs
   it to reach the network.

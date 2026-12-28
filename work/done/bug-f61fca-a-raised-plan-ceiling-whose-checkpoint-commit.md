@@ -2,7 +2,7 @@
 id = "bug-f61fca"
 kind = "bug"
 title = "A raised plan ceiling whose checkpoint commit failed stays in the shared committed state, so the next record's commit writes the raise that persist_raised_ceiling said was not kept"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e842ee91a"
 source = "found while fixing bug-4026d8 (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-4026d8"
 anchors = ["crates/roko-cli/src/graph_checkpoint/commit.rs::commit_cost", "crates/roko-cli/src/graph_checkpoint/cost.rs::persist_raised_ceiling"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-4026d8"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_raise_whose_commit_failed_is_not_written_later' crates/roko-cli/src/ && cargo test -p roko-cli --lib graph_checkpoint::tests::a_raise_whose_commit_failed_is_not_written_later"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:07:57Z"
+commit = "744474c98"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "744474c98: CheckpointCommits::commit_cost (crates/roko-cli/src/graph_checkpoint/commit.rs) keeps the spend, reservation and holds counted on a failed write but puts the previous raised ceiling back in the shared committed generation, so the next commit that lands (an Activity record) writes the ceiling as last committed; the module docs say a ceiling takes effect only once its write lands. Red first: a_raise_whose_commit_failed_is_not_written_later read Some(200000) from the manifest after the record commit; it reads None now, the spend still counted. Checks: cargo test -p roko-cli, all 80 test binaries: 4426 passed, 0 failed, 23 ignored (learning_wiring_census 4/4); clippy -D warnings on the ten crates and nightly fmt clean."
 +++
 
 ## Problem

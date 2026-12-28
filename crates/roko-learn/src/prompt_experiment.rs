@@ -1473,7 +1473,7 @@ impl ExperimentStore {
             overrides.insert(winner.parameter.clone(), winner.winning_value.clone());
         }
 
-        write_static_overrides(path, &overrides)
+        roko_core::io::atomic_write_json(path, &overrides)
     }
 
     fn load_static_overrides_path(&self, path: &Path) -> io::Result<HashMap<String, String>> {
@@ -1803,18 +1803,6 @@ fn winner_variant_label(variant: &PromptVariant) -> String {
         .filter(|slug| !slug.trim().is_empty())
         .or_else(|| (!variant.name.trim().is_empty()).then(|| variant.name.clone()))
         .unwrap_or_else(|| variant.id.clone())
-}
-
-fn write_static_overrides(path: &Path, overrides: &BTreeMap<String, String>) -> io::Result<()> {
-    let json = serde_json::to_string_pretty(overrides)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 #[cfg(test)]

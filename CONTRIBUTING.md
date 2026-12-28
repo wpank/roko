@@ -337,8 +337,10 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   margin as much as a runner. Don't sleep and then assert that background work happened: wait for a sign of it,
   such as a file it writes.
 - **The clock.** A test that stamps records with the time and code that asks the clock for "today" read two days
-  when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`, the daily
-  budget's `today`). For a file older than its rewrite, date it an hour back with `File::set_modified`
+  when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`,
+  `DailyCeiling::with_today`). Where the path under test reads the clock itself (a chat turn, an ACP prompt), stamp
+  each cost row for today and for tomorrow, so the day it reads holds the spend whichever day that is. For a file
+  older than its rewrite, date it an hour back with `File::set_modified`
   (`crates/roko-gate/tests/compile_real_project.rs`) rather than sleeping: some file systems keep coarse
   timestamps.
 
@@ -544,7 +546,7 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
 | cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`, for the default workspace and for the chain workspace: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
 | coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
-| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data matches the manifests (`crate_graph.py --check`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
+| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data and the architecture explorer page's crate section match the manifests (`crate_graph.py --check`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
 | Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |

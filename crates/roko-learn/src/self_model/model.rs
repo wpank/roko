@@ -299,19 +299,13 @@ impl SelfModel {
         roko_dir.join(STATE_FILE)
     }
 
-    /// Save the model to `path` atomically: a temporary file, then a rename.
+    /// Save the model to `path` atomically ([`roko_core::io::atomic_write_json`]).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let state = StateFile {
             schema_version: STATE_SCHEMA.to_string(),
             model: self.clone(),
         };
-        let json = serde_json::to_vec_pretty(&state).map_err(std::io::Error::other)?;
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, json)?;
-        std::fs::rename(&temporary, path)
+        roko_core::io::atomic_write_json(path, &state)
     }
 
     /// The model saved at `path`, when it is of the version a fresh model at `snapshot` has,
@@ -435,10 +429,12 @@ mod tests {
         assert_eq!(load, StateLoad::Loaded);
         assert_eq!(loaded.version, model.version);
         assert_eq!(loaded.outcomes, model.outcomes);
-        assert!(
-            !path.with_extension("json.tmp").exists(),
-            "the write was atomic"
-        );
+        let staging: Vec<String> = std::fs::read_dir(path.parent().expect("the state's directory"))
+            .expect("read the state's directory")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(staging.is_empty(), "staging files left: {staging:?}");
         // JSON keeps every float to within a rounding step, so the forecasts agree.
         let arms = [
             ArmKey::roko("cerebras", "gpt-oss-120b"),

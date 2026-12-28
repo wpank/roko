@@ -140,19 +140,6 @@ impl TimeoutTracker {
             })
             .collect()
     }
-
-    /// Load from a JSON file.
-    pub fn load(path: &std::path::Path) -> std::io::Result<Self> {
-        let contents = std::fs::read_to_string(path)?;
-        serde_json::from_str(&contents)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }
-
-    /// Persist to a JSON file.
-    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let contents = serde_json::to_string_pretty(self).map_err(|e| std::io::Error::other(e))?;
-        std::fs::write(path, contents)
-    }
 }
 
 #[cfg(test)]

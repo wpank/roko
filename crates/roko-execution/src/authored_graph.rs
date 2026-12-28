@@ -2,7 +2,9 @@
 //!
 //! Implements [`ControllerLifecycle`] for user-defined graph definitions loaded
 //! from TOML files. The controller drives pre-start validation, capability
-//! intersection, budget enforcement, and observable execution.
+//! intersection, and observable execution. Spend is bounded where it is made: each
+//! entry cell that reaches a model (`agent.task`, `plan.run`) names its own `max_usd`,
+//! and its run is held to the workspace's daily ceiling like any other.
 //!
 //! # Controller lifecycle
 //!
@@ -15,7 +17,7 @@
 //! leak into authored graph execution.
 //!
 //! `start` constructs the [`GraphEngine`] with the default cell registry,
-//! wires the budget tracker and telemetry sink, and produces a
+//! wires the telemetry sink, and produces a
 //! [`AuthoredGraphReport`].
 //!
 //! # Capability matrix
@@ -41,8 +43,7 @@ use roko_graph::profile::{
 /// Configuration for an authored graph execution session.
 ///
 /// Resolved from CLI flags and graph definition before the controller
-/// lifecycle begins. The `budget_usd` field carries an optional cost ceiling
-/// from the `--budget` flag or workspace config.
+/// lifecycle begins.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthoredGraphConfig {
     /// Path to the graph TOML definition file.
@@ -50,9 +51,6 @@ pub struct AuthoredGraphConfig {
     /// Capabilities declared by the graph definition and validated against
     /// the workspace grant during preflight.
     pub capabilities: Vec<Capability>,
-    /// Optional USD budget ceiling for the execution. When set, the graph
-    /// engine's `BudgetTracker` enforces this limit.
-    pub budget_usd: Option<f64>,
     /// Whether to emit canonical JSON events instead of human-readable output.
     pub json_output: bool,
     /// Whether to suppress human-readable progress output (errors still print).
@@ -66,7 +64,6 @@ impl AuthoredGraphConfig {
         Self {
             graph_path,
             capabilities: Vec::new(),
-            budget_usd: None,
             json_output: false,
             quiet: false,
         }
@@ -78,7 +75,7 @@ impl AuthoredGraphConfig {
 /// Terminal report produced by the authored graph controller after execution.
 ///
 /// Mirrors the `GraphOutput` fields needed for CLI/serve reporting, plus
-/// profile metadata and budget summary.
+/// profile metadata.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthoredGraphReport {
     /// Name of the executed graph.
@@ -99,10 +96,6 @@ pub struct AuthoredGraphReport {
     pub profile_kind: String,
     /// Effective capability set after intersection.
     pub effective_capabilities: Vec<String>,
-    /// Budget consumed in USD, if budget tracking was active.
-    pub budget_consumed_usd: Option<f64>,
-    /// Budget ceiling in USD, if one was configured.
-    pub budget_ceiling_usd: Option<f64>,
 }
 
 impl fmt::Display for AuthoredGraphReport {
@@ -111,11 +104,7 @@ impl fmt::Display for AuthoredGraphReport {
             f,
             "AuthoredGraphReport(graph={}, success={}, nodes={}/{}, duration={:?})",
             self.graph_name, self.success, self.nodes_passed, self.node_count, self.total_duration,
-        )?;
-        if let Some(consumed) = self.budget_consumed_usd {
-            write!(f, ", cost=${consumed:.4}")?;
-        }
-        Ok(())
+        )
     }
 }
 
@@ -177,8 +166,6 @@ pub enum PreflightCategory {
     GraphValidation,
     /// The graph definition file could not be loaded.
     LoadError,
-    /// Budget configuration is invalid.
-    BudgetInvalid,
 }
 
 impl fmt::Display for PreflightCategory {
@@ -188,7 +175,6 @@ impl fmt::Display for PreflightCategory {
             Self::CellCapabilityDenied => write!(f, "cell-capability-denied"),
             Self::GraphValidation => write!(f, "graph-validation"),
             Self::LoadError => write!(f, "load-error"),
-            Self::BudgetInvalid => write!(f, "budget-invalid"),
         }
     }
 }
@@ -205,9 +191,6 @@ pub enum ControllerError {
     /// Profile construction or capability intersection failed.
     #[error("profile error: {0}")]
     ProfileError(String),
-    /// Budget was exceeded during execution.
-    #[error("budget exceeded: {0}")]
-    BudgetExceeded(String),
     /// Graph execution failed.
     #[error("execution error: {0}")]
     ExecutionError(String),
@@ -325,16 +308,6 @@ impl ControllerLifecycle for AuthoredGraphController {
             });
         }
 
-        // 5. Budget validation
-        if let Some(budget) = config.budget_usd
-            && budget <= 0.0
-        {
-            errors.push(PreflightError {
-                category: PreflightCategory::BudgetInvalid,
-                message: format!("budget must be positive, got {budget}"),
-            });
-        }
-
         errors
     }
 
@@ -365,15 +338,6 @@ impl ControllerLifecycle for AuthoredGraphController {
                 cell_denials.len()
             )));
         }
-
-        // Build budget tracker if configured
-        let budget_tracker = config.budget_usd.map(|usd| {
-            roko_graph::BudgetTracker::with_limits(roko_graph::BudgetLimits {
-                max_tokens: None,
-                max_cost_usd: Some(usd),
-                deadline: None,
-            })
-        });
 
         // Build engine
         let registry = roko_graph::default_registry();
@@ -423,8 +387,6 @@ impl ControllerLifecycle for AuthoredGraphController {
         let effective_caps: Vec<String> =
             profile.effective().iter().map(|c| c.to_string()).collect();
 
-        let budget_consumed = budget_tracker.as_ref().map(|t| t.cost_usd());
-
         Ok(AuthoredGraphReport {
             graph_name: output.graph_name,
             success: output.success,
@@ -435,8 +397,6 @@ impl ControllerLifecycle for AuthoredGraphController {
             total_duration: output.total_duration,
             profile_kind: profile.kind().to_string(),
             effective_capabilities: effective_caps,
-            budget_consumed_usd: budget_consumed,
-            budget_ceiling_usd: config.budget_usd,
         })
     }
 }
@@ -537,7 +497,6 @@ cell_type = "task-executor"
     fn config_for_test_has_sensible_defaults() {
         let config = AuthoredGraphConfig::for_test(PathBuf::from("/tmp/test.toml"));
         assert!(config.capabilities.is_empty());
-        assert!(config.budget_usd.is_none());
         assert!(!config.json_output);
         assert!(!config.quiet);
     }
@@ -547,7 +506,6 @@ cell_type = "task-executor"
         let config = AuthoredGraphConfig {
             graph_path: PathBuf::from("/tmp/graph.toml"),
             capabilities: vec![Capability::Llm, Capability::Shell],
-            budget_usd: Some(5.0),
             json_output: true,
             quiet: false,
         };
@@ -555,7 +513,6 @@ cell_type = "task-executor"
         let back: AuthoredGraphConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back.graph_path, config.graph_path);
         assert_eq!(back.capabilities.len(), 2);
-        assert_eq!(back.budget_usd, Some(5.0));
         assert!(back.json_output);
     }
 
@@ -573,13 +530,10 @@ cell_type = "task-executor"
             total_duration: Duration::from_secs(2),
             profile_kind: "authored-graph".to_string(),
             effective_capabilities: vec!["ReadFs".to_string()],
-            budget_consumed_usd: Some(0.15),
-            budget_ceiling_usd: Some(1.0),
         };
         let display = report.to_string();
         assert!(display.contains("my-graph"));
         assert!(display.contains("success=true"));
-        assert!(display.contains("$0.15"));
     }
 
     // ── PreflightError tests ─────────────────────────────────────────────
@@ -663,22 +617,6 @@ cell_type = "task-executor"
         );
     }
 
-    #[test]
-    fn preflight_fails_for_negative_budget() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_test_graph(dir.path(), "neg-budget", &[]);
-        let controller = AuthoredGraphController::new(workspace_all());
-        let mut config = AuthoredGraphConfig::for_test(path);
-        config.budget_usd = Some(-1.0);
-        let errors = controller.preflight(&config);
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.category == PreflightCategory::BudgetInvalid),
-            "expected budget invalid: {errors:?}"
-        );
-    }
-
     // ── Controller start tests ───────────────────────────────────────────
 
     #[tokio::test]
@@ -700,20 +638,6 @@ cell_type = "task-executor"
         let config = AuthoredGraphConfig::for_test(PathBuf::from("/nonexistent/graph.toml"));
         let err = controller.start(config).await.unwrap_err();
         assert!(matches!(err, ControllerError::LoadError(_)));
-    }
-
-    #[tokio::test]
-    async fn start_with_budget_reports_cost() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_test_graph(dir.path(), "budgeted", &[]);
-        let controller = AuthoredGraphController::new(workspace_all());
-        let mut config = AuthoredGraphConfig::for_test(path);
-        config.budget_usd = Some(10.0);
-        let report = controller.start(config).await.unwrap();
-        assert!(report.success);
-        assert_eq!(report.budget_ceiling_usd, Some(10.0));
-        // Budget consumed should be 0 for a noop graph
-        assert!(report.budget_consumed_usd.unwrap_or(0.0) < f64::EPSILON);
     }
 
     // ── drive_controller tests ───────────────────────────────────────────

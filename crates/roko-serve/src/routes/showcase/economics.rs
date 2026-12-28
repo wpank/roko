@@ -43,10 +43,10 @@ pub async fn economics(
     State(state): State<Arc<AppState>>,
     Query(query): Query<EconomicsQuery>,
 ) -> Response {
-    let Some(experiment) = query.experiment_id.as_deref() else {
+    let Some(experiment) = query.experiment_id else {
         return error(StatusCode::BAD_REQUEST, "experiment_id_required");
     };
-    serve_economics(&state, experiment)
+    super::views::off_worker(state, move |state| serve_economics(state, &experiment)).await
 }
 
 /// `econ/<experiment>/econ-report.json` of the newest verified bundle that lists it: `404`

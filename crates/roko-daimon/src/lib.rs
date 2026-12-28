@@ -2938,13 +2938,7 @@ impl AffectEngine for DaimonState {
     }
 
     fn persist(&self, path: &Path) -> Result<()> {
-        let json = serde_json::to_string_pretty(self)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json)?;
-        fs::rename(&tmp, path)?;
+        roko_core::io::atomic_write_json(path, self)?;
         Ok(())
     }
 }

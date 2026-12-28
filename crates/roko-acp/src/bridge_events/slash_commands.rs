@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -22,6 +23,17 @@ use super::{CognitiveEvent, Result};
 // ── Slash command dispatch ───────────────────────────────────────────
 
 /// Runs a roko CLI slash command and streams the output as ACP updates.
+/// What a slash command's workflow pipeline is held to: the workspace's
+/// daily ceiling, asked before each step (bug-219ca7). A slash command
+/// draws on no session cap.
+fn pipeline_day_guard(workdir: &Path) -> Option<Arc<roko_learn::spend_ceilings::SpendGuard>> {
+    let budget = roko_core::config::loader::load_config_unified(workdir)
+        .unwrap_or_default()
+        .budget;
+    let day = roko_learn::spend_ceilings::DailyCeiling::for_workspace(workdir, &budget);
+    (!day.is_off()).then(|| Arc::new(roko_learn::spend_ceilings::SpendGuard::new(day)))
+}
+
 pub(crate) async fn run_slash_command(
     session_id: &str,
     raw_input: &str,
@@ -387,6 +399,7 @@ Use the Workflow dropdown in the status bar to select, or:
                     model_slug: model_key,
                     mcp_config: None,
                     sandbox_level: roko_core::config::schema::RunnerSandboxLevel::default(),
+                    spend: pipeline_day_guard(workdir),
                 },
                 cancel_token,
                 event_sender,
@@ -419,6 +432,7 @@ Use the Workflow dropdown in the status bar to select, or:
                     model_slug: model_key,
                     mcp_config: None,
                     sandbox_level: roko_core::config::schema::RunnerSandboxLevel::default(),
+                    spend: pipeline_day_guard(workdir),
                 },
                 cancel_token,
                 event_sender,

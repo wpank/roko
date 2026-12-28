@@ -623,8 +623,7 @@ impl FeedbackService {
         let snapshot = KnowledgeScoreSnapshot {
             scores: knowledge_scores,
         };
-        let json = serde_json::to_string_pretty(&snapshot)?;
-        std::fs::write(self.data_dir.join(KNOWLEDGE_SCORES_FILE), json)?;
+        roko_fs::atomic_write_json(&self.data_dir.join(KNOWLEDGE_SCORES_FILE), &snapshot)?;
 
         let registry = self
             .section_effectiveness
@@ -867,12 +866,40 @@ impl FeedbackSink for FeedbackService {
     }
 }
 
+/// The knowledge scores saved at `path`; none when there is no file. A file
+/// that cannot be read or does not parse, such as one an older binary's
+/// in-place write left half written, is set aside as
+/// `knowledge-scores.json.corrupt-<unix ms>` with a warning, and the scores
+/// start empty: read as no scores and saved over by the next save, they would
+/// be lost for good.
 fn load_knowledge_scores(path: &Path) -> HashMap<String, i64> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|contents| serde_json::from_str::<KnowledgeScoreSnapshot>(&contents).ok())
-        .map(|snapshot| snapshot.scores)
-        .unwrap_or_default()
+    let error = match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<KnowledgeScoreSnapshot>(&bytes) {
+            Ok(snapshot) => return snapshot.scores,
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+        Err(error) => error.to_string(),
+    };
+    let aside = path.with_file_name(format!(
+        "{KNOWLEDGE_SCORES_FILE}.corrupt-{}",
+        Utc::now().timestamp_millis()
+    ));
+    match std::fs::rename(path, &aside) {
+        Ok(()) => tracing::warn!(
+            path = %path.display(),
+            set_aside = %aside.display(),
+            %error,
+            "knowledge scores unreadable: set the file aside and started from no scores"
+        ),
+        Err(rename_error) => tracing::warn!(
+            path = %path.display(),
+            %error,
+            %rename_error,
+            "knowledge scores unreadable, and the file could not be set aside: started from no scores"
+        ),
+    }
+    HashMap::new()
 }
 
 /// The cost record of a model call that reached a provider: `None` for any
@@ -929,23 +956,7 @@ fn model_call_cost_record(event: &FeedbackEvent) -> Option<CostRecord> {
 /// Append `record` to the cost log at `path`. Best-effort: a failed write is
 /// logged and never fails the feedback.
 async fn append_cost_record(path: &Path, record: &CostRecord) {
-    let line = match serde_json::to_string(record) {
-        Ok(line) => line,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "cost record serialization failed");
-            return;
-        }
-    };
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
-    let written = tokio::task::spawn_blocking({
-        let path = path.to_path_buf();
-        move || roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)
-    })
-    .await;
-    if let Err(error) = written
-        .map_err(std::io::Error::other)
-        .and_then(|result| result.map(|_| ()))
-    {
+    if let Err(error) = crate::costs_log::CostsLog::at(path).append(record).await {
         tracing::warn!(path = %path.display(), %error, "cost record write failed (best-effort)");
     }
 }
@@ -1440,5 +1451,37 @@ mod tests {
         svc.flush().unwrap();
         let reloaded = FeedbackService::new(dir.path().to_path_buf());
         assert_eq!(reloaded.knowledge_scores().get("knowledge-a"), Some(&1));
+    }
+
+    /// DUR-04: a knowledge-scores file that does not parse, such as one an
+    /// in-place write left half written, is set aside with its bytes when
+    /// the service loads it. The scores start empty, and the next save
+    /// writes a new file instead of the empty map over the old one.
+    #[test]
+    fn unreadable_knowledge_scores_are_set_aside_not_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(KNOWLEDGE_SCORES_FILE);
+        let torn = br#"{"scores":{"knowledge-a":4,"knowl"#;
+        std::fs::write(&path, torn).unwrap();
+
+        let svc = FeedbackService::new(dir.path().to_path_buf());
+        assert!(svc.knowledge_scores().is_empty());
+        svc.record_knowledge_usage("r1", vec!["knowledge-b".into()], true, "sonnet")
+            .unwrap();
+        svc.flush().unwrap();
+
+        let aside: Vec<PathBuf> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("knowledge-scores.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(aside.len(), 1, "set aside once: {aside:?}");
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), torn);
+        let reloaded = FeedbackService::new(dir.path().to_path_buf());
+        assert_eq!(reloaded.knowledge_scores().get("knowledge-b"), Some(&1));
     }
 }

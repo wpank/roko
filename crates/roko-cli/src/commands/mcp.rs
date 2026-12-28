@@ -120,6 +120,13 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
                 auth_token: None,
                 tier: Default::default(),
             });
+            // Loading the config would refuse the name (SR2-06).
+            cfg.check_server_names().map_err(|server| {
+                anyhow!(
+                    "server name '{server}' has `__` in it, which the Claude CLI uses to separate \
+                     a server's name from its tool's (`mcp__<server>__<tool>`): choose another"
+                )
+            })?;
             let json = serde_json::to_string_pretty(&cfg).context("serialize MCP config")?;
             std::fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
             println!("added server '{}' to {}", name, path.display());
@@ -150,4 +157,34 @@ pub(crate) fn resolve_mcp_config_path(explicit: Option<&Path>, workdir: &Path) -
     roko_agent::mcp::find_mcp_config(workdir)
         .and_then(|r| r.ok())
         .map(|(p, _)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SR2-06: `roko config mcp add` refuses a server name that loading the
+    /// config would refuse, one with `__`, and writes nothing; a name with
+    /// one `_` is added.
+    #[tokio::test]
+    async fn adding_a_server_refuses_a_name_with_a_double_underscore() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let add = |name: &str| ConfigMcpCmd::Add {
+            name: name.to_string(),
+            command: "roko-mcp-code".to_string(),
+            args: Vec::new(),
+        };
+        let refused = dispatch_mcp_cmd(&add("roko__code"), dir.path())
+            .await
+            .expect_err("a name with `__`");
+        assert!(refused.to_string().contains("roko__code"), "{refused}");
+        let path = roko_fs::RokoLayout::for_project(dir.path())
+            .root()
+            .join("mcp.json");
+        assert!(!path.exists(), "a refused server was written");
+        dispatch_mcp_cmd(&add("roko_code"), dir.path())
+            .await
+            .expect("a name with one `_`");
+        assert!(roko_agent::mcp::McpConfig::load(&path).is_ok());
+    }
 }

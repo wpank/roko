@@ -22,6 +22,9 @@ on:
       # A workspace member added or removed: check_member_readmes.py.
       - "Cargo.toml"
       - "chain/Cargo.toml"
+      # A crate's dependencies or layer changed: crate_graph.py --check.
+      - "crates/*/Cargo.toml"
+      - "apps/*/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -45,6 +48,9 @@ on:
       # A workspace member added or removed: check_member_readmes.py.
       - "Cargo.toml"
       - "chain/Cargo.toml"
+      # A crate's dependencies or layer changed: crate_graph.py --check.
+      - "crates/*/Cargo.toml"
+      - "apps/*/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -66,6 +72,10 @@ jobs:
         run: |
           python3 -m unittest tools.docs_integrity.test_check_member_readmes
           python3 tools/docs_integrity/check_member_readmes.py
+      - name: Check the docs site's crate data against the manifests
+        run: |
+          python3 -m unittest tools.docs_integrity.test_crate_graph
+          python3 tools/docs_integrity/crate_graph.py --check
       - name: Check audited docs
         shell: bash
         run: |

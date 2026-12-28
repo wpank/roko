@@ -2,14 +2,15 @@
 id = "bug-cacae2"
 kind = "bug"
 title = "roko agent delete backs up the legacy .roko/engrams.jsonl, which nothing writes, instead of the signal log .roko/signals.jsonl"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/agents"]
 created = 2026-12-17
-updated = 2026-12-17
-last_verified = 2026-12-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "679462e09"
 source = "worker R2-20 (refactor round 2, 2026-12-17), seen while fixing bug-a615fd"
 discovered_from = "bug-a615fd"
 anchors = ["crates/roko-cli/src/agent_serve.rs::run_agent_delete"]
@@ -17,6 +18,17 @@ links = { depends_on = [], blocks = [], related = ["bug-a615fd"], supersedes = [
 
 [[verify]]
 command = "! grep -q 'for_project(&wd).engrams_path()' crates/roko-cli/src/agent_serve.rs && grep -q 'signals_path_with_fallback' crates/roko-cli/src/agent_serve.rs && grep -rqw 'fn agent_lifecycle_delete_backs_up_canonical_files' crates/roko-cli/src && cargo test -p roko-cli --bin roko agent_lifecycle_delete_backs_up_canonical_files"
+
+[closed]
+at = 2026-12-22
+at_ts = "2026-12-22T19:04:32Z"
+commit = "679462e09"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-22T18:20:22Z"
+forced = false
+evidence = "679462e09: run_agent_delete (crates/roko-cli/src/agent_serve.rs) backs up RokoLayout::signals_path_with_fallback() instead of engrams_path(), so the backup holds .roko/signals.jsonl, or engrams.jsonl only in a workspace whose only log it is. agent_lifecycle_delete_backs_up_canonical_files reads back three backups (signals.jsonl with the episodes, knowledge and confirmations; engrams.jsonl alone; both, where only signals.jsonl is saved): red before the fix (no signals.jsonl in the backup), green after. The verify passes (static part and cargo test -p roko-cli --bin roko agent_lifecycle_delete_backs_up_canonical_files); the 40 agent_serve tests pass; clippy -p roko-cli --no-deps -D warnings is clean"
 +++
 
 ## Problem

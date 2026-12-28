@@ -10,17 +10,19 @@ import ArchitectureExplorer from '../.vitepress/components/ArchitectureExplorer.
 
 # Architecture Explorer
 
-An interactive view of the Roko system architecture. Components are organized
-by tier, from the core kernel at the bottom to user-facing surfaces at the top.
-Click any component name to jump to its documentation. Dependency arrows show
-the primary compile-time relationships.
+An interactive view of the Roko system architecture: its crates, grouped by
+tier, and the dependencies between them.
 
 ## Interactive Crate Graph
 
-The interactive visualization below lets you explore the full crate dependency
-graph. Click any node to see its details (LOC, test count, dependencies, and
-a link to its docs chapter). Hover over a node to highlight its direct
-dependencies and dependents. Use the toolbar to zoom and pan.
+The interactive visualization below draws roko's crates, one row per tier. Each
+edge is a dependency in a crate's `Cargo.toml`: it runs from the crate to the
+crate it depends on, and a dashed edge is an optional dependency, behind a
+feature. Click any node to see its details (its tier, the layer its manifest
+declares, its dependencies and dependents, and a link to its docs page). Hover
+over a node to highlight its direct dependencies and dependents. Use the
+toolbar to zoom and pan. `tools/docs_integrity/crate_graph.py` writes the
+drawing's data from the manifests, and Docs Lint checks it.
 
 <ClientOnly>
   <ArchitectureExplorer />

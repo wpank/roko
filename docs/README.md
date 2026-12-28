@@ -100,7 +100,8 @@ npm run docs:build   # a static build in docs/v3/.vitepress/dist
 The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a change touches `README.md`,
 `CLAUDE.md`, `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`,
 `docker/README.md`, a crate or workspace README, `examples/`, a workspace manifest (`Cargo.toml`,
-`chain/Cargo.toml`) or `tools/docs_integrity/`. It runs four checks:
+`chain/Cargo.toml`), a crate or app manifest (`crates/*/Cargo.toml`, `apps/*/Cargo.toml`) or
+`tools/docs_integrity/`. It runs five checks:
 
 - **Local links and anchors** (`tools/docs_integrity/check_markdown_links.py`) in `README.md`, `CLAUDE.md`,
   `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docker/README.md`, `docs/v2`, `docs/v3`, every crate and
@@ -110,6 +111,13 @@ The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a chan
 - **Every workspace member has a README** (`tools/docs_integrity/check_member_readmes.py`): each member of the root
   `Cargo.toml` has one, the chain workspace has `chain/README.md` naming its members, and this page links each of
   them.
+- **The docs site's crate data** (`tools/docs_integrity/crate_graph.py --check`): the two crate drawings
+  (`docs/v3/.vitepress/components/ArchitectureExplorer.vue` and `CrateGraph3D.vue`) read
+  `docs/v3/.vitepress/data/crates.json`, which the tool writes from each crate's `Cargo.toml` (its layer and
+  its dependencies) and from `docs/v3/.vitepress/data/crates.toml` (each crate's tier, docs page and
+  description, written by hand). The check fails when the file is not what the tool would write now, when
+  `crates.toml` leaves out a crate that declares a layer, or when it names a docs page that does not exist. After
+  changing a crate's dependencies, run `python3 tools/docs_integrity/crate_graph.py` and commit `crates.json`.
 - **A list of stale phrases**, written in the workflow file, searched for in the Markdown of the files the link
   check reads. A dated version-history row (`| 3.2 | 2026-09-05 | ... |`) may name something removed later;
   nothing else may.

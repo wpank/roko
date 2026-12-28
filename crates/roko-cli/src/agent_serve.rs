@@ -1980,11 +1980,14 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
             ));
             std::fs::create_dir_all(&backup_dir)?;
 
+            // The signal log as roko status and roko serve read it: `signals.jsonl`,
+            // or the legacy `engrams.jsonl` in a workspace that has only that.
+            let layout = RokoLayout::for_project(&wd);
             let backup_sources = [
-                RokoLayout::for_project(&wd).engrams_path(),
-                RokoLayout::for_project(&wd).episodes_path(),
-                RokoLayout::for_project(&wd).knowledge_path(),
-                RokoLayout::for_project(&wd).knowledge_confirmations_path(),
+                layout.signals_path_with_fallback(),
+                layout.episodes_path(),
+                layout.knowledge_path(),
+                layout.knowledge_confirmations_path(),
             ];
 
             let mut backed_up = 0u32;
@@ -2526,33 +2529,81 @@ mod tests {
         assert!(!dir.path().join(".roko/agents/force-del").exists());
     }
 
-    #[tokio::test]
-    async fn agent_lifecycle_delete_backs_up_canonical_files() {
+    /// Deletes an agent from a fresh workspace holding `files` (paths under
+    /// `.roko/`, each written with its own name as content) and returns the
+    /// one backup the delete staged: each file's name and content, sorted.
+    async fn delete_and_read_backup(files: &[&str]) -> Vec<(String, String)> {
         let dir = tempfile::tempdir().unwrap();
         setup_agent(dir.path(), "backup-agent");
-
         let roko_dir = dir.path().join(".roko");
-        std::fs::write(roko_dir.join("engrams.jsonl"), "test signal\n").unwrap();
-        std::fs::write(roko_dir.join("episodes.jsonl"), "test episode\n").unwrap();
-        let neuro_dir = roko_dir.join("neuro");
-        std::fs::create_dir_all(&neuro_dir).unwrap();
-        std::fs::write(neuro_dir.join("knowledge.jsonl"), "test knowledge\n").unwrap();
+        for file in files {
+            let path = roko_dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{file}\n")).unwrap();
+        }
 
         run_agent_delete("backup-agent", false, Some(dir.path()))
             .await
             .unwrap();
 
-        let backups_dir = roko_dir.join("backups");
-        assert!(backups_dir.exists());
-        let backup_entries: Vec<_> = std::fs::read_dir(&backups_dir)
+        let backups: Vec<_> = std::fs::read_dir(roko_dir.join("backups"))
             .unwrap()
-            .filter_map(|e| e.ok())
+            .map(|entry| entry.unwrap().path())
             .collect();
-        assert_eq!(backup_entries.len(), 1);
-        let backup_dir = backup_entries[0].path();
-        assert!(backup_dir.join("engrams.jsonl").exists());
-        assert!(backup_dir.join("episodes.jsonl").exists());
-        assert!(backup_dir.join("knowledge.jsonl").exists());
+        assert_eq!(backups.len(), 1, "one backup per delete: {backups:?}");
+        let mut saved: Vec<(String, String)> = std::fs::read_dir(&backups[0])
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read_to_string(&path).unwrap())
+            })
+            .collect();
+        saved.sort();
+        saved
+    }
+
+    #[tokio::test]
+    async fn agent_lifecycle_delete_backs_up_canonical_files() {
+        let saved = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(name, file)| ((*name).to_string(), format!("{file}\n")))
+                .collect()
+        };
+
+        // A workspace roko serve wrote: the signal log is `signals.jsonl`.
+        assert_eq!(
+            delete_and_read_backup(&[
+                "signals.jsonl",
+                "episodes.jsonl",
+                "neuro/knowledge.jsonl",
+                "neuro/knowledge-confirmations.jsonl",
+            ])
+            .await,
+            saved(&[
+                ("episodes.jsonl", "episodes.jsonl"),
+                (
+                    "knowledge-confirmations.jsonl",
+                    "neuro/knowledge-confirmations.jsonl"
+                ),
+                ("knowledge.jsonl", "neuro/knowledge.jsonl"),
+                ("signals.jsonl", "signals.jsonl"),
+            ]),
+        );
+
+        // A workspace an older roko made keeps the log only under its legacy
+        // name, which the backup then holds.
+        assert_eq!(
+            delete_and_read_backup(&["engrams.jsonl"]).await,
+            saved(&[("engrams.jsonl", "engrams.jsonl")]),
+        );
+
+        // With both, the canonical log is the one the workspace reads.
+        assert_eq!(
+            delete_and_read_backup(&["signals.jsonl", "engrams.jsonl"]).await,
+            saved(&[("signals.jsonl", "signals.jsonl")]),
+        );
     }
 
     #[test]

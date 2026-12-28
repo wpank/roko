@@ -2,7 +2,7 @@
 id = "bug-36cceb"
 kind = "bug"
 title = "Plan generation's spend cap never tripped on a planner model with no price"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/plan-generate"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "598045fd3"
 source = "audit spend-limits SL-07 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-07"
 anchors = ["crates/roko-cli/src/plan_authoring.rs::AuthoringSpend", "crates/roko-cli/src/agent_exec.rs::AgentCapture", "crates/roko-cli/src/plan_generate/planner_call.rs::cap_reached"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-8793bc", "gap-143b5c", "
 
 [[verify]]
 command = "grep -rqw 'fn plan_generation_stops_on_an_unpriced_planner' crates/roko-cli/ && cargo test -p roko-cli --lib plan_generation_stops_on_an_unpriced_planner"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:35:29Z"
+commit = "598045fd3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "598045fd3: plan generation counts a planner call on a model with no price at the fallback rate (bug-8793bc), in the run SpendLimit (PricedLimit) and in AuthoringSpend, whose cost row says priced_as, so cap_reached stops further calls. plan_generation_stops_on_an_unpriced_planner (10000 input and 1000 output tokens with no cost on an unlisted slug cost 0.15 USD a call at Fable rates, so a 0.25 USD cap makes no retry, and without a cap the retry runs) was red on 72adfe066 and passes; roko-cli all targets pass."
 +++
 
 ## Problem

@@ -2,16 +2,16 @@
 id = "bug-a56ba1"
 kind = "bug"
 title = "A substituted call's cost row says priced when the model that served it has no rate, so later runs count its unknown cost as $0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-16
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "598045fd3"
 source = "bug-1bc222 worker, 2026-10-16: found while threading priced into the spend ceilings"
 discovered_from = "bug-1bc222"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/feedback.rs::emit_feedback", "crates/roko-cli/src/graph_task_dispatch/served_model.rs::dispatch_priced"]
@@ -20,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["bug-1bc222", "bug-c67afc"], 
 
 [[verify]]
 command = "grep -rqw 'fn a_substitute_with_no_rate_is_counted_at_the_fallback_rate' crates/roko-cli/ && cargo test -p roko-cli a_substitute_with_no_rate_is_counted_at_the_fallback_rate"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:35:35Z"
+commit = "598045fd3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "598045fd3: the attempt cost row takes priced and priced_as from GraphTaskDispatcher::dispatch_cost, the one judgement the spend ceilings use (by the model that served the call), and a refused failover call row (SideCall::of) takes the same. Under SL-02 (bug-8793bc) a substitute with no rate is counted at the fallback rate: its row is priced at that estimate and names claude-fable-5-1, and the plan ledger counts the same estimate; a substitute at a rate of 0 stays free. a_substitute_with_no_rate_is_counted_at_the_fallback_rate, the item verify renamed for the new rule, was red on 72adfe066 and passes."
 +++
 
 ## Problem

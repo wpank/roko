@@ -2,7 +2,7 @@
 id = "bug-8793bc"
 kind = "bug"
 title = "The default per-task ceiling, a new workspace's only spend bound, held only between attempts and counted a call on a model with no price as $0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "598045fd3"
 source = "audit spend-limits SL-02 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-02"
 anchors = ["crates/roko-cli/src/dispatch/pricing.rs::fill_usage_cost_from_pricing", "crates/roko-cli/src/graph_task_dispatch/budget.rs::AttemptAllowance", "crates/roko-cli/src/graph_task_dispatch/budget.rs::TaskCeiling", "crates/roko-core/src/pricing_snapshot.rs::fallback_row"]
@@ -24,6 +25,15 @@ command = "grep -rqw 'fn a_looping_agent_stops_between_turns_at_its_task_ceiling
 
 [[verify]]
 command = "grep -rqw 'fn a_claude_cli_attempt_gets_its_task_ceiling_as_its_spend_limit' crates/roko-cli/ && cargo test -p roko-cli --lib a_claude_cli_attempt_gets_its_task_ceiling_as_its_spend_limit"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:35:25Z"
+commit = "598045fd3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "598045fd3: a call on a model with no rate counts at the priciest price-snapshot model rates (PriceSnapshot::fallback_row: Fable; the built-in snapshot when the configured one cannot be read), and its cost row names that model in the new priced_as field, api_equiv_usd staying null. The task ceiling holds inside an attempt: AttemptAllowance carries a TaskCeiling, the tool loop refuses the next call once the task spend, or it plus one more call like the last, would pass it, and the attempt ends budget_exhausted. A Claude CLI attempt gets --max-budget-usd at the smallest of the task, plan and day remainders (5.000000 with the defaults, none with no cap). an_unpriced_call_counts_at_the_fallback_rate, cost_rows_count_a_model_with_no_price_at_the_fallback_rate, a_looping_agent_stops_between_turns_at_its_task_ceiling and a_claude_cli_attempt_gets_its_task_ceiling_as_its_spend_limit were red on 72adfe066 and pass; roko-cli all targets (lib 3661), roko-learn, roko-core, roko-agent, roko-acp and roko-neuro pass; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

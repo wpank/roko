@@ -2,16 +2,16 @@
 id = "bug-c67afc"
 kind = "bug"
 title = "A Claude CLI attempt on a model the price snapshot lacks is labelled cost_source unknown while its cost row says priced = true, and a call that reported no usage counts as a known $0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-cli/dispatch_v2"]
 created = 2026-10-15
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "598045fd3"
 source = "status-quo-2026-10-15#finding-23"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-cli/src/dispatch/pricing.rs::usage_is_priced", "crates/roko-core/src/chat_types.rs::has_known_cost", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-learn/src/costs_log.rs::is_unpriced"]
 lane = "rust-hot"
@@ -22,6 +22,15 @@ command = "grep -rqw 'fn cli_attempt_on_an_unlisted_model_keeps_its_cost_source'
 
 [[verify]]
 command = "grep -rqw 'fn call_without_reported_usage_is_not_priced' crates/roko-cli/ && cargo test -p roko-cli call_without_reported_usage_is_not_priced"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:35:32Z"
+commit = "598045fd3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "598045fd3: price_at_snapshot no longer overwrites the verdict cost source when the CLI priced its session at a snapshot that lacks its model, so the verdict and the cost row say cli_usage and the row is priced at the CLI figure. call_is_priced (dispatch/pricing.rs) makes a call that ran and reported no usage unpriced on attempt, helper and refused-call rows and in the ceilings alike; a call that failed before reporting any stays counted as nothing spent (the 2026-12-28 note says why). cli_attempt_on_an_unlisted_model_keeps_its_cost_source and call_without_reported_usage_is_not_priced were red on 72adfe066 and pass; cost_rows_mark_unpriced_calls checks a helper row end to end. Audit check rows, which carry no usage source, are filed as bug-b8d3cf."
 +++
 
 ## Problem

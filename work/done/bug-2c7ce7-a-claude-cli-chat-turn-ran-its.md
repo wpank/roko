@@ -2,7 +2,7 @@
 id = "bug-2c7ce7"
 kind = "bug"
 title = "A Claude CLI chat turn ran its own agent loop with no spend limit, so one turn could pass the session's or the day's cap"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/chat"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "598045fd3"
 source = "audit spend-limits SL-04 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-04"
 anchors = ["crates/roko-cli/src/chat_session.rs::turn_agent", "crates/roko-cli/src/chat_session.rs::ChatSpend"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-8793bc", "gap-027d52", "
 
 [[verify]]
 command = "grep -rqw 'fn a_chat_turn_gets_the_smallest_cap_left_as_its_spend_limit' crates/roko-cli/ && cargo test -p roko-cli --lib a_chat_turn_gets_the_smallest_cap_left_as_its_spend_limit"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:35:27Z"
+commit = "598045fd3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "598045fd3: a Claude CLI chat turn gets --max-budget-usd at SpendLeft::tightest_usd, the smallest of max_turn_usd and what is left of max_session_usd and max_daily_usd: ChatSpend::admit returns it and ChatAgentSession::turn_agent sets it on send_turn and send_turn_streaming; with no cap set there is no flag. claude --help of Claude Code 2.1.282 lists --max-budget-usd for --print runs. a_chat_turn_gets_the_smallest_cap_left_as_its_spend_limit was red on 72adfe066 (no flag) and passes; roko-cli all targets pass; clippy and fmt clean."
 +++
 
 ## Problem

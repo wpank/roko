@@ -2,7 +2,7 @@
 id = "bug-d1b16d"
 kind = "bug"
 title = "A rejection made while an approval of the same held effect runs its call records rejected for a call that ran, and the decision record is appended unlocked and unsynced"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/effects"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "fe5c6b124"
 source = "audit durability DUR-06 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-06"
 anchors = ["crates/roko-cli/src/effects_apply.rs::decide_effect", "crates/roko-cli/src/effects_apply.rs::append_record", "crates/roko-serve/src/runtime.rs::EffectDecisionError"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'append_jsonl_line_sync' crates/roko-cli/src/effects_apply.rs && grep -qw 'InFlight' crates/roko-cli/src/effects_apply.rs && grep -qw 'InFlight' crates/roko-serve/src/routes/effects.rs && grep -rqw 'fn a_rejection_during_an_approval_is_refused' crates/roko-cli/src/ && grep -rqw 'fn a_rejection_after_a_crashed_approval_records_ambiguous' crates/roko-cli/src/ && cargo test -p roko-cli --lib effects_apply::tests"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:06:53Z"
+commit = "fe5c6b124"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "fe5c6b124: approvals and rejections claim a held effect the same way before deciding, an exclusive fs2 lock on its hold file held until the record is written and the hold removed (decide_effect and claim in crates/roko-cli/src/effects_apply.rs). A decision that finds the lock taken returns the new DecideError::InFlight and records nothing (serve answers 409 through EffectDecisionError::InFlight, roko effects exits 1, and the Hermes plugin effect_decide call already raises any tool error); under the lock the records are read again, so a decision that lost the race to one that just ended is AlreadyDecided. The lock goes with its process, so a crashed decision never blocks the effect: the .applying marker still says an approval started the call, is now synced with its directory before the call runs, and under the lock either decision records ambiguous when it is there. The record is appended with roko_fs::log_rotation::append_jsonl_line_sync (the file lock and sync_data), never rotated. Red first on main effects code with the new tests: a_rejection_during_an_approval_is_refused (the rejection returned Ok, outcome rejected) and a_rejection_after_a_crashed_approval_records_ambiguous (recorded rejected) failed; both pass on fe5c6b124. Checks: roko-cli effects_apply tests 3/3, roko-serve routes::effects and routes::mcp 27/27, run_status_replies 6/6, route_coverage_matrix 5/5; clippy -D warnings on roko-cli and roko-serve and nightly fmt clean; docs/v3 28-CLI and 26-HTTP-API describe the refusal."
 +++
 
 ## Problem

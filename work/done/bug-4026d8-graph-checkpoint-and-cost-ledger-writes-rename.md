@@ -2,7 +2,7 @@
 id = "bug-4026d8"
 kind = "bug"
 title = "The Graph checkpoint manifest is committed by renaming a temp file that was never synced: a power cut can leave checkpoint.json empty and the plan unresumable"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,7 +11,7 @@ subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-10-26
 updated = 2026-12-28
 last_verified = 2026-12-28
-last_verified_rev = "552af8dad"
+last_verified_rev = "a25423489"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask; audit durability DUR-01 (refactor round 3, 2026-12-22)"
 discovered_from = "agent:roko-recovery (round v7, 4d22b94e8)"
 anchors = ["crates/roko-cli/src/graph_checkpoint/commit.rs::write_manifest_atomic", "crates/roko-cli/src/graph_checkpoint/commit.rs::mark_interrupted", "crates/roko-core/src/io.rs::atomic_write_bytes"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-36f3fb", "bug-95c38a", "
 
 [[verify]]
 command = "awk '/fn write_manifest_atomic/,/^}/' crates/roko-cli/src/graph_checkpoint/commit.rs | grep -q 'roko_core::io::atomic_write_bytes' && ! grep -qE 'std::fs::(write|rename)\\(' crates/roko-cli/src/graph_checkpoint/commit.rs && grep -q 'F_FULLFSYNC' crates/roko-core/src/io.rs && grep -rqw 'fn a_mark_whose_write_failed_is_written_by_the_next_one' crates/roko-cli/src/ && cargo test -p roko-cli --lib graph_checkpoint::tests::a_mark_whose_write_failed_is_written_by_the_next_one"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T13:58:30Z"
+commit = "a25423489"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "a25423489: write_manifest_atomic (crates/roko-cli/src/graph_checkpoint/commit.rs) writes through roko_core::io::atomic_write_bytes (unique staging file, sync_all, rename, directory sync, staging file removed on error), and each commit builds the next manifest on a copy that becomes the committed manifest only once it is on disk, so a forced-exit mark whose write failed is written by the next mark instead of being skipped. Rust std already issues fcntl(F_FULLFSYNC) for File::sync_all and File::sync_data on Apple targets (toolchain 1.96.1, library/std/src/sys/fs/unix.rs fsync and datasync, read in the toolchain docs source), so roko needs no F_FULLFSYNC of its own; recorded in the roko-core io module docs and in this item. The stale cost-ledger half and the old paths are gone from the item, and its verify checks the shared writer, the F_FULLFSYNC note and a test. Red first on main production code with the new test: graph_checkpoint::tests::a_mark_whose_write_failed_is_written_by_the_next_one failed (staging file checkpoint.json.tmp.<uuid> left behind); it passes on a25423489. Checks on a25423489: roko-cli lib tests matching graph_checkpoint, graph_execution, effects and resume 407/407; integration files graph_budget_resume, graph_timeout_matrix, plan_branch_integration, default_engine, attempt_diff_canary, honest_verdicts_canary, supervision_canary and scheduler_canary 22/22; all roko-graph tests (lib 499); roko-core io tests 16/16; clippy -D warnings on roko-core, roko-graph, roko-cli and roko-serve, and nightly fmt, clean."
 +++
 
 ## Problem

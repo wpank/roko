@@ -2,7 +2,7 @@
 id = "bug-95c38a"
 kind = "bug"
 title = "A failed Activity record (a full disk) leaves bytes that the next record's commit does not count, so the resume refuses the checkpoint and every passed task is lost to --fresh"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,13 +11,23 @@ subsystem = ["roko-graph/replay"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "a25423489"
 source = "audit durability DUR-02 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-02"
 anchors = ["crates/roko-graph/src/replay.rs::ActivityRecorder", "crates/roko-cli/src/graph_checkpoint/commit.rs::commit_record", "crates/roko-cli/src/graph_checkpoint/resume.rs::select_generation"]
 links = { depends_on = [], blocks = [], related = ["gap-dc1d16", "bug-4026d8"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -qw 'fn cut_back' crates/roko-graph/src/replay.rs && ! grep -q 'BufWriter' crates/roko-graph/src/replay.rs && grep -rqw 'fn a_failed_record_leaves_no_bytes_behind' crates/roko-graph/src/ && grep -rqw 'fn a_failed_activity_record_keeps_the_checkpoint_resumable' crates/roko-cli/src/ && cargo test -p roko-graph --lib replay::tests::a_failed_record_leaves_no_bytes_behind && cargo test -p roko-cli --lib graph_checkpoint::tests::a_failed_activity_record_keeps_the_checkpoint_resumable"
+command = "grep -qw 'fn cut_back' crates/roko-graph/src/replay.rs && ! grep -qE 'BufWriter(<|::new)' crates/roko-graph/src/replay.rs && grep -rqw 'fn a_failed_record_leaves_no_bytes_behind' crates/roko-graph/src/ && grep -rqw 'fn a_failed_activity_record_keeps_the_checkpoint_resumable' crates/roko-cli/src/ && cargo test -p roko-graph --lib replay::tests::a_failed_record_leaves_no_bytes_behind && cargo test -p roko-cli --lib graph_checkpoint::tests::a_failed_activity_record_keeps_the_checkpoint_resumable"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T13:58:37Z"
+commit = "a25423489"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "a25423489: ActivityRecorder (crates/roko-graph/src/replay.rs) appends each record with one write_all on a File opened for appending instead of through a BufWriter, syncs it, and on a failed write or sync cuts the log back to its last synced length (set_len, sync_all) before returning the error, retrying the cut before the next record if it failed. The committed prefix stays exactly the records whose writes succeeded, so the resume hash check keeps its guarantee; counting the bytes on disk instead would have committed a half record that the replay cannot parse. Red first on main production code with a real part-way write failure (a child test process under RLIMIT_FSIZE with SIGXFSZ ignored writes what fits, then fails with EFBIG, as on a full disk): roko-graph replay::tests::a_failed_record_leaves_no_bytes_behind failed (the failed record left 10 bytes, 605 vs 595) and roko-cli graph_checkpoint::tests::a_failed_activity_record_keeps_the_checkpoint_resumable failed (the resume refused: changed after generation 4 committed them; use --fresh); both pass on a25423489. The verify matches the BufWriter type, not the word, which the recorder docs use to say why it is gone. Checks on a25423489: all roko-graph tests (lib 499, integration, doctests); roko-cli lib tests matching graph_checkpoint, graph_execution, effects and resume 407/407 and the 8 checkpoint and resume integration files 22/22; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

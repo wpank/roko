@@ -2,7 +2,7 @@
 id = "bug-6c84f4"
 kind = "bug"
 title = "Setting a checkpoint aside or putting it back renames its files one at a time, unsynced: a crash between two renames splits the manifest from its Activity log, and roko resume <run> can no longer bring the run back"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "a25423489"
 source = "audit durability DUR-11 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-11"
 anchors = ["crates/roko-cli/src/graph_checkpoint/set_aside.rs::archive_checkpoint_files", "crates/roko-cli/src/graph_checkpoint/set_aside.rs::put_back_checkpoint", "crates/roko-cli/src/graph_checkpoint/resume.rs::create_fresh_checkpoint"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-cbdb6b", "bug-4026d8"], 
 
 [[verify]]
 command = "grep -qw 'fn finish_pending_move' crates/roko-cli/src/graph_checkpoint/set_aside.rs && grep -rqw 'fn a_set_aside_a_crash_cut_short_is_finished_and_the_run_comes_back' crates/roko-cli/src/ && grep -rqw 'fn a_put_back_a_crash_cut_short_is_finished_and_resumes' crates/roko-cli/src/ && grep -rqw 'fn a_fresh_checkpoint_refuses_to_truncate_a_log_left_in_place' crates/roko-cli/src/ && cargo test -p roko-cli --lib -- graph_checkpoint::tests::a_set_aside_a_crash_cut_short_is_finished_and_the_run_comes_back graph_checkpoint::tests::a_put_back_a_crash_cut_short_is_finished_and_resumes graph_checkpoint::tests::a_fresh_checkpoint_refuses_to_truncate_a_log_left_in_place"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T13:58:44Z"
+commit = "a25423489"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "a25423489: every move of a checkpoint (set aside, put back) records its stamp and direction in checkpoint.json.moving (atomic, synced) before its first rename, refuses before anything moves when a new name is taken, renames the log and ledger first and the manifest last, syncs the directory and removes the record; prepare_graph_checkpoint_for_run, restore_set_aside_checkpoint and every move first finish a recorded move under the same stamp (finish_pending_move in crates/roko-cli/src/graph_checkpoint/set_aside.rs), and create_fresh_checkpoint refuses to truncate a non-empty Activity log that was not set aside. The set-aside layout and every reader of .bak. names are unchanged (renaming the directory once was ruled out: readers find set-aside checkpoints beside the live ones). Red first on main production code: a_set_aside_a_crash_cut_short_is_finished_and_the_run_comes_back and a_put_back_a_crash_cut_short_is_finished_and_resumes failed (found Graph Activity log or cost ledger without its manifest) and a_fresh_checkpoint_refuses_to_truncate_a_log_left_in_place failed (the log was truncated); all three pass on a25423489, with the existing set-aside and restore tests (bug-cbdb6b) among the 407 roko-cli lib tests matching graph_checkpoint, graph_execution, effects and resume. Clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

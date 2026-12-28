@@ -16,6 +16,9 @@ source = "audit async-concurrency ASYNC-08, the part the hot-path fix left (refa
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-08"
 anchors = ["crates/roko-serve/src/routes/meta.rs::persist_store", "crates/roko-serve/src/routes/showcase/bundles.rs::Catalog::load", "crates/roko-serve/src/routes/blocking.rs::blocking_io", "crates/roko-cli/src/serve_runtime.rs::on_blocking_pool"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'blocking_io(move || get_me_now' crates/roko-serve/src/routes/team.rs && grep -q 'fn load_vaults_off_worker' crates/roko-serve/src/routes/safety.rs && grep -q 'pub(super) async fn off_worker' crates/roko-serve/src/routes/showcase/views.rs && grep -q 'fn stamp_off_worker' crates/roko-serve/src/routes/auth.rs && grep -q 'persist_store(&path, &changed)' crates/roko-serve/src/routes/meta.rs && grep -q 'persist_local_state(&path, &changed)' crates/roko-serve/src/routes/registries.rs && grep -q 'fn load_transcript_off_worker' crates/roko-serve/src/routes/shared_runs.rs && grep -q 'on_blocking_pool(move || load_effective_roko_config' crates/roko-cli/src/serve_runtime.rs && cargo test -p roko-serve --lib -- routes::team routes::safety routes::showcase routes::meta routes::auth routes::shared_runs routes::agents routes::rbac"
 +++
 
 ## Problem

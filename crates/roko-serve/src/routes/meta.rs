@@ -173,6 +173,9 @@ impl MetaAgentRuntime {
         operation(&store)
     }
 
+    /// Change the store with `operation` and persist it before the change
+    /// counts. The write fsyncs the file and its directory, so it runs on the
+    /// blocking pool (gap-6199dd), with the store locked until it has landed.
     async fn mutate<T>(
         &self,
         operation: impl FnOnce(&mut MetaStore) -> Result<T, ApiError>,
@@ -184,11 +187,17 @@ impl MetaAgentRuntime {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        if let Err(error) = persist_store(&self.path, &store) {
+        let path = self.path.clone();
+        let changed = store.clone();
+        let persisted = super::blocking::blocking_io(move || {
+            persist_store(&path, &changed).map_err(|error| {
+                ApiError::internal(format!("persist durable meta-agent state: {error}"))
+            })
+        })
+        .await;
+        if let Err(error) = persisted {
             *store = previous;
-            return Err(ApiError::internal(format!(
-                "persist durable meta-agent state: {error}"
-            )));
+            return Err(error);
         }
         Ok(value)
     }

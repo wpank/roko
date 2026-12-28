@@ -40,6 +40,7 @@ use crate::agent_lifecycle::{
 };
 use crate::error::ApiError;
 use crate::extract::{RequestPayload, ValidJson, validate_with_validator};
+use crate::routes::blocking::blocking_io;
 use crate::routes::run::spawn_background_run;
 use crate::runtime::RunResult;
 use crate::sanitize::sanitize_agent_content;
@@ -567,11 +568,19 @@ async fn create_agent(
     ValidJson(req): ValidJson<CreateAgentRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let agents_root = roko_fs::RokoLayout::for_project(&state.workdir).agents_dir();
-    let agents_dir = resolve_agent_dir(&agents_root, &req.name)?;
+    // Resolving the directory creates and canonicalizes the agents root, on
+    // the blocking pool with the rest of this handler's file work (gap-6199dd).
+    let name = req.name.clone();
+    let (agents_dir, exists) = blocking_io(move || {
+        let dir = resolve_agent_dir(&agents_root, &name)?;
+        let exists = dir.join("manifest.toml").exists();
+        Ok((dir, exists))
+    })
+    .await?;
     let manifest_path = agents_dir.join("manifest.toml");
 
     // Don't overwrite an existing agent.
-    if manifest_path.exists() {
+    if exists {
         return Err(ApiError::conflict(format!(
             "agent '{}' already exists at {}",
             req.name,
@@ -839,8 +848,16 @@ async fn start_agent(
         .agent_dir(&agent_id)
         .join("manifest.toml");
     let known_in_discovery = state.discovered_agent(&agent_id).await.is_some();
+    let looked_at = manifest_path.clone();
+    let (has_manifest, deleted) = blocking_io(move || {
+        let deleted = looked_at
+            .parent()
+            .is_some_and(|dir| dir.join("DELETED").exists());
+        Ok((looked_at.exists(), deleted))
+    })
+    .await?;
 
-    if !manifest_path.exists() && !known_in_discovery {
+    if !has_manifest && !known_in_discovery {
         return Err(ApiError::not_found(format!(
             "agent '{agent_id}' not found (no manifest at {} and not in discovery)",
             manifest_path.display()
@@ -848,11 +865,7 @@ async fn start_agent(
     }
 
     // Check for a DELETED marker.
-    let deleted_marker = manifest_path
-        .parent()
-        .map(|p| p.join("DELETED"))
-        .filter(|p| p.exists());
-    if deleted_marker.is_some() {
+    if deleted {
         return Err(ApiError::bad_request(format!(
             "agent '{agent_id}' has been deleted"
         )));
@@ -1076,9 +1089,14 @@ async fn get_agent_config(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let agents_root = roko_fs::RokoLayout::for_project(&state.workdir).agents_dir();
-    let agent_dir = resolve_agent_dir(&agents_root, &id)?;
+    let name = id.clone();
+    let (agent_dir, deleted) = blocking_io(move || {
+        let dir = resolve_agent_dir(&agents_root, &name)?;
+        let deleted = dir.join("DELETED").exists();
+        Ok((dir, deleted))
+    })
+    .await?;
     let manifest_path = agent_dir.join("manifest.toml");
-    let deleted = agent_dir.join("DELETED").exists();
     let manifest_text = match tokio::fs::read_to_string(&manifest_path).await {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

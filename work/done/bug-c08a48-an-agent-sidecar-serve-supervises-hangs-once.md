@@ -2,7 +2,7 @@
 id = "bug-c08a48"
 kind = "bug"
 title = "An agent sidecar serve supervises hangs once about 64 KiB of its output piles up: ProcessSupervisor::spawn pipes the child's stdout and stderr and nothing reads them, so its next write blocks forever while serve still counts it as running"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-runtime/process", "roko-serve/agents"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "1a5f75acb"
 source = "audit async-concurrency ASYNC-05 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-05"
 anchors = ["crates/roko-runtime/src/process.rs::ProcessSupervisor::spawn", "crates/roko-runtime/src/process.rs::SpawnConfig", "crates/roko-runtime/src/process/output.rs::drain", "crates/roko-serve/src/routes/agents.rs::start_agent"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn a_child_writing_more_than_a_pipe_holds_is_not_blocked' crates/roko-runtime/tests && grep -rqw 'fn a_childs_output_is_kept_in_bounded_logs' crates/roko-runtime/tests && grep -q 'output_dir: Some(state.layout.agent_log_dir' crates/roko-serve/src/routes/agents.rs && cargo test -p roko-runtime --test process_supervisor child"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:06:26Z"
+commit = "1a5f75acb"
+forced = false
+evidence = "1a5f75acb: ProcessSupervisor::spawn closes the stdin of each child and sends its stdout and stderr to SpawnConfig::output_dir, drained by one task per stream into stdout.log and stderr.log (process/output.rs), each keeping the newest 1 MiB (OUTPUT_LOG_MAX_BYTES) and rolling over once to <log>.1; a new start keeps the last start logs in <log>.1; with no directory the output is discarded. Nothing is ever left in a pipe nobody reads. A file and not serve tracing, because the sidecar already writes its own tracing to the workspace log and roko agent start keeps sidecar output in the same .roko/runtime/agents/<id>/ files that roko agent status points to. POST /api/agents/{id}/start names that directory; the uncalled take_stdout, take_stderr and take_stdin are gone. Red first on the base supervisor: process_supervisor::a_child_writing_more_than_a_pipe_holds_is_not_blocked timed out, the child blocked on its full pipe. Green: that test and a_childs_output_is_kept_in_bounded_logs (the verify). rcargo test -p roko-runtime -p roko-core -p roko-serve -p roko-cli --no-fail-fast: roko-runtime lib 130 passed, process_supervisor 10 of 10, roko-serve lib 952 passed, every integration test binary passed; clippy on the four crates --no-deps -D warnings and nightly fmt clean; the Hermes plugin contract tests passed 8 of 8 against this build."
 +++
 
 ## Problem

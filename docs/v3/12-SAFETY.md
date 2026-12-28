@@ -965,7 +965,11 @@ before keyword matching in corrigibility and taint classification.
 ### 10.3 Secret Scrubbing
 
 `ScrubPolicy` (`roko-agent/src/safety/scrub.rs`) applies regex-based secret detection to
-tool outputs. Default patterns match API keys, tokens, and common credential formats.
+tool outputs. Its default patterns are roko's one table of credential formats,
+`roko_core::obs::scrub::secret_shapes` (vendor key prefixes such as `sk-`, `ghp_`,
+`github_pat_`, `AKIA`, `AIza`, `xoxb-`; JWTs; PEM private keys), which the log scrubber
+(`LogScrubber`) redacts too, plus a `NAME = value` rule for assignments to secret-named keys.
+An attempt whose output holds one of the shapes is rejected (`high_confidence_secret`).
 Outputs are scrubbed before persistence, broadcast, or return to the model context.
 
 ### 10.4 Result Filtering

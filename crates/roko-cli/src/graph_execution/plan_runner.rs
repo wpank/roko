@@ -10527,11 +10527,18 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_plan_started_during_a_failing_check_does_not_build_on_its_merge() {
+        // How long each plan's check waits for the other plans before it
+        // gives up. A wait ends as soon as what it waits for happens, so the
+        // deadline costs nothing on a fast machine and holds on a loaded one;
+        // a check that gives up leaves a marker, so a timeout reads as one.
+        const GIVE_UP_SECS: u64 = 300;
         let dir = repo_with_file_plans(&["alpha", "beta", "gamma"], None);
         let repo = dir.path();
         let scratch = tempfile::tempdir().expect("scratch");
         let checking = scratch.path().join("alpha-checking");
         let saw_gamma = scratch.path().join("alpha-saw-gamma");
+        let alpha_gave_up = scratch.path().join("alpha-gave-up");
+        let beta_gave_up = scratch.path().join("beta-gave-up");
         // gamma's first attempt branch exists once its checkout was made.
         let gamma_attempts = (0..=3)
             .map(|attempt| {
@@ -10544,22 +10551,27 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             })
             .collect::<Vec<_>>()
             .join(" ");
-        // alpha's whole-plan check waits (60 s at most) for gamma's attempt,
-        // and fails.
+        // alpha's whole-plan check waits for gamma's attempt, and fails.
         let alpha_check = format!(
-            "touch '{checking}'; i=0; while [ ! -e '{saw}' ] && [ $i -lt 1200 ]; do \
+            "touch '{checking}'; end=$(( $(date +%s) + {GIVE_UP_SECS} )); \
+             while [ ! -e '{saw}' ]; do \
              for ref in {gamma_attempts}; do \
              git rev-parse --verify --quiet $ref >/dev/null && touch '{saw}'; done; \
-             sleep 0.05; i=$((i+1)); done; exit 1",
+             [ -e '{saw}' ] && break; \
+             if [ $(date +%s) -ge $end ]; then touch '{gave_up}'; break; fi; \
+             sleep 0.05; done; exit 1",
             checking = checking.display(),
             saw = saw_gamma.display(),
+            gave_up = alpha_gave_up.display(),
         );
         // beta's one task fails once alpha's check runs, which frees the slot
         // gamma starts in.
         let beta_verify = format!(
-            "i=0; while [ ! -e '{checking}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); \
-             done; exit 1",
+            "end=$(( $(date +%s) + {GIVE_UP_SECS} )); while [ ! -e '{checking}' ]; do \
+             if [ $(date +%s) -ge $end ]; then touch '{gave_up}'; break; fi; \
+             sleep 0.05; done; exit 1",
             checking = checking.display(),
+            gave_up = beta_gave_up.display(),
         );
         let alpha_tasks = repo.join("plans/01-alpha/tasks.toml");
         let text = std::fs::read_to_string(&alpha_tasks).expect("tasks.toml");
@@ -10592,6 +10604,18 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             .await
             .expect("run the plans");
 
+        // A check that gave up timed out: say so before anything reads it as
+        // the run doing the wrong thing.
+        assert!(
+            !beta_gave_up.exists(),
+            "beta's check gave up after {GIVE_UP_SECS} s waiting for alpha's whole-plan check \
+             to start"
+        );
+        assert!(
+            !alpha_gave_up.exists(),
+            "alpha's whole-plan check gave up after {GIVE_UP_SECS} s waiting for gamma's first \
+             attempt: gamma never started while alpha's check ran"
+        );
         assert_ne!(exit_code, EXIT_SUCCESS);
         assert!(
             saw_gamma.exists(),

@@ -911,7 +911,10 @@ generates the Railway project configuration, sets secrets, and deploys.
 
 The Railway deploy backend is implemented in
 `crates/roko-serve/src/deploy/railway_api.rs` and
-`crates/roko-serve/src/deploy/railway_cli.rs`.
+`crates/roko-serve/src/deploy/railway_cli.rs`. The CLI backend sets each
+of a worker's variables, its tokens among them, with
+`railway variable set <KEY> --stdin`, the value on the CLI's stdin and
+never among its arguments, which `ps` shows.
 
 ### Worker mode
 

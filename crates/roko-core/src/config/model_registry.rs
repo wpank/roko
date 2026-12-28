@@ -595,6 +595,14 @@ pub struct EffectiveRates {
     /// times the input rate when the rates name none, as dispatch charges it
     /// (bug-1c0a66).
     pub cache_read_per_m: f64,
+    /// Input written to the prompt cache, at the 5-minute TTL dispatch prices
+    /// every cache write at: [`DEFAULT_CACHE_WRITE_MULTIPLIER`] times the
+    /// input rate when a profile names none (bug-eb55eb).
+    pub cache_write_per_m: f64,
+    /// Input written to the prompt cache with a 1-hour TTL, which Claude
+    /// Code's print mode writes, when the rates name one: a price snapshot's
+    /// row does, a profile and the built-in table do not.
+    pub cache_write_1h_per_m: Option<f64>,
     /// Where the rates come from.
     pub source: RateSource,
 }
@@ -618,6 +626,8 @@ pub fn effective_rates(
             input_per_m: row.input,
             output_per_m: row.output,
             cache_read_per_m: row.cache_read,
+            cache_write_per_m: row.cache_write_5m,
+            cache_write_1h_per_m: Some(row.cache_write_1h),
             source: RateSource::Snapshot,
         });
     }
@@ -625,6 +635,8 @@ pub fn effective_rates(
         input_per_m: pricing.input_per_m,
         output_per_m: pricing.output_per_m,
         cache_read_per_m: pricing.cache_read_per_m,
+        cache_write_per_m: pricing.cache_write_per_m,
+        cache_write_1h_per_m: None,
         source: RateSource::Builtin,
     });
     if let Some(profile) = profile
@@ -648,6 +660,8 @@ pub fn effective_rates(
                 input_per_m,
                 output_per_m,
                 cache_read_per_m,
+                cache_write_per_m,
+                cache_write_1h_per_m: None,
                 source: RateSource::Profile,
             });
         }

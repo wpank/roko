@@ -2,14 +2,16 @@
 id = "bug-673783"
 kind = "bug"
 title = "Building an agent whose options name an MCP config blocks the calling thread for the whole MCP discovery, std::thread::spawn(..).join() inside a tokio runtime: chat, serve's webhook dispatch and a Graph run's current-thread runtime stop while servers start"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "2dc1533e4"
 source = "audit async-concurrency ASYNC-10 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-10"
 anchors = ["crates/roko-agent/src/provider/openai_compat.rs::block_on", "crates/roko-agent/src/provider/mod.rs::create_agent_for_model", "crates/roko-agent/src/model_call_service.rs::ModelCallService::execute", "crates/roko-serve/src/dispatch.rs::build_agent"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn mcp_discovery_leaves_the_callers_runtime_running' crates/roko-agent/src && grep -q 'create_agent_for_model_async' crates/roko-agent/src/model_call_service.rs && cargo test -p roko-agent --lib mcp_discovery_leaves_the_callers_runtime_running"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:31:24Z"
+commit = "2dc1533e4"
+forced = false
+evidence = "2dc1533e4: create_agent_for_model_async builds an agent whose options make it discover MCP tools (mcp_config with no runtime or tools found before) on the tokio blocking pool under the caller thread scoped safety layer, and awaits it; any other agent is built in place. ModelCallService::execute, the Graph dispatcher run_agent_result_bridge_with_tools_and_cli_mcp and serve webhook dispatch (build_agent, now async) use it; discovery keeps its own runtime, owned by the agent. Test mcp_discovery_leaves_the_callers_runtime_running: current-thread runtime, a fake MCP server that answers initialize only once a task beside the build has written a file. Red: built through the sync create_agent_for_model (the path these callers used), the task never ran and initialize timed out after 5 s. Green through the async constructor. rcargo test -p roko-agent lib 2090 passed (and 100 targeted after the final edit), roko-serve lib 963 passed, roko-cli lib 913 passed (dispatch::provider included); clippy roko-agent clean."
 +++
 
 ## Problem

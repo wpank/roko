@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn canonical_names_iterator_is_full() {
         let names: Vec<&str> = canonical_names().collect();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 15);
         assert!(names.contains(&"read_file"));
         assert!(names.contains(&"apply_patch"));
     }
@@ -223,8 +223,8 @@ mod tests {
     #[test]
     fn claude_names_iterator_skips_none() {
         let names: Vec<&str> = claude_names().collect();
-        // 16 entries, 3 without claude names (ls, apply_patch, run_tests) = 13.
-        assert_eq!(names.len(), 13);
+        // 15 entries, 3 without claude names (ls, apply_patch, run_tests) = 12.
+        assert_eq!(names.len(), 12);
         assert!(!names.contains(&"")); // no empties
     }
 }

@@ -217,8 +217,8 @@ mod tests {
     }
 
     #[test]
-    fn all_16_handlers_ship() {
-        assert_eq!(HandlerRegistry::new().shipped_names().len(), 16);
+    fn all_15_handlers_ship() {
+        assert_eq!(HandlerRegistry::new().shipped_names().len(), 15);
     }
 
     #[test]

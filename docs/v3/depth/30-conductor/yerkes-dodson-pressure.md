@@ -3,9 +3,9 @@
 > Depth file for [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 13.
 > Source: `crates/roko-conductor/src/`, `crates/roko-learn/src/`
 >
-> **Status:** `roko-conductor`'s `yerkes_dodson` module holds `YerkesDodson`, a
-> Gaussian pressure curve; nothing outside the crate calls it. No pressure index,
-> pressure bandit or flow detector exists: sections 5 to 8 and 11 describe designs.
+> **Status:** design only. No pressure curve, pressure index, pressure bandit or
+> flow detector exists in code; `roko-conductor`'s `YerkesDodson` curve had no
+> caller and was deleted (ORPH-06).
 
 ---
 

@@ -284,8 +284,8 @@ plan definitions, and acceptance criteria.
 
 ## 6. Self-Healing Conductor
 
-`roko-conductor` exports a `self_healing` module (`SelfHealingPolicy`), but nothing
-outside the crate calls it: this section describes the design.
+No code implements this section: `roko-conductor`'s `self_healing` module
+(`SelfHealingPolicy`) had no caller and was deleted (ORPH-06). It describes the design.
 
 ### 6.1 Conductor Failure Modes
 

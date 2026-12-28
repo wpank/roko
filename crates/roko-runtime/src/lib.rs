@@ -7,7 +7,9 @@
 //! - **[`cancel`]**: cooperative cancellation tokens and shutdown
 //!   coordination.
 //! - **[`state_hub`]**: the push dashboard state (`DashboardEvent` in, a
-//!   `watch` snapshot out) the TUI, SSE and WebSocket read.
+//!   `watch` snapshot out) the TUI, SSE and WebSocket read. Its JSONL logs
+//!   (`.roko/events.jsonl`) are written off the publish path, by a thread
+//!   per log (the private `event_log` module).
 //! - **[`run_report`]**: the report of a one-task `roko run`.
 //! - **[`jsonl_logger`]**: serve's runtime-event log
 //!   (`.roko/runtime-events.jsonl`); [`http_event_sink`] forwards events.
@@ -42,6 +44,7 @@ pub mod connector_runtime;
 pub mod delta_consumer;
 pub mod demurrage_consumer;
 pub mod event_bus;
+mod event_log;
 #[cfg(feature = "cognitive-clock")]
 pub mod heartbeat;
 #[cfg(feature = "cognitive-clock")]

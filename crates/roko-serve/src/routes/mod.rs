@@ -10,6 +10,7 @@ mod aggregator;
 #[cfg(feature = "chain")]
 pub(crate) mod arenas;
 pub(crate) mod auth;
+mod blocking;
 mod cancel;
 #[cfg(feature = "alloy-backend")]
 mod chain;

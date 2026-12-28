@@ -28,15 +28,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::io::Write;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::event_bus::{self, EventBus};
+use crate::event_log::{EVENT_LOG_MAX_LINES, EventLog, complete_jsonl_lines};
 use chrono::{DateTime, Utc};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -44,206 +43,11 @@ use tokio::sync::watch;
 use roko_core::dashboard_snapshot::{DashboardEvent, DashboardSnapshot};
 use roko_core::{LensScope, ObservableEvent};
 
-/// Default maximum number of JSONL lines retained in `events.jsonl` after compaction.
-const EVENT_LOG_MAX_LINES: usize = 50_000;
-
-/// How often (in appended lines) to check whether compaction is needed.
-const EVENT_LOG_COMPACT_CHECK_INTERVAL: usize = 500;
-
 /// Default number of versions retained independently for each projection.
 pub const DEFAULT_PROJECTION_HISTORY_CAPACITY: usize = 1_024;
 
 /// Default age window retained for projection history (seven days).
 pub const DEFAULT_PROJECTION_HISTORY_RETENTION: Duration = Duration::from_hours(168);
-
-/// Append-only JSONL writer for persisting events to disk.
-///
-/// The writer compacts as soon as its known line count exceeds `max_lines` and
-/// also recounts periodically to observe external appenders. Compaction keeps
-/// a newest-line hysteresis window and rewrites it atomically.
-/// Compaction always operates on complete JSONL lines, so replay never ingests
-/// partial JSON caused by truncation.
-struct EventLogWriter {
-    path: PathBuf,
-    /// Maximum number of JSONL lines to retain; 0 means unlimited.
-    max_lines: usize,
-    /// Complete, non-empty JSONL records known to be in the live file.
-    lines_in_log: usize,
-    /// Lines appended since the last compaction check.
-    lines_since_check: usize,
-}
-
-impl EventLogWriter {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        Self::open_with_max(path, EVENT_LOG_MAX_LINES)
-    }
-
-    fn open_with_max(path: &Path, max_lines: usize) -> std::io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-
-        let lines_in_log = count_complete_lines(path)?;
-        let mut writer = Self {
-            path: path.to_path_buf(),
-            max_lines,
-            lines_in_log,
-            lines_since_check: 0,
-        };
-
-        // Bound a log left oversized by a prior process before accepting new
-        // events. This also makes the cap effective immediately after restart.
-        if max_lines > 0 && lines_in_log > max_lines {
-            writer.compact_event_log();
-        }
-
-        Ok(writer)
-    }
-
-    fn append<T: Serialize>(&mut self, record: &T) {
-        // Best-effort: log but don't propagate serialization or I/O errors.
-        if let Ok(json) = serde_json::to_string(record) {
-            // The process's secrets are redacted as the runner's own event
-            // log writer redacts them (`roko_fs::log_rotation`): an agent's
-            // output can quote a key, and under `roko serve` this writer is
-            // the one that keeps `.roko/events.jsonl` (bug-a9788a).
-            let line = roko_core::obs::scrub_secrets_in_jsonl(&json);
-            let log_lock = match lock_event_log(&self.path) {
-                Ok(lock) => lock,
-                Err(error) => {
-                    tracing::debug!(%error, path = %self.path.display(), "event log append: failed to lock");
-                    return;
-                }
-            };
-
-            // Open by path for every append. A lifecycle rotation may rename
-            // the live file between events; retaining an old file descriptor
-            // would otherwise keep writing into the archived generation.
-            let append_result = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-                .and_then(|file| {
-                    let mut writer = std::io::BufWriter::new(file);
-                    writeln!(writer, "{line}")?;
-                    writer.flush()
-                });
-            if let Err(error) = append_result {
-                tracing::debug!(%error, path = %self.path.display(), "event log append failed");
-                return;
-            }
-
-            self.lines_in_log = self.lines_in_log.saturating_add(1);
-            self.lines_since_check += 1;
-            let over_known_limit = self.max_lines > 0 && self.lines_in_log > self.max_lines;
-            let periodic_check =
-                self.max_lines > 0 && self.lines_since_check >= EVENT_LOG_COMPACT_CHECK_INTERVAL;
-            if over_known_limit || periodic_check {
-                self.lines_since_check = 0;
-                self.compact_event_log_locked();
-            }
-            drop(log_lock);
-        }
-    }
-
-    /// Compact the on-disk log by retaining only the newest `max_lines` lines.
-    ///
-    /// Reads the current file, counts complete JSONL records, drops the oldest
-    /// ones, then atomically rewrites the file. The BufWriter is re-opened in
-    /// append mode afterwards so subsequent writes continue normally.
-    ///
-    /// This is best-effort: any I/O error is logged at debug level and the
-    /// writer continues normally with the uncompacted file. A successful
-    /// compaction retains half the configured cap, providing hysteresis so a
-    /// busy writer does not rewrite the entire log on every subsequent event.
-    fn compact_event_log(&mut self) {
-        let log_lock = match lock_event_log(&self.path) {
-            Ok(lock) => lock,
-            Err(error) => {
-                tracing::debug!(%error, path = %self.path.display(), "event log compact: failed to lock");
-                return;
-            }
-        };
-        self.compact_event_log_locked();
-        drop(log_lock);
-    }
-
-    fn compact_event_log_locked(&mut self) {
-        let content = match std::fs::read_to_string(&self.path) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::debug!(error = %e, "event log compact: failed to read");
-                return;
-            }
-        };
-
-        // Collect non-empty complete lines (valid JSONL records).
-        let lines = complete_jsonl_lines(&content);
-        self.lines_in_log = lines.len();
-
-        if lines.len() <= self.max_lines {
-            // Not above cap; nothing to do.
-            return;
-        }
-
-        // Keep the newest half-cap. This ensures the file remains bounded
-        // while amortizing the cost of the next compaction.
-        let retain = (self.max_lines / 2).max(1);
-        let keep = &lines[lines.len() - retain..];
-        let new_content = keep.join("\n") + "\n";
-
-        // Write to a sibling temp file then rename for atomicity.
-        let tmp_path = self.path.with_extension("jsonl.tmp");
-        if let Err(e) = std::fs::write(&tmp_path, &new_content) {
-            tracing::debug!(error = %e, "event log compact: failed to write tmp");
-            return;
-        }
-        if let Err(e) = std::fs::rename(&tmp_path, &self.path) {
-            tracing::debug!(error = %e, "event log compact: failed to rename");
-            let _ = std::fs::remove_file(&tmp_path);
-            return;
-        }
-        self.lines_in_log = retain;
-        tracing::debug!(
-            retained = retain,
-            dropped = lines.len().saturating_sub(retain),
-            "event log compacted"
-        );
-    }
-}
-
-fn count_complete_lines(path: &Path) -> std::io::Result<usize> {
-    Ok(complete_jsonl_lines(&std::fs::read_to_string(path)?).len())
-}
-
-fn complete_jsonl_lines(content: &str) -> Vec<&str> {
-    content
-        .split_inclusive('\n')
-        .filter_map(|record| record.strip_suffix('\n'))
-        .map(|record| record.strip_suffix('\r').unwrap_or(record))
-        .filter(|record| !record.trim().is_empty())
-        .collect()
-}
-
-/// Hold the same sibling advisory lock used by runner JSONL appenders and
-/// filesystem log rotation. Keeping the lock on a separate inode makes it
-/// survive rename-and-recreate of the live JSONL path.
-fn lock_event_log(path: &Path) -> std::io::Result<std::fs::File> {
-    let lock_path = path.with_extension("jsonl.lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.lock_exclusive()?;
-    Ok(lock)
-}
 
 /// Whether a [`DashboardEvent`] should be persisted to the on-disk event log.
 ///
@@ -260,20 +64,6 @@ pub fn should_persist(event: &DashboardEvent) -> bool {
             | DashboardEvent::ProjectionUpdated { .. }
     )
 }
-
-/// Unified state hub driving all dashboard consumers from a single event
-/// stream.
-///
-/// Events are published once via [`publish`]. Each call:
-/// 1. Applies the event to the materialized snapshot so the TUI can borrow it.
-/// 2. Optionally appends to the on-disk event log (`.roko/events.jsonl`).
-/// 3. Records and broadcasts the sequenced event to live and replay consumers.
-///
-/// Snapshot commit, append, sequence assignment, and broadcast are serialized,
-/// so a consumer receiving event N can observe snapshot state including N.
-/// The JSONL append remains best-effort and is not a durable event-bus contract.
-/// Shared event log handle that can be cloned into `StateHubSender`s.
-type SharedEventLog = Arc<Mutex<EventLogWriter>>;
 
 /// Resolve the durable projection-history log that accompanies an event log.
 ///
@@ -521,19 +311,36 @@ pub struct StateHubMaterializedSnapshot {
     pub provenance: StateHubSnapshotProvenance,
 }
 
-/// Central state management hub for dashboard snapshots, events, and projections.
+/// Unified state hub driving all dashboard consumers from a single event
+/// stream, with the typed telemetry projections.
+///
+/// Events are published once via [`publish`](Self::publish). Each call:
+/// 1. Applies the event to the materialized snapshot so the TUI can borrow it.
+/// 2. Queues its line for the optional on-disk event log (`.roko/events.jsonl`).
+/// 3. Records and broadcasts the sequenced event to live and replay consumers.
+///
+/// Snapshot commit, queueing, sequence assignment, and broadcast are
+/// serialized, so a consumer receiving event N can observe snapshot state
+/// including N, and the log holds the events in the order they were
+/// published. A thread of the log's own writes it (roko-runtime's `event_log`
+/// module), so publishing never waits for the disk or for another process
+/// that holds the log's lock. The log is best-effort, not a durable event-bus
+/// contract; [`flush_event_log`](Self::flush_event_log) waits until the lines
+/// published so far are written.
 pub struct StateHub {
     snapshot_tx: watch::Sender<DashboardSnapshot>,
     snapshot_rx: watch::Receiver<DashboardSnapshot>,
     event_bus: EventBus<DashboardEvent>,
-    /// Serializes the snapshot commit, best-effort append, and sequence assignment
-    /// so subscribers can never observe event N against state older than N.
+    /// Serializes the snapshot commit, the queueing of the log line and the
+    /// sequence assignment, so subscribers never observe event N against
+    /// state older than N, and the log's lines are in sequence order. Nothing
+    /// under it does file I/O.
     publish_lock: Arc<Mutex<()>>,
     provenance: Arc<Mutex<StateHubSnapshotProvenance>>,
     /// Optional on-disk event log for persistence across restarts.
-    event_log: Option<SharedEventLog>,
+    event_log: Option<EventLog>,
     /// Optional durable append log for typed projection versions.
-    projection_history_log: Option<SharedEventLog>,
+    projection_history_log: Option<EventLog>,
     /// Latest typed telemetry projection values, keyed by stable ID.
     projections: SharedProjections,
     /// Weak registrations for live queued Lens executors.
@@ -588,13 +395,14 @@ impl StateHub {
 
     /// Create a new hub that persists events to the given JSONL log file.
     ///
-    /// Every call to [`publish`] also appends the event to disk so that
-    /// future consumers (e.g. `roko dashboard` in standalone mode) can
-    /// replay the log to reconstruct the snapshot.
+    /// Every call to [`publish`](Self::publish) also queues the event for the
+    /// log, which its own thread writes, so that future consumers (e.g.
+    /// `roko dashboard` in standalone mode) can replay the log to reconstruct
+    /// the snapshot.
     ///
-    /// The writer applies the default line cap ([`EVENT_LOG_MAX_LINES`]) and
-    /// compacts on-disk to keep only the newest N lines when the cap is
-    /// exceeded. Pass [`Self::with_event_log_capped`] to override the cap.
+    /// The writer applies the default line cap (50,000 lines) and compacts
+    /// the file to its newest half when the cap is exceeded. Pass
+    /// [`Self::with_event_log_capped`] to override the cap.
     pub fn with_event_log(ring_capacity: usize, log_path: &Path) -> Self {
         Self::with_event_log_and_projection_retention(
             ring_capacity,
@@ -639,9 +447,7 @@ impl StateHub {
         max_lines: usize,
         projection_history_retention: Duration,
     ) -> Self {
-        let event_log = EventLogWriter::open_with_max(log_path, max_lines)
-            .map(|w| Arc::new(Mutex::new(w)))
-            .ok();
+        let event_log = EventLog::open(log_path, max_lines).ok();
         if event_log.is_none() {
             tracing::warn!(
                 path = %log_path.display(),
@@ -649,9 +455,8 @@ impl StateHub {
             );
         }
         let projection_history_path = projection_history_log_path(log_path);
-        let projection_history_log = EventLogWriter::open(&projection_history_path)
-            .map(|writer| Arc::new(Mutex::new(writer)))
-            .ok();
+        let projection_history_log =
+            EventLog::open(&projection_history_path, EVENT_LOG_MAX_LINES).ok();
         if projection_history_log.is_none() {
             tracing::warn!(
                 path = %projection_history_path.display(),
@@ -686,8 +491,8 @@ impl StateHub {
 
     /// Enable event log persistence on an existing hub.
     pub fn enable_event_log(&mut self, log_path: &Path) {
-        match EventLogWriter::open(log_path) {
-            Ok(w) => self.event_log = Some(Arc::new(Mutex::new(w))),
+        match EventLog::open(log_path, EVENT_LOG_MAX_LINES) {
+            Ok(log) => self.event_log = Some(log),
             Err(e) => tracing::warn!(
                 path = %log_path.display(),
                 error = %e,
@@ -695,10 +500,8 @@ impl StateHub {
             ),
         }
         let projection_history_path = projection_history_log_path(log_path);
-        match EventLogWriter::open(&projection_history_path) {
-            Ok(writer) => {
-                self.projection_history_log = Some(Arc::new(Mutex::new(writer)));
-            }
+        match EventLog::open(&projection_history_path, EVENT_LOG_MAX_LINES) {
+            Ok(log) => self.projection_history_log = Some(log),
             Err(error) => tracing::warn!(
                 path = %projection_history_path.display(),
                 %error,
@@ -707,7 +510,21 @@ impl StateHub {
         }
     }
 
-    /// Publish an event: apply it to the snapshot, append it to the optional
+    /// Wait at most `wait` until the lines of the events published (and
+    /// projection versions updated) before this call are written to the
+    /// hub's logs. Returns whether they were; `true` for a hub with no log.
+    ///
+    /// It blocks the calling thread: call it from a blocking context, such as
+    /// a plan run's own thread or `spawn_blocking`, before reading the log.
+    pub fn flush_event_log(&self, wait: Duration) -> bool {
+        flush_logs(
+            self.event_log.as_ref(),
+            self.projection_history_log.as_ref(),
+            wait,
+        )
+    }
+
+    /// Publish an event: apply it to the snapshot, queue it for the optional
     /// best-effort log, then record and broadcast it on the replay bus.
     /// Returns the sequence number assigned on the internal event bus.
     ///
@@ -715,44 +532,38 @@ impl StateHub {
     /// to live subscribers and applied to the snapshot but **not** persisted to
     /// the on-disk event log.
     pub fn publish(&self, event: DashboardEvent) -> u64 {
+        let line = log_line(self.event_log.as_ref(), &event);
         let _publish = self
             .publish_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.snapshot_tx.send_modify(|snap| snap.apply(&event));
         self.mark_live_event();
-        if should_persist(&event)
-            && let Some(log) = &self.event_log
-            && let Ok(mut writer) = log.lock()
-        {
-            writer.append(&event);
-        }
+        queue_line(self.event_log.as_ref(), line);
         self.event_bus.emit(event)
     }
 
     /// Publish a batch of events atomically (snapshot updates are visible
     /// together after the last event).
     pub fn publish_batch(&self, events: impl IntoIterator<Item = DashboardEvent>) {
-        let events = events.into_iter().collect::<Vec<_>>();
+        let events = events
+            .into_iter()
+            .map(|event| (log_line(self.event_log.as_ref(), &event), event))
+            .collect::<Vec<_>>();
         let _publish = self
             .publish_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.snapshot_tx.send_modify(|snap| {
-            for event in &events {
+            for (_, event) in &events {
                 snap.apply(event);
             }
         });
         if !events.is_empty() {
             self.mark_live_event();
         }
-        for event in events {
-            if should_persist(&event)
-                && let Some(log) = &self.event_log
-                && let Ok(mut writer) = log.lock()
-            {
-                writer.append(&event);
-            }
+        for (line, event) in events {
+            queue_line(self.event_log.as_ref(), line);
             self.event_bus.emit(event);
         }
     }
@@ -1132,8 +943,8 @@ pub struct StateHubSender {
     bus_sender: event_bus::BusSender<DashboardEvent>,
     publish_lock: Arc<Mutex<()>>,
     provenance: Arc<Mutex<StateHubSnapshotProvenance>>,
-    event_log: Option<SharedEventLog>,
-    projection_history_log: Option<SharedEventLog>,
+    event_log: Option<EventLog>,
+    projection_history_log: Option<EventLog>,
     projections: SharedProjections,
     lens_runtimes: SharedLensRuntimes,
 }
@@ -1142,6 +953,7 @@ impl StateHubSender {
     /// Publish an event through the hub.
     /// Returns the sequence number assigned on the internal event bus.
     pub fn publish(&self, event: DashboardEvent) -> u64 {
+        let line = log_line(self.event_log.as_ref(), &event);
         let _publish = self
             .publish_lock
             .lock()
@@ -1155,12 +967,7 @@ impl StateHubSender {
             provenance.live_events_applied = true;
             provenance.revision = provenance.revision.saturating_add(1);
         }
-        if should_persist(&event)
-            && let Some(log) = &self.event_log
-            && let Ok(mut writer) = log.lock()
-        {
-            writer.append(&event);
-        }
+        queue_line(self.event_log.as_ref(), line);
         self.bus_sender.emit(event)
     }
 
@@ -1171,14 +978,17 @@ impl StateHubSender {
     /// runner, ACP) and the `DashboardEvent`-consuming StateHub.  Uses the
     /// canonical mapping from [`roko_core::core_event::core_event_to_dashboard_events`].
     pub fn publish_core_event(&self, event: &roko_core::RuntimeEvent) {
-        let events = roko_core::core_event::core_event_to_dashboard_events(event);
+        let events = roko_core::core_event::core_event_to_dashboard_events(event)
+            .into_iter()
+            .map(|event| (log_line(self.event_log.as_ref(), &event), event))
+            .collect::<Vec<_>>();
         if !events.is_empty() {
             let _publish = self
                 .publish_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.snapshot_tx.send_modify(|snap| {
-                for ev in &events {
+                for (_, ev) in &events {
                     snap.apply(ev);
                 }
             });
@@ -1190,13 +1000,8 @@ impl StateHubSender {
                 provenance.live_events_applied = true;
                 provenance.revision = provenance.revision.saturating_add(1);
             }
-            for ev in events {
-                if should_persist(&ev)
-                    && let Some(log) = &self.event_log
-                    && let Ok(mut writer) = log.lock()
-                {
-                    writer.append(&ev);
-                }
+            for (line, ev) in events {
+                queue_line(self.event_log.as_ref(), line);
                 self.bus_sender.emit(ev);
             }
         }
@@ -1330,12 +1135,38 @@ fn projection_history_store(projections: &SharedProjections, id: &str) -> Vec<Pr
     history.iter().cloned().collect()
 }
 
-fn append_projection_history(log: Option<&SharedEventLog>, projection: &ProjectionState) {
+fn append_projection_history(log: Option<&EventLog>, projection: &ProjectionState) {
     if let Some(log) = log
-        && let Ok(mut writer) = log.lock()
+        && let Ok(line) = serde_json::to_string(projection)
     {
-        writer.append(projection);
+        log.append(line);
     }
+}
+
+/// The log line of `event`, when the hub keeps a log and the event is one it
+/// persists ([`should_persist`]). Serialized before the publish lock is
+/// taken, so the lock covers no serialization.
+fn log_line(log: Option<&EventLog>, event: &DashboardEvent) -> Option<String> {
+    if log.is_none() || !should_persist(event) {
+        return None;
+    }
+    serde_json::to_string(event).ok()
+}
+
+/// Queue `line` for `log`. Called under the publish lock, so the log's lines
+/// are in publish order; queueing never waits.
+fn queue_line(log: Option<&EventLog>, line: Option<String>) {
+    if let (Some(log), Some(line)) = (log, line) {
+        log.append(line);
+    }
+}
+
+fn flush_logs(event_log: Option<&EventLog>, history: Option<&EventLog>, wait: Duration) -> bool {
+    let started = std::time::Instant::now();
+    [event_log, history]
+        .into_iter()
+        .flatten()
+        .all(|log| log.flush(wait.saturating_sub(started.elapsed())))
 }
 
 fn live_lens_runtime(
@@ -1463,6 +1294,7 @@ pub fn shared_state_hub() -> SharedStateHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs2::FileExt;
 
     /// A fresh hub with the event log at `path` applied, as a standalone
     /// dashboard's follower applies it, and how many events it held.
@@ -1651,6 +1483,7 @@ mod tests {
             [1, 2, 3]
         );
 
+        assert!(restarted.flush_event_log(Duration::from_secs(5)));
         let history_path = tmpdir.path().join("projection-history.jsonl");
         let durable_lines = std::fs::read_to_string(history_path)
             .expect("read durable projection history")
@@ -2068,6 +1901,7 @@ mod tests {
         });
 
         // Verify file was written.
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 2, "expected 2 lines, got: {content}");
@@ -2080,6 +1914,62 @@ mod tests {
         assert!(snap.agents.contains_key("a1"));
         assert_eq!(snap.stats.plans_active, 1);
         assert!(snap.plans.contains_key("p1"));
+    }
+
+    /// ASYNC-02: publishing never waits for the event log. Another roko
+    /// process's writer holds the log's lock (a second open of the lock file
+    /// conflicts as another process's would): the publish returns at once,
+    /// and its line reaches the log once the lock is free.
+    #[test]
+    fn publish_returns_while_another_writer_holds_the_event_log_lock() {
+        let tmpdir = tempfile::tempdir().expect("tempdir");
+        let log_path = tmpdir.path().join("events.jsonl");
+        let hub = Arc::new(StateHub::with_event_log(16, &log_path));
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(log_path.with_extension("jsonl.lock"))
+            .expect("the event log's lock file");
+        held.lock_exclusive().expect("hold the event log's lock");
+
+        let (returned, published) = std::sync::mpsc::channel();
+        let publisher = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                hub.publish(DashboardEvent::PlanStarted {
+                    plan_id: "p1".into(),
+                    tasks_total: 0,
+                });
+                let _ = returned.send(started.elapsed());
+            })
+        };
+        let waited = published.recv_timeout(Duration::from_secs(2));
+        // An `/api/events` connect takes the publish lock too: it does not
+        // wait for the log either.
+        let connected = waited.is_ok().then(|| hub.subscribe_events_from(0));
+        FileExt::unlock(&held).expect("release the event log's lock");
+        publisher.join().expect("the publisher thread");
+        let waited =
+            waited.expect("publish returned while another writer held the event log's lock");
+        assert!(
+            waited < Duration::from_millis(500),
+            "publish waited {waited:?}"
+        );
+        assert_eq!(
+            connected.map(|subscription| subscription.replay.len()),
+            Some(1)
+        );
+
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
+        let content = std::fs::read_to_string(&log_path).expect("read event log");
+        assert_eq!(
+            content.lines().count(),
+            1,
+            "the line is written once the lock is free: {content}"
+        );
     }
 
     #[test]
@@ -2100,6 +1990,7 @@ mod tests {
             provider: String::new(),
         });
 
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         assert!(
             content.contains("s1"),
@@ -2129,6 +2020,7 @@ mod tests {
         assert!(matches!(envelope.payload, DashboardEvent::FeedTick { .. }));
 
         // File should be empty (no persisted lines).
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).unwrap_or_default();
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert!(
@@ -2167,6 +2059,7 @@ mod tests {
         ));
 
         // File should be empty (no persisted lines).
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).unwrap_or_default();
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert!(
@@ -2212,6 +2105,7 @@ mod tests {
         });
 
         // Only the resume-critical events should be on disk.
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(
@@ -2250,6 +2144,7 @@ mod tests {
             tasks_total: 0,
         });
 
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(
@@ -2297,6 +2192,7 @@ mod tests {
             },
         ]);
 
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(
@@ -2344,6 +2240,7 @@ mod tests {
 
         // After compaction the file should contain EVENT_LOG_MAX_LINES / 2
         // lines, all complete JSON.
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read after compact");
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(
@@ -2399,6 +2296,7 @@ mod tests {
         });
 
         // Replay from the compacted log into a fresh hub.
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let (replayed, count) = replay_log(&log_path);
         assert_eq!(count, EVENT_LOG_MAX_LINES / 2);
         let snap = replayed.current_snapshot();
@@ -2424,6 +2322,7 @@ mod tests {
         }
 
         // File should be compacted (not the original full size).
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read");
         let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
         assert!(
@@ -2441,16 +2340,16 @@ mod tests {
         }
     }
 
-    /// Write more events than `max_lines`, then trigger compaction manually
-    /// and verify that (a) the file is bounded and (b) every retained line is
-    /// valid JSON that replays cleanly.
+    /// Write more events than `max_lines`, and verify that (a) the file is
+    /// bounded and (b) every retained line is valid JSON that replays
+    /// cleanly.
     #[test]
     fn event_log_caps_and_compacts_at_line_limit() {
         let tmpdir = tempfile::tempdir().expect("tempdir");
         let log_path = tmpdir.path().join("events.jsonl");
 
-        // Use a tiny cap (10 lines) and bypass the check-interval by calling
-        // compact_event_log directly through the internal lock after writing.
+        // A tiny cap (10 lines): the writer compacts as soon as the lines it
+        // knows of pass it, without waiting for its periodic count.
         let max_lines: usize = 10;
         let hub = StateHub::with_event_log_capped(16, &log_path, max_lines);
 
@@ -2462,15 +2361,9 @@ mod tests {
             });
         }
 
-        // Force compaction by directly calling the writer's method.
-        if let Some(log) = &hub.event_log {
-            if let Ok(mut w) = log.lock() {
-                w.compact_event_log();
-            }
-        }
-
         // Automatic compaction uses half-cap hysteresis; the file must remain
         // bounded and retain the newest records.
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
         assert!(
@@ -2531,14 +2424,8 @@ mod tests {
             });
         }
 
-        // Force compaction.
-        if let Some(log) = &hub.event_log {
-            if let Ok(mut w) = log.lock() {
-                w.compact_event_log();
-            }
-        }
-
         // File must be bounded.
+        assert!(hub.flush_event_log(Duration::from_secs(5)));
         let content = std::fs::read_to_string(&log_path).expect("read event log");
         let line_count = content.lines().filter(|l| !l.trim().is_empty()).count();
         assert!(line_count <= max_lines);

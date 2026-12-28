@@ -178,35 +178,54 @@ pub enum RokoEvent {
 /// Shared interior state backing both [`EventBus`] and [`BusSender`].
 struct Shared<E> {
     tx: broadcast::Sender<Envelope<E>>,
+    /// The replay ring. Its lock also orders emission: an event takes its
+    /// sequence number, enters the ring and is broadcast under it, so seq
+    /// order, ring order and broadcast order are one, and a subscriber
+    /// installed under it ([`EventBus::subscribe_from`]) gets each event
+    /// either in its replay or on its live receiver, never both or neither.
     ring: Mutex<VecDeque<Envelope<E>>>,
+    /// The sequence number the next event takes. Written only under the
+    /// ring lock; [`EventBus::total_emitted`] reads it without the lock.
     seq: AtomicU64,
     capacity: usize,
 }
 
 impl<E: Clone + Send + Sync + 'static> Shared<E> {
     fn emit_inner(&self, event: E, cursor: Option<u64>) -> u64 {
-        let envelope = Envelope {
-            seq: self.seq.fetch_add(1, Ordering::Relaxed),
-            ts_millis: current_ts_millis(),
-            cursor,
-            payload: event,
-        };
-
-        let seq = envelope.seq;
-
-        // Append to replay ring (short lock).
-        {
+        let seq = {
             let mut ring = self.ring.lock();
+            let seq = self.seq.load(Ordering::Relaxed);
+            let envelope = Envelope {
+                seq,
+                ts_millis: current_ts_millis(),
+                cursor,
+                payload: event,
+            };
             if ring.len() >= self.capacity {
                 ring.pop_front();
             }
             ring.push_back(envelope.clone());
-        }
-
+            // A broadcast send never blocks: a full channel overwrites its
+            // oldest slot, and its laggards learn so on their next receive.
+            let _ = self.tx.send(envelope);
+            self.seq.store(seq + 1, Ordering::Release);
+            seq
+        };
         trace!(seq = seq, "event emitted");
-        let _ = self.tx.send(envelope);
         seq
     }
+}
+
+/// The retained events from a sequence number on and a live receiver that
+/// starts right after them, taken together: what
+/// [`EventBus::subscribe_from`] returns.
+pub struct Subscription<E> {
+    /// Retained events with `seq >= after_seq`, oldest first.
+    pub replay: Vec<Envelope<E>>,
+    /// Live events, the first of which has sequence number `next_seq`.
+    pub live: broadcast::Receiver<Envelope<E>>,
+    /// The sequence number of the next event emitted after the subscription.
+    pub next_seq: u64,
 }
 
 /// A typed, bounded broadcast event bus with replay ring.
@@ -258,9 +277,28 @@ impl<E: Clone + Send + Sync + 'static> EventBus<E> {
     /// Subscribes to live events. Returns a broadcast receiver.
     ///
     /// Events emitted before this call are not received on this channel —
-    /// use [`replay_from`] to catch up.
+    /// use [`replay_from`] to catch up, or [`Self::subscribe_from`] to do
+    /// both at one point.
     pub fn subscribe(&self) -> broadcast::Receiver<Envelope<E>> {
         self.shared.tx.subscribe()
+    }
+
+    /// Subscribe to live events and take the retained events with
+    /// `seq >= after_seq`, at one point of the bus: every event emitted is
+    /// in the replay or on the live receiver, exactly once. Calling
+    /// [`replay_from`] and [`Self::subscribe`] apart loses what is emitted
+    /// between them, or delivers it twice.
+    pub fn subscribe_from(&self, after_seq: u64) -> Subscription<E> {
+        let ring = self.shared.ring.lock();
+        Subscription {
+            live: self.shared.tx.subscribe(),
+            replay: ring
+                .iter()
+                .filter(|e| e.seq >= after_seq)
+                .cloned()
+                .collect(),
+            next_seq: self.shared.seq.load(Ordering::Relaxed),
+        }
     }
 
     /// Returns a snapshot of all events in the replay ring with `seq >= after_seq`.
@@ -276,7 +314,7 @@ impl<E: Clone + Send + Sync + 'static> EventBus<E> {
 
     /// Returns the total number of events ever emitted (including evicted ones).
     pub fn total_emitted(&self) -> u64 {
-        self.shared.seq.load(Ordering::Relaxed)
+        self.shared.seq.load(Ordering::Acquire)
     }
 
     /// Returns the current number of events in the replay ring.
@@ -462,6 +500,90 @@ mod tests {
             .expect("subscriber should receive cursor-bearing event");
         assert_eq!(live.cursor, Some(128));
         assert_eq!(bus.replay_from(0)[0].cursor, Some(128));
+    }
+
+    /// ASYNC-04: emitters on several threads at once. The ring and a live
+    /// subscriber both see every event in strictly increasing `seq` order,
+    /// so a reader that keeps a high-water mark (`/ws`, `/api/events`) never
+    /// skips a late lower seq, and a replay never looks like a gap.
+    #[test]
+    fn concurrent_emitters_keep_seq_order_in_ring_and_broadcast() {
+        const THREADS: usize = 8;
+        const PER_THREAD: usize = 10_000;
+        let total = THREADS * PER_THREAD;
+        let bus = EventBus::<usize>::new(total);
+        let mut live = bus.subscribe();
+        let start = Arc::new(std::sync::Barrier::new(THREADS));
+        let emitters: Vec<_> = (0..THREADS)
+            .map(|thread| {
+                let bus = bus.clone();
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    for index in 0..PER_THREAD {
+                        bus.emit(thread * PER_THREAD + index);
+                    }
+                })
+            })
+            .collect();
+        for emitter in emitters {
+            emitter.join().expect("an emitter thread");
+        }
+
+        let ring: Vec<u64> = bus.replay_from(0).iter().map(|event| event.seq).collect();
+        assert_eq!(ring.len(), total);
+        if let Some(pair) = ring.windows(2).find(|pair| pair[0] >= pair[1]) {
+            panic!("the ring holds seq {} before seq {}", pair[0], pair[1]);
+        }
+        let mut previous = None;
+        for _ in 0..total {
+            let seq = live.try_recv().expect("every event is broadcast").seq;
+            if let Some(previous) = previous {
+                assert!(
+                    seq > previous,
+                    "a subscriber received seq {seq} after seq {previous}"
+                );
+            }
+            previous = Some(seq);
+        }
+    }
+
+    /// ASYNC-03: subscribing while another thread emits. The replay and the
+    /// live receiver together hold every event from the requested sequence
+    /// on, each once and in order, and the live receiver starts at
+    /// `next_seq`.
+    #[test]
+    fn subscribe_from_hands_over_from_replay_to_live_without_gap_or_repeat() {
+        const EVENTS: usize = 4_000;
+        let bus = EventBus::<usize>::new(2 * EVENTS);
+        for index in 0..100 {
+            bus.emit(index);
+        }
+        let emitter = {
+            let bus = bus.clone();
+            std::thread::spawn(move || {
+                for index in 100..EVENTS {
+                    bus.emit(index);
+                }
+            })
+        };
+        while bus.total_emitted() < 1_000 {
+            std::thread::yield_now();
+        }
+        let Subscription {
+            replay,
+            mut live,
+            next_seq,
+        } = bus.subscribe_from(50);
+        emitter.join().expect("the emitter thread");
+
+        assert_eq!(replay.first().map(|event| event.seq), Some(50));
+        assert_eq!(replay.last().map(|event| event.seq + 1), Some(next_seq));
+        let mut seqs: Vec<u64> = replay.iter().map(|event| event.seq).collect();
+        while let Ok(event) = live.try_recv() {
+            seqs.push(event.seq);
+        }
+        assert_eq!(seqs, (50..EVENTS as u64).collect::<Vec<_>>());
     }
 
     #[test]

@@ -37,7 +37,7 @@ use self::run_control::*;
 // cancel (`super::cancel`) stops plan writes and plan runs through these, and
 // `confirm_answer` (9137) records a decision as the review route does.
 pub(super) use self::authoring::{
-    GenerationCap, cancel_plan_write, plan_request_text, start_plan_generation,
+    GenerationCap, cancel_plan_write, plan_request, start_plan_generation,
 };
 pub(super) use self::merge::record_review;
 pub(super) use self::run_control::{

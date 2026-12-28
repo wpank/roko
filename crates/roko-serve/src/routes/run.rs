@@ -980,6 +980,11 @@ mod tests {
             });
 
         let roko_dir = dir.path().join(".roko");
+        assert!(
+            state
+                .state_hub
+                .flush_event_log(std::time::Duration::from_secs(5))
+        );
         let events = std::fs::read_to_string(roko_dir.join("events.jsonl")).expect("the event log");
         assert!(events.contains("[REDACTED:PLANTED_KEY]"), "{events}");
         let runtime_events = std::fs::read_to_string(state.runtime_event_logger.path())

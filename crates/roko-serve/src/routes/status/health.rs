@@ -7,6 +7,7 @@ use axum::extract::State;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
+use crate::routes::blocking::blocking_io;
 use crate::runtime_projection::{ProjectionQuery, RuntimeProjectionSet};
 use crate::state::AppState;
 use roko_learn::provider_health::HealthState;
@@ -155,14 +156,19 @@ pub async fn parity_handler() -> Json<Value> {
 }
 
 /// `GET /api/retention` — return retention policies and any current violations.
-pub async fn retention_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
+///
+/// Checking them walks `.roko/`'s directories, on the blocking pool.
+pub async fn retention_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, ApiError> {
     let policies = crate::retention::default_retention_policies();
-    let violations = crate::retention::check_retention(&state.workdir);
+    let workdir = state.workdir.clone();
+    let violations = blocking_io(move || Ok(crate::retention::check_retention(&workdir))).await?;
     let status = crate::retention::RetentionStatus {
         policies,
         violations,
     };
-    Json(serde_json::to_value(&status).unwrap_or_default())
+    Ok(Json(serde_json::to_value(&status).unwrap_or_default()))
 }
 
 /// `GET /api/statehub/snapshot` — return the current state-hub dashboard snapshot.

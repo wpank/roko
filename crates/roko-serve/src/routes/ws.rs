@@ -2,7 +2,12 @@
 //!
 //! Clients connect at `/ws` and receive `ServerEvent` payloads as JSON text
 //! frames. On connection, the server replays recent events from the ring
-//! buffer, then streams live events via the broadcast channel.
+//! buffer, then streams live events via the broadcast channel. It takes the
+//! backlog and its live receiver at one point of the bus
+//! ([`crate::event_bus::EventBus::subscribe_from`]), so an event published
+//! while a slow client is still being sent the backlog arrives right after
+//! it. A live event a replay already sent (the backlog, a cursor replay, a
+//! resume) is skipped by its sequence number, as `/api/events` skips them.
 //!
 //! # Back-pressure modes
 //!
@@ -143,11 +148,21 @@ fn scrub_json(json: &str, scrubber: &LogScrubber) -> String {
     scrubber.scrub(json)
 }
 
+/// Live events below `floor` were sent by a replay: after one that ended
+/// with `replayed`, the floor moves past it.
+fn raise_floor(
+    floor: &mut u64,
+    replayed: &[crate::event_bus::Envelope<crate::events::ServerEvent>],
+) {
+    if let Some(last) = replayed.last() {
+        *floor = (*floor).max(last.seq.saturating_add(1));
+    }
+}
+
 /// Main WebSocket handler — replay then stream.
 async fn handle_ws(state: Arc<AppState>, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let mut filter: Vec<String> = Vec::new();
-    let mut replay_cursor: u64 = 0;
     let mut back_pressure = BackPressureMode::AtMostOnce;
     let scrubber = Arc::clone(&state.scrubber);
 
@@ -160,12 +175,15 @@ async fn handle_ws(state: Arc<AppState>, socket: WebSocket) {
     // The sequence number of the last event seen before pause.
     let mut resume_last_seq: u64 = 0;
 
-    // Wait for the first client message to get the cursor, or replay from 0.
-    // We do an initial replay from 0; if the client sends a cursor later we
-    // will not re-replay (the cursor is used for the initial catchup only via
-    // the subscribe message).
-    let backlog = state.event_bus.replay_from(replay_cursor);
-    for envelope in &backlog {
+    // The whole retained backlog, then live events, from one point of the
+    // bus: what is published while the backlog is sent waits on `rx`. A
+    // cursor sent later replays from the ring again (see the subscribe
+    // message below).
+    let backlog = state.event_bus.subscribe_from(0);
+    let mut rx = backlog.live;
+    // Live events below it were sent by a replay already.
+    let mut live_floor = backlog.next_seq;
+    for envelope in &backlog.replay {
         let Ok(payload) = serde_json::to_string(&envelope.payload) else {
             continue;
         };
@@ -176,12 +194,10 @@ async fn handle_ws(state: Arc<AppState>, socket: WebSocket) {
     }
     // Track the highest seq seen during initial replay so we have a valid
     // starting point for resume_last_seq.
-    if let Some(last) = backlog.last() {
+    if let Some(last) = backlog.replay.last() {
         resume_last_seq = last.seq;
     }
 
-    // Subscribe to live events.
-    let mut rx = state.event_bus.subscribe();
     let mut last_lag_warn = Instant::now()
         .checked_sub(std::time::Duration::from_secs(10))
         .unwrap_or(Instant::now());
@@ -203,6 +219,7 @@ async fn handle_ws(state: Arc<AppState>, socket: WebSocket) {
 
                                     // Replay events the client missed while paused.
                                     let catchup = state.event_bus.replay_from(cursor);
+                                    raise_floor(&mut live_floor, &catchup);
                                     for envelope in &catchup {
                                         if !filter.is_empty()
                                             && !matches_filter(&envelope.payload, &filter)
@@ -234,8 +251,8 @@ async fn handle_ws(state: Arc<AppState>, socket: WebSocket) {
                             }
                             // If client provides a cursor, replay missed events.
                             if let Some(cursor) = cmd.cursor {
-                                replay_cursor = cursor;
-                                let catchup = state.event_bus.replay_from(replay_cursor);
+                                let catchup = state.event_bus.replay_from(cursor);
+                                raise_floor(&mut live_floor, &catchup);
                                 for envelope in &catchup {
                                     if !filter.is_empty()
                                         && !matches_filter(&envelope.payload, &filter)
@@ -283,6 +300,10 @@ async fn handle_ws(state: Arc<AppState>, socket: WebSocket) {
             event = rx.recv() => {
                 match event {
                     Ok(envelope) => {
+                        if envelope.seq < live_floor {
+                            continue;
+                        }
+                        live_floor = envelope.seq.saturating_add(1);
                         if !filter.is_empty() && !matches_filter(&envelope.payload, &filter) {
                             continue;
                         }

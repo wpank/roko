@@ -1149,6 +1149,7 @@ mod tests {
                 .expect("record the run");
         durable.sender().publish(completed());
         log.finish().await;
+        assert!(durable.flush_event_log(std::time::Duration::from_secs(5)));
         let lines = read_lines(&durable_events);
         assert_eq!(lines.len(), 1, "the hub wrote it, once");
         assert!(lines[0].get("run_id").is_none());
@@ -1241,6 +1242,7 @@ mod tests {
             .collect();
         assert_eq!(outcomes, ["passed"]);
         // The hub still logs every event once; only the index is the run's own.
+        assert!(hub.flush_event_log(std::time::Duration::from_secs(5)));
         assert_eq!(read_lines(&events).len(), 8);
     }
 

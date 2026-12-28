@@ -268,6 +268,15 @@ curl -X POST http://localhost:6677/api/run \
                            /message, /stream, /predictions, ...
 ```
 
+Handlers run on tokio's worker threads, which serve every request, stream and MCP call, so they must not wait on
+the disk. A handler that reads or writes files does it in `routes::blocking::blocking_io` (`src/routes/blocking.rs`),
+on tokio's blocking pool; the runs, MCP (`confirm_pending`, `recall`, `run_status`), status, knowledge and plan diff
+routes do, and roko-cli's runtime runs its plan, checkpoint and effect reads on the blocking pool too. The StateHub
+writes `.roko/events.jsonl` on a thread of its own, so a publish never waits for the file or its lock either.
+
+`/ws` and `/api/events` hand a new client the retained backlog and then live events from one point of their bus, so
+an event published while the backlog is being sent arrives once, after it.
+
 ## Tests
 
 ```bash

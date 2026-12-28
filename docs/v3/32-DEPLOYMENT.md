@@ -911,7 +911,10 @@ generates the Railway project configuration, sets secrets, and deploys.
 
 The Railway deploy backend is implemented in
 `crates/roko-serve/src/deploy/railway_api.rs` and
-`crates/roko-serve/src/deploy/railway_cli.rs`.
+`crates/roko-serve/src/deploy/railway_cli.rs`. The CLI backend sets each
+of a worker's variables, its tokens among them, with
+`railway variable set <KEY> --stdin`, the value on the CLI's stdin and
+never among its arguments, which `ps` shows.
 
 ### Worker mode
 
@@ -946,10 +949,13 @@ be redeployed before serve can proxy to it again. `roko deploy fly` and
 
 A task's params name its work, never a command or a path: one that sets
 `github_mcp_command`, `github_mcp_args`, `workspace_dir` or `plan_dir`
-is refused, and `github_owner`, `github_repo` and `plan_slug` must each
-be a plain name (`[A-Za-z0-9][A-Za-z0-9._-]*`). The worker logs a task's
-param names, never their values. The [CLI reference](28-CLI.md#roko-worker)
-has the details.
+is refused, `github_owner`, `github_repo` and `plan_slug` must each
+be a plain name (`[A-Za-z0-9][A-Za-z0-9._-]*`), and `github_token` a
+GitHub token's characters. Each task clones into a directory of its own
+and removes only that, and the GitHub MCP server it opens the pull
+request through gets the job's token as its `GITHUB_TOKEN`. The worker
+logs a task's param names, never their values. The
+[CLI reference](28-CLI.md#roko-worker) has the details.
 
 **Source:** `crates/roko-cli/src/worker/`; the token contract is in
 `crates/roko-serve/src/deploy/mod.rs`

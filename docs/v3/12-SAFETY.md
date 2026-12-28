@@ -415,6 +415,11 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
   Gemini CLI run under a contract that restricts its tools, or whose role may not reach the
   network, gets only the built-in tools the contract permits (the CLI's `tools.core`), the web
   tools for the researcher alone, and no MCP server (gap-499894, bug-1c8d6f).
+- **The Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session** run their own
+  tools and take nothing from roko that holds them to a contract, so a task whose contract
+  forbids tools, names the only ones a role may call or keeps its role off the network is
+  refused for them before any call, naming the restriction, and failover moves it on. An
+  OpenClaw `infer` run calls no tool and takes any contract (`provider/contract_support.rs`).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 

@@ -161,7 +161,10 @@ reads the web (`roko_std::role_reads_the_web`) and whose contract permits it, wh
 profiles name the web tools (gap-da31f2). A CLI provider runs its own tools, so its adapter
 reads the same answer (`role_network`) and switches the CLI's web off for every other role:
 the Claude CLI gets `WebFetch` and `WebSearch` in `--disallowed-tools`, Codex's sandbox loses
-its network and web search, and the Gemini CLI's settings leave out its web tools (bug-1c8d6f). A
+its network and web search, and the Gemini CLI's settings leave out its web tools (bug-1c8d6f).
+The Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session cannot be told, so a
+contract that keeps its role off the network, forbids tools or names the only ones it may call is
+refused for them (`roko-agent/src/provider/contract_support.rs`). A
 role with a profile but no contract (`critic`,
 `pre-planner`, `doc-verifier`) gets its profile's tools here: a contract that holds only the
 tools its profile denies. A role with neither gets what dispatch runs it under, the restricted

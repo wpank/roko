@@ -9,6 +9,7 @@ use crate::Agent;
 use crate::ExecAgent;
 use crate::claude_cli_agent::{ClaudeCliAgent, build_settings_json, build_settings_json_under};
 use crate::exec::CodexOperationPolicy;
+use crate::provider::contract_support::{ContractEnforcement, refuse_unenforced_contract};
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
@@ -132,6 +133,14 @@ impl ProviderAdapter for ClaudeCliAdapter {
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::Native
     }
+
+    /// The contract's allowlist becomes `--tools`, its forbidden tools and,
+    /// for a role kept off the network, the web tools `--disallowed-tools`
+    /// ([`claude_denied_tools`]), and the MCP hook of its settings holds
+    /// every MCP call to it.
+    fn contract_enforcement(&self, _provider: &ProviderConfig) -> ContractEnforcement {
+        ContractEnforcement::ALL
+    }
 }
 
 /// The roko tools a Claude CLI run under `contract` may not call: those the
@@ -171,17 +180,10 @@ impl ProviderAdapter for CodexCliAdapter {
         if provider.kind != self.kind() {
             return Err(AgentCreationError::InvalidKind(provider.kind));
         }
-        // Codex's built-in tools have no binding allowlist: it reads, searches
-        // and edits through its shell, so a contract naming the only tools a
-        // role may use cannot be honoured. Refuse it, so that failover picks a
-        // provider that can (gap-baab0a).
-        if options
-            .agent_contract
-            .as_ref()
-            .is_some_and(|contract| contract.allowed_tools.is_some())
-        {
-            return Err(AgentCreationError::ToolAllowlistUnsupported(self.kind()));
-        }
+        // A contract with a tool allowlist is refused before the binary is
+        // looked for ([`Self::contract_enforcement`]), so that failover
+        // picks a provider that can honour it (gap-baab0a).
+        refuse_unenforced_contract(self, provider, options)?;
 
         let command = provider
             .command
@@ -305,6 +307,19 @@ impl ProviderAdapter for CodexCliAdapter {
     /// the cap is advisory, and only the attempt timeout bounds a long run.
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::Advisory
+    }
+
+    /// The operation broker stops a forbidden tool's operation, and the
+    /// sandbox pins and the broker keep a role off the network
+    /// ([`codex_sandbox_args`], `CodexOperationPolicy`). Codex's built-in
+    /// tools have no binding allowlist: it reads, searches and edits through
+    /// its shell, so a contract that names the only tools a role may use
+    /// cannot be honoured.
+    fn contract_enforcement(&self, _provider: &ProviderConfig) -> ContractEnforcement {
+        ContractEnforcement {
+            tool_allowlist: false,
+            ..ContractEnforcement::ALL
+        }
     }
 }
 
@@ -500,9 +515,11 @@ mod tests {
         assert!(
             matches!(
                 refused,
-                Err(AgentCreationError::ToolAllowlistUnsupported(
-                    ProviderKind::CodexCli
-                ))
+                Err(AgentCreationError::ContractUnenforceable {
+                    provider: ProviderKind::CodexCli,
+                    restriction: crate::provider::ContractRestriction::ToolAllowlist(_),
+                    ..
+                })
             ),
             "{:?}",
             refused.err()

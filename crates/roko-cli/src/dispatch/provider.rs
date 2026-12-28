@@ -663,20 +663,24 @@ fn target_supports_per_call_local_mcp(target: &ProviderDispatchSpec) -> bool {
 
 /// Refuse a provider that cannot enforce the request's agent contract.
 ///
-/// Codex's built-in tools have no binding allowlist, so it cannot honour a
-/// contract that names the only tools a role may use (gap-baab0a). An agent
-/// that runs its own tools cannot stage or refuse a tool call that acts on
-/// the outside world, so it cannot honour a contract whose outbound policy
-/// is `stage` or `deny` (9131, gap-1a4563). Graph failover moves such a task
-/// to a provider that can, and fails it when none is left.
+/// An agent that runs its own tools cannot stage or refuse a tool call that
+/// acts on the outside world, so it cannot honour a contract whose outbound
+/// policy is `stage` or `deny` (9131, gap-1a4563). What else a provider's
+/// agent can be held to is roko-agent's to say
+/// ([`roko_agent::provider::unenforced_restriction`]): Codex cannot honour a
+/// tool allowlist (gap-baab0a), and the Cursor CLI, Cursor's ACP fallback,
+/// Hermes and an OpenClaw ACP session cannot honour any restriction, so a
+/// contract that forbids tools, names the only ones a role may call, or
+/// keeps its role off the network is refused for them. Graph failover moves
+/// such a task to a provider that can, and fails it when none is left.
 pub(crate) fn validate_contract_support(
     request: &AgentDispatchRequest,
     target: &ProviderDispatchSpec,
 ) -> Result<(), ProviderDispatchError> {
-    let outbound = request
-        .agent_contract
-        .as_ref()
-        .map_or(OutboundPolicy::Allow, AgentContract::outbound_policy);
+    let Some(contract) = request.agent_contract.as_ref() else {
+        return Ok(());
+    };
+    let outbound = contract.outbound_policy();
     if outbound != OutboundPolicy::Allow && runs_own_tools(target) {
         return Err(ProviderDispatchError::OutboundPolicyUnsupported {
             provider_id: target.provider_id.clone(),
@@ -684,40 +688,23 @@ pub(crate) fn validate_contract_support(
             policy: outbound,
         });
     }
-    let allowlist = request
-        .agent_contract
-        .as_ref()
-        .is_some_and(|contract| contract.allowed_tools.is_some());
-    if allowlist && target.provider_kind == ProviderKind::CodexCli {
-        return Err(ProviderDispatchError::ContractUnsupported {
+    // A target whose provider is not configured is judged as its kind's
+    // adapter would judge a provider with no settings.
+    let provider = target
+        .provider_config
+        .clone()
+        .unwrap_or_else(|| ProviderConfig {
+            kind: target.provider_kind,
+            ..ProviderConfig::default()
+        });
+    match roko_agent::provider::unenforced_restriction(&provider, contract) {
+        None => Ok(()),
+        Some(restriction) => Err(ProviderDispatchError::ContractUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
-        });
+            restriction: restriction.to_string(),
+        }),
     }
-    if request.agent_contract.is_none()
-        || matches!(
-            target.provider_kind,
-            ProviderKind::ClaudeCli
-                | ProviderKind::AnthropicApi
-                | ProviderKind::OpenAiCompat
-                | ProviderKind::PerplexityApi
-                | ProviderKind::GeminiApi
-                | ProviderKind::GeminiCli
-                | ProviderKind::CerebrasApi
-                | ProviderKind::CursorAcp
-                | ProviderKind::CursorCli
-                | ProviderKind::CodexCli
-                | ProviderKind::Hermes
-                | ProviderKind::OpenClaw
-        )
-    {
-        return Ok(());
-    }
-
-    Err(ProviderDispatchError::ContractUnsupported {
-        provider_id: target.provider_id.clone(),
-        kind: target.provider_kind,
-    })
 }
 
 /// Whether `target`'s agent runs its own tools, out of reach of roko's tool
@@ -1389,6 +1376,9 @@ pub enum ProviderDispatchError {
     ContractUnsupported {
         provider_id: String,
         kind: ProviderKind,
+        /// What the contract restricts that the provider's agent cannot be
+        /// held to.
+        restriction: String,
     },
     OutboundPolicyUnsupported {
         provider_id: String,
@@ -1432,9 +1422,14 @@ impl fmt::Display for ProviderDispatchError {
             Self::AgentCreation { model_key, message } => {
                 write!(f, "failed to create agent for `{model_key}`: {message}")
             }
-            Self::ContractUnsupported { provider_id, kind } => write!(
+            Self::ContractUnsupported {
+                provider_id,
+                kind,
+                restriction,
+            } => write!(
                 f,
-                "provider `{provider_id}` ({kind}) cannot enforce the resolved agent contract"
+                "provider `{provider_id}` ({kind}) cannot enforce the resolved agent contract's \
+                 {restriction}"
             ),
             Self::OutboundPolicyUnsupported {
                 provider_id,
@@ -1722,11 +1717,88 @@ mod tests {
                 assert!(taken.is_ok(), "{kind:?}: {taken:?}");
             }
         }
-        request.agent_contract = Some(AgentContract::default());
+        // A contract that allows such calls and restricts nothing else.
+        request.agent_contract = Some(AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        });
         for kind in own_tools {
             assert!(validate_contract_support(&request, &kind_target(kind)).is_ok());
         }
         assert!(validate_contract_support(&request, &cli).is_ok());
+    }
+
+    /// The Cursor CLI, Cursor's ACP fallback, Hermes on each transport and an
+    /// OpenClaw ACP session hold their agents to no contract restriction, so
+    /// a contract that forbids tools, names the only ones a role may call or
+    /// keeps its role off the network is refused for them before any call,
+    /// naming the restriction, and failover moves the task on. An OpenClaw
+    /// `infer` run calls no tool and takes every contract; so does each of
+    /// them under a contract that restricts nothing.
+    #[test]
+    fn agents_held_to_no_restriction_cannot_take_a_restricting_contract() {
+        let provider = |kind, command: Option<&str>, args: Option<&str>, base_url: Option<&str>| {
+            ProviderConfig {
+                kind,
+                command: command.map(str::to_string),
+                args: args.map(|arg| vec![arg.to_string()]),
+                base_url: base_url.map(str::to_string),
+                ..ProviderConfig::default()
+            }
+        };
+        let target = |config: ProviderConfig| ProviderDispatchSpec {
+            provider_config: Some(config.clone()),
+            ..kind_target(config.kind)
+        };
+        let unguarded = [
+            provider(ProviderKind::CursorCli, Some("agent"), None, None),
+            provider(ProviderKind::CursorAcp, None, None, None),
+            provider(ProviderKind::Hermes, Some("hermes"), None, None),
+            provider(ProviderKind::Hermes, Some("hermes"), Some("acp"), None),
+            provider(
+                ProviderKind::Hermes,
+                None,
+                None,
+                Some("http://127.0.0.1:8642"),
+            ),
+            provider(ProviderKind::OpenClaw, Some("openclaw"), Some("acp"), None),
+        ];
+        let infer = provider(ProviderKind::OpenClaw, Some("openclaw"), None, None);
+        let mut request = fake_claude_request(Path::new("."), 1_000);
+        for (contract, named) in [
+            (
+                AgentContract::load_for_role("implementer").expect("bundled contract"),
+                "ForbiddenTools: web_fetch, web_search",
+            ),
+            (
+                AgentContract::load_for_role("auto-fixer").expect("bundled contract"),
+                "the network is the researcher's alone",
+            ),
+            (
+                AgentContract::restricted("unknown-role"),
+                "allowed_tools names no tool",
+            ),
+        ] {
+            request.agent_contract = Some(contract);
+            for config in &unguarded {
+                let refused = validate_contract_support(&request, &target(config.clone()));
+                match refused {
+                    Err(error @ ProviderDispatchError::ContractUnsupported { .. }) => {
+                        assert!(error.to_string().contains(named), "{config:?}: {error}");
+                    }
+                    other => panic!("{config:?} took a contract it cannot enforce: {other:?}"),
+                }
+            }
+            assert!(validate_contract_support(&request, &target(infer.clone())).is_ok());
+        }
+        request.agent_contract = Some(AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        });
+        for config in unguarded.iter().chain([&infer]) {
+            let taken = validate_contract_support(&request, &target(config.clone()));
+            assert!(taken.is_ok(), "{config:?}: {taken:?}");
+        }
     }
 
     /// gap-cf427e: serve refuses a chat host's run, and routing skips a

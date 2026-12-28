@@ -199,8 +199,9 @@ impl DynamicToolRegistry {
 ```
 
 Deduplication: when a plugin tool shares a name with an existing entry, the new
-entry replaces the old one with a `tracing::warn`. Safety-critical built-ins
-(`bash`, `read_file`, `write_file`) produce an elevated warning. A plugin tool is named
+entry replaces the old one with a `tracing::warn`. Under one of roko-std's own tools' names
+the registry takes roko-std's own definition alone, once: `register()` and
+`register_plugin()` return an error for any other. A plugin tool is named
 `<plugin>.<tool>` unless its name already has a dot, so it can only share a name with another
 dotted name.
 

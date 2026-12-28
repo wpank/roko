@@ -138,7 +138,8 @@ server gives none).
 An MCP tool's permission bits come from its server's annotations, the MCP spec's
 defaults filling what the server leaves out (`McpToolAnnotations::effective`):
 the tool writes unless it says it is read-only (`readOnlyHint`), and reaches the
-network unless it says it is closed-world (`openWorldHint`); `exec` and `git`
+network unless it says it is closed-world (`openWorldHint`); when a hint's two
+spellings disagree, the dangerous reading wins; `exec` and `git`
 stay off, since it runs in its server's process. The role's tool policy
 (`EffectiveToolPolicy`) checks those bits as it checks any tool's.
 

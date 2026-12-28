@@ -22,8 +22,9 @@ One type puts the three together for each call: `EffectiveToolPolicy`
 (`crates/roko-agent/src/safety/tool_policy.rs`), which the dispatcher asks once, before
 any hook or handler. A tool that is not one of roko-std's sixteen (an MCP server's, a
 plugin's) needs what the role's own profile grants as well as what the tool loop grants,
-unless an allow list names it: a role grants a capability when it may run every roko-std
-tool that needs it.
+unless the contract's own allow list or `[agent.roles.<role>] tools` names it exactly: a
+role grants a capability when it may run every roko-std tool that needs it. A glob, and the
+task's allow list, which a model writes into the plan, only narrow.
 
 ---
 
@@ -140,13 +141,17 @@ pub struct AgentContract {
     pub governance: Vec<GovernanceRule>,
     pub recovery: Vec<RecoveryAction>,
     pub allowed_tools: Option<Vec<String>>,
+    pub allowed_tools_from_task: bool,
     pub max_taint_level: CamelTaintLevel,
 }
 ```
 
 - The tools the role may never run are a `GovernanceRule::ForbiddenTools` rule, which the
   contract takes from roko-std's role profile when it loads; the bundled YAML names no tools.
-- `allowed_tools`, when set, is a list the tool must be on.
+- `allowed_tools`, when set, is a list the tool must be on. Its exact names also let an MCP
+  server's or a plugin's tool run without the role's own grant, unless the list is a task's:
+  a Graph task's `allowed_tools` becomes the run's contract's list when the role's contract
+  has none, marked `allowed_tools_from_task`, and then only narrows.
 - A role with no bundled contract gets `AgentContract::restricted`, whose empty
   `allowed_tools` refuses every tool.
 
@@ -233,8 +238,11 @@ The permission system fails closed at every decision point:
   capabilities the role grants.
 - Neither list: every tool the role's capabilities cover.
 - Role not recognized: all tools denied.
-- A tool outside roko-std's own (an MCP server's, a plugin's) that no allow list names: it
-  needs what the role's own profile grants.
+- A tool outside roko-std's own (an MCP server's, a plugin's) that neither the contract's own
+  allow list nor `[agent.roles.<role>] tools` names exactly: it needs what the role's own
+  profile grants, whatever globs or the task's list say.
+- A tool under one of roko-std's names that roko-std did not define: it is not roko-std's, so
+  it needs what the role's own profile grants, and roko-std's registry refuses it.
 
 ---
 

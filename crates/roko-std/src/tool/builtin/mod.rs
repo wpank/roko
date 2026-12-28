@@ -28,7 +28,7 @@
 
 use std::sync::LazyLock;
 
-use roko_core::tool::ToolDef;
+use roko_core::tool::{ToolCategory, ToolDef, ToolPermission, ToolSource};
 
 pub mod apply_patch;
 pub mod bash;
@@ -99,11 +99,29 @@ pub static ROKO_BUILTIN_TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
     tools
 });
 
+/// The definition of one of roko-std's own tools: [`ToolDef::new`], marked
+/// as roko-std's ([`ToolSource::Std`]). The mark, not the name, is what
+/// roko-agent's tool policy and roko-std's registry recognise these tools
+/// by, so every way of getting one of these definitions (its `tool_def()`,
+/// [`ROKO_BUILTIN_TOOLS`]) carries it.
+fn std_tool_def(
+    name: &str,
+    description: &str,
+    category: ToolCategory,
+    permission: ToolPermission,
+) -> ToolDef {
+    let mut def = ToolDef::new(name, description, category, permission);
+    def.source = ToolSource::Std;
+    def
+}
+
 /// The names of roko-std's own sixteen tools, in [`ROKO_BUILTIN_TOOLS`] order.
 ///
-/// These are the tools roko-std runs itself. The role profiles
-/// ([`crate::roles`]) are written in these names; roko-agent's tool policy
-/// holds any other tool to the capabilities a role grants.
+/// These are the tools roko-std runs itself, whose definitions it marks as
+/// its own ([`ToolSource::Std`]). The role profiles ([`crate::roles`]) are
+/// written in these names; roko-agent's tool policy holds any other tool,
+/// and any definition under one of these names that lacks the mark, to the
+/// capabilities a role grants.
 pub const STD_TOOL_NAMES: [&str; 16] = [
     read_file::NAME,
     write_file::NAME,

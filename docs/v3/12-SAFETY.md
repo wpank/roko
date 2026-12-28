@@ -327,7 +327,9 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 tier, and `check_tool_tier()` (`roko-agent/src/mcp/handler.rs`) checks each capability an MCP
 tool needs. What a tool needs comes from its server's annotations, never its name: reading
 always, writing unless `readOnlyHint` is true (or whenever `destructiveHint` is), the network
-unless `openWorldHint` is false, the MCP spec's defaults filling what a server leaves out
+unless `openWorldHint` is false, the dangerous reading winning when a hint's two spellings
+disagree (`readOnly: true` with `readOnlyHint: false` may write), and the MCP spec's defaults
+filling what a server leaves out
 (`EffectiveHints::permission`, the same bits the tool's `ToolPermission` carries). A tool with
 no annotations may therefore write and reach the network, and only `standard` or higher serves
 it; a `sandboxed` server serves only tools that say they are read-only and closed-world
@@ -868,10 +870,17 @@ refuses a tool when:
    the CLI providers, which run their own tools, read the same answer,
    `role_network`, to switch their own web tools off). A tool
    that is not one of roko-std's sixteen, such as an MCP server's or a
-   plugin's, also needs the role's own grant, unless a list in 2 names it. The
-   role grants a capability when it may run every roko-std tool that needs it,
-   so a researcher, which may not edit files, may not call an MCP server's
-   `write_file` either.
+   plugin's, also needs the role's own grant, unless the contract's own
+   `allowed_tools` or the role's `[agent.roles.<role>] tools` names it
+   exactly. A glob never lifts the grant, and neither does the task's
+   `allowed_tools`, which the plan generator, a model, writes: both only
+   narrow (SR2-05). The role grants a capability when it may run every
+   roko-std tool that needs it, so a researcher, which may not edit files, may
+   not call an MCP server's `write_file` either, nor merge a pull request
+   because its task lists `github.*`. roko-std's own tools are the
+   definitions roko-std marks as its own (`ToolSource::Std`), not any tool
+   that takes one of their names; roko-std's registry refuses such a tool
+   (SR2-10).
 
 A role roko ships no contract for gets the restricted contract, whose empty
 `allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names
@@ -891,6 +900,7 @@ pub struct AgentContract {
     pub governance: Vec<GovernanceRule>,
     pub recovery: Vec<RecoveryAction>,
     pub allowed_tools: Option<Vec<String>>,
+    pub allowed_tools_from_task: bool,
     pub max_taint_level: CamelTaintLevel,
 }
 ```

@@ -1036,7 +1036,7 @@ pub(crate) fn update_vault(
 }
 
 pub(crate) fn is_untrusted_source(definition: &ToolDef) -> bool {
-    !matches!(&definition.source, ToolSource::Builtin) || definition.permission.network
+    !definition.source.is_builtin() || definition.permission.network
 }
 
 fn artifact_text(body: &Body) -> String {
@@ -1050,8 +1050,10 @@ fn artifact_text(body: &Body) -> String {
 
 fn source_scope(definition: &ToolDef) -> String {
     match &definition.source {
-        ToolSource::Builtin if definition.permission.network => "builtin:network".to_string(),
-        ToolSource::Builtin => "builtin:local".to_string(),
+        ToolSource::Builtin | ToolSource::Std if definition.permission.network => {
+            "builtin:network".to_string()
+        }
+        ToolSource::Builtin | ToolSource::Std => "builtin:local".to_string(),
         ToolSource::Mcp { server } => format!("mcp:{server}"),
         ToolSource::WebSearch { provider, .. } => format!("web_search:{provider}"),
         ToolSource::Retrieval { knowledge_id } => format!("retrieval:{knowledge_id}"),

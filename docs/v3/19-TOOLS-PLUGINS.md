@@ -166,8 +166,10 @@ the category, decide what it may do
 
 ```rust
 pub enum ToolSource {
-    /// Compiled into roko's built-in registry.
+    /// Compiled into roko (the default `ToolDef::new` sets): a chain tool, ACP's `retrieve`.
     Builtin,
+    /// One of roko-std's own sixteen, which roko-std's definitions mark as its own.
+    Std,
     /// Discovered from an MCP server.
     Mcp { server: String },
     /// A provider's native web search.
@@ -182,6 +184,12 @@ pub enum ToolSource {
 MCP-sourced tools are dispatched through an external MCP client and do not need a local
 handler. The `validate_tool_catalog()` function exempts MCP tools from the unhandled-tool
 check.
+
+`Std` is what makes a tool one of roko-std's own to the tool policy, which holds every other
+tool to the capabilities a role grants: a definition that takes `read_file`'s name but not the
+mark is not roko-std's `read_file`, and roko-std's registry refuses it. `Std` is a builtin in
+every other respect (`ToolSource::is_builtin`). It is written as `{"type": "std"}`; a record
+that says `builtin` still reads as `Builtin`.
 
 ---
 
@@ -320,8 +328,10 @@ pre-populated with `ROKO_BUILTIN_TOOLS` and supports `register()`, `register_all
 Key features:
 
 - **Deduplication**: when a plugin tool shares a name with an existing entry, the new entry
-  replaces the old one and a `tracing::warn` is emitted. Safety-critical tools (`bash`,
-  `read_file`, `write_file`) get an elevated warning.
+  replaces the old one and a `tracing::warn` is emitted. Under one of roko-std's own tools'
+  names the registry takes roko-std's own definition (`ToolSource::Std`) alone, and only once:
+  `register()` refuses any other, so nothing registered later stands in for a tool the role
+  profiles name.
 - **Per-plugin sandbox record**: `register_plugin()` stores a `SandboxConfig` under the
   plugin's name, which `sandbox_for()` and `sandbox_for_tool()` return. No runtime path
   reads it: what a plugin tool's command may do is checked by its handler (section 5.3).
@@ -915,8 +925,9 @@ MCP tool schemas are converted to Roko `ToolDef` format (`mcp_to_tool_def`,
 - Its permission comes from the server's annotations (`readOnlyHint`, `openWorldHint`, and
   the older `readOnly` and `openWorld` spellings), with the MCP spec's defaults filling what
   a server leaves out: it may write unless it is read-only, and reaches the network unless it
-  says it is closed-world. It never gets `exec` or `git`: an MCP tool runs in its server's
-  process, not in the agent's shell.
+  says it is closed-world. When a hint's two spellings disagree, the dangerous reading wins:
+  not read-only, open world, not idempotent. It never gets `exec` or `git`: an MCP tool runs
+  in its server's process, not in the agent's shell.
 - `idempotentHint: true` marks the tool as safe to retry on failure.
 - The annotations stay in the tool's `metadata` (`mcp_annotations`), where the
   outbound-effect policy reads them.

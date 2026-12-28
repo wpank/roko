@@ -22,14 +22,17 @@
 //!   on the command line: the call by roko's tool policy
 //!   ([`EffectiveToolPolicy`]), exactly as roko's own tool loop judges a
 //!   call of that server's tool, `<server>.<tool>` ([`mcp_verdict`]). A
-//!   tool the contract's lists do not name needs the capabilities the role's
-//!   tool profile grants, so a researcher may not write through an MCP
-//!   server (gap-6cbbe6). Claude Code tells the hook nothing of a tool's
+//!   tool the contract's own `allowed_tools` does not name exactly needs
+//!   the capabilities the role's tool profile grants, so a researcher may
+//!   not write through an MCP server (gap-6cbbe6). The run's contract holds
+//!   its task's list too, marked as the task's
+//!   ([`AgentContract::allowed_tools_from_task`]): that list, like a glob,
+//!   only narrows (SR2-05). Claude Code tells the hook nothing of a tool's
 //!   annotations, so the tool is held to the MCP spec's defaults, as roko's
 //!   loop holds a tool that declares none: it may write and reach the open
-//!   world. It runs when the contract or the task names it, and otherwise
-//!   only for a role whose tool loop and profile grant both writing and the
-//!   network.
+//!   world. It runs when the contract itself names it exactly, and
+//!   otherwise only for a role whose tool loop and profile grant both
+//!   writing and the network.
 //!
 //! Claude Code lets a call run on exit 0 and blocks it on exit 2, showing the
 //! model stderr; it treats any other exit code as a non-blocking error and
@@ -305,9 +308,9 @@ mod tests {
     /// judges that server's tool, `<server>.<tool>`: a role whose loop keeps
     /// it off the network may not call a tool that may reach the open world
     /// (the implementer, and the auto-fixer, whose loop has no network either),
-    /// a contract or task list that names the tool lets it run, and a name the
-    /// contract forbids, a tool that is no MCP tool and a contract the hook
-    /// cannot read are refused.
+    /// a contract whose own list names the tool exactly lets it run, and a
+    /// name the contract forbids, a tool that is no MCP tool and a contract
+    /// the hook cannot read are refused.
     #[test]
     fn an_mcp_call_is_held_to_the_run_s_contract() {
         let verdict = |contract: &AgentContract, tool: &str| {
@@ -324,19 +327,17 @@ mod tests {
             assert!(refused.contains("github.create_issue"), "{name}: {refused}");
         }
 
-        // A list that names the tool lets it run. The loop's network still
-        // needs a web tool the contract permits, as in roko's own loop.
-        let named = role("researcher").with_tool_restrictions(
-            Some(
-                [
-                    "read_file".to_string(),
-                    "web_fetch".to_string(),
-                    "github.create_issue".to_string(),
-                ]
-                .as_slice(),
-            ),
-            None,
-        );
+        // The contract's own list that names the tool lets it run. The
+        // loop's network still needs a web tool the contract permits, as in
+        // roko's own loop.
+        let named = AgentContract {
+            allowed_tools: Some(vec![
+                "read_file".to_string(),
+                "web_fetch".to_string(),
+                "github.create_issue".to_string(),
+            ]),
+            ..role("researcher")
+        };
         assert_eq!(verdict(&named, tool), Ok(()));
         assert!(verdict(&named, "mcp__github__merge_pr").is_err());
 
@@ -350,5 +351,43 @@ mod tests {
         }
         assert!(mcp_verdict("not a contract", &mcp_call(tool)).is_err());
         assert!(mcp_verdict("{}", b"not json").is_err());
+    }
+
+    /// SR2-05: the hook lifts the role's grant only for a tool the run's
+    /// contract itself names exactly, as roko's own loop does. The task's
+    /// list, which the run's contract holds as the task's, and a glob only
+    /// narrow: a Claude CLI researcher whose task names
+    /// `github.create_issue`, or lists `github.*`, may not write through the
+    /// GitHub server.
+    #[test]
+    fn a_task_list_or_a_glob_does_not_let_a_cli_researcher_write() {
+        let verdict = |contract: &AgentContract| {
+            mcp_verdict(
+                &serde_json::to_string(contract).expect("contract JSON"),
+                &mcp_call("mcp__github__create_issue"),
+            )
+        };
+        let names = |names: [&str; 3]| names.map(str::to_string).to_vec();
+        let researcher = AgentContract::load_for_role("researcher").expect("bundled contract");
+        for listed in [
+            names(["read_file", "web_fetch", "github.create_issue"]),
+            names(["read_file", "web_fetch", "github.*"]),
+        ] {
+            let run = researcher
+                .clone()
+                .with_tool_restrictions(Some(&listed), None);
+            let refused = verdict(&run).expect_err("a task's list only narrows");
+            assert!(refused.contains("write"), "{listed:?}: {refused}");
+        }
+        let globbed = AgentContract {
+            allowed_tools: Some(names(["read_file", "web_fetch", "github.*"])),
+            ..researcher.clone()
+        };
+        assert!(verdict(&globbed).is_err(), "a glob only narrows");
+        let named = AgentContract {
+            allowed_tools: Some(names(["read_file", "web_fetch", "github.create_issue"])),
+            ..researcher
+        };
+        assert_eq!(verdict(&named), Ok(()));
     }
 }

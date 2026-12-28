@@ -4,7 +4,7 @@ use crate::*;
 use indexmap::IndexMap;
 use roko_cli::secrets::{SecretScope, SecretsCmd};
 use roko_core::config::model_registry::cheapest_builtin_model;
-use roko_core::tool::{ToolRegistry, ToolSource};
+use roko_core::tool::ToolRegistry;
 use roko_fs::RokoLayout;
 use serde::Serialize;
 
@@ -2270,7 +2270,7 @@ async fn plugin_audit(workdir: &Path) -> Result<i32> {
             catalog
                 .registry()
                 .get(name)
-                .is_some_and(|tool| matches!(&tool.source, ToolSource::Builtin))
+                .is_some_and(|tool| tool.source.is_builtin())
         })
         .count();
     let mut tier_violations = 0_usize;

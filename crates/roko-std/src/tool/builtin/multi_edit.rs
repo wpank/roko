@@ -23,7 +23,7 @@ pub const DESCRIPTION: &str = "Apply multiple exact-string replacements to a sin
 /// Build the [`ToolDef`] for `multi_edit`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Write,

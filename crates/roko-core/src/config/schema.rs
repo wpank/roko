@@ -2454,11 +2454,12 @@ pub struct CoreRunnerConfig {
     #[serde(default = "CoreRunnerConfig::default_worktree_per_task")]
     pub worktree_per_task: bool,
     /// Whether a task attempt in the operator's shared checkout, with no
-    /// worktree of its own, may run on a Codex, Cursor or Gemini CLI agent.
-    /// Defaults to `false`: roko cannot check those CLIs' commands before
-    /// they run, so a `git stash` or `git clean -fdx` of theirs would destroy
-    /// the operator's uncommitted work. Failover passes them over there, and
-    /// an attempt no other provider can take fails (decision 1214).
+    /// worktree of its own, may run on a Codex, Cursor or Gemini CLI agent,
+    /// Hermes or an OpenClaw ACP session. Defaults to `false`: roko cannot
+    /// check those agents' commands before they run, so a `git stash` or
+    /// `git clean -fdx` of theirs would destroy the operator's uncommitted
+    /// work. Failover passes them over there, and an attempt no other
+    /// provider can take fails (decision 1214, bug-cc24e9).
     #[serde(default)]
     pub allow_unguarded_agents_in_checkout: bool,
 }

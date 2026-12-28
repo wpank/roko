@@ -38,14 +38,38 @@ pub(super) const UNGUARDED_IN_CHECKOUT: &str = "unguarded_in_checkout";
 
 /// Agents whose commands roko cannot check before they run: they bring their
 /// own shells, and Codex's stream broker acts only once a command has
-/// started. They run only in per-task worktrees, where a `git stash` or
-/// `git clean -fdx` cannot reach the operator's work (decision 1214).
-const UNGUARDED_CLI_KINDS: [ProviderKind; 4] = [
+/// started. Hermes runs its terminal and file tools on every transport, and
+/// an OpenClaw ACP session runs the gateway's; an OpenClaw `infer` run is one
+/// model call that runs no tool, and is not one of them
+/// ([`runs_unguarded_tools`]). They run only in per-task worktrees, where a
+/// `git stash` or `git clean -fdx` cannot reach the operator's work
+/// (decision 1214, bug-cc24e9).
+const UNGUARDED_CLI_KINDS: [ProviderKind; 6] = [
     ProviderKind::CodexCli,
     ProviderKind::CursorCli,
     ProviderKind::CursorAcp,
     ProviderKind::GeminiCli,
+    ProviderKind::Hermes,
+    ProviderKind::OpenClaw,
 ];
+
+/// Whether an agent of `kind` for `provider` runs tools roko cannot guard
+/// ([`UNGUARDED_CLI_KINDS`]): any of those kinds but an OpenClaw `infer`
+/// run, which runs none.
+fn runs_unguarded_tools(
+    kind: ProviderKind,
+    provider: Option<&roko_core::config::schema::ProviderConfig>,
+) -> bool {
+    match kind {
+        ProviderKind::OpenClaw => provider.is_none_or(|provider| {
+            matches!(
+                provider.transport(),
+                roko_core::config::ProviderTransport::Acp { .. }
+            )
+        }),
+        kind => UNGUARDED_CLI_KINDS.contains(&kind),
+    }
+}
 
 /// `role` of the cost and efficiency rows of a call failover refused, by
 /// roko-core's name for it: roko-serve's run summary picks them out by it.
@@ -435,9 +459,10 @@ impl GraphTaskDispatcher {
     /// above the routed one runs under that rung's turns, and `allowance`
     /// under its time and spend.
     ///
-    /// In the operator's shared checkout, a Codex, Cursor or Gemini CLI agent
-    /// is passed over the same way, pinned or not, unless `[runner]
-    /// allow_unguarded_agents_in_checkout` is set (decision 1214).
+    /// In the operator's shared checkout, a Codex, Cursor or Gemini CLI
+    /// agent, Hermes or an OpenClaw ACP session is passed over the same way,
+    /// pinned or not, unless `[runner] allow_unguarded_agents_in_checkout` is
+    /// set (decision 1214).
     ///
     /// Returns the dispatch with the models failover passed over, which the
     /// attempt's records carry beside the one that ran. A call a provider
@@ -1241,7 +1266,7 @@ impl GraphTaskDispatcher {
     }
 
     /// The kind of agent `target` runs, when it is one roko cannot guard
-    /// ([`UNGUARDED_CLI_KINDS`]) and this attempt would run it in the
+    /// ([`runs_unguarded_tools`]) and this attempt would run it in the
     /// operator's shared checkout: the dispatcher has no per-task worktrees,
     /// and `[runner] allow_unguarded_agents_in_checkout` is off. The kind is
     /// the CLI protocol's when `target` runs a CLI, so a legacy
@@ -1259,7 +1284,7 @@ impl GraphTaskDispatcher {
             crate::dispatch::ProviderRuntime::Cli(cli) => cli.descriptor.provider_kind,
             _ => target.provider_kind,
         };
-        UNGUARDED_CLI_KINDS.contains(&kind).then_some(kind)
+        runs_unguarded_tools(kind, target.provider_config.as_ref()).then_some(kind)
     }
 
     /// The provider id of `candidate` when it can take the task now, else why not.
@@ -1514,10 +1539,10 @@ fn no_guarded_provider(passed_over: &[String]) -> RokoError {
         retryable: false,
         message: format!(
             "no guarded provider for a shared-checkout attempt: {}. Codex, Cursor and \
-             Gemini CLI agents have no roko command guard, so they run only in per-task \
-             worktrees: run the plan with --worktree-per-task, route the task to a guarded \
-             provider such as claude_cli, or set [runner] allow_unguarded_agents_in_checkout \
-             = true to accept the risk.",
+             Gemini CLI agents, Hermes and OpenClaw ACP sessions have no roko command guard, \
+             so they run only in per-task worktrees: run the plan with --worktree-per-task, \
+             route the task to a guarded provider such as claude_cli, or set [runner] \
+             allow_unguarded_agents_in_checkout = true to accept the risk.",
             passed_over.join("; ")
         ),
     }
@@ -4574,6 +4599,88 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"in
             .await
             .expect("codex runs once the operator allows it");
         assert_eq!(invocations(&codex_calls), 1);
+    }
+
+    /// bug-cc24e9 (decision 1214): Hermes runs its own terminal and file
+    /// tools on every transport and an OpenClaw ACP session the gateway's, so
+    /// neither takes an attempt in the operator's shared checkout. An
+    /// OpenClaw `infer` run is one model call that runs no tool, and does.
+    #[tokio::test]
+    async fn hermes_and_an_openclaw_acp_session_never_run_in_the_shared_checkout() {
+        let temp = tempdir().expect("tempdir");
+        let provider = |kind, command: Option<&str>, args: Option<&str>, base_url: Option<&str>| {
+            ProviderConfig {
+                kind,
+                command: command.map(str::to_string),
+                args: args.map(|arg| vec![arg.to_string()]),
+                base_url: base_url.map(str::to_string),
+                ..ProviderConfig::default()
+            }
+        };
+        let agents = [
+            (
+                "hermes-cli",
+                provider(ProviderKind::Hermes, Some("hermes"), None, None),
+            ),
+            (
+                "hermes-acp",
+                provider(ProviderKind::Hermes, Some("hermes"), Some("acp"), None),
+            ),
+            (
+                "hermes-http",
+                provider(
+                    ProviderKind::Hermes,
+                    None,
+                    None,
+                    Some("http://127.0.0.1:8642"),
+                ),
+            ),
+            (
+                "openclaw-acp",
+                provider(ProviderKind::OpenClaw, Some("openclaw"), Some("acp"), None),
+            ),
+            (
+                "openclaw-infer",
+                provider(ProviderKind::OpenClaw, Some("openclaw"), None, None),
+            ),
+        ];
+        let dispatcher_for = |allow_unguarded: bool| {
+            let mut config = fixture_config();
+            config.providers.clear();
+            config.models.clear();
+            config.runner.allow_unguarded_agents_in_checkout = allow_unguarded;
+            for (id, provider) in &agents {
+                config.providers.insert((*id).to_string(), provider.clone());
+                let profile = ModelProfile {
+                    provider: (*id).to_string(),
+                    slug: format!("{id}-model"),
+                    ..ModelProfile::default()
+                };
+                config.models.insert(format!("{id}-model"), profile);
+            }
+            make_bare_dispatcher(config, temp.path())
+        };
+        let candidate = |id: &str| DispatchCandidate {
+            model_key: format!("{id}-model"),
+            config: None,
+        };
+
+        let dispatcher = dispatcher_for(false).await;
+        for (id, provider) in &agents {
+            let target = dispatcher.resolve_candidate(&candidate(id));
+            let unguarded = dispatcher.unguarded_in_checkout(&target);
+            if *id == "openclaw-infer" {
+                assert_eq!(unguarded, None, "{id}");
+            } else {
+                assert_eq!(unguarded, Some(provider.kind), "{id}");
+            }
+        }
+        // The operator may accept the risk.
+        let dispatcher = dispatcher_for(true).await;
+        for (id, _) in &agents {
+            let target = dispatcher.resolve_candidate(&candidate(id));
+            assert_eq!(dispatcher.unguarded_in_checkout(&target), None, "{id}");
+        }
     }
 
     /// `roko init` workspaces configure only `claude_cli` and the default

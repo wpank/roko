@@ -415,12 +415,14 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
   contract the broker also stops a web search by any role but the researcher, and every MCP
   call: Codex calls the servers of the user's own Codex configuration, which roko never ranks,
   so a call is held to the MCP spec's defaults, which no role's grant covers (bug-1c8d6f).
-- **Cursor and Gemini CLI agents** run their own tools with no roko command guard. They run
-  only in per-task worktrees, where a destructive git command cannot reach the operator's
-  checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216). A
-  Gemini CLI run under a contract that restricts its tools, or whose role may not reach the
-  network, gets only the built-in tools the contract permits (the CLI's `tools.core`), the web
-  tools for the researcher alone, and no MCP server (gap-499894, bug-1c8d6f).
+- **Cursor and Gemini CLI agents, Hermes and an OpenClaw ACP session** run their own tools
+  with no roko command guard. They run only in per-task worktrees, where a destructive git
+  command cannot reach the operator's checkout, unless `[runner]
+  allow_unguarded_agents_in_checkout` is set (1214, 1216, bug-cc24e9); a Hermes one-shot run
+  starts in its attempt's directory. A Gemini CLI run under a contract that restricts its
+  tools, or whose role may not reach the network, gets only the built-in tools the contract
+  permits (the CLI's `tools.core`), the web tools for the researcher alone, and no MCP server
+  (gap-499894, bug-1c8d6f).
 - **The Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session** run their own
   tools and take nothing from roko that holds them to a contract, so a task whose contract
   forbids tools, names the only ones a role may call or keeps its role off the network is

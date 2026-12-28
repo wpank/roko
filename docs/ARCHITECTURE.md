@@ -309,9 +309,9 @@ failures never climb: failover handles them. A pinned model never moves. When a 
 logs it, and nothing splits the task automatically.
 
 **Failover** (`failover.rs`). Within one try, a refused provider hands the call to the next candidate. A 429 with
-nowhere to go waits and calls again, so a rate limit never costs a try (bug-4b6844). The Codex, Cursor and Gemini CLIs
-never run in the person's shared checkout, because roko cannot check their commands before they run. Failover passes
-them over there (decision 1214, `[runner] allow_unguarded_agents_in_checkout`).
+nowhere to go waits and calls again, so a rate limit never costs a try (bug-4b6844). The Codex, Cursor and Gemini CLIs,
+Hermes and an OpenClaw ACP session never run in the person's shared checkout, because roko cannot check their commands
+before they run. Failover passes them over there (decision 1214, `[runner] allow_unguarded_agents_in_checkout`).
 
 ### 2.4 Agent dispatch and providers
 

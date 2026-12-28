@@ -119,6 +119,9 @@ impl ProviderAdapter for HermesProviderAdapter {
                 };
                 let config = HermesOneShotConfig {
                     binary: binary.to_string(),
+                    // Hermes' tools act where the CLI starts: the run's
+                    // directory, as the ACP session's (bug-cc24e9).
+                    cwd: working_dir,
                     flavor: HermesFlavor::ChatQuiet,
                     model_override: if model.slug.is_empty() {
                         None
@@ -228,6 +231,52 @@ mod tests {
             .create_agent(&provider, &model, &options)
             .expect("create hermes oneshot agent");
         assert_eq!(agent.backend_id(), "hermes-oneshot");
+    }
+
+    /// bug-cc24e9: Hermes runs its own terminal and file tools wherever its
+    /// one-shot CLI starts, so the CLI starts in the attempt's working
+    /// directory, not roko's. A stand-in `hermes`, never the real one,
+    /// prints where it runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hermes_oneshot_runs_in_the_attempts_working_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = tempfile::tempdir().expect("tempdir");
+        let script = bin.path().join("hermes");
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null\npwd -P\n").expect("write stand-in");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stand-in");
+        let attempt = tempfile::tempdir().expect("tempdir");
+        let provider = ProviderConfig {
+            kind: ProviderKind::Hermes,
+            command: Some(script.to_string_lossy().into_owned()),
+            timeout_ms: Some(10_000),
+            ..ProviderConfig::default()
+        };
+        let model = ModelProfile {
+            provider: "hermes".to_string(),
+            slug: "hermes-3-llama-70b".to_string(),
+            ..Default::default()
+        };
+        let options = AgentOptions {
+            working_dir: Some(attempt.path().to_path_buf()),
+            ..Default::default()
+        };
+        let agent = HermesProviderAdapter
+            .create_agent(&provider, &model, &options)
+            .expect("create hermes oneshot agent");
+        assert_eq!(agent.backend_id(), "hermes-oneshot");
+
+        let input = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("where are you?"))
+            .build();
+        let result = agent.run(&input, &roko_core::Context::now()).await;
+
+        let output = result.output.body.as_text().unwrap_or_default().trim();
+        assert!(result.success, "{output}");
+        let attempt_dir = std::fs::canonicalize(attempt.path()).expect("canonical attempt dir");
+        assert_eq!(std::path::Path::new(output), attempt_dir, "{output}");
     }
 
     #[test]

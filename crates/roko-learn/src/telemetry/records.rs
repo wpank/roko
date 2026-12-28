@@ -677,8 +677,9 @@ pub struct FailoverRefusal {
     /// `circuit_open`, `disabled`, `no_credentials`, `not_configured`,
     /// `not_dispatchable`, `contract_unsupported` (the provider cannot
     /// enforce the task's agent contract) or `unguarded_in_checkout` (a
-    /// Codex, Cursor or Gemini CLI agent, which roko cannot guard, for an
-    /// attempt in the operator's shared checkout).
+    /// Codex, Cursor or Gemini CLI agent, Hermes or an OpenClaw ACP session,
+    /// which roko cannot guard, for an attempt in the operator's shared
+    /// checkout).
     pub class: String,
     /// The provider's own words, or why it could not be called.
     pub reason: String,

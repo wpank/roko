@@ -775,10 +775,12 @@ the editor's save (`POST /api/plans/{id}/validate`, `PUT /api/plans/{id}/source`
 Every other finding, a warning or an error of a rule that does not block (`PLAN_CONCURRENT_OVERLAP`: such tasks run one
 after the other), is shown and refuses nothing: the save writes the plan and returns it as a warning, and the portal's
 Run button stays on. A read prerequisite that is missing is refused as `PLAN_CONTEXT_MISSING`, which the lint shows as
-its `PLAN_030` or `PLAN_031` warning. A file that a plan the task depends on (`depends_on_plan`) writes is not missing
-when the two plans are checked, loaded or run as one set (`plan validate plans`, `plan run plans`), since the set runs
-that plan first; checked on its own, the task's plan has nothing that writes it. `plan validate` itself exits 1 on any
-error, and with `--strict` on any warning, whatever the rule. A test keeps this table equal to the code's:
+its `PLAN_030` or `PLAN_031` warning; a refusal lists it once, as `PLAN_CONTEXT_MISSING`. A file that a plan the task
+depends on (`depends_on_plan`) writes is not missing when the two plans are checked, loaded or run as one set
+(`plan validate plans`, `plan run plans`), since the set runs that plan first, and the editor's save checks a plan of
+the workspace's plans directory as one of that set. Checked on its own (`plan run plans/<plan>`), the task's plan has
+nothing that writes it. `plan validate` itself exits 1 on any error, and with `--strict` on any warning, whatever the
+rule. A test keeps this table equal to the code's:
 
 <!-- plan-rules: generated from crates/roko-cli/src/plan_rules.rs -->
 | Rule | Severity | Blocks a run | Layer | What it finds |

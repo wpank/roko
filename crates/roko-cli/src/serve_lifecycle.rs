@@ -2049,12 +2049,26 @@ mod tests {
         reaper.join().unwrap();
 
         let stubborn = tempfile::tempdir().unwrap();
+        // The child says when it ignores SIGTERM: a stop sent before its
+        // `trap` ran would end it on SIGTERM, and nothing would be killed.
+        let trapped = stubborn.path().join("trapped");
         let child = Command::new("sh")
-            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .args([
+                "-c",
+                &format!(
+                    "trap '' TERM; : > '{}'; while :; do sleep 1; done",
+                    trapped.display()
+                ),
+            ])
             .spawn()
             .unwrap();
         let pid = child.id();
         let reaper = reaped(child);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !trapped.exists() {
+            assert!(Instant::now() < deadline, "the child never set its trap");
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let _lock = stand_in_serve(stubborn.path(), pid, &health);
         let started = Instant::now();
         let outcome = stop(stubborn.path(), true, Duration::from_millis(500));

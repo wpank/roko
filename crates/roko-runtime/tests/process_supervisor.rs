@@ -197,16 +197,16 @@ async fn a_child_writing_more_than_a_pipe_holds_is_not_blocked() {
                     wrote_it_all.display()
                 ),
             ],
-            grace_period: scaled_test_duration(100),
+            grace_period: GRACE,
             label: "chatty".to_string(),
             ..Default::default()
         })
         .await
         .expect("spawn should succeed");
 
-    timeout(scaled_test_duration(10_000), async {
+    timeout(DEADLINE, async {
         while !wrote_it_all.exists() {
-            sleep(scaled_test_duration(50)).await;
+            sleep(POLL).await;
         }
     })
     .await
@@ -220,12 +220,11 @@ fn read_log(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// Wait, at most ten seconds (scaled), until `done` holds; `what` names the
-/// wait.
+/// Wait, at most [`DEADLINE`], until `done` holds; `what` names the wait.
 async fn wait_until(what: &str, done: impl Fn() -> bool) {
-    timeout(scaled_test_duration(10_000), async {
+    timeout(DEADLINE, async {
         while !done() {
-            sleep(scaled_test_duration(20)).await;
+            sleep(POLL).await;
         }
     })
     .await
@@ -256,7 +255,7 @@ async fn a_childs_output_is_kept_in_bounded_logs() {
         program: "sh".to_string(),
         args: vec!["-c".to_string(), script],
         output_dir: Some(logs.clone()),
-        grace_period: scaled_test_duration(100),
+        grace_period: GRACE,
         label: "chatty".to_string(),
         ..Default::default()
     };

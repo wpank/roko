@@ -2,7 +2,7 @@
 id = "find-026e25"
 kind = "finding"
 title = "ModelCallService's cumulative cost budget (BudgetCell, with_cost_budget) has no caller, so every service-based caller runs uncapped"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-agent/model_call_service"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "f5fc16d57"
 source = "audit spend-limits SL-03 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-03"
 anchors = ["crates/roko-agent/src/model_call_service.rs::ModelCallService"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rn 'BudgetCell\\|with_cost_budget' crates/"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T19:28:17Z"
+commit = "f5fc16d57"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "ModelCallService BudgetCell, with_cost_budget, its record_cost, the micro-USD helpers and two tests are deleted (crates/roko-agent/src/model_call_service.rs); the per-call max_cost_usd check stays inline, and callers keep to the day and the session through roko_learn::spend_ceilings. Verify: grep finds no BudgetCell or with_cost_budget under crates/. rcargo test -p roko-agent: 2085 lib tests and its integration suites pass; clippy --workspace --no-deps -D warnings clean."
 +++
 
 ## Problem

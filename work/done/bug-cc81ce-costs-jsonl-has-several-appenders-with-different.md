@@ -2,7 +2,7 @@
 id = "bug-cc81ce"
 kind = "bug"
 title = "costs.jsonl has several appenders with different protocols, and the one that rotates it hides spend from the day's reader"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-learn/costs_log"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "c7cf40b8a"
 source = "audit durability DUR-07 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-07"
 anchors = ["crates/roko-learn/src/costs_log.rs::CostsLog", "crates/roko-learn/src/costs_log.rs::DayLog"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn a_days_rows_count_after_the_log_rotates' crates/roko-learn/src && grep -rqw 'fn a_day_log_counts_each_row_once_across_a_rotation' crates/roko-learn/src && cargo test -p roko-learn --lib -- a_days_rows_count_after_the_log_rotates a_day_log_counts_each_row_once_across_a_rotation"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T19:29:23Z"
+commit = "c7cf40b8a"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "Every append to costs.jsonl goes through CostsLog (append_jsonl_line_sync under the file lock, rotated at the default size); spend_on, daily_cost and DayLog count the archives rotated on or after the day (roko_fs archive_rotation_date). a_days_rows_count_after_the_log_rotates was red on 6cc95ee07 (1.00 of 1.75 counted) and passes, with a_day_log_counts_each_row_once_across_a_rotation; roko-learn 1239 and roko-fs 187 lib tests pass."
 +++
 
 ## Problem

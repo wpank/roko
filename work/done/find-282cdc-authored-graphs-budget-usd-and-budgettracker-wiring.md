@@ -2,7 +2,7 @@
 id = "find-282cdc"
 kind = "finding"
 title = "Authored graphs' budget_usd and BudgetTracker wiring are dead, and their docs promise a --budget flag"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-execution/authored_graph"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "f5fc16d57"
 source = "audit spend-limits SL-09 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-09"
 anchors = ["crates/roko-execution/src/authored_graph.rs::AuthoredGraphConfig", "crates/roko-cli/src/commands/graph.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rn 'budget_usd' crates/roko-execution/src crates/roko-cli/src/commands/graph.rs"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T19:28:18Z"
+commit = "f5fc16d57"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "AuthoredGraphConfig budget_usd, the BudgetTracker built from it, the report budget fields, PreflightCategory BudgetInvalid, ControllerError BudgetExceeded and their tests are deleted (crates/roko-execution/src/authored_graph.rs, its README, roko-cli commands/graph.rs); agent.task and plan.run cells keep their own max_usd and run as Graph plan runs under the daily ceiling. Verify: grep finds no budget_usd in roko-execution/src or commands/graph.rs; roko-execution 53 and roko-cli 4420 tests pass."
 +++
 
 ## Problem

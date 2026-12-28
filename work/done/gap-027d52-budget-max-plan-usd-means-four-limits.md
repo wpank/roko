@@ -2,7 +2,7 @@
 id = "gap-027d52"
 kind = "gap"
 title = "budget.max_plan_usd means four limits: the plan ceiling, roko run's daily guard, ACP's session cap and serve dispatch's in-memory session cap"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/config"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "c7cf40b8a"
 source = "audit spend-limits SL-05 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-05"
 anchors = ["crates/roko-core/src/config/budget.rs::BudgetConfig", "crates/roko-acp/src/session.rs::AcpSession::new_with_config", "crates/roko-serve/src/dispatch.rs::run_anomaly_preflight"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rn 'max_plan_usd' crates/roko-acp/src crates/roko-cli/src/run.rs && ! grep -n 'effective_config.budget.max_plan_usd\\|roko_config.budget.max_plan_usd' crates/roko-serve/src/dispatch.rs && grep -rqw 'fn an_acp_session_stops_at_its_session_cap' crates/roko-acp/tests && grep -rqw 'fn a_chat_session_stops_at_its_session_cap' crates/roko-cli/src && cargo test -p roko-acp --test spend_ceilings && cargo test -p roko-cli --lib a_chat_session_stops_at_its_session_cap"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T19:29:13Z"
+commit = "c7cf40b8a"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "[budget] max_session_usd (default 0) caps an ACP or chat session (SessionCeiling, ChatSpend, the ACP SpendGuard); max_plan_usd caps plans only; serve dispatch is held to the day and its anomaly budget is deleted; the v1 migration no longer renames max_session_usd. an_acp_session_stops_at_its_session_cap and a_chat_session_stops_at_its_session_cap were red on 6cc95ee07 and pass; the verify passes through rcargo."
 +++
 
 ## Problem

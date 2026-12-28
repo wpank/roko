@@ -2,7 +2,7 @@
 id = "bug-219ca7"
 kind = "bug"
 title = "The daily spend ceiling is checked only at Graph dispatch, read once a day per process, and counts an unreadable costs log as $0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-learn/spend_ceilings"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "c7cf40b8a"
 source = "audit spend-limits SL-06 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-06"
 anchors = ["crates/roko-learn/src/spend_ceilings.rs::DailyCeiling::admit", "crates/roko-cli/src/graph_task_dispatch/budget.rs::GraphTaskDispatcher::admit_daily_budget"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn a_spent_day_refuses_a_chat_turn' crates/roko-cli/src && grep -rqw 'fn a_spent_day_refuses_an_acp_prompt' crates/roko-acp/tests && grep -rqw 'fn a_spent_day_refuses_research_before_any_call' crates/roko-cli/src && grep -rqw 'fn an_unreadable_costs_log_refuses_under_a_daily_ceiling' crates/roko-cli/src && cargo test -p roko-cli --lib -- a_spent_day_refuses_a_chat_turn an_unreadable_costs_log_refuses_under_a_daily_ceiling spend_another_process_records_during_the_run_counts a_day_spent_during_an_attempt_refuses_its_next_model_call && cargo test -p roko-acp --test spend_ceilings a_spent_day_refuses_an_acp_prompt && cargo test -p roko-cli --bin roko a_spent_day_refuses_research_before_any_call"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T19:29:12Z"
+commit = "c7cf40b8a"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "roko_learn::spend_ceilings (DailyCeiling over the incremental costs_log DayLog, SpendGuard, SpendLeft) reads the day again before each model call of plan runs (dispatch and AttemptAllowance), chat, ACP, research, plan generation, the vision loop, serve subscription dispatch and MCP tools, and run_once; distillation skips quietly; an unreadable log refuses (SpendStop::DayUnreadable); 0 stays off. Red on 6cc95ee07 for chat, ACP, research and three Graph cases; green: roko-cli 4420 tests, roko-acp and roko-agent 2511, roko-learn 1239, roko-serve 959 lib, all pass; the verify passes through rcargo. Three unlisted paths are filed as gap-48fca4."
 +++
 
 ## Problem

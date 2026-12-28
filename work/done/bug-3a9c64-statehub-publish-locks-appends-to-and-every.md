@@ -2,7 +2,7 @@
 id = "bug-3a9c64"
 kind = "bug"
 title = "StateHub::publish locks, appends to and every 500 events reads all of .roko/events.jsonl on tokio workers under its publish lock, so a roko process holding the log's lock stalls every serve task that publishes or opens /api/events"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "visibility"
@@ -11,7 +11,7 @@ subsystem = ["roko-runtime/state_hub"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
-last_verified_rev = "552af8dad"
+last_verified_rev = "9ad8635e2"
 source = "audit async-concurrency ASYNC-02 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-02"
 anchors = ["crates/roko-runtime/src/state_hub.rs::StateHub::publish", "crates/roko-runtime/src/event_log.rs::EventLog", "crates/roko-runtime/src/state_hub.rs::StateHub::flush_event_log", "crates/roko-cli/src/serve_runtime.rs::run_plan_on_local_runtime"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn publish_returns_while_another_writer_holds_the_event_log_lock' crates/roko-runtime/src && cargo test -p roko-runtime --lib publish_returns_while_another_writer_holds_the_event_log_lock"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:00:42Z"
+commit = "9ad8635e2"
+forced = false
+evidence = "9ad8635e2: StateHub publish paths (publish, publish_batch, the sender publish and publish_core_event, update_projection) serialize the line before the publish lock and only queue it under the lock (no file I/O under it); the new crates/roko-runtime/src/event_log.rs gives each log a writer thread fed by a queue bounded at 8 MiB (a line that does not fit behind others is dropped, counted and logged). The thread takes the same <log>.lock every writer takes, per batch, opens the file by path each time, redacts secrets, appends, and counts lines incrementally (only what was appended since its last count unless the file was replaced), reading the whole file only to compact it; line format, 50,000-line cap and half-cap compaction unchanged. StateHub::flush_event_log waits for queued lines; serve plan run (serve_runtime.rs run_plan_on_local_runtime) flushes before reading its gate results; the last handle waits up to 2 s on drop. Red first on 552af8dad with only the test added: state_hub::tests::publish_returns_while_another_writer_holds_the_event_log_lock failed with: publish returned while another writer held the event log lock: Timeout. Green: it passes (the publish and an /api/events subscribe return while the lock is held; the line lands after flush), with the event_log unit tests and every StateHub log test. rcargo test -p roko-runtime: lib 137 passed, 68 integration passed; -p roko-serve: lib 951 passed, 196 integration passed; -p roko-cli --lib state_hub tui graph_execution::event_log serve_runtime: 765 passed, 1 ignored; -p roko-cli --test hub_ipc run_serve_share tui_tabs tui_terminal_size: 41 passed; clippy -p roko-runtime -p roko-serve -p roko-cli --no-deps -D warnings clean; nightly fmt."
 +++
 
 ## Problem

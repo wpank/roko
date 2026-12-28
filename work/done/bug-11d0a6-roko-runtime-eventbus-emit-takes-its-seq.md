@@ -2,7 +2,7 @@
 id = "bug-11d0a6"
 kind = "bug"
 title = "roko-runtime EventBus::emit takes its seq outside the ring lock and broadcasts after it, so concurrent emitters put events into the ring and onto subscribers out of seq order"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
@@ -11,7 +11,7 @@ subsystem = ["roko-runtime/event_bus"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
-last_verified_rev = "552af8dad"
+last_verified_rev = "15c2dfbfb"
 source = "audit async-concurrency ASYNC-04 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-04"
 anchors = ["crates/roko-runtime/src/event_bus.rs::Shared::emit_inner", "crates/roko-runtime/src/event_bus.rs::EventBus::total_emitted"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn concurrent_emitters_keep_seq_order_in_ring_and_broadcast' crates/roko-runtime/src && cargo test -p roko-runtime --lib concurrent_emitters_keep_seq_order_in_ring_and_broadcast"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:00:05Z"
+commit = "15c2dfbfb"
+forced = false
+evidence = "15c2dfbfb: Shared::emit_inner (crates/roko-runtime/src/event_bus.rs) reads the seq, pushes the envelope into the ring, broadcasts it (a broadcast send never blocks) and stores the next seq, all under the ring lock, so seq, ring and broadcast order are one; total_emitted reads the stored seq; EventBus::subscribe_from (used by /ws, bug-6f2358) relies on it. Red first on 552af8dad with only the test added: event_bus::tests::concurrent_emitters_keep_seq_order_in_ring_and_broadcast (8 threads x 10,000 events) failed with: the ring holds seq 107 before seq 106. Green: it passes, with subscribe_from_hands_over_from_replay_to_live_without_gap_or_repeat. rcargo test -p roko-runtime: lib 137 passed, 68 integration passed, doctests passed; -p roko-serve: lib 951 passed, 196 integration passed; clippy -p roko-runtime -p roko-serve -p roko-cli --no-deps -D warnings clean; nightly fmt."
 +++
 
 ## Problem

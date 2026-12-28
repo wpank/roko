@@ -2,7 +2,7 @@
 id = "bug-f1c67a"
 kind = "bug"
 title = "Serve routes read files on tokio workers: confirm_pending reads every review hold of every plan on each Hermes poll, and recall, the plan, effects and status routes block the same way"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "visibility"
@@ -11,7 +11,7 @@ subsystem = ["roko-serve/routes"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
-last_verified_rev = "552af8dad"
+last_verified_rev = "9ad8635e2"
 source = "audit async-concurrency ASYNC-08 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-08"
 anchors = ["crates/roko-serve/src/routes/blocking.rs::blocking_io", "crates/roko-serve/src/routes/mcp.rs::pending_confirmations", "crates/roko-serve/src/routes/neuro.rs::query_knowledge", "crates/roko-cli/src/serve_runtime.rs::on_blocking_pool"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["gap-6199dd"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn confirm_pending_reads_the_holds_off_the_runtime_thread' crates/roko-serve/src && cargo test -p roko-serve --lib confirm_pending_reads_the_holds_off_the_runtime_thread"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:00:50Z"
+commit = "9ad8635e2"
+forced = false
+evidence = "9ad8635e2: blocking_io moved from runs.rs to crates/roko-serve/src/routes/blocking.rs for every route module, and the hot paths use it: MCP confirm_pending and confirm_answer (pending_confirmations wraps the review-hold scan), recall and the knowledge routes (neuro.rs query_knowledge, neuro_query), run_status and GET /api/operations/{id} (operations.rs finished_operation is async on the blocking pool), GET /api/status, /api/dashboard, /api/retention, the plan task diff and review reads (merge.rs graph_review_hold, graph_task_commit) and the plan_generate spec read (authoring.rs plan_request). roko-cli runtime reads behind GET /api/plans, plan summary, tasks, source, checkpoint and effects_pending run on the blocking pool (serve_runtime.rs on_blocking_pool). Replies unchanged. Left, off the hot paths: gap-6199dd. Red first on 552af8dad with only the test added: mcp::tests::confirm_pending_reads_the_holds_off_the_runtime_thread (a hold that is a FIFO answered a second later, a 20 ms sleep timed on the same current-thread runtime) failed with: the runtime stalled 1.008514542s while the call read the holds. Green: it passes, with confirm_pending_reports_the_rungs_deadline, run_status_answers_for_a_collected_operation and the plan, status and knowledge route tests. rcargo test -p roko-serve: lib 951 passed, 196 integration passed; -p roko-cli --lib state_hub tui graph_execution::event_log serve_runtime: 765 passed, 1 ignored; clippy -p roko-runtime -p roko-serve -p roko-cli --no-deps -D warnings clean; nightly fmt."
 +++
 
 ## Problem

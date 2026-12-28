@@ -227,10 +227,9 @@ pub struct ProviderDispatcher {
     config: Arc<RokoConfig>,
     resolver: ProviderDispatchResolver,
     semaphores: Arc<ProviderSemaphores>,
-    /// Runtime-scoped per-provider rate limiter.
-    ///
-    /// When present, threaded into `AgentOptions.rate_limiter` so HTTP-backed
-    /// provider adapters call `acquire(provider_id)` before each LLM request.
+    /// The run's limiter of each provider's requests and tokens a minute
+    /// ([`Self::with_rate_limiter`]), passed to every agent as
+    /// `AgentOptions::rate_limiter`.
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     /// Runtime-scoped shared provider health registry (E48-T05).
     ///
@@ -310,12 +309,19 @@ impl ProviderDispatcher {
         }
     }
 
-    /// Attach a runtime-scoped rate limiter.
+    /// Give every agent this dispatcher creates `limiter`, the run's limiter
+    /// of each provider's requests and tokens a minute.
     ///
-    /// The limiter is built once per run from `[providers.<name>].limits` in
-    /// roko.toml and shared by every concurrent task dispatch via
-    /// `SharedAgentFactory`. This ensures all agents share a single RPM/TPM
-    /// budget per provider rather than each maintaining independent counters.
+    /// `SharedAgentFactory` builds it once per run from the providers'
+    /// `[providers.<name>.limits]` in roko.toml and hands it to the dispatcher
+    /// of every task dispatch, so the run's concurrent agents share one count
+    /// per provider. Each call roko's tool loop makes, on an OpenAI-wire kind
+    /// (OpenAI-compatible, Cerebras, Perplexity) or the Anthropic API, waits
+    /// for a slot of the provider's `rpm` on it, and the tokens it reports
+    /// count toward the provider's `tpm`, except a streamed Anthropic API
+    /// call's (gap-49a306; `AgentOptions::rate_limiter`). What a provider's
+    /// rate limits taught about the calls at once it takes is not on it: that
+    /// stays process-wide (`openai_compat_backend::shared_rate_limiter`).
     pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
         self.rate_limiter = Some(limiter);
         self
@@ -574,10 +580,8 @@ impl ProviderDispatcher {
             dangerously_skip_permissions: request.dangerously_skip_permissions,
             name: request.agent_id.clone(),
             max_turns: request.max_turns,
-            // Thread the runtime-scoped rate limiter through to provider adapters.
-            // HTTP-backed adapters (OpenAI-compat, Anthropic API, Gemini) will call
-            // `limiter.acquire(provider_id)` before each live LLM request so that
-            // all concurrent task dispatches share one RPM/TPM budget per provider.
+            // The run's requests and tokens a minute per provider, shared by
+            // its concurrent dispatches.
             rate_limiter: self.rate_limiter.clone(),
             // Thread the runner cancel token through to the ToolLoopAgent so
             // task-level cancellation halts in-progress tool execution.

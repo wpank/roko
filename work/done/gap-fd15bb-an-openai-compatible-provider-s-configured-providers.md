@@ -2,15 +2,16 @@
 id = "gap-fd15bb"
 kind = "gap"
 title = "An OpenAI-compatible provider's configured [providers.<id>.limits] never reach its calls: every one waits on the process-wide limiter's flat 60 calls a minute per provider id, though the config docs say the configured rpm and tpm are enforced"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent/providers"]
 created = 2026-12-18
-updated = 2026-12-18
-last_verified = 2026-12-18
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "94d479679"
 source = "r2-failover-flake: cause analysis of bug-db046a (2026-12-18)"
 discovered_from = "item:bug-db046a"
 anchors = ["crates/roko-agent/src/openai_compat_backend.rs::shared_rate_limiter", "crates/roko-agent/src/rate_limit.rs::ProviderRateLimiter::acquire", "crates/roko-cli/src/dispatch/provider.rs::ProviderDispatcher::with_rate_limiter", "crates/roko-core/src/config/provider.rs::ProviderLimits"]
@@ -18,6 +19,19 @@ links = { depends_on = [], blocks = [], related = ["bug-db046a", "bug-4b6844"], 
 
 [[verify]]
 command = "grep -rqw 'fn an_openai_compatible_call_takes_its_providers_configured_rpm' crates/roko-agent/src && cargo test -p roko-agent --lib an_openai_compatible_call_takes_its_providers_configured_rpm"
+
+[closed]
+at = 2026-12-22
+at_ts = "2026-12-22T20:04:58Z"
+commit = "63196727d"
+by = "r3-provider-limits (refactor round 3)"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+claimed_at = "2026-12-22T18:19:32Z"
+model = "claude-opus-5-5"
+forced = false
+evidence = "63196727d (option 2): OpenAiCompatLlmBackend keeps two limiters apart. rate_limiter holds the provider's requests and tokens a minute: the run's limiter when the agent's options carry one (tool_loop::backends::observed_client, shared by the OpenAI-compatible, Cerebras and Perplexity adapters; roko-acp's session limiter through with_rate_limiter), else shared_rate_limiter()'s default of 60 per provider id. calls_at_once is always shared_rate_limiter(), so the learned calls at once stay process-wide and keyed by endpoint, and provider::openai_compat::own_calls still sees every run's calls. A wait for a requests-a-minute slot is said queued on every look (requests_a_minute_slot); every call's reported tokens, answered whole or streamed, count toward tpm (count_tokens). ProviderConfig::limits, ProviderLimits (its doc sat on ProviderNetworkPolicy), AgentOptions::rate_limiter and ProviderDispatcher::with_rate_limiter say what runs and name the one exception left (gap-49a306). Red first, the new tests on HEAD's production code: rpm 30 let its 31st call straight out, the default's 61st call waited unsaid, 0 tokens were counted against 120, and a held call from another run's limiter reached the provider. Green: tool_loop::backends::tests::an_openai_compatible_call_takes_its_providers_configured_rpm (the verify), an_openai_compatible_provider_without_limits_takes_the_default_rpm, an_openai_compatible_call_counts_its_tokens_on_its_run_limiter, and openai_compat_backend::tests::parallel_calls_share_a_providers_rate_limit. rcargo test -p roko-agent 2247 passed, 0 failed, 28 ignored; -p roko-core 2100 passed; -p roko-cli --lib 3614 passed, 0 failed, 8 ignored; clippy -p roko-agent -p roko-core -p roko-cli --no-deps -D warnings clean; nightly fmt. Filed gap-110202 (the permit wait is silent) and gap-49a306 (Anthropic API streamed tokens, silent slot wait)."
 +++
 
 ## Problem

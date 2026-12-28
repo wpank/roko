@@ -3059,9 +3059,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// (bug-db046a). The calls it takes stay in flight until it has refused
     /// one, however late that call comes, and then for `hold`, so a call the
     /// refused task makes within `hold` finds it still full; a call it takes
-    /// after that is answered at once. Its base URL has a path of its own:
-    /// the process-wide limiter keeps what a refusal taught by endpoint, and
-    /// another test's stand-in may have had the same port.
+    /// after that is answered at once. Its base URL has a path of its own
+    /// ([`stand_in_base_url`](crate::graph_task_dispatch::tests::stand_in_base_url)).
     fn spawn_concurrency_limited_mock(
         capacity: usize,
         hold: Duration,
@@ -3070,7 +3069,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     ) -> (String, Arc<parking_lot::Mutex<Vec<(Instant, u16)>>>) {
         use std::io::Write;
 
-        use crate::graph_task_dispatch::tests::{openai_mock_wire, read_mock_request};
+        use crate::graph_task_dispatch::tests::{
+            openai_mock_wire, read_mock_request, stand_in_base_url,
+        };
 
         /// The calls the stand-in has in flight, and when it refused one.
         #[derive(Default)]
@@ -3080,10 +3081,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         }
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!(
-            "http://{}/concurrency-limited/v1",
-            listener.local_addr().expect("mock addr")
-        );
+        let base_url = stand_in_base_url(&listener);
         let served = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let log = Arc::clone(&served);
         let provider = Arc::new((
@@ -3145,14 +3143,13 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// provider sees one 429 in all; and every task passes in its one try,
     /// on the rung's model, with nowhere to fail over.
     ///
-    /// The provider has an id of its own (bug-db046a). Every OpenAI-compatible
-    /// call first takes a slot of the process-wide limiter's calls a minute,
-    /// kept by provider id, and the other tests' stand-ins are all
-    /// `mock_api`: once their calls have used a minute's slots, each call
-    /// waits for the next slot, a second apart. The refused task's next call
-    /// could then reach the run's limiter only after the stand-in has
-    /// answered the other two, and the test would pass whether or not the
-    /// limiter holds calls back.
+    /// The provider has an id of its own and the stand-in an endpoint of its
+    /// own (bug-db046a), and the run's limiter of requests a minute is the
+    /// test's own (gap-fd15bb): no other test's calls take the slots its
+    /// calls wait for. Had they used them up, each call would wait for the
+    /// next, a second apart, and the refused task's next call could reach the
+    /// run's limiter only after the stand-in had answered the other two: the
+    /// test would pass whether or not the limiter holds calls back.
     #[tokio::test]
     async fn three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try() {
         const RUN: &str = "three-at-once";
@@ -3311,12 +3308,72 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         task
     }
 
+    /// How long a held-call test waits for the task's call to reach the
+    /// run's limiter before it fails, instead of hanging.
+    const REACH_GUARD: Duration = Duration::from_secs(FIXTURE_HANG_GUARD_SECS / 2);
+
+    /// Wait until the run's limiter holds the task's `call`th call to the mid
+    /// rung's provider back at `endpoint`, which another try's call fills at
+    /// the one call at once a 429 taught it takes (gap-fbb0bc). A held-call
+    /// test ends the other call a set time after this, so the hold lasts that
+    /// long however late the call comes: a slow start or a slow first answer
+    /// moves the hold, not its length.
+    ///
+    /// The task's call takes its slot of the provider's requests a minute on
+    /// the run's limiter, then its place among the calls at once, with no
+    /// await between, and a test's runtime has one thread: once the call has
+    /// its slot, the limiter has let it out or held it back. Held, it has not
+    /// reached the stand-in (`requests` has only the calls before it), and
+    /// the other try's call is the only one in flight at the endpoint.
+    async fn held_at_the_limiter(
+        dispatcher: &GraphTaskDispatcher,
+        endpoint: &str,
+        requests: &parking_lot::Mutex<Vec<serde_json::Value>>,
+        call: u64,
+    ) {
+        let slots_taken = || {
+            dispatcher
+                .factory
+                .rate_limiter()
+                .snapshot()
+                .into_iter()
+                .find(|provider| provider.provider_id == "mid_api")
+                .map_or(0, |provider| provider.rpm_used)
+        };
+        tokio::time::timeout(REACH_GUARD, async {
+            while slots_taken() < call {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the task's call {call} never reached the run's limiter"));
+        assert_eq!(
+            requests.lock().len() as u64,
+            call - 1,
+            "call {call} went out while the endpoint was full"
+        );
+        assert_eq!(
+            roko_agent::openai_compat_backend::shared_rate_limiter().own_calls(endpoint),
+            Some(roko_agent::rate_limit::OwnCalls {
+                in_flight: 1,
+                limit: 1
+            }),
+            "only the other try's call is in flight: call {call} is held"
+        );
+    }
+
     /// bug-62ae1e, phase 2.2's loop: another try's call holds the mid rung's
     /// endpoint at the one call at once a rate limit showed it takes, so the
     /// limiter holds the task's call back. The call waits for its slot
     /// (bug-33a61f) instead of the try handing itself to the strong rung's
     /// model: once that call ends, it goes out and the mid model finishes the
     /// task. The held call never counts against the provider's health.
+    ///
+    /// The other call ends six seconds after the task's call is held
+    /// ([`held_at_the_limiter`]). A held call that failed instead of waiting,
+    /// with no wait for the run's own calls either, would have handed the try
+    /// to the strong rung's model by then: the tool loop's own three tries of
+    /// a rate-limited call take about three seconds.
     #[tokio::test]
     async fn a_held_call_waits_for_a_slot_instead_of_a_substitute() {
         const RUN: &str = "held-for-a-slot";
@@ -3336,22 +3393,18 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let spec = make_spec(&mid_rung_task());
         let ctx = CellContext::new().with_run_id(RUN.to_string());
         // Another try's call is in flight on the endpoint, which a 429 taught
-        // takes one call at once; it ends six seconds in, after the tool
-        // loop's own three calls gave up.
+        // takes one call at once.
         let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
         let endpoint = roko_agent::openai_compat_backend::chat_endpoint(&base_url);
         let other = limiter.admit(&endpoint).expect("the other try's call");
         limiter.note_rate_limited(&endpoint);
-        let release = tokio::spawn(async move {
+
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), async {
+            held_at_the_limiter(&dispatcher, &endpoint, &requests, 1).await;
             tokio::time::sleep(Duration::from_secs(6)).await;
             drop(other);
         });
-
-        dispatcher
-            .dispatch(&spec, Vec::new(), &ctx)
-            .await
-            .expect("the mid model runs the task once the slot is free");
-        release.await.expect("the other call ended");
+        dispatched.expect("the mid model runs the task once the slot is free");
         assert!(logged_models(&models).is_empty(), "no substitute ran");
         assert_eq!(
             requests.lock().len(),
@@ -3391,10 +3444,12 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     ) -> (String, Arc<parking_lot::Mutex<Vec<serde_json::Value>>>) {
         use std::io::Write;
 
-        use crate::graph_task_dispatch::tests::{openai_mock_wire, read_mock_request};
+        use crate::graph_task_dispatch::tests::{
+            openai_mock_wire, read_mock_request, stand_in_base_url,
+        };
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = stand_in_base_url(&listener);
         let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let requests = Arc::clone(&captured);
         let url = base_url.clone();
@@ -3416,21 +3471,47 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         (base_url, captured)
     }
 
+    /// Another try's call, which a held-call test's stand-in takes on the
+    /// endpoint when a request it names reaches it, and the test ends.
+    type OtherCall = Arc<parking_lot::Mutex<Option<roko_agent::rate_limit::AdmittedCall>>>;
+
+    /// A hook for [`spawn_hooked_openai_mock`]: when the agent's first call
+    /// reaches the stand-in, another try's call joins it in flight, kept in
+    /// `other`, and a 429 teaches the endpoint takes one call at once.
+    fn another_try_joins_the_first_call(other: OtherCall) -> impl Fn(usize, &str) {
+        move |index, base_url| {
+            if index > 0 {
+                return;
+            }
+            let endpoint = roko_agent::openai_compat_backend::chat_endpoint(base_url);
+            let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
+            *other.lock() = Some(limiter.admit(&endpoint).expect("another try's call"));
+            limiter.note_rate_limited(&endpoint);
+        }
+    }
+
     /// bug-33a61f: a call the limiter holds back mid-run waits for its slot
     /// in place, marked queued, and the agent's conversation goes on. When
     /// the agent's first call reaches the mid rung's provider, another try's
     /// call joins it and a 429 teaches the endpoint takes one call at once,
-    /// so the agent's next call is held until that call ends, 8 s later. It
-    /// then goes out in the same run, carrying the first call's tool result.
-    /// The mid rung bounds a try at 5 s, and the attempt's watchdog leaves the
-    /// queued wait out of that time, as it does out of a stall's silence, so
-    /// the run's third call still goes out.
+    /// so the agent's next call is held until that call ends, which is
+    /// longer than the mid rung's bound of a try: 9 s after the call is held
+    /// ([`held_at_the_limiter`]), against 8 s. It then goes out in the same
+    /// run, carrying the first call's tool result. The attempt's watchdog
+    /// leaves the queued wait out of the try's time, as it does out of a
+    /// stall's silence, so the run's third call still goes out.
+    ///
+    /// The rest of the try, outside the queued wait, has the 8 s to itself:
+    /// its start, three model calls and two tool calls, under a second
+    /// unless the runner is very slow.
     #[tokio::test]
     async fn a_call_held_mid_run_waits_and_continues_its_conversation() {
+        const TRY_BOUND_SECS: u64 = 8;
         let temp = tempdir().expect("tempdir");
         let models = temp.path().join("claude-models.log");
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &models);
+        let other = OtherCall::default();
         let (base_url, requests) = spawn_hooked_openai_mock(
             vec![
                 tool_call_turn(
@@ -3445,36 +3526,22 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
                 ),
                 final_turn("wrote hello.txt"),
             ],
-            |index, base_url| {
-                if index > 0 {
-                    return;
-                }
-                let endpoint = roko_agent::openai_compat_backend::chat_endpoint(base_url);
-                let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
-                let other = limiter.admit(&endpoint).expect("another try's call");
-                limiter.note_rate_limited(&endpoint);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(8));
-                    drop(other);
-                });
-            },
+            another_try_joins_the_first_call(Arc::clone(&other)),
         );
         let (dispatcher, _health) = held_rung_dispatcher(&claude, &base_url, &temp, |config| {
-            config.routing.ladder.max_secs = [("mid".to_string(), 5)].into();
+            config.routing.ladder.max_secs = [("mid".to_string(), TRY_BOUND_SECS)].into();
         })
         .await;
         let spec = make_spec(&mid_rung_task());
         let ctx = CellContext::new().with_run_id("held-mid-run".to_string());
+        let endpoint = roko_agent::openai_compat_backend::chat_endpoint(&base_url);
 
-        let started = Instant::now();
-        dispatcher
-            .dispatch(&spec, Vec::new(), &ctx)
-            .await
-            .expect("mid finishes the task in one run");
-        assert!(
-            started.elapsed() >= Duration::from_secs(7),
-            "the held call waited for its slot"
-        );
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), async {
+            held_at_the_limiter(&dispatcher, &endpoint, &requests, 2).await;
+            tokio::time::sleep(Duration::from_secs(TRY_BOUND_SECS + 1)).await;
+            drop(other.lock().take());
+        });
+        dispatched.expect("mid finishes the task in one run");
         assert!(logged_models(&models).is_empty(), "no substitute ran");
         let requests = requests.lock();
         assert_eq!(
@@ -3501,16 +3568,21 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// bug-33a61f with bug-5e597a: a call held for a slot that then waits long
     /// for its answer keeps both rules. Its hold is queued, so the stall
     /// watchdog leaves it out, and the wait in flight is bounded by its
-    /// provider's `timeout_ms`, not by `task_stall_secs`. Held about 4 s, then
-    /// answered 5 s after it goes out, with `task_stall_secs = 2` and
-    /// `timeout_ms = 8000`, the run goes on in one go: past 120 s at full
-    /// scale, the same two rules.
+    /// provider's `timeout_ms`, not by `task_stall_secs`. Held 8 s
+    /// ([`held_at_the_limiter`]), then answered 5 s after it goes out, with
+    /// `task_stall_secs = 2` and `timeout_ms = 10000`, the run goes on in one
+    /// go: past 120 s at full scale, the same two rules. Were the hold not
+    /// queued, the call would be silent 13 s from its start, 3 s past its
+    /// provider's timeout, and cut; queued, it is silent 5 s, and the 5 s
+    /// left before the timeout are for the stand-in's thread and the client.
     #[tokio::test]
     async fn a_held_call_that_then_waits_long_keeps_its_queue_and_its_providers_timeout() {
         let temp = tempdir().expect("tempdir");
         let models = temp.path().join("claude-models.log");
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &models);
+        let other = OtherCall::default();
+        let joins_the_first_call = another_try_joins_the_first_call(Arc::clone(&other));
         let (base_url, requests) = spawn_hooked_openai_mock(
             vec![
                 tool_call_turn(
@@ -3520,20 +3592,12 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
                 ),
                 final_turn("wrote hello.txt"),
             ],
-            |index, base_url| {
+            move |index, base_url| {
                 if index > 0 {
                     // The held call, once out, waits 5 s for its answer.
                     std::thread::sleep(Duration::from_secs(5));
-                    return;
                 }
-                let endpoint = roko_agent::openai_compat_backend::chat_endpoint(base_url);
-                let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
-                let other = limiter.admit(&endpoint).expect("another try's call");
-                limiter.note_rate_limited(&endpoint);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(4));
-                    drop(other);
-                });
+                joins_the_first_call(index, base_url);
             },
         );
         let (dispatcher, _health) = held_rung_dispatcher(&claude, &base_url, &temp, |config| {
@@ -3542,16 +3606,19 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
                 .providers
                 .get_mut("mid_api")
                 .expect("the mid rung's API provider")
-                .timeout_ms = Some(8_000);
+                .timeout_ms = Some(10_000);
         })
         .await;
         let spec = make_spec(&mid_rung_task());
         let ctx = CellContext::new().with_run_id("held-then-slow".to_string());
+        let endpoint = roko_agent::openai_compat_backend::chat_endpoint(&base_url);
 
-        dispatcher
-            .dispatch(&spec, Vec::new(), &ctx)
-            .await
-            .expect("mid finishes the task in one run");
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), async {
+            held_at_the_limiter(&dispatcher, &endpoint, &requests, 2).await;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            drop(other.lock().take());
+        });
+        dispatched.expect("mid finishes the task in one run");
         assert!(logged_models(&models).is_empty(), "no substitute ran");
         let requests = requests.lock();
         assert_eq!(requests.len(), 2, "write, then done: one run");
@@ -3859,6 +3926,33 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         assert_eq!(outcomes, ["provider_error", "passed"], "{verdicts:?}");
     }
 
+    /// A rung-probe test's config: [`ladder_failover_config`] (cheap, mid,
+    /// strong) with the mid rung's API at `base_url`, under `provider`. A
+    /// probe calls outside any run, so it takes its slot of requests a minute
+    /// from the process-wide limiter, which keeps slots by provider id: each
+    /// probe test names its provider apart, so no two tests share one
+    /// (gap-fbb0bc).
+    fn probed_ladder_config(claude: &Path, base_url: String, provider: &str) -> RokoConfig {
+        let rungs = [
+            ("cheap", "cheap-model"),
+            ("mid", "mid-model"),
+            ("strong", "strong-model"),
+        ];
+        let mut config = ladder_failover_config(claude, &rungs);
+        let mut mid_api = config
+            .providers
+            .shift_remove("mid_api")
+            .expect("the mid rung's API provider");
+        mid_api.base_url = Some(base_url);
+        config.providers.insert(provider.to_string(), mid_api);
+        config
+            .models
+            .get_mut("mid-model")
+            .expect("the mid rung's model")
+            .provider = provider.to_string();
+        config
+    }
+
     /// backlog 1121 (decision 1119, 3-A): at plan start each rung model that
     /// roko's tool loop drives gets one tool-use probe; the CLI rungs bring
     /// their own tools and get none. The `mid` rung's model answers with
@@ -3887,14 +3981,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let (base_url, requests) = spawn_openai_mock(vec![reasoning_only]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "blank_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
 
@@ -3946,14 +4033,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let (base_url, requests) = spawn_openai_mock(vec![refused.clone(), refused]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "refused_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
 
@@ -3966,9 +4046,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let reason = failed.get("mid-1").expect("the mid rung failed its probe");
         assert_eq!(
             reason,
-            "request_refused: mid_api refused the request (HTTP 400): Function tools with \
-             reasoning_effort are not supported for gpt-5.4-mini in /v1/chat/completions. \
-             (param reasoning_effort)"
+            "request_refused: refused_probe_api refused the request (HTTP 400): Function \
+             tools with reasoning_effort are not supported for gpt-5.4-mini in \
+             /v1/chat/completions. (param reasoning_effort)"
         );
         let cached = RungProbes::load(&RungProbes::path(temp.path()));
         assert_eq!(&cached.models["mid-1"].reason, reason);
@@ -3996,14 +4076,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         ]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "billed_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
         let path = RungProbes::path(temp.path());
@@ -4011,8 +4084,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let billed = |probed_at_ms: i64| {
             let probe = RungProbe {
                 passed: false,
-                reason: "insufficient_credits: mid_api refused the request (HTTP 402): payment \
-                         required"
+                reason: "insufficient_credits: billed_probe_api refused the request (HTTP 402): \
+                         payment required"
                     .to_string(),
                 probed_at_ms,
             };
@@ -4068,14 +4141,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         ]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "cleared_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
         let path = RungProbes::path(temp.path());

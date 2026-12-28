@@ -2281,6 +2281,21 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         panic!("{expected} rows were not written to {}", path.display());
     }
 
+    /// The base URL of an OpenAI-compatible stand-in that `listener` serves,
+    /// with a path no other stand-in in the process has (gap-fbb0bc). The
+    /// process-wide limiter keeps what a provider's rate limits taught about
+    /// its calls at once by endpoint, for a minute, and the OS can give a
+    /// stand-in the port an earlier one had: with a path of its own, no
+    /// test's stand-in starts with another's limit.
+    pub(super) fn stand_in_base_url(listener: &std::net::TcpListener) -> String {
+        static STAND_INS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let stand_in = STAND_INS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!(
+            "http://{}/stand-in-{stand_in}/v1",
+            listener.local_addr().expect("stand-in address")
+        )
+    }
+
     /// Serve canned OpenAI-compatible chat responses, one per connection,
     /// capturing each request body.
     pub(super) fn spawn_openai_mock(
@@ -2289,7 +2304,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         use std::io::Write;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = stand_in_base_url(&listener);
         let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let requests = Arc::clone(&captured);
         std::thread::spawn(move || {
@@ -2423,7 +2438,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         use std::io::Write;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = stand_in_base_url(&listener);
         let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let requests = Arc::clone(&captured);
         std::thread::spawn(move || {

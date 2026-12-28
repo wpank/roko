@@ -1112,11 +1112,15 @@ pub struct AgentOptions {
     /// subprocess. This is separate from `pre_discovered_local_tools`: ACP
     /// adapters receive transport configuration, never in-process handlers.
     pub local_tool_mcp_servers: Option<Arc<Vec<LocalToolMcpServer>>>,
-    /// Runtime-scoped per-provider rate limiter shared across concurrent dispatches.
-    ///
-    /// When set, provider adapters that create HTTP-backed LLM backends (OpenAI-compat,
-    /// Anthropic API, Gemini) should call `acquire(provider_id)` before each I/O request
-    /// to enforce configured RPM/TPM budgets from `[providers.<name>].limits` in roko.toml.
+    /// The run's limiter of each provider's requests and tokens a minute,
+    /// built from `[providers.<id>.limits]` and shared by its concurrent
+    /// dispatches. The tool-loop backends of the OpenAI-wire kinds
+    /// (OpenAI-compatible, Cerebras, Perplexity) and of the Anthropic API take
+    /// a slot of it before each call; the OpenAI-wire ones count every call's
+    /// tokens on it, the Anthropic API's its unstreamed calls' (gap-49a306).
+    /// `None` leaves an OpenAI-wire call on the process-wide default
+    /// (`openai_compat_backend::shared_rate_limiter`) and an Anthropic API
+    /// call unlimited.
     pub rate_limiter: Option<Arc<ProviderRateLimiter>>,
     /// Gemini-specific per-category safety thresholds from `[gemini].safety_settings`.
     /// Forwarded verbatim as `safetySettings` in `GenerateContentRequest`.

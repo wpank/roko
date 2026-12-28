@@ -2687,7 +2687,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-v1","model":"claude-sonnet-4-
         let temp = tempdir().expect("tempdir");
         // A provider that starts its answer and then never sends a byte.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the provider");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("its address"));
+        let base_url = crate::graph_task_dispatch::tests::stand_in_base_url(&listener);
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for _ in 0..4 {

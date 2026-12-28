@@ -315,12 +315,18 @@ pub struct ProviderConfig {
     /// Maximum concurrent requests allowed for this provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<u32>,
-    /// Provider-level rate limits for request and token throttling.
+    /// The provider's requests and tokens a minute (`rpm`, `tpm`), and the
+    /// resource limits of the processes a CLI provider spawns.
     ///
-    /// When set, the runtime enforces these limits across all concurrent agents
-    /// that share this provider, gating new requests when the budget is
-    /// exhausted. Unset means the runtime falls back to the process-wide
-    /// default RPM defined by `DEFAULT_PROVIDER_RPM`.
+    /// A plan run builds one limiter of every provider's `rpm` and `tpm`, and
+    /// its concurrent tasks share it: each call roko's own tool loop makes to
+    /// the provider (an OpenAI-wire kind or the Anthropic API) first waits for
+    /// one of its `rpm`, and the tokens an OpenAI-wire call reports, or an
+    /// Anthropic API call that does not stream (gap-49a306), count toward
+    /// `tpm`. Each run keeps its own count, as an ACP session and the model
+    /// calls of `roko serve` keep theirs. Unset, a run gives the provider
+    /// `DEFAULT_PROVIDER_RPM` requests a minute and no token limit, as the
+    /// process-wide default gives an OpenAI-wire call made outside a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<ProviderLimits>,
     /// When `true`, tool-use permission requests require interactive user
@@ -375,19 +381,8 @@ pub enum ProviderBilling {
     Metered,
 }
 
-/// Per-provider request and token budget enforced by the shared rate limiter.
-///
-/// Configure these under `[providers.<name>]` in `roko.toml`:
-///
-/// ```toml
-/// [providers.anthropic]
-/// kind = "anthropic_api"
-/// api_key_env = "ANTHROPIC_API_KEY"
-///
-/// [providers.anthropic.limits]
-/// rpm = 50
-/// tpm = 40000
-/// ```
+/// Network policy for the processes a CLI provider spawns
+/// (`[providers.<name>.limits] network`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderNetworkPolicy {
@@ -407,20 +402,36 @@ impl ProviderNetworkPolicy {
     }
 }
 
+/// A provider's requests and tokens a minute, which a run's calls to it share
+/// ([`ProviderConfig::limits`]), and the resource limits of the processes a
+/// CLI provider spawns.
+///
+/// Configure these under `[providers.<name>]` in `roko.toml`:
+///
+/// ```toml
+/// [providers.anthropic]
+/// kind = "anthropic_api"
+/// api_key_env = "ANTHROPIC_API_KEY"
+///
+/// [providers.anthropic.limits]
+/// rpm = 50
+/// tpm = 40000
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderLimits {
-    /// Maximum requests per minute across all concurrent agents.
+    /// Requests a minute across the run's concurrent agents: a call past
+    /// them waits for the next slot, a burst of `rpm` and then one every
+    /// `60 / rpm` seconds. `0` means `DEFAULT_PROVIDER_RPM`.
     ///
-    /// Common defaults:
+    /// Common values:
     /// - Anthropic tier 1: 50 RPM
     /// - OpenAI tier 1: 500 RPM
     /// - Gemini free: 15 RPM
-    /// - Ollama (local): no limit
     pub rpm: u32,
-    /// Maximum tokens per minute (input + output combined).
-    ///
-    /// Advisory limit: warns and delays when approached, blocks at 100%.
-    /// Set to 0 to disable TPM tracking.
+    /// Tokens a minute (input + output combined) across the run's concurrent
+    /// agents. Advisory: a call whose reported tokens leave the last minute's
+    /// count at or over it logs a warning and waits a second before its turn
+    /// ends. `0` sets no limit.
     #[serde(default)]
     pub tpm: u64,
     /// Maximum CPU time, in seconds, for each spawned provider process.

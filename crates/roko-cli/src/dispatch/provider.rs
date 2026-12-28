@@ -319,9 +319,10 @@ impl ProviderDispatcher {
     /// of every task dispatch, so the run's concurrent agents share one count
     /// per provider. Each call roko's tool loop makes, on an OpenAI-wire kind
     /// (OpenAI-compatible, Cerebras, Perplexity) or the Anthropic API, waits
-    /// for a slot of the provider's `rpm` on it, and the tokens it reports
-    /// count toward the provider's `tpm`, except a streamed Anthropic API
-    /// call's (gap-49a306; `AgentOptions::rate_limiter`). What a provider's
+    /// for a slot of the provider's `rpm` on it, said on the agent's live
+    /// output as queued, and the tokens it reports, answered whole or
+    /// streamed, count toward the provider's `tpm`
+    /// (`AgentOptions::rate_limiter`). What a provider's
     /// rate limits taught about the calls at once it takes is not on it: that
     /// stays process-wide (`openai_compat_backend::shared_rate_limiter`).
     pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {

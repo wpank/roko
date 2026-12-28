@@ -7,11 +7,18 @@
 //! provides:
 //! - Unique process identity via [`ProcessId`].
 //! - Cooperative shutdown with configurable grace period.
-//! - Stdout/stderr stream capture.
 //! - Exit status tracking.
+//!
+//! A child's stdin is closed, and its stdout and stderr go to bounded logs in
+//! [`SpawnConfig::output_dir`] or nowhere: never into a pipe nobody reads,
+//! where the child would block once the pipe is full (`output`).
 //!
 //! [`ProcessSupervisor`] manages a pool of handles and provides bulk operations
 //! (kill all, reap zombies, etc.).
+
+mod output;
+
+pub use output::{OUTPUT_LOG_MAX_BYTES, STDERR_LOG, STDOUT_LOG};
 
 use std::{
     collections::HashMap,
@@ -95,6 +102,11 @@ pub struct SpawnConfig {
     pub cancellation: Option<CancelToken>,
     /// Optional durable session metadata for resume and interruption diagnosis.
     pub session: Option<ProcessSessionConfig>,
+    /// The directory the child's stdout and stderr are kept in, as
+    /// [`STDOUT_LOG`] and [`STDERR_LOG`], each holding its newest output (at
+    /// most [`OUTPUT_LOG_MAX_BYTES`], and as much again in `<log>.1`). `None`
+    /// discards them.
+    pub output_dir: Option<PathBuf>,
     /// Human-readable label for logging.
     pub label: String,
 }
@@ -168,6 +180,7 @@ impl Default for SpawnConfig {
             grace_period: DEFAULT_GRACE_PERIOD,
             cancellation: None,
             session: None,
+            output_dir: None,
             label: String::from("unnamed"),
         }
     }
@@ -701,7 +714,6 @@ impl ProcessHandle {
         }
 
         self.cancel.cancel();
-        drop(self.child.stdin.take());
 
         #[cfg(unix)]
         self.send_signal(Signal::SIGKILL);
@@ -718,7 +730,6 @@ impl ProcessHandle {
 
     fn force_kill_sync(&mut self) {
         self.cancel.cancel();
-        drop(self.child.stdin.take());
 
         #[cfg(unix)]
         self.send_signal(Signal::SIGKILL);
@@ -751,31 +762,12 @@ impl ProcessHandle {
         self.child.wait().await
     }
 
-    /// Take stdout from the child. Can only be called once.
-    #[allow(clippy::missing_const_for_fn)] // &mut Child is not const-compatible
-    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
-        self.child.stdout.take()
-    }
-
-    /// Take stderr from the child. Can only be called once.
-    #[allow(clippy::missing_const_for_fn)] // &mut Child is not const-compatible
-    pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
-        self.child.stderr.take()
-    }
-
-    /// Take stdin from the child. Can only be called once.
-    #[allow(clippy::missing_const_for_fn)] // &mut Child is not const-compatible
-    pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
-        self.child.stdin.take()
-    }
-
     /// Gracefully shut down: on Unix send `SIGTERM`, wait `grace_period`, then
     /// escalate to a force kill. On Windows the supervisor waits for the grace
     /// period and then uses `Child::kill()`.
     pub async fn shutdown(&mut self) -> ProcessOutcome {
         debug!(id = %self.id, label = %self.label, "shutting down process");
         self.cancel.cancel();
-        drop(self.child.stdin.take());
 
         if let Some(outcome) = self.try_wait_outcome(false) {
             self.record_session_state(
@@ -917,11 +909,24 @@ impl ProcessSupervisor {
         let session = config.session.clone();
         let label = config.label.clone();
 
+        // The child's output goes to its logs or nowhere, never into a pipe
+        // nobody reads (`output`).
+        let output_dir = config.output_dir.as_deref();
+        let stdout_log = open_output_log(output_dir, STDOUT_LOG, &label).await;
+        let stderr_log = open_output_log(output_dir, STDERR_LOG, &label).await;
+        let to_log = |log: &Option<output::OutputLog>| {
+            if log.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            }
+        };
+
         let mut cmd = Command::new(&config.program);
         cmd.args(&config.args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .stdout(to_log(&stdout_log))
+            .stderr(to_log(&stderr_log))
             .kill_on_drop(true);
 
         if let Some(ref dir) = config.working_dir {
@@ -931,8 +936,14 @@ impl ProcessSupervisor {
             cmd.env(k, v);
         }
 
-        let child = cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         let os_pid = child.id();
+        if let (Some(log), Some(pipe)) = (stdout_log, child.stdout.take()) {
+            tokio::spawn(output::drain(pipe, log, label.clone()));
+        }
+        if let (Some(log), Some(pipe)) = (stderr_log, child.stderr.take()) {
+            tokio::spawn(output::drain(pipe, log, label.clone()));
+        }
 
         info!(
             id = %id,
@@ -1292,6 +1303,26 @@ impl ProcessSupervisor {
         entries.push(now);
         drop(history);
         true
+    }
+}
+
+/// The log `name` of the child `label` names, in `dir`; `None` when there is
+/// no directory, or the log cannot be started there (the child's stream is
+/// then discarded).
+async fn open_output_log(dir: Option<&Path>, name: &str, label: &str) -> Option<output::OutputLog> {
+    let dir = dir?;
+    match output::OutputLog::create(dir, name).await {
+        Ok(log) => Some(log),
+        Err(error) => {
+            warn!(
+                label,
+                dir = %dir.display(),
+                log = name,
+                %error,
+                "cannot keep a supervised process's output; it is discarded"
+            );
+            None
+        }
     }
 }
 

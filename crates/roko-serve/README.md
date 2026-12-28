@@ -87,6 +87,11 @@ across server restarts; stale or conflicting sequences fail before emission. The
 is persisted before best-effort Lens fanout. Modern Agent tokens require `bus_publish`, and
 all Agent credentials are bound to the `{id}` in the request path.
 
+An agent sidecar started through `POST /api/agents/{id}/start` keeps its stdout and stderr in
+`.roko/runtime/agents/<id>/` (`stdout.log`, `stderr.log`: the newest MiB of each, and the MiB
+before in `<log>.1`), where `roko agent start` keeps those of the sidecars it starts. They are
+never left in a pipe nobody reads, where the sidecar would block once it was full.
+
 ### Agents — aggregator (discovery + fan-out)
 
 | Method | Path | What |

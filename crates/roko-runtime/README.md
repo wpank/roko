@@ -21,7 +21,9 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `ProcessSupervisor` and `ProcessHandle` (`src/process.rs`): spawn, track, stop with a grace period, and reap child
   processes; `ProcessSessionLedger` persists their sessions. roko-serve runs its agent sidecars with it
   (`crates/roko-serve/src/state.rs`); roko-cli's plan-run control adapter
-  (`crates/roko-cli/src/graph_execution/control_adapter.rs`) and dashboard hold one to stop agents.
+  (`crates/roko-cli/src/graph_execution/control_adapter.rs`) and dashboard hold one to stop agents. A child's stdin
+  is closed and its stdout and stderr go to bounded logs in `SpawnConfig::output_dir`, or nowhere
+  (`src/process/output.rs`): never into a pipe nobody reads, where the child would block once ~64 KiB were written.
 - `StateHub`, `SharedStateHub` and `StateHubSender` (`src/state_hub.rs`): `DashboardEvent`s go in; a `watch` channel
   of the folded `DashboardSnapshot`, a broadcast channel of events and a replay ring for late subscribers come out.
   `StateHub::with_event_log` also appends each event to a JSONL log. A plan run's hub feeds the run view and the
@@ -65,6 +67,9 @@ Files it reads and writes:
   run's events reach the same file through roko-cli's own writer (`crates/roko-cli/src/graph_execution/event_log.rs`).
 - `.roko/state/process-sessions.json`: `ProcessSessionLedger`, at `default_process_session_ledger_path`, for serve's
   agent routes.
+- A supervised child's `stdout.log` and `stderr.log`, in the `output_dir` its caller names: for serve's agent
+  sidecars `.roko/runtime/agents/<id>/`. Each keeps the newest `OUTPUT_LOG_MAX_BYTES` (1 MiB) and the MiB before in
+  `<log>.1`; a new start moves the last start's logs there first.
 
 ## Cargo features
 

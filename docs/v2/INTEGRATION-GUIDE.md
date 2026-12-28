@@ -1289,7 +1289,7 @@ enabled = true
 
 ```toml
 [deploy]
-backend = "manual"                           # "railway-api", "railway-cli", "manual"
+backend = "manual"                           # "railway-api", "manual"
 # railway_api_token: set ROKO__DEPLOY__RAILWAY_API_TOKEN in .roko/.env, never here
 project_id = "..."                           # Railway project ID (optional)
 environment_id = "..."                       # Railway environment ID (optional)

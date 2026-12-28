@@ -54,7 +54,7 @@ struct CreateDeploymentRequest {
     /// Parameters to interpolate into the template.
     #[serde(default)]
     params: HashMap<String, String>,
-    /// Override the deploy backend (e.g. "railway-api", "railway-cli", "manual").
+    /// Override the deploy backend ("railway-api" or "manual").
     /// If omitted, uses the default from config.
     #[serde(default)]
     backend: Option<String>,

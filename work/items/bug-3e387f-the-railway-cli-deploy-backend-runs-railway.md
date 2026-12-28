@@ -10,13 +10,14 @@ subsystem = ["roko-serve/deploy"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "72adfe066"
 source = "found while fixing bug-0fe2cf (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-0fe2cf"
-anchors = ["crates/roko-serve/src/deploy/railway_cli.rs::RailwayCliBackend::deploy"]
+anchors = ["crates/roko-serve/src/deploy/mod.rs::create_backend"]
 links = { depends_on = [], blocks = [], related = ["bug-0fe2cf"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -qw 'fn railway_cli_deploy_uses_commands_the_railway_cli_has' crates/roko-serve/src/deploy/railway_cli.rs && cargo test -p roko-serve --lib railway_cli_deploy_uses_commands_the_railway_cli_has"
+command = "test ! -e crates/roko-serve/src/deploy/railway_cli.rs && ! grep -rqE 'RailwayCliBackend|mod railway_cli|railway_cli::' crates/ --include='*.rs' && grep -qw 'fn the_railway_cli_backend_is_not_offered' crates/roko-serve/src/deploy/mod.rs && cargo test -p roko-serve --lib the_railway_cli_backend_is_not_offered"
 +++
 
 ## Problem
@@ -64,3 +65,22 @@ backend's test uses a stand-in that answers whatever it is asked.
 ## Notes
 
 The Railway API backend (`railway-api`) is unaffected: it uses GraphQL.
+
+## Update 2026-12-28: removed, not fixed
+
+The Railway API backend (`railway-api`, `crates/roko-serve/src/deploy/railway_api.rs`) makes every deploy the CLI
+backend offered: it implements the same four `DeployBackend` operations (create a service from `[deploy]
+worker_image` in the configured project, set its variables, deploy it; status; teardown; logs) through Railway's
+GraphQL API, which `roko deploy railway` uses too. The CLI backend never deployed a worker: besides `service create`
+and `up --image`, its `status` ran `railway status --service <id> --json`, and Railway CLI 4.44's `railway status`
+takes no `--service` (`railway service status` does). All it offered beyond the API backend was authenticating with
+the CLI's own login and its linked project instead of a token and project and environment ids, which a Railway
+account token and the `[deploy]` ids (or `POST /api/deployments`' per-request token) give the API backend.
+
+So it is deleted (work/r3-small-followups): `railway_cli.rs` with its test, its `create_backend` arm, and its mentions
+in the `[deploy]` config docs, the deployments route and docs/v3/32-DEPLOYMENT.md (and the superseded docs/v2 sample).
+`create_backend("railway-cli")` is now refused with "unknown deploy backend: railway-cli (the backends are railway-api
+and manual)": `POST /api/deployments` answers 400 with it, and a `[deploy] backend = "railway-cli"` config makes serve
+warn and fall back to `manual`, as for any unknown name. Checked against `railway --help` of Railway CLI 4.44.0 only
+(`service`, `add`, `up`, `status`, `logs`, `redeploy`, `variable set`); nothing was deployed. The `[[verify]]` is now
+the deletion's check: `the_railway_cli_backend_is_not_offered`.

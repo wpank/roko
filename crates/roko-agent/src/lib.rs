@@ -71,7 +71,6 @@ pub mod error;
 pub mod exec;
 /// File-backed response cache for demo determinism.
 pub mod file_cache;
-pub mod gateway_events;
 pub mod gemini;
 pub mod harness;
 pub mod hermes;
@@ -115,7 +114,6 @@ pub use claude_cli_agent::ClaudeCliAgent;
 pub use cost_table::{CostTable, ModelPricing};
 pub use error::AgentError;
 pub use exec::{CodexOperationPolicy, CodexOperationType, ExecAgent};
-pub use gateway_events::{AggregateStats, GatewayEvent, GatewayEventWriter, GatewayProjection};
 pub use gemini::{
     GeminiEmbedAgent, GeminiMetadata, GeminiNativeAgent, GenerateContentRequest,
     GenerateContentResponse, GroundingMetadata,

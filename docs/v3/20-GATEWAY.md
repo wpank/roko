@@ -716,8 +716,10 @@ Stored in `DashMap<String, BatchResult>` keyed by `custom_id`. Retrieved via
 
 ## 15. Events
 
-The gateway emits structured `GatewayEvent` records for every request through the
-optional `GatewayEventWriter`. Each event includes:
+The gateway emitted structured `GatewayEvent` records for every request through the
+optional `GatewayEventWriter`. That writer lived in roko-agent and outlived the gateway:
+`roko serve` appended every model call to `.roko/learn/gateway.jsonl`, which nothing read,
+until it was deleted too (ORPH-22). Each event included:
 
 ```rust
 pub struct GatewayEvent {

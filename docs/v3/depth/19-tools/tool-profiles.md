@@ -155,7 +155,11 @@ the network stays the researcher's).
 
 The network is the researcher's alone: a tool loop grants it only to the role whose profile
 reads the web (`roko_std::role_reads_the_web`) and whose contract permits it, whatever other
-profiles name the web tools (gap-da31f2). A role with a profile but no contract (`critic`,
+profiles name the web tools (gap-da31f2). A CLI provider runs its own tools, so its adapter
+reads the same answer (`role_network`) and switches the CLI's web off for every other role:
+the Claude CLI gets `WebFetch` and `WebSearch` in `--disallowed-tools`, Codex's sandbox loses
+its network and web search, and the Gemini CLI's settings leave out its web tools (bug-1c8d6f). A
+role with a profile but no contract (`critic`,
 `pre-planner`, `doc-verifier`) gets its profile's tools here: a contract that holds only the
 tools its profile denies. A role with neither gets what dispatch runs it under, the restricted
 fallback (section 2), which grants nothing, so safety fails closed and the meta-agent ceilings

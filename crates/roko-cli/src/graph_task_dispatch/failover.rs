@@ -4401,7 +4401,7 @@ exec sleep 5
         );
         assert_eq!(
             policy["denied_operations"],
-            serde_json::json!(["web_search"])
+            serde_json::json!(["web_search", "mcp_tool_call"])
         );
         assert_eq!(policy["network_off"], true);
         assert_eq!(policy["denial"], "web_search denied by policy: rust");

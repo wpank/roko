@@ -657,7 +657,8 @@ pub struct ToolPolicyRecord {
     /// the provider reports them under.
     pub denied_operations: Vec<String>,
     /// Effective: the provider's web search and sandbox network were
-    /// switched off because the contract keeps the role off the network.
+    /// switched off because the role may not reach the network (only the
+    /// researcher may, unless its contract keeps it off).
     pub network_off: bool,
     /// The operation the broker stopped the attempt at, if it did.
     pub denial: Option<String>,

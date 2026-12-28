@@ -13,14 +13,14 @@ use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
-use crate::safety::SandboxLevel;
 use crate::safety::contract::AgentContract;
+use crate::safety::{SandboxLevel, role_network};
 use roko_core::agent::ProviderKind;
 #[cfg(test)]
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::tool::aliases::{canonical_names, claude_of_canonical};
-use roko_std::roles::CHAIN_TOOL_PREFIX;
+use roko_std::roles::{CHAIN_TOOL_PREFIX, WEB_TOOLS};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -93,7 +93,7 @@ impl ProviderAdapter for ClaudeCliAdapter {
             agent = agent.with_tools(tools.clone());
         }
         if let Some(contract) = &options.agent_contract {
-            let denied = render_claude_tool_policy(&contract.forbidden_tool_names());
+            let denied = render_claude_tool_policy(&claude_denied_tools(contract));
             if !denied.is_empty() {
                 agent = agent.with_disallowed_tools(denied);
             }
@@ -132,6 +132,21 @@ impl ProviderAdapter for ClaudeCliAdapter {
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::Native
     }
+}
+
+/// The roko tools a Claude CLI run under `contract` may not call: those the
+/// contract forbids, and the web tools unless its role may reach the network
+/// ([`role_network`]). Claude Code runs WebFetch and WebSearch itself, so a
+/// contract that forbids neither, a strategist's or an auto-fixer's, would
+/// otherwise leave the role on the network.
+fn claude_denied_tools(contract: &AgentContract) -> Vec<String> {
+    let mut denied = contract.forbidden_tool_names();
+    if !role_network(contract) {
+        denied.extend(WEB_TOOLS.map(str::to_string));
+        denied.sort();
+        denied.dedup();
+    }
+    denied
 }
 
 /// Adapter for the `codex` CLI subprocess protocol (`codex exec --json`).
@@ -228,8 +243,9 @@ impl ProviderAdapter for CodexCliAdapter {
         // ── Operation policy broker (RG-2) ──────────────────────────────────
         // Derive a CodexOperationPolicy from the AgentContract so that Codex
         // built-in operations (command_execution, file_change, web_search,
-        // mcp_tool_call) are screened against the configured deny/allow list,
-        // and file changes against the worktree.  The broker reads the JSONL
+        // mcp_tool_call) are screened against the configured deny/allow list
+        // and the role's network and grant, and file changes against the
+        // worktree.  The broker reads the JSONL
         // output stream as Codex writes it and stops the process at the first
         // denied operation; a subprocess provider offers no earlier boundary.
         let operation_policy = options
@@ -302,12 +318,13 @@ impl ProviderAdapter for CodexCliAdapter {
 /// never needed the sandbox off. In the sandbox, under `Isolate` and
 /// `Quarantine` Codex writes only its workspace and has no network. Under the
 /// other levels it may also write `writable_roots` ([`codex_writable_roots`]),
-/// and its network follows the contract: off when the contract keeps the role
-/// off the network ([`codex_network_pins`]), on when it lets the role reach
-/// the network, and as the user's Codex configuration says without one.
+/// and its network follows the role: on when the contract lets the role reach
+/// the network ([`role_network`]: the researcher, unless its contract keeps it
+/// off), off for every other role ([`codex_network_pins`]), and as the user's
+/// Codex configuration says without a contract.
 ///
 /// Without the sandbox the network pins switch off only web search, so a run
-/// whose contract keeps it off the network is logged as unconfined.
+/// whose role is kept off the network is logged as unconfined.
 ///
 /// Neither mode confines what Codex reads. The sandbox's mode
 /// workspace-write does not confine reads: its settings choose only the roots
@@ -330,8 +347,8 @@ fn codex_sandbox_args(
         if !network_pins.is_empty() {
             tracing::warn!(
                 ?level,
-                "Codex runs without its sandbox, so its network is not confined: the contract \
-                 keeps the role off the network, but only web search is switched off"
+                "Codex runs without its sandbox, so its network is not confined: the role may \
+                 not reach the network, but only web search is switched off"
             );
         }
         let mut args = vec!["--dangerously-bypass-approvals-and-sandbox".to_string()];
@@ -348,7 +365,7 @@ fn codex_sandbox_args(
         args.push("--add-dir".to_string());
         args.push(root.to_string_lossy().into_owned());
     }
-    if contract.is_some_and(AgentContract::permits_network) {
+    if contract.is_some_and(role_network) {
         args.push("-c".to_string());
         args.push("sandbox_workspace_write.network_access=true".to_string());
     }
@@ -396,15 +413,13 @@ const CODEX_NETWORK_OFF: [&str; 4] = [
     "sandbox_workspace_write.network_access=false",
 ];
 
-/// [`CODEX_NETWORK_OFF`] for a run whose contract keeps the role off the
-/// network; nothing for other runs, whose sandbox network
+/// [`CODEX_NETWORK_OFF`] for a run whose role may not reach the network
+/// ([`role_network`]); nothing for other runs, whose sandbox network
 /// [`codex_sandbox_args`] decides. The network pin confines the network only
 /// while Codex's sandbox is on.
 fn codex_network_pins(contract: Option<&AgentContract>) -> Vec<String> {
     match contract {
-        Some(contract) if !contract.permits_network() => {
-            CODEX_NETWORK_OFF.map(str::to_string).into()
-        }
+        Some(contract) if !role_network(contract) => CODEX_NETWORK_OFF.map(str::to_string).into(),
         _ => Vec::new(),
     }
 }
@@ -505,9 +520,11 @@ mod tests {
         assert!(created.is_ok(), "{:?}", created.err());
     }
 
-    /// gap-baab0a: a Codex run whose contract keeps the role off the network
-    /// gets web search and sandbox networking switched off; other runs keep
-    /// the user's Codex configuration.
+    /// gap-baab0a, gap-1149ce: a Codex run whose role may not reach the
+    /// network gets web search and sandbox networking switched off, whether
+    /// its contract forbids the web tools (an implementer's) or not (one
+    /// that names no role); a researcher's run, and a run without a contract,
+    /// keep the user's Codex configuration.
     #[test]
     fn codex_network_is_pinned_off_unless_the_contract_permits_it() {
         use crate::safety::contract::{AgentContract, GovernanceRule};
@@ -526,7 +543,12 @@ mod tests {
             "sandbox_workspace_write.network_access=false",
         ];
         assert_eq!(codex_network_pins(Some(&implementer)), expected);
-        assert!(codex_network_pins(Some(&AgentContract::default())).is_empty());
+        assert_eq!(
+            codex_network_pins(Some(&AgentContract::default())),
+            expected
+        );
+        let researcher = AgentContract::load_for_role("researcher").expect("bundled contract");
+        assert!(codex_network_pins(Some(&researcher)).is_empty());
         assert!(codex_network_pins(None).is_empty());
     }
 
@@ -580,7 +602,7 @@ mod tests {
                 "sandbox_workspace_write.network_access=false",
             ]
         );
-        let networked = AgentContract::default();
+        let networked = AgentContract::load_for_role("researcher").expect("bundled contract");
         assert_eq!(
             codex_sandbox_args(true, SandboxLevel::Restrict, Some(&networked), &[]),
             [
@@ -611,6 +633,31 @@ mod tests {
                 "web_search=\"disabled\"",
                 "-c",
                 "sandbox_workspace_write.network_access=false",
+            ]
+        );
+    }
+
+    /// bug-1c8d6f (gap-1149ce): a Codex run reaches the network as a researcher
+    /// only. A strategist's or an auto-fixer's sandbox gets no network and no
+    /// web search, though neither contract names a web tool among its
+    /// forbidden ones; a researcher's sandbox reaches the network.
+    #[test]
+    fn only_a_researchers_codex_sandbox_reaches_the_network() {
+        let sandbox = ["--sandbox", "workspace-write"];
+        for role in ["strategist", "auto-fixer"] {
+            let contract = AgentContract::load_for_role(role).expect("bundled contract");
+            let args = codex_sandbox_args(false, SandboxLevel::Restrict, Some(&contract), &[]);
+            assert_eq!(args[..2], sandbox, "{role}");
+            assert_eq!(args[2..], CODEX_NETWORK_OFF, "{role}");
+        }
+        let researcher = AgentContract::load_for_role("researcher").expect("bundled contract");
+        assert_eq!(
+            codex_sandbox_args(false, SandboxLevel::Restrict, Some(&researcher), &[]),
+            [
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
             ]
         );
     }
@@ -673,7 +720,8 @@ mod tests {
     /// q-d5b61d: an implementer's Claude CLI menu leaves out WebFetch and
     /// WebSearch, from its contract as graph dispatch composes it (the
     /// bundled contract narrowed by the role profile's denials), and offers
-    /// every other tool: no `--tools` allowlist.
+    /// every other tool: no `--tools` allowlist. The web tools are also the
+    /// ones its role may not reach the network with (gap-1149ce).
     #[test]
     fn an_implementer_s_claude_menu_leaves_out_the_web_tools() {
         let denied: Vec<String> = roko_std::denied_tools_for_role("implementer")
@@ -687,6 +735,10 @@ mod tests {
         assert_eq!(contract.allowed_tools, None);
         assert_eq!(
             render_claude_tool_policy(&contract.forbidden_tool_names()),
+            "WebFetch,WebSearch"
+        );
+        assert_eq!(
+            render_claude_tool_policy(&claude_denied_tools(&contract)),
             "WebFetch,WebSearch"
         );
     }
@@ -742,6 +794,79 @@ mod tests {
             max_tools: None,
             tokenizer_ratio: None,
             ..Default::default()
+        }
+    }
+
+    /// The arguments a Claude CLI run under `contract` starts with, as the
+    /// adapter builds it: a stand-in `claude` records them, one a line.
+    async fn claude_args_under(contract: AgentContract) -> Vec<String> {
+        let tmp = tempdir().expect("tempdir");
+        let args_file = tmp.path().join("args.txt");
+        let script = tmp.path().join("claude-fake.sh");
+        let script_body = format!(
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "{args_file}"
+cat >/dev/null
+printf '%s\n' '{{"type":"content_block_delta","delta":{{"text":"ok"}}}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0}}'
+"#,
+            args_file = args_file.display(),
+        );
+        write_script(&script, &script_body);
+        let provider = ProviderConfig {
+            kind: ProviderKind::ClaudeCli,
+            command: Some(script.display().to_string()),
+            ..ProviderConfig::default()
+        };
+        let options = AgentOptions {
+            agent_contract: Some(contract),
+            working_dir: Some(tmp.path().to_path_buf()),
+            ..AgentOptions::default()
+        };
+        let agent = ClaudeCliAdapter
+            .create_agent(&provider, &claude_model(), &options)
+            .expect("create agent");
+        let result = agent.run(&prompt("x"), &Context::now()).await;
+        assert!(result.success, "{:?}", result.output.body.as_text());
+        fs::read_to_string(&args_file)
+            .expect("read args")
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// bug-1c8d6f (gap-1149ce): the network stays the researcher's on the
+    /// Claude CLI as in roko's own tool loop. A strategist's and an
+    /// auto-fixer's contracts name no web tool among their forbidden ones,
+    /// yet their runs get `WebFetch` and `WebSearch` in `--disallowed-tools`,
+    /// next to what the contract forbids; a researcher's run keeps both.
+    #[tokio::test]
+    async fn only_a_researchers_claude_run_keeps_the_web_tools() {
+        for (role, reaches_the_web) in [
+            ("strategist", false),
+            ("auto-fixer", false),
+            ("researcher", true),
+        ] {
+            let contract = AgentContract::load_for_role(role).expect("bundled contract");
+            let args = claude_args_under(contract).await;
+            let denied: Vec<&str> = args
+                .iter()
+                .position(|arg| arg == "--disallowed-tools")
+                .map(|flag| args[flag + 1].split(',').collect())
+                .unwrap_or_default();
+            for tool in ["WebFetch", "WebSearch"] {
+                assert_eq!(
+                    !denied.contains(&tool),
+                    reaches_the_web,
+                    "{role}: {tool} in {denied:?}"
+                );
+            }
+            if role == "strategist" {
+                for tool in ["Write", "Edit", "Bash"] {
+                    assert!(denied.contains(&tool), "{role}: {tool} in {denied:?}");
+                }
+            }
         }
     }
 
@@ -884,7 +1009,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         assert!(args_text.contains("Read,Grep"));
         assert!(!args_text.contains("Read,Edit"));
         assert!(args_text.contains("--disallowed-tools"));
-        assert!(args_text.contains("Bash,WebSearch"));
+        // An auditor may not reach the network, so WebFetch joins the
+        // contract's denials.
+        assert!(args_text.contains("Bash,WebFetch,WebSearch"));
         assert!(args_text.contains("--mcp-config"));
         assert!(args_text.contains(mcp_config.to_str().expect("mcp path")));
         assert!(args_text.contains("--strict-mcp-config"));

@@ -8,14 +8,16 @@
 //! <slug> -p`, the system prompt ahead of the prompt on stdin, and what roko
 //! holds the run to in a system settings file of the run's own, which the CLI
 //! reads above the user's and the workspace's settings: the turn cap, and the
-//! tools of a contract that restricts them.
+//! tools of a contract that restricts them or keeps its role off the network.
 //!
 //! # A contract's tools (gap-499894)
 //!
 //! The CLI runs its own tools, out of reach of roko's tool policy, so a run
-//! under a contract that restricts its role's tools gets them as the CLI's
-//! own allowlist, `tools.core`: the built-in tools whose roko counterpart
-//! the contract permits ([`GEMINI_TOOLS`]). The CLI registers no built-in
+//! under a contract that restricts its role's tools, or whose role may not
+//! reach the network ([`role_network`]: every role but the researcher), gets
+//! them as the CLI's own allowlist, `tools.core`: the built-in tools whose
+//! roko counterpart the contract permits ([`GEMINI_TOOLS`]), the web tools
+//! only for a role that may reach the network. The CLI registers no built-in
 //! tool that list leaves out, which fails closed for a tool roko has no name
 //! for (`save_memory`, `invoke_agent`, `activate_skill`, the trackers) and
 //! for one a newer CLI adds. The CLI's policy engine also turns the list
@@ -52,6 +54,7 @@ use crate::provider::{
     configured_resource_limits, provider_credential_scrub,
 };
 use crate::safety::contract::AgentContract;
+use crate::safety::role_network;
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_std::tool::builtin::{
@@ -68,7 +71,7 @@ const DEFAULT_GEMINI_COMMAND: &str = "gemini";
 const SYSTEM_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
 
 /// The name prefix of the system settings file roko writes for a Gemini CLI
-/// run with a turn cap or a contract that restricts its tools
+/// run with a turn cap or a contract that narrows its tools
 /// ([`run_settings_file`]). The variable that names the file marks the
 /// agent's processes as roko's, and `roko safety release` refuses to run
 /// under it (find-d05b5e).
@@ -102,18 +105,20 @@ const GEMINI_TOOLS: &[(&str, &str)] = &[
 
 /// The built-in tools a run under `contract` may call, in the CLI's names,
 /// sorted: those whose roko counterpart the contract permits, the web tools
-/// only while it lets the role reach the network. `None` for a contract that
-/// restricts no tool.
+/// only while its role may reach the network ([`role_network`]). `None` for a
+/// contract that restricts no tool and lets its role reach the network: an
+/// auto-fixer's restricts none, but its role is kept off the network, so its
+/// run gets the list too, and with it no MCP server.
 fn permitted_gemini_tools(contract: &AgentContract) -> Option<Vec<&'static str>> {
-    if !contract.has_tool_restrictions() {
+    let network = role_network(contract);
+    if network && !contract.has_tool_restrictions() {
         return None;
     }
     let mut tools: Vec<&'static str> = GEMINI_TOOLS
         .iter()
         .filter(|(_, roko)| {
             contract.permits_tool(roko)
-                && (![web_fetch::NAME, web_search::NAME].contains(roko)
-                    || contract.permits_network())
+                && (![web_fetch::NAME, web_search::NAME].contains(roko) || network)
         })
         .map(|(gemini, _)| *gemini)
         .collect();
@@ -137,7 +142,7 @@ fn widens_tools(argument: &str) -> bool {
 struct RunSettings {
     /// The turn cap (gap-130413).
     max_turns: Option<u32>,
-    /// The built-in tools the run may call, when its contract restricts them
+    /// The built-in tools the run may call, when its contract narrows them
     /// ([`permitted_gemini_tools`]).
     tools: Option<Vec<&'static str>>,
 }
@@ -762,6 +767,52 @@ mod tests {
                 !tools.iter().any(|tool| tool == refused),
                 "{refused}: {tools:?}"
             );
+        }
+    }
+
+    /// bug-1c8d6f (gap-1149ce): the Gemini CLI's web tools are the researcher's
+    /// alone. A strategist's settings leave them out though its contract
+    /// names neither among its forbidden tools, and an auto-fixer, whose
+    /// contract restricts no tool, gets settings too: every built-in tool
+    /// roko names but the web ones, and no MCP server, whose tools could
+    /// reach the network. A researcher keeps both web tools.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gemini_cli_run_reaches_the_web_only_as_a_researcher() {
+        use crate::safety::contract::AgentContract;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let provider = settings_printing_gemini(tmp.path());
+        for (role, reaches_the_web) in [
+            ("strategist", false),
+            ("auto-fixer", false),
+            ("researcher", true),
+        ] {
+            let contract = AgentContract::load_for_role(role).expect("bundled contract");
+            let settings = run_settings_of(
+                &provider,
+                AgentOptions {
+                    agent_contract: Some(contract),
+                    ..AgentOptions::default()
+                },
+            )
+            .await;
+            let Some(core) = settings["tools"]["core"].as_array() else {
+                panic!("{role}: no tools.core in {settings}");
+            };
+            for tool in ["web_fetch", "google_web_search"] {
+                assert_eq!(
+                    core.iter().any(|name| name == tool),
+                    reaches_the_web,
+                    "{role}: {tool} in {core:?}"
+                );
+            }
+            assert_eq!(settings["mcp"]["excluded"], serde_json::json!(["*"]));
+            if role == "auto-fixer" {
+                for tool in ["replace", "write_file", "run_shell_command"] {
+                    assert!(core.iter().any(|name| name == tool), "{tool}: {core:?}");
+                }
+            }
         }
     }
 

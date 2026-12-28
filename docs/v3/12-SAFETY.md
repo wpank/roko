@@ -403,12 +403,16 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
 
 - **Codex** runs its own shell. Its stream broker applies roko's shell policy (Section 17.3) to
   each command, but only once the command has started, so it stops the run and keeps a key
-  file's contents from the model without undoing a command that already ran (1215).
+  file's contents from the model without undoing a command that already ran (1215). Under a
+  contract the broker also stops a web search by any role but the researcher, and every MCP
+  call: Codex calls the servers of the user's own Codex configuration, which roko never ranks,
+  so a call is held to the MCP spec's defaults, which no role's grant covers (bug-1c8d6f).
 - **Cursor and Gemini CLI agents** run their own tools with no roko command guard. They run
   only in per-task worktrees, where a destructive git command cannot reach the operator's
   checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216). A
-  Gemini CLI run under a contract that restricts its tools gets only the built-in tools the
-  contract permits (the CLI's `tools.core`) and no MCP server (gap-499894).
+  Gemini CLI run under a contract that restricts its tools, or whose role may not reach the
+  network, gets only the built-in tools the contract permits (the CLI's `tools.core`), the web
+  tools for the researcher alone, and no MCP server (gap-499894, bug-1c8d6f).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 
@@ -860,7 +864,9 @@ refuses a tool when:
    `allowed_tools`, the task's `allowed_tools`, or the role's
    `[agent.roles.<role>] tools` globs;
 3. it needs a capability that is not granted. The tool loop's capabilities
-   apply to every tool (they give the network to the researcher alone). A tool
+   apply to every tool (they give the network to the researcher alone, and
+   the CLI providers, which run their own tools, read the same answer,
+   `role_network`, to switch their own web tools off). A tool
    that is not one of roko-std's sixteen, such as an MCP server's or a
    plugin's, also needs the role's own grant, unless a list in 2 names it. The
    role grants a capability when it may run every roko-std tool that needs it,

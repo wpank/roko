@@ -251,6 +251,51 @@ read_files = [{ path = "docs/missing.md", why = "required source" }]
     );
 }
 
+/// gap-ae7243: `plan run` refuses the same plan listing its one missing
+/// read once, as the finding that refuses the run (`PLAN_CONTEXT_MISSING`),
+/// without the lint's PLAN_031 warning for the same file beside it.
+#[test]
+fn plan_run_lists_a_missing_read_prerequisite_once() {
+    let temp = TempDir::new().unwrap();
+    write_plan(
+        temp.path(),
+        "missing-input",
+        r#"
+[meta]
+plan = "missing-input"
+
+[[task]]
+id = "T1"
+title = "Read a required input"
+role = "implementer"
+files = ["docs/generated.md"]
+depends_on = []
+verify = [{ phase = "compile", command = "echo ok" }]
+
+[task.context]
+read_files = [{ path = "docs/missing.md", why = "required source" }]
+"#,
+    );
+
+    let refused = run_plan(&temp, &["plans/missing-input", "--dry-run"]).failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert_eq!(stderr.matches("docs/missing.md").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "\n    ✗ declared context file `docs/missing.md` does not exist and no dependency \
+             produces it  PLAN_CONTEXT_MISSING\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("PLAN_031"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "\n  ✗ 1 error  fix it in plans/missing-input/tasks.toml, then run it again\n"
+        ),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn plan_validate_strict_accepts_dependency_created_prerequisite() {
     let temp = TempDir::new().unwrap();

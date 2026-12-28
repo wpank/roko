@@ -52,7 +52,6 @@ pub mod convert;
 pub mod delivery;
 pub mod engine;
 pub mod error;
-pub mod events;
 pub mod exclusion;
 pub mod fingerprint;
 pub mod hot;
@@ -103,13 +102,6 @@ pub use roko_core::{LensConfig, LensRegistration, LensRegistry};
 pub use workspace::{
     ExecutionWorkspaceProvider, WorkspaceAttemptId, WorkspaceError, WorkspaceLease,
     WorkspaceLeaseState, WorkspaceReconcileResult, WorkspaceReleasePolicy,
-};
-
-// Re-export graph execution event contract (#246).
-pub use events::{
-    BudgetAmounts, CommonFields, DispatchFields, EventSeqCounter, GRAPH_EVENT_SCHEMA_VERSION,
-    GraphEventDelivery, GraphEventDisposition, GraphEventError, GraphEventSink,
-    GraphExecutionEvent, NodeFields, TerminalStats, WaveFields,
 };
 
 // Re-export approval, control, and cancellation ports (#255).

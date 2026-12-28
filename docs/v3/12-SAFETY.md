@@ -327,7 +327,9 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 tier, and `check_tool_tier()` (`roko-agent/src/mcp/handler.rs`) checks each capability an MCP
 tool needs. What a tool needs comes from its server's annotations, never its name: reading
 always, writing unless `readOnlyHint` is true (or whenever `destructiveHint` is), the network
-unless `openWorldHint` is false, the MCP spec's defaults filling what a server leaves out
+unless `openWorldHint` is false, the dangerous reading winning when a hint's two spellings
+disagree (`readOnly: true` with `readOnlyHint: false` may write), and the MCP spec's defaults
+filling what a server leaves out
 (`EffectiveHints::permission`, the same bits the tool's `ToolPermission` carries). A tool with
 no annotations may therefore write and reach the network, and only `standard` or higher serves
 it; a `sandboxed` server serves only tools that say they are read-only and closed-world

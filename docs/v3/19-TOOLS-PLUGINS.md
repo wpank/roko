@@ -915,8 +915,9 @@ MCP tool schemas are converted to Roko `ToolDef` format (`mcp_to_tool_def`,
 - Its permission comes from the server's annotations (`readOnlyHint`, `openWorldHint`, and
   the older `readOnly` and `openWorld` spellings), with the MCP spec's defaults filling what
   a server leaves out: it may write unless it is read-only, and reaches the network unless it
-  says it is closed-world. It never gets `exec` or `git`: an MCP tool runs in its server's
-  process, not in the agent's shell.
+  says it is closed-world. When a hint's two spellings disagree, the dangerous reading wins:
+  not read-only, open world, not idempotent. It never gets `exec` or `git`: an MCP tool runs
+  in its server's process, not in the agent's shell.
 - `idempotentHint: true` marks the tool as safe to retry on failure.
 - The annotations stay in the tool's `metadata` (`mcp_annotations`), where the
   outbound-effect policy reads them.

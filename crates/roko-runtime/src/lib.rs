@@ -68,7 +68,6 @@ pub mod pulse_bus;
 #[cfg(feature = "channels")]
 pub mod reactive_agent;
 pub mod run_report;
-pub mod runtime_event_dashboard;
 pub mod state_hub;
 pub mod telemetry_projection_aggregator;
 #[cfg(feature = "cognitive-clock")]
@@ -120,7 +119,6 @@ pub use roko_core::foundation::{
     MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ShellGateCommand, TokenUsage,
 };
 pub use run_report::{GateOutcome, WorkflowOutcome, WorkflowRunReport};
-pub use runtime_event_dashboard::{ProjectionResult, RuntimeEventDashboardProjector};
 pub use state_hub::{
     DEFAULT_PROJECTION_HISTORY_CAPACITY, DEFAULT_PROJECTION_HISTORY_RETENTION, LensOperatorStatus,
     LensQueueSnapshot, LensRuntimeControl, LensRuntimeSnapshot, ProjectionState, SharedStateHub,

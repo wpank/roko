@@ -38,8 +38,6 @@ here rather than in roko-serve because it needs the event bus and only roko-core
   queued so far are written. A plan run's hub feeds the run view and the dashboard; serve's feeds `GET /api/events`.
   `SharedStateHub::bootstrap_from_workdir` seeds a hub from the durable stores a dashboard shows before its first
   live event (roko-core's `DashboardSnapshot::load_from_workdir`); run state reaches a hub only as events.
-- `RuntimeEventDashboardProjector` (`src/runtime_event_dashboard.rs`): the one mapping from a runtime-event envelope
-  to dashboard events, deduplicated by event id.
 - `JsonlLogger` (`src/jsonl_logger.rs`): serve's runtime-event log, with a per-run index. `HttpEventSink`
   (`src/http_event_sink.rs`) forwards runtime events over HTTP; `crates/roko-acp/src/event_forward.rs` uses it.
 - `WorkflowRunReport` (`src/run_report.rs`): the report of a one-task `roko run`, built by
@@ -90,19 +88,19 @@ Files it reads and writes:
   `heartbeat_probes`, `theta_consumer` and `delta_consumer`: the heartbeat scheduler, `CorticalState`, the theta and
   delta consumers, the attention auction and the heartbeat probes. roko-cli's `cognitive-clock` feature turns it on.
 - `channels` (off by default; parked, decision 9201): the modules `platforms` (`ChatBridge`, `PlatformRegistry`),
-- `knowledge-decay` (off by default; parked, decision 9201): the module `demurrage_consumer`. roko-serve's
-  `knowledge-decay` feature, the one that starts serve's knowledge-demurrage timer, turns it on.
   `adapters` (the stub platform adapters), `channel_binding` (`ChannelBindingRouter`) and the `reactive_agent`
   supervisor they run on. It turns on roko-core's `channels` config types; no other crate forwards it.
+- `knowledge-decay` (off by default; parked, decision 9201): the module `demurrage_consumer`. roko-serve's
+  `knowledge-decay` feature, the one that starts serve's knowledge-demurrage timer, turns it on.
 
 ## Testing
 
 ```bash
 cargo test -p roko-runtime
 cargo test -p roko-runtime --test process_supervisor
-cargo test -p roko-runtime --features knowledge-decay   # the demurrage consumer's tests
 cargo check -p roko-runtime --features cognitive-clock
 cargo check -p roko-runtime --features channels
+cargo test -p roko-runtime --features knowledge-decay   # the demurrage consumer's tests
 ```
 
 - `tests/process_supervisor.rs`: spawning, stopping and reaping real child processes.
@@ -125,7 +123,7 @@ cargo check -p roko-runtime --features channels
 - Nothing noticed a supervised child exit by itself: it stayed in the table, counted as a running agent by health,
   metrics, the dashboard and the daemon, and its cancellation watcher waited for a token that might never fire. A
   task that owns the child and waits for it fixes both (ASYNC-06, bug-9e4ab2).
-- Runtime events become dashboard events in one projector, not in each producer, so two producers cannot map the
-  same event differently (#248).
+- The runtime-event-to-dashboard projector (#248) had one user, serve's runtime-event bridge; both had no other
+  caller and were deleted (find-82e2ad, find-03841b). A producer publishes its own `DashboardEvent`s to a `StateHub`.
 - The cognitive clock and the channel layer are parked because nothing on the plan path, in serve or in the CLI
   drives them (068dfd104; e5f84c149, decision 12, gap-7ebc4f).

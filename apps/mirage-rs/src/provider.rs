@@ -107,6 +107,82 @@ pub struct UpstreamRpc {
     rate_limit: Arc<RwLock<RateLimitState>>,
     /// Counts mock `eth_getTransactionByHash` hits (for tests).
     mock_transaction_fetches: Arc<AtomicU64>,
+    /// The gate a test shut on the mock's reads ([`Self::hold_mock_reads`]).
+    #[cfg(test)]
+    read_gate: RwLock<Option<Arc<MockReadGate>>>,
+}
+
+/// A test's hold on the mock's reads ([`UpstreamRpc::hold_mock_reads`]).
+/// While it is shut, each read that reaches it says so and waits until the
+/// test opens it, so an operation that reads the mock while it executes stays
+/// inside its execution, and the test checks what else can run meanwhile with
+/// no clock: that the operation is executing is an event the test waits for,
+/// not a guess after a sleep. Dropping the hold opens it, so a failed
+/// assertion never leaves a read parked (a tokio runtime that is dropped
+/// waits for its blocking tasks).
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct MockReadHold {
+    gate: Arc<MockReadGate>,
+}
+
+#[cfg(test)]
+impl MockReadHold {
+    /// Waits until a read is parked at the hold.
+    pub(crate) async fn read_arrived(&self) {
+        self.gate.arrived.notified().await;
+    }
+
+    /// Lets every parked read through, and every later one.
+    pub(crate) fn open(&self) {
+        self.gate.open();
+    }
+}
+
+#[cfg(test)]
+impl Drop for MockReadHold {
+    fn drop(&mut self) {
+        self.gate.open();
+    }
+}
+
+/// What a [`MockReadHold`] shares with the mock's reads.
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct MockReadGate {
+    open: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+    arrived: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl MockReadGate {
+    fn open(&self) {
+        *self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+
+    /// Blocks the reading thread until the gate opens; a read the gate is
+    /// already open for passes.
+    fn park(&self) {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *open {
+            return;
+        }
+        self.arrived.notify_one();
+        while !*open {
+            open = self
+                .opened
+                .wait(open)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
 }
 
 impl UpstreamRpc {
@@ -169,6 +245,8 @@ impl UpstreamRpc {
                 last_refill_at: Instant::now(),
             })),
             mock_transaction_fetches: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            read_gate: RwLock::new(None),
         }
     }
 
@@ -866,8 +944,26 @@ impl UpstreamRpc {
         }
     }
 
+    /// Shuts a hold on the mock's reads: each one parks until the test opens
+    /// the hold or drops it ([`MockReadHold`]).
+    #[cfg(test)]
+    pub(crate) fn hold_mock_reads(&self) -> MockReadHold {
+        let gate = Arc::new(MockReadGate::default());
+        *self.read_gate.write() = Some(Arc::clone(&gate));
+        MockReadHold { gate }
+    }
+
+    /// Every mock read passes here: it parks at a test's shut hold
+    /// ([`Self::hold_mock_reads`]), then waits out the injected delay.
     #[allow(clippy::disallowed_methods)] // blocking mock delay
     fn maybe_delay_mock(&self) {
+        #[cfg(test)]
+        {
+            let gate = self.read_gate.read().clone();
+            if let Some(gate) = gate {
+                gate.park();
+            }
+        }
         let delay = self.mock.read().delay;
         if !delay.is_zero() {
             thread::sleep(delay);

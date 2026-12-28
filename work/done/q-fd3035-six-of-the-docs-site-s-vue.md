@@ -2,7 +2,7 @@
 id = "q-fd3035"
 kind = "question"
 title = "Six of the docs site's Vue components are mounted by no page (CrateGraph3D, PipelineFlow3D, SpectreHero, InteractiveDiagram, CitationRef, CrateLink): put each on a page or delete it?"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "14c8480dd"
 source = "refactor round 3 worker r3-docs-site, doing bug-acba66, 2026-12-28"
 discovered_from = "bug-acba66"
 anchors = ["docs/v3/.vitepress/theme/index.ts", "docs/v3/.vitepress/components/CrateGraph3D.vue", "docs/v3/.vitepress/components/PipelineFlow3D.vue", "docs/v3/.vitepress/components/SpectreHero.vue", "docs/v3/.vitepress/components/InteractiveDiagram.vue", "docs/v3/.vitepress/components/CitationRef.vue", "docs/v3/.vitepress/components/CrateLink.vue"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["bug-acba66", "gap-b57fd6", "
 
 [[verify]]
 command = "test ! -e docs/v3/.vitepress/components/CrateGraph3D.vue && test ! -e docs/v3/.vitepress/components/PipelineFlow3D.vue && test ! -e docs/v3/.vitepress/components/SpectreHero.vue && test ! -e docs/v3/.vitepress/components/InteractiveDiagram.vue && test ! -e docs/v3/.vitepress/components/CitationRef.vue && test ! -e docs/v3/.vitepress/components/CrateLink.vue && ! git grep -qE 'CrateGraph3D|PipelineFlow3D|SpectreHero|InteractiveDiagram|CitationRef|CrateLink|citation-ref|crate-link|interactive-diagram' -- docs/README.md docs/v3 tools/docs_integrity"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T20:55:46Z"
+commit = "14c8480dd"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "14c8480dd: per the lead decision (delete each component no page uses and no doc plans to use; mount one where a page text refers to it) all six are deleted, since no page text refers to any and git log -S finds no Markdown page that ever used their tags: CrateGraph3D (the Architecture Explorer draws the same crates.json; crate_graph.py docstring, crates.toml header, ArchitectureExplorer.vue comment, docs/README.md and test_crate_graph updated), PipelineFlow3D (DataFlowAnimator shows the stages), SpectreHero (the home page uses the VitePress hero; no crate or portal source has a Spectre), InteractiveDiagram, CitationRef and CrateLink (with their custom.css sections 23-25 and media-query rules). Their imports and registrations in theme/index.ts are gone. The item body records the decision per component. Checked: npm ci and npm run docs:build pass and the bundles name none of the six; headless Chromium shows the explorer with 29 crates, the animator, 120 citations, the SignalLifecycle3D canvas and all 133 Mermaid diagrams; crate_graph.py --check and the docs_integrity suites pass; the new static verify passes."
 +++
 
 ## Problem

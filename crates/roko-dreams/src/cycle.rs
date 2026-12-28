@@ -36,7 +36,6 @@ use serde_json::{Value, json};
 
 use crate::hypnagogia::HypnagogiaEngine;
 use crate::imagination::synthesize_hypotheses;
-use crate::phase2::sleep_time::{DreamBudgetTracker, DreamComputeBudget, DreamPhaseKind};
 use crate::routing_advice::{
     DreamRoutingAdvice, generate_routing_advice, save_dream_routing_advice_at,
 };
@@ -115,9 +114,6 @@ pub struct DreamCycleReport {
     /// Whether intensive mode was active during this cycle.
     #[serde(default)]
     pub intensive_mode_active: bool,
-    /// Per-phase budget tracking, if budget was configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase_budget_summary: Option<PhaseBudgetSummary>,
 }
 
 /// Staging buffer statistics at the end of a dream cycle.
@@ -139,23 +135,6 @@ pub struct StagingBufferStats {
     pub demoted_this_cycle: usize,
     /// Entries garbage collected this cycle.
     pub gc_removed: usize,
-}
-
-/// Per-phase budget spend summary for the dream cycle.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PhaseBudgetSummary {
-    /// Hypnagogia phase spend in USD.
-    pub hypnagogia_usd: f64,
-    /// NREM phase spend in USD.
-    pub nrem_usd: f64,
-    /// REM phase spend in USD.
-    pub rem_usd: f64,
-    /// Integration phase spend in USD.
-    pub integration_usd: f64,
-    /// Total dream budget in USD.
-    pub total_budget_usd: f64,
-    /// Total spend in USD.
-    pub total_spend_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -407,8 +386,6 @@ pub struct DreamCycle {
     staging_path: Option<PathBuf>,
     /// The hindsight corrections replay applies (gap-b95d94).
     adjustments_path: Option<PathBuf>,
-    /// Per-phase budget tracker (DREAM-12).
-    phase_tracker: Option<DreamBudgetTracker>,
 }
 
 impl std::fmt::Debug for DreamCycle {
@@ -423,7 +400,6 @@ impl std::fmt::Debug for DreamCycle {
             .field("threat_severity_floor", &self.threat_severity_floor)
             .field("staging_buffer_len", &self.staging_buffer.len())
             .field("adjustments_path", &self.adjustments_path)
-            .field("phase_tracker", &self.phase_tracker.is_some())
             .finish()
     }
 }
@@ -463,7 +439,6 @@ impl DreamCycle {
             staging_buffer,
             staging_path,
             adjustments_path,
-            phase_tracker: None,
         }
     }
 
@@ -493,11 +468,6 @@ impl DreamCycle {
     #[must_use]
     pub fn staging_buffer(&self) -> &StagingBuffer {
         &self.staging_buffer
-    }
-
-    /// Configure per-phase compute budget tracking (DREAM-12).
-    pub fn configure_compute_budget(&mut self, budget: DreamComputeBudget) {
-        self.phase_tracker = Some(DreamBudgetTracker::new(budget));
     }
 
     /// Last completed cycle time, if any.
@@ -751,18 +721,6 @@ impl DreamCycle {
         };
         let hypnagogia_entries_count = hypnagogia_entries.len();
 
-        // ── DREAM-12: Record per-phase budget spend ─────────────────────
-        // Hypnagogia phase: attribute cost based on entry count (lightweight).
-        if let Some(tracker) = &mut self.phase_tracker {
-            let hypnagogia_cost = hypnagogia_entries_count as f64 * 0.001;
-            tracker.record_spend(DreamPhaseKind::Hypnagogia, hypnagogia_cost);
-        }
-        // NREM phase: attribute cluster processing costs.
-        if let Some(tracker) = &mut self.phase_tracker {
-            let nrem_cost = processed_cluster_count as f64 * 0.01;
-            tracker.record_spend(DreamPhaseKind::Nrem, nrem_cost);
-        }
-
         // ── DREAM-01: Feed all dream outputs through staging buffer ─────
         // Advance existing Raw entries whose source episodes appear in this batch.
         let replayed_ids: Vec<String> = processed_episodes.iter().map(|ep| ep.id.clone()).collect();
@@ -790,12 +748,6 @@ impl DreamCycle {
                 ));
             }
         }
-        // DREAM-12: REM phase cost (imagination + threat simulation).
-        if let Some(tracker) = &mut self.phase_tracker {
-            let rem_cost = liminal_entries.len() as f64 * 0.005;
-            tracker.record_spend(DreamPhaseKind::Rem, rem_cost);
-        }
-
         for entry in &liminal_entries {
             let source_id = entry.source_episodes.first().cloned().unwrap_or_default();
             self.staging_buffer.add_candidate(entry.clone(), source_id);
@@ -884,25 +836,6 @@ impl DreamCycle {
             hypnagogia_entries_count,
             staging_buffer_stats,
             intensive_mode_active: false,
-            phase_budget_summary: self
-                .phase_tracker
-                .as_ref()
-                .map(|tracker| PhaseBudgetSummary {
-                    hypnagogia_usd: tracker
-                        .phase_spend
-                        .get("Hypnagogia")
-                        .copied()
-                        .unwrap_or(0.0),
-                    nrem_usd: tracker.phase_spend.get("Nrem").copied().unwrap_or(0.0),
-                    rem_usd: tracker.phase_spend.get("Rem").copied().unwrap_or(0.0),
-                    integration_usd: tracker
-                        .phase_spend
-                        .get("Integration")
-                        .copied()
-                        .unwrap_or(0.0),
-                    total_budget_usd: tracker.budget.total_dream_budget_usd(),
-                    total_spend_usd: tracker.total_spend_usd,
-                }),
         };
 
         let counterfactuals = build_counterfactuals(&clusters, started_at);
@@ -3653,38 +3586,6 @@ mod tests {
         );
     }
 
-    // ── DREAM-12 tests ──────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn cycle_with_compute_budget_tracks_per_phase_spend() {
-        let tmp = TempDir::new().expect("tempdir");
-        let episodes_path = tmp.path().join("episodes.jsonl");
-        let store = Arc::new(EpisodeLogger::new(episodes_path.clone()));
-        let ep = episode("e1", "plan-a", "implement", "haiku", true, None);
-        write_episode(&store, &ep).await;
-        let knowledge = Arc::new(KnowledgeStore::for_workdir(tmp.path()));
-        let playbooks = Arc::new(PlaybookStore::new(tmp.path().join("playbooks")));
-        let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(MockDispatcher {
-            response: String::new(),
-        });
-        let mut cycle = DreamCycle::new(store, knowledge, playbooks, dispatcher);
-        cycle.configure_compute_budget(DreamComputeBudget::default());
-        let report = cycle.run().await.expect("dream cycle should succeed");
-        let summary = report
-            .phase_budget_summary
-            .expect("phase_budget_summary should be present when budget configured");
-        assert!(
-            summary.total_budget_usd > 0.0,
-            "total budget should be positive"
-        );
-        assert!(
-            summary.total_spend_usd >= 0.0,
-            "total spend should be non-negative"
-        );
-        // NREM should have some cost from cluster processing.
-        assert!(summary.nrem_usd >= 0.0, "NREM spend should be tracked");
-    }
-
     #[test]
     fn staging_buffer_stats_serialization_roundtrip() {
         let stats = StagingBufferStats {
@@ -3699,21 +3600,6 @@ mod tests {
         let json = serde_json::to_string(&stats).unwrap();
         let deserialized: StagingBufferStats = serde_json::from_str(&json).unwrap();
         assert_eq!(stats, deserialized);
-    }
-
-    #[test]
-    fn phase_budget_summary_serialization_roundtrip() {
-        let summary = PhaseBudgetSummary {
-            hypnagogia_usd: 0.01,
-            nrem_usd: 0.30,
-            rem_usd: 0.50,
-            integration_usd: 0.0,
-            total_budget_usd: 1.50,
-            total_spend_usd: 0.81,
-        };
-        let json = serde_json::to_string(&summary).unwrap();
-        let deserialized: PhaseBudgetSummary = serde_json::from_str(&json).unwrap();
-        assert_eq!(summary, deserialized);
     }
 
     #[test]
@@ -3753,14 +3639,6 @@ mod tests {
                 gc_removed: 0,
             }),
             intensive_mode_active: true,
-            phase_budget_summary: Some(PhaseBudgetSummary {
-                hypnagogia_usd: 0.01,
-                nrem_usd: 0.30,
-                rem_usd: 0.50,
-                integration_usd: 0.0,
-                total_budget_usd: 1.50,
-                total_spend_usd: 0.81,
-            }),
         };
         let json = serde_json::to_string_pretty(&report).expect("serialize report");
         let deserialized: DreamCycleReport =
@@ -3771,6 +3649,5 @@ mod tests {
         );
         assert!(deserialized.staging_buffer_stats.is_some());
         assert!(deserialized.intensive_mode_active);
-        assert!(deserialized.phase_budget_summary.is_some());
     }
 }

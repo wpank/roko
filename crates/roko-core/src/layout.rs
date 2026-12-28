@@ -596,13 +596,6 @@ impl RokoLayout {
         self.dreams_dir().join("journal.jsonl")
     }
 
-    /// `.roko/dreams/archive.jsonl` — the dream archive roko-dreams appends,
-    /// which `roko knowledge dream archive` reads.
-    #[must_use]
-    pub fn dream_archive_path(&self) -> PathBuf {
-        self.dreams_dir().join("archive.jsonl")
-    }
-
     /// `.roko/mesh/` — the knowledge mesh's peer state (roko-neuro's
     /// `MeshLayout`), which `roko knowledge sync` writes and reads.
     #[must_use]

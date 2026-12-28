@@ -39,8 +39,7 @@ No plan run starts a dream.
   routing. ACP reads it (`crates/roko-acp/src/bridge_events/provenance.rs`); plan runs do not.
 - `HypnagogiaEngine` (`src/hypnagogia.rs`): the sleep-onset association stage.
 - `phase2` (`src/phase2/`): what the cycle uses of the phase-2 designs: the `DreamJournal` that `DreamRunner` appends
-  to and `roko knowledge dream journal` reads, the `DreamArchive` that `roko knowledge dream archive` reads, the
-  per-phase compute budget (`sleep_time`) and the heuristic fitness classes (`evolution`).
+  to and `roko knowledge dream journal` reads, and the heuristic fitness classes (`evolution`).
 
 ## Invariants and files
 
@@ -90,3 +89,7 @@ is live, in shadow and held on the learning side.
 - Replay reads the settled learning label, never a provider's claim of success (gap-88c547, gap-eb82c9).
 - Hindsight relabels reach dream replay too, so a success that a later verify failed replays as a failure
   (gap-b95d94).
+- No dream archive and no per-phase compute budget. `.roko/dreams/archive.jsonl` had a reader (`roko knowledge dream
+  archive` and the dashboard's dream view) and no writer: the knowledge store already holds what a cycle promotes. The
+  budget tracker charged each phase a made-up cost per entry, and no cycle was ever given one. Both were deleted
+  (gap-fadf83).

@@ -64,7 +64,6 @@ roko knowledge dream run       # Fire a dream cycle and produce a report
 roko knowledge dream report    # Display the latest dream report
 roko knowledge dream schedule  # Show the next automatic dream deadline
 roko knowledge dream journal   # Browse dream journal entries
-roko knowledge dream archive   # Archive old dream journal entries
 ```
 
 The `dream report` command reads the most recent report file from

@@ -1473,7 +1473,6 @@ roko knowledge dream run [--workdir <path>]
 roko knowledge dream report [--workdir <path>]
 roko knowledge dream schedule [--workdir <path>]
 roko knowledge dream journal [--limit <n>] [--workdir <path>]
-roko knowledge dream archive [--limit <n>] [--workdir <path>]
 ```
 
 | Subcommand | Description |
@@ -1482,7 +1481,6 @@ roko knowledge dream archive [--limit <n>] [--workdir <path>]
 | `report` | Show the latest dream report without running a new cycle. Supports `--json`. |
 | `schedule` | Show when the next dream should fire. Supports `--json`. |
 | `journal` | Display recent dream journal entries. `--limit` defaults to 10. |
-| `archive` | Display recent dream archive entries. `--limit` defaults to 10. |
 
 ### `roko knowledge custody`
 

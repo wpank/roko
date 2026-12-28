@@ -2,14 +2,16 @@
 id = "find-7c1f19"
 kind = "finding"
 title = "roko-std compiles greeting.rs, math.rs, scorer.rs, NoOpComposer, NoOpPolicy and MockToolDispatcher, which nothing in production calls"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-std"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "983854c3f"
 source = "audit orphans ORPH-09 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-09"
 anchors = ["crates/roko-std/src/lib.rs", "crates/roko-std/src/noop.rs", "crates/roko-std/src/tool/mod.rs"]
@@ -18,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-std/src/greeting.rs && test ! -e crates/roko-std/src/math.rs && test ! -e crates/roko-std/src/scorer.rs && test ! -e crates/roko-std/src/tool/mock_dispatcher.rs && test ! -e tests/tests/tool_replay.rs && ! grep -rqwE 'SumScorer|MulScorer|NoOpComposer|NoOpPolicy|MockToolDispatcher|format_greeting' crates/ tests/ && cargo test -p roko-std --lib noop"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T16:44:42Z"
+commit = "983854c3f"
+forced = false
+evidence = "983854c3f: deleted roko-std src/greeting.rs (never compiled), src/math.rs, src/scorer.rs (SumScorer, MulScorer, ConstScorer), NoOpComposer and NoOpPolicy (src/noop.rs), src/tool/mock_dispatcher.rs (MockToolDispatcher) and tests/tests/tool_replay.rs, which only tested the mock: 732 lines out of crates/ and tests/, 26 in. Re-checked at 6cc95ee07 with rg -w over crates, apps and tests: no production caller. NoOpScorer and NoOpGate stay (other crates tests use them; filed gap-a55376). Docs: lib doc, README, package description, tests/README.md, five docs/v3 pages. rcargo check --workspace --all-targets: 0 warnings; rcargo test -p roko-std -p roko-tests: lib 210, builtin_handlers 40, golden_tools 17, property_tests 14, doctests 3, end_to_end 4, tool_equivalence 8 passed."
 +++
 
 ## Problem

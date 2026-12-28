@@ -54,11 +54,28 @@ exposure is the tests' setup commands, not roko's.
 
 ## Current state
 
-Open. Round 3 (2026-12-28) looked for a small central fix and found none: no shared test helper, and a cargo
+Fixed on 2026-12-28 (branch `work/r3-flakes-rest`) at the one place every test binary passes: cargo's runner.
+`.cargo/config.toml` sets `[target.'cfg(unix)'] runner = "tools/cargo_runner.sh"`, and cargo starts every target
+binary it runs through it. The script gives a binary in `<target-dir>/<profile>/deps/` (every unit, integration
+and bench test binary) `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, and
+unsets the repository variables a git hook exports (the `git rev-parse --local-env-vars` list: `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and the rest); it runs every other binary as it is, so
+`cargo run -p roko-cli` (`target/<profile>/roko`) keeps the person's real git config. Every test's git inherits
+this, the helpers' own `Command::new("git")` and roko's unmanaged git under test alike, so no helper had to
+change. One test reads an operator's global config on purpose (bug-346498's
+`acceptance_honours_the_operators_excludes_file`); it now names its `.gitconfig` with `GIT_CONFIG_GLOBAL` rather
+than through `HOME`. A test binary run by hand, outside cargo, gets none of this; CONTRIBUTING.md ("The
+environment, waits and the clock") says so.
+
+Before the runner, round 3 looked for a small central fix and found none: no shared test helper, and a cargo
 `[env]` entry in `.cargo/config.toml` would also apply to `cargo run -p roko-cli`, changing the real git behaviour
-of everyone who runs roko through cargo (the self-hosting workflow in CLAUDE.md does).
+of everyone who runs roko through cargo (the self-hosting workflow in CLAUDE.md does). The runner tells the two
+apart by the binary's path.
 
 ## Plan
+
+Done with the cargo runner instead (Current state), which needs none of the steps below. They were the plan
+while no central place was known:
 
 1. One function that builds a test's git command: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, fixed
    `GIT_AUTHOR_*`/`GIT_COMMITTER_*` names, emails and dates, `GIT_TERMINAL_PROMPT=0`, and `env_remove` of

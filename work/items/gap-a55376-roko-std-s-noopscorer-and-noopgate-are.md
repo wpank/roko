@@ -12,7 +12,7 @@ created = 2026-12-28
 updated = 2026-12-28
 source = "what ORPH-09 left (refactor round 3, 2026-12-28)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-09"
-anchors = ["crates/roko-std/src/noop.rs::NoOpScorer", "crates/roko-std/src/noop.rs::NoOpGate", "crates/roko-compose/src/prompt.rs", "crates/roko-gate/src/verify_chain_gate.rs", "tests/tests/end_to_end.rs"]
+anchors = ["crates/roko-std/src/noop.rs::NoOpScorer", "crates/roko-std/src/noop.rs::NoOpGate", "crates/roko-compose/src/prompt.rs", "crates/roko-gate/src/verify_chain_gate.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["find-7c1f19"], supersedes = [], duplicate_of = "" }
 

@@ -2,7 +2,7 @@
 id = "bug-0c368f"
 kind = "bug"
 title = "The showcase manifest reports the config's live_enabled although the live posts are refused whatever it says, so after a reload it promises live controls that answer 403"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-serve/showcase"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "a8eb4d562"
 source = "follow-up of bug-a49f41 (SR2-09), refactor round 3, 2026-12-28"
 discovered_from = "item:bug-a49f41"
 anchors = ["crates/roko-serve/src/routes/showcase/views.rs::manifest", "crates/roko-serve/src/showcase/scope.rs::session_may_access"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = ["bug-a49f41"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn showcase_manifest_reports_the_live_slices_in_force' crates/roko-serve/src/routes/showcase/views.rs && cargo test -p roko-serve --lib showcase_manifest_reports_the_live_slices_in_force"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:35:23Z"
+commit = "a8eb4d562"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "One rule says whether the live slices are in force, showcase::scope::live_in_force (the config live_enabled key and LIVE_POSTS_OPEN, false until task 9357); session_may_access and GET /api/showcase/manifest (routes/showcase/views.rs::manifest) both use it, so the manifest says live_enabled false while every live post is refused, also after a config reload turns the key on. Red first: showcase_manifest_reports_the_live_slices_in_force read live_enabled true after store_roko_config with the key on. Green: it reads false; live_posts_stay_closed_whatever_live_enabled_says and showcase_session_cannot_post_live_actions_even_with_live_enabled still pass; rcargo test -p roko-serve --lib 959 passed; clippy -D warnings clean."
 +++
 
 ## Problem

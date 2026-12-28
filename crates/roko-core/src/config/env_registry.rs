@@ -5,13 +5,16 @@
 //! secret it says only whether it is set. A name ending in `*` is a family
 //! (`ROKO__<SECTION>__<KEY>`, `ROKO_SECRET_<CATEGORY>_<PROVIDER>`).
 //!
-//! The test `registry_covers_every_variable_roko_reads` keeps the list whole: it scans the
+//! Two tests keep the list true. `registry_covers_every_variable_roko_reads` scans the
 //! production source under `crates/` for names read with `env::var("…")`,
 //! `env::var_os("…")`, `env!("…")`, `option_env!("…")` or clap's `env = "…"`, for
 //! `"ROKO_…"` names held anywhere (constants, the variables roko sets on the processes it
 //! starts) and for names a `const …_ENV: &str` holds, and fails on one that is not
 //! registered. Names cargo sets at build time are its only exceptions. A name read from
 //! config at run time (a provider's `api_key_env`) is out of its reach.
+//! `every_registered_variable_is_read_somewhere` goes the other way: it fails on a
+//! registered name that no production code holds as a string (a `Stability::TestOnly` name:
+//! no test), so an entry goes with its last reader instead of staying in `roko config env`.
 //!
 //! ## Adding a new env var
 //!
@@ -1653,18 +1656,6 @@ fn child_process_protocol() -> Vec<EnvVarSpec> {
             replacement: None,
         },
         EnvVarSpec {
-            name: "ROKO_PLUGIN_MCP_TOKEN",
-            owner: "Set by roko on processes it starts",
-            purpose: "On a CLI agent, the bearer token of the plugin MCP server it may call",
-            value_type: ValueType::String,
-            default: "",
-            precedence: "set by roko",
-            scope: Scope::Agent,
-            sensitivity: Sensitivity::Secret,
-            stability: Stability::Internal,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_SESSION_ID",
             owner: "Set by roko on processes it starts",
             purpose: "On a serve terminal's shell, its session id; on an agent, the session \
@@ -2011,7 +2002,6 @@ mod tests {
             "ROKO_API_KEY",
             "ROKO_SERVER_AUTH_TOKEN",
             "SLACK_SIGNING_SECRET",
-            "ROKO_PLUGIN_MCP_TOKEN",
             "ROKO_SECRET_*",
         ] {
             assert!(
@@ -2318,11 +2308,17 @@ mod tests {
     /// `source` without its comments and without the items only tests compile
     /// ([`is_test_cfg`]): each is dropped from its attribute to its [`item_end`].
     fn production_text(source: &str) -> String {
+        code_text(source, false)
+    }
+
+    /// `source` without its comments, and without the items only tests compile unless
+    /// `keep_test_items`.
+    fn code_text(source: &str, keep_test_items: bool) -> String {
         let chars: Vec<char> = source.chars().collect();
         let mut out = String::with_capacity(source.len());
         let (mut index, mut line_start) = (0, true);
         while index < chars.len() {
-            if line_start {
+            if line_start && !keep_test_items {
                 let line: String = chars[index..].iter().take_while(|&&c| c != '\n').collect();
                 if is_test_cfg(&line) {
                     index = item_end(&chars, index);
@@ -2383,33 +2379,57 @@ mod tests {
             .collect()
     }
 
-    /// Every variable roko's production code reads by name, or holds as a `ROKO_…` name, is
-    /// registered, so `roko config env` lists it and marks the secrets among them. A new read
-    /// of an unregistered name fails here (the scan is the one the module doc describes).
-    #[test]
-    fn registry_covers_every_variable_roko_reads() {
+    /// What the scans read: every `.rs` file under each crate's `src/` with its text, each
+    /// crate's `build.rs`, and the test modules those files declare ([`test_modules`]).
+    struct Sources {
+        crates: PathBuf,
+        files: Vec<(PathBuf, String)>,
+        build_scripts: Vec<(PathBuf, String)>,
+        test_files: Vec<PathBuf>,
+    }
+
+    fn workspace_sources() -> Sources {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .canonicalize()
             .expect("crates/");
-        let mut files = Vec::new();
+        let mut paths = Vec::new();
         let mut build_scripts = Vec::new();
         for entry in std::fs::read_dir(&crates).expect("crates/").flatten() {
-            rust_files(&entry.path().join("src"), &mut files);
+            rust_files(&entry.path().join("src"), &mut paths);
             let build = entry.path().join("build.rs");
             if let Ok(text) = std::fs::read_to_string(&build) {
                 build_scripts.push((build, text));
             }
         }
-        let sources: Vec<(PathBuf, String)> = files
+        let files: Vec<(PathBuf, String)> = paths
             .into_iter()
             .filter_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
             .collect();
-        assert!(sources.len() > 500, "read the workspace's sources");
-        let test_files: Vec<PathBuf> = sources
+        assert!(files.len() > 500, "read the workspace's sources");
+        let test_files = files
             .iter()
             .flat_map(|(file, text)| test_modules(file, text))
             .collect();
+        Sources {
+            crates,
+            files,
+            build_scripts,
+            test_files,
+        }
+    }
+
+    /// Every variable roko's production code reads by name, or holds as a `ROKO_…` name, is
+    /// registered, so `roko config env` lists it and marks the secrets among them. A new read
+    /// of an unregistered name fails here (the scan is the one the module doc describes).
+    #[test]
+    fn registry_covers_every_variable_roko_reads() {
+        let Sources {
+            crates,
+            files: sources,
+            build_scripts,
+            test_files,
+        } = workspace_sources();
 
         let registry = env_registry();
         let families: Vec<&str> = registry
@@ -2458,6 +2478,60 @@ mod tests {
             missing.is_empty(),
             "variables read but not registered in env_registry.rs (add an EnvVarSpec for \
              each): {missing:#?}"
+        );
+    }
+
+    /// Every registered variable is still read (find-3c51bd): production code outside this
+    /// file holds its name as a string, comments and test-only items left out, and a
+    /// `Stability::TestOnly` name is held by a test (a crate's `tests/` or a test module). A
+    /// family (`NAME_*`) is matched by prefix where it is read, so it is left out. When the
+    /// last reader of a variable goes, its entry goes too, rather than `roko config env`
+    /// listing a variable that does nothing.
+    #[test]
+    fn every_registered_variable_is_read_somewhere() {
+        let sources = workspace_sources();
+        let this_file = sources.crates.join("roko-core/src/config/env_registry.rs");
+        let mut production = String::new();
+        let mut tests = String::new();
+        for (file, text) in sources.files.iter().chain(&sources.build_scripts) {
+            if *file == this_file {
+                continue;
+            }
+            if !in_test_module(file, &sources.test_files) && !is_test_file(text) {
+                production.push_str(&production_text(text));
+            }
+            tests.push_str(&code_text(text, true));
+        }
+        let mut integration = Vec::new();
+        for entry in std::fs::read_dir(&sources.crates)
+            .expect("crates/")
+            .flatten()
+        {
+            rust_files(&entry.path().join("tests"), &mut integration);
+        }
+        for file in integration {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                tests.push_str(&code_text(&text, true));
+            }
+        }
+
+        let unread: Vec<&str> = env_registry()
+            .iter()
+            .filter(|spec| !spec.name.ends_with('*'))
+            .filter(|spec| {
+                let code = if spec.stability == Stability::TestOnly {
+                    &tests
+                } else {
+                    &production
+                };
+                !code.contains(&format!("\"{}\"", spec.name))
+            })
+            .map(|spec| spec.name)
+            .collect();
+        assert!(
+            unread.is_empty(),
+            "registered in env_registry.rs but read nowhere (delete each EnvVarSpec with its \
+             last reader): {unread:?}"
         );
     }
 

@@ -197,8 +197,15 @@ pub struct AgentCapture {
     /// The agent's rendered output text.
     pub output: String,
     /// Tokens and cost of the run. The cost is back-filled from model pricing
-    /// when the provider reported tokens but no dollar amount.
+    /// when the provider reported tokens but no dollar amount, at the
+    /// fallback rate when the model has no price (SL-02).
     pub usage: Usage,
+    /// Whether the run's cost is known ([`crate::dispatch::pricing::CallCost`]):
+    /// `false` for a run that ran and reported no usage (bug-c67afc).
+    pub priced: bool,
+    /// The model whose rates estimated the run's cost because its own model
+    /// has none (SL-02), which its cost row names.
+    pub priced_as: Option<String>,
     /// The run's tokens at API rates, at the price snapshot
     /// `price_snapshot_id` names (`dispatch::pricing::api_equiv`, gap-d10a97): what
     /// the call is worth even when a subscription paid for it. `None` when
@@ -416,12 +423,23 @@ async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
         resolved.profile.as_ref(),
         &resolved.slug,
     );
+    // What the agent reported before roko priced the run, which stands.
+    let cost = crate::dispatch::pricing::CallCost::of(
+        &result,
+        &usage,
+        Some(f64::from(result.usage.cost_usd)),
+        snapshot.as_deref(),
+        resolved.profile.as_ref(),
+        &resolved.slug,
+    );
     let (api_equiv_usd, price_snapshot_id) =
         crate::dispatch::pricing::api_equiv(&result, snapshot.as_deref(), &resolved.slug).unzip();
     Ok(AgentCapture {
         exit_code,
         output: rendered,
         usage,
+        priced: cost.priced,
+        priced_as: cost.priced_as,
         api_equiv_usd,
         price_snapshot_id,
         provider: provider_id_for_model(&routing_config, &model)

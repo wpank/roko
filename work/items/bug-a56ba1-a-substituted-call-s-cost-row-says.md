@@ -19,7 +19,7 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-1bc222", "bug-c67afc"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn a_substitute_with_no_rate_writes_an_unpriced_cost_row' crates/roko-cli/ && cargo test -p roko-cli a_substitute_with_no_rate_writes_an_unpriced_cost_row"
+command = "grep -rqw 'fn a_substitute_with_no_rate_is_counted_at_the_fallback_rate' crates/roko-cli/ && cargo test -p roko-cli a_substitute_with_no_rate_is_counted_at_the_fallback_rate"
 +++
 
 ## Problem
@@ -90,3 +90,13 @@ made it.
 - `feedback.rs` is a hot file; keep the change to the one `priced` expression.
 
 Checked 2026-12-22 at 0fce7fe60: still open at feedback.rs:585-590. The judgement is now crate::dispatch::pricing::usage_is_priced (ca111eb0c moved it out of dispatch_v2.rs).
+
+2026-12-28 (work/r3-spend-pricing): Will's decision for audit SL-02 changes what this item expects. A call on a
+model with no rate is no longer an unknown $0: it is counted at the rates of the priciest model the price snapshot
+knows, and its cost row says so in a new field, `priced_as` (bug-8793bc). So a substitute with no rate now writes
+`priced: true`, `cost_usd` at the fallback estimate and `priced_as` naming the model whose rates gave it, and the
+plan's ceiling counts the same estimate and admits further calls; a substitute at a rate of 0 stays free. The
+verify names the test of that, `a_substitute_with_no_rate_is_counted_at_the_fallback_rate` (served_model.rs, which
+replaces `spend_ceilings_judge_a_substitute_by_the_model_that_served`). Plan step 1 is done as written: the attempt
+row's `priced` and `priced_as` come from `GraphTaskDispatcher::dispatch_cost`, the judgement the ceilings use, so
+they agree by construction. Step 2: a call failover refused (`SideCall::of`) takes the same judgement.

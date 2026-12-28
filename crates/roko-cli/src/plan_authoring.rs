@@ -850,10 +850,9 @@ impl AuthoringSpend {
             format!("{}/{}", self.plan_id, self.task_id)
         };
 
-        // The capture names no model profile: a known cost, which the agent
-        // run priced from the price snapshot, or the model's built-in rate
-        // prices the call (backlog 2109, 2114).
-        let priced = crate::dispatch::pricing::usage_is_priced(&usage, None, None, &call.model);
+        // The agent run priced the call, at the fallback rate when its model
+        // has none (backlog 2109, 2114, SL-02).
+        let priced = call.priced;
         let cost_record = CostRecord {
             timestamp: timestamp.clone(),
             model: call.model.clone(),
@@ -875,6 +874,7 @@ impl AuthoringSpend {
             // The call at API rates, at the run's price snapshot (gap-d10a97).
             api_equiv_usd: call.api_equiv_usd,
             price_snapshot_id: call.price_snapshot_id.clone(),
+            priced_as: call.priced_as.clone(),
         };
         let costs = roko_learn::costs_log::CostsLog::at(self.learn_dir.join("costs.jsonl"));
         if let Err(error) = costs.append(&cost_record).await {
@@ -1606,6 +1606,7 @@ command = "cargo test -p x parse"
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         };
         let output = "verify[0:test] (`cargo test -p x parse`) failed: exit status 101\n\
                       ---- parse::rejects_an_empty_limit stdout ----\n\
@@ -2015,6 +2016,8 @@ command = "echo ok"
                 cost_usd,
                 wall_ms: 0,
             },
+            priced: true,
+            priced_as: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
             model: "claude-sonnet-4-6".to_string(),
@@ -2105,6 +2108,8 @@ command = "echo ok"
                 cost_usd,
                 ..roko_core::Usage::zero()
             },
+            priced: true,
+            priced_as: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
             model: "claude-sonnet-4-6".to_string(),
@@ -2176,6 +2181,8 @@ command = "echo ok"
                     cost_usd: 0.125,
                     ..roko_core::Usage::zero()
                 },
+                priced: true,
+                priced_as: None,
                 api_equiv_usd: None,
                 price_snapshot_id: None,
                 model: "claude-sonnet-4-6".to_string(),

@@ -300,10 +300,25 @@ impl DocumentWriter {
             &dispatch.target.model_slug,
         )
         .unzip();
+        // Dispatch priced the call, at the fallback rate when its model has
+        // none (SL-02); an agent that runs its own tools reported its cost.
+        let agent_cost = crate::dispatch::provider::runs_own_tools(&dispatch.target)
+            .then(|| dispatch.result.usage_obs.as_ref()?.cost_usd)
+            .flatten();
+        let cost = crate::dispatch::pricing::CallCost::of(
+            &dispatch.result,
+            &dispatch.result.usage,
+            agent_cost,
+            snapshot.as_deref(),
+            dispatch.target.model_profile.as_ref(),
+            &dispatch.target.model_slug,
+        );
         let capture = AgentCapture {
             exit_code: i32::from(!dispatch.result.success),
             output: reply.to_string(),
             usage: dispatch.result.usage,
+            priced: cost.priced,
+            priced_as: cost.priced_as,
             api_equiv_usd,
             price_snapshot_id,
             model: dispatch.target.model_slug.clone(),

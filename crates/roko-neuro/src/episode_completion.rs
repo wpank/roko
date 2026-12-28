@@ -144,6 +144,7 @@ impl DistillationSpend {
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         };
         let efficiency_event = AgentEfficiencyEvent {
             agent_id: format!("{}/{DISTILLATION_ROLE}", self.episode_id),

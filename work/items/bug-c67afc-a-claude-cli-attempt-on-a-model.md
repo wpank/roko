@@ -92,3 +92,19 @@ Don't edit `config/prices/2026-09-28.toml` (snapshots are immutable). The cost-r
 `billing` setting is dec-55532d's follow-through, and the new snapshot rows are gap-ceffb3's.
 
 2026-12-22 sweep at 0fce7fe60: still open. dispatch_v2.rs became dispatch/{provider,cli_provider,pricing}.rs in ca111eb0c; usage_is_priced is now dispatch/pricing.rs:159, called from graph_task_dispatch/feedback.rs:585 and helper_calls.rs:131,168; the Unknown overwrite is attempt.rs:1626.
+
+2026-12-28 (work/r3-spend-pricing): done with one refinement of "Done when". Symptom 1: `price_at_snapshot` no
+longer overwrites the verdict's source, so the row says `cli_usage`. Symptom 2: `call_is_priced`
+(dispatch/pricing.rs) makes a call that ran (succeeded, or made a turn) and reported no usage unpriced, for attempt,
+helper and refused-call rows and for the ceilings alike. A call that failed before it reported any usage keeps
+`priced = true` at $0: in the undertow workspace's costs.jsonl (281 rows, 2026-12-28) every no-usage row, 36 of
+them, is a failed call (helpers, failover refusals, implementer attempts), and marking them unknown would stop
+every plan under a cap and every day under `max_daily_usd` at the first provider error. Audit check rows still
+say `cost_source = unknown`, because `CheckCall` does not carry its usage's source: bug-b8d3cf. Under SL-02 a call
+on a model with no rate is counted at the fallback rate (bug-8793bc) rather than left unknown.
+Where it bites: roko's tool loop estimates the usage of a call that streamed and reported none (bug-72d775), and the
+Claude CLI agent counts its `result` event as reported usage, so a run's own attempt call is practically never
+unknown; a helper call answered in one piece without a usage block is (the e2e4 kimi-k2.5 rows). The tests:
+`call_without_reported_usage_is_not_priced` (SideCall) and `cost_rows_mark_unpriced_calls` (a helper call's row
+end to end, moved from attempt.rs to helper_calls.rs; the old test's "a model with no price writes priced: false"
+became `cost_rows_count_a_model_with_no_price_at_the_fallback_rate` under SL-02).

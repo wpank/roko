@@ -818,6 +818,7 @@ fn build_cost_rows(
             priced: Some(true),
             api_equiv_usd: cost.api_equiv_usd,
             price_snapshot_id: cost.price_snapshot_id.clone(),
+            priced_as: None,
         };
         rows.push(AttemptKeyed {
             attempt_key: identity.attempt_key.clone(),

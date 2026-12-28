@@ -289,15 +289,16 @@ impl GraphTaskDispatcher {
             .budget_ledger
             .reserve_waiting(&spec.plan_id, self.budget_policy, || ctx.is_cancelled())
             .await?;
-        // The plan ceiling holds inside the attempt: its agent's tool loop
-        // asks the reservation's hold before each model call (bug-4fabd0),
-        // and an agent that runs its own loop is priced as it streams
-        // (gap-ca1c92).
-        let plan_allowance = reservation.allowance(&self.budget_ledger, self.attempt_daily_view());
 
         let task = self.task_for_try(spec)?;
         let key = TaskRunKey::of(spec, &task);
-        self.admit_task_budget(spec, &task, &key.to_string(), ctx)?;
+        let task_ceiling = self.admit_task_budget(spec, &task, &key.to_string(), ctx)?;
+        // The plan's ceiling, the day's and the task's hold inside the
+        // attempt: its agent's tool loop asks the reservation's hold before
+        // each model call (bug-4fabd0, SL-02), and an agent that runs its own
+        // loop is priced as it streams (gap-ca1c92).
+        let plan_allowance =
+            reservation.allowance(&self.budget_ledger, self.attempt_daily_view(), task_ceiling);
 
         // ── Role-enabled check ──────────────────────────────────────────
         //

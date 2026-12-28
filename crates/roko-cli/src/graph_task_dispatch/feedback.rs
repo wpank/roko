@@ -562,6 +562,10 @@ impl GraphTaskDispatcher {
         // This block bridges the gap: one `CostRecord` per dispatch, written
         // asynchronously alongside the efficiency event.
         if let Some(costs_path) = &self.feedback.costs_path {
+            // The row counts the call as this process's ceilings do: by the
+            // model that served it (bug-a56ba1), at the fallback rate when
+            // that model has none (SL-02).
+            let call_cost = self.dispatch_cost(dispatch);
             let cost_record = CostRecord {
                 timestamp: chrono::Utc::now().to_rfc3339(),
                 model: model_slug.clone(),
@@ -582,18 +586,14 @@ impl GraphTaskDispatcher {
                 // `costs.jsonl` show it apart (gap-288e38).
                 cost_source: settled.verdict.cost.source,
                 // An unknown cost reads as unknown, not as $0 (backlog 2109).
-                priced: Some(crate::dispatch::pricing::usage_is_priced(
-                    &dispatch.result.usage,
-                    self.pricing_snapshot().as_deref(),
-                    dispatch.target.model_profile.as_ref(),
-                    &dispatch.target.model_slug,
-                )),
+                priced: Some(call_cost.priced),
                 // The verdict's API-equivalent figures: the attempt's tokens
                 // at the rates of the run's price snapshot, `null` when that
                 // snapshot does not list the model or the usage is unknown
                 // (backlog 2115, gap-546e8a).
                 api_equiv_usd: settled.verdict.cost.api_equiv_usd,
                 price_snapshot_id: settled.verdict.cost.price_snapshot_id.clone(),
+                priced_as: call_cost.priced_as,
             };
             let row = AttemptKeyed {
                 attempt_key: attempt_key.to_string(),
@@ -615,10 +615,10 @@ impl GraphTaskDispatcher {
                     // spend from the log, as the task ledger recorded it
                     // (bug-219ca7).
                     let task_spend = Arc::clone(&self.task_spend);
-                    let ledger_priced = self.dispatch_priced(dispatch);
+                    let priced = call_cost.priced;
                     crate::background_writes::spawn(costs_path, async move {
                         match costs.append_line(line).await {
-                            Ok(()) => task_spend.record_logged(cost_usd, ledger_priced),
+                            Ok(()) => task_spend.record_logged(cost_usd, priced),
                             Err(error) => tracing::warn!(
                                 plan_id = %plan_id,
                                 task_id = %task_id,

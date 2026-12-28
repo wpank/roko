@@ -1981,7 +1981,13 @@ exit 1
         let runs_dir = temp.path().join(".roko/runs");
         let hub = StateHub::new(4096);
         let mut events = hub.subscribe_events();
-        let (dispatcher, mut task) = ladder_fixture_scripted(&temp, provider, configure).await;
+        // The task's own ceiling is off, so a spend limit the CLI is handed is
+        // its rung's alone (SL-02 would hand it the task's $5 otherwise).
+        let (dispatcher, mut task) = ladder_fixture_scripted(&temp, provider, |config| {
+            config.budget.max_task_retry_usd = 0.0;
+            configure(config);
+        })
+        .await;
         task.tier = "focused".to_string();
         task.verify = vec![verify_step("test", check)];
         let dispatcher = dispatcher

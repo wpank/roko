@@ -1082,6 +1082,7 @@ command = "grep -q '///' src/parser.rs"
             &plan_dir,
             PlanExecutionPolicy::normal(),
             &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
         assert!(
             issues

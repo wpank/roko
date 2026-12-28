@@ -6904,6 +6904,7 @@ command = "true"
             &plan_dir,
             PlanExecutionPolicy::normal(),
             &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
 
         let missing: Vec<_> = violations
@@ -6992,6 +6993,7 @@ command = "true"
                 &plan_dir,
                 PlanExecutionPolicy::normal(),
                 &PlanOutputs::new(),
+                &PlanOutputs::new(),
             )
             .into_iter()
             .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_RANGE)
@@ -7071,6 +7073,7 @@ command = "true"
             &plan_dir,
             PlanExecutionPolicy::normal(),
             &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
         let missing_paths: std::collections::HashSet<String> = violations
             .iter()
@@ -7096,6 +7099,7 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
             &PlanOutputs::new(),
         );
         let still_missing: Vec<_> = remaining

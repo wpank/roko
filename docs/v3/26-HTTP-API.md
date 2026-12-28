@@ -362,6 +362,11 @@ Outgoing frames are JSON-serialized `ServerEvent` objects. If the broadcast
 buffer overflows, lagged events are silently dropped (server-side warning
 logged at most every 5 seconds).
 
+On connect the server sends the retained backlog, then live events, both taken
+at one point of the event bus: an event published while the backlog is still
+being sent arrives once, right after it. A `cursor` replay is likewise followed
+by the live events after it, with none repeated.
+
 **`GET /api/ws`** (aggregator variant) -- Aggregates live event streams from
 all discovered agent sidecars (refresh interval: 10s, reconnect delay: 2s).
 

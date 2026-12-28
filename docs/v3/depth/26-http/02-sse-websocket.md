@@ -126,6 +126,13 @@ pub fn routes() -> Router<Arc<AppState>> {
 
 When auth is enabled, these routes require API key authentication.
 
+On connect the handler takes the retained backlog and its live receiver at one
+point of serve's event bus (`EventBus::subscribe_from`), sends the backlog, and
+then streams live events. An event published while a slow client is still being
+sent the backlog arrives once, right after it; a live event that a replay (the
+backlog, a `cursor` replay, a resume) already sent is skipped by its sequence
+number, as the SSE handler skips them.
+
 ### WebSocket Size Limits
 
 Every WebSocket upgrade enforces per-frame and per-message ceilings:

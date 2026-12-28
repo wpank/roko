@@ -4260,7 +4260,7 @@ impl DashboardSnapshot {
             tracing::warn!(%error, "dashboard auxiliary signal gates unavailable");
             Vec::new()
         });
-        let experiment_winners = read_experiment_winners(&learn_dir.join("experiments.json"))
+        let experiment_winners = read_experiment_winners(&layout.experiments_path())
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "dashboard auxiliary experiment store unavailable");
                 Vec::new()

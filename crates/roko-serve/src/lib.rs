@@ -1071,6 +1071,8 @@ pub(crate) fn warn_if_auth_misconfigured(auth: &roko_core::config::ServeAuthConf
 /// live run route (`POST /api/showcase/runs`, backlog task 9357 in held gap-05c4c0), so nothing
 /// would hold the caps `[showcase.caps]` promises a visitor's runs (gap-62db53, Will's decision
 /// of 2026-12-15 on CORE-16). The route that lands with 9357 enforces all seven, and lifts this.
+/// A config reload can still turn the key on, so the session check refuses the live posts
+/// whatever it says (`showcase::scope::LIVE_POSTS_OPEN`).
 const LIVE_SLICES_REFUSAL: &str = "showcase.live_enabled must be false: the showcase has no live \
      run route yet (backlog task 9357), so nothing would hold [showcase.caps] (max_tasks_per_run, \
      max_run_wall_secs, runs_per_session_per_day, per_run_usd, daily_usd, total_usd, \

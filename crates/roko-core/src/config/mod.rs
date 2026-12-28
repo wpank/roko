@@ -210,16 +210,8 @@ pub enum LoadConfigError {
 mod load_config_tests {
     use std::path::Path;
 
+    use super::loader::isolated_load_options;
     use super::*;
-
-    fn isolated_load_options() -> loader::LoadOptions {
-        loader::LoadOptions {
-            merge_global: false,
-            apply_env_overrides: false,
-            apply_hierarchical_env: false,
-            strict_validation: false,
-        }
-    }
 
     fn load_config_isolated(workdir: &Path) -> Result<ValidatedConfig, LoadConfigError> {
         loader::load_config_validated_with_options(workdir, &isolated_load_options())
@@ -231,14 +223,9 @@ mod load_config_tests {
         let toml_text = "[runner]\ndangerously_skip_permissions = true\n";
         std::fs::write(dir.path().join("roko.toml"), toml_text).expect("write roko.toml");
 
-        let strict_options = loader::LoadOptions {
-            merge_global: true,
-            apply_env_overrides: true,
-            apply_hierarchical_env: true,
-            strict_validation: true,
-        };
-        let err = loader::load_config_validated_with_options(dir.path(), &strict_options)
-            .expect_err("must reject dangerous shared override");
+        let err =
+            loader::load_config_validated_with_options(dir.path(), &loader::LoadOptions::strict())
+                .expect_err("must reject dangerous shared override");
         assert!(
             matches!(err, LoadConfigError::Validation { .. }),
             "got {err:?}"
@@ -365,11 +352,9 @@ mod load_config_tests {
             .expect("find workspace root");
         let roko_toml = project_root.join("roko.toml");
         if roko_toml.exists() {
-            let validated = loader::load_config_validated_with_options(
-                project_root,
-                &loader::LoadOptions::default(),
-            )
-            .expect("project roko.toml must load through unified loader");
+            let validated =
+                loader::load_config_validated_with_options(project_root, &isolated_load_options())
+                    .expect("project roko.toml must load through unified loader");
             let config = validated.config();
             assert!(
                 !config.providers.is_empty(),

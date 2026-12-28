@@ -8,7 +8,8 @@
 //!   -- approve an effect, which runs its call once and checks its receipt,
 //!   or reject it, as the authenticated principal. The answer is the
 //!   decision's record, with the call's result and the receipt verdicts. A
-//!   decided effect answers 409 and an unknown one 404.
+//!   decided effect answers 409, as does one another process is deciding,
+//!   and an unknown one 404.
 //!
 //! The runtime does the work (`CliRuntime::decide_effect`, roko-cli's
 //! `effects_apply`). A chat host's approval flow reaches the same functions,
@@ -29,8 +30,9 @@ use crate::error::ApiError;
 use crate::runtime::{EffectDecisionError, EffectDecisionInput};
 use crate::state::AppState;
 
-/// One decision at a time: two approvals of one effect racing would look
-/// to the runtime like an approval that crashed.
+/// One decision at a time in this server: a second decision of an effect
+/// waits for the first and then finds it decided. The runtime's own claim
+/// on the effect refuses a decision another process is making as in flight.
 static DECISIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -97,8 +99,8 @@ async fn decide_effect_handler(
 
 /// Decide the staged effect `effect_id` as `decision` says, one decision at
 /// a time: an approval applies it once and checks its receipt. Answers the
-/// decision's record; a decided effect is a conflict, an unknown one is not
-/// found.
+/// decision's record; a decided effect is a conflict, as is one another
+/// process is deciding, and an unknown one is not found.
 pub(super) async fn decide_effect(
     state: &Arc<AppState>,
     effect_id: &str,
@@ -111,7 +113,9 @@ pub(super) async fn decide_effect(
         .await
         .map_err(|error| match error {
             EffectDecisionError::NotFound(_) => ApiError::not_found(error.to_string()),
-            EffectDecisionError::AlreadyDecided(..) => ApiError::conflict(error.to_string()),
+            EffectDecisionError::AlreadyDecided(..) | EffectDecisionError::InFlight(_) => {
+                ApiError::conflict(error.to_string())
+            }
             EffectDecisionError::Unsupported => ApiError::not_implemented(
                 error.to_string(),
                 "runtime",

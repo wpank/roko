@@ -886,10 +886,16 @@ Examples:
         cmd: DeployCmd,
     },
     /// Run as a deployed worker (reads template from env, serves tasks).
+    ///
+    /// POST /task and GET /status need the worker's task token, ROKO_WORKER_TOKEN, as a bearer
+    /// token. Off loopback the worker does not start without one.
     Worker {
         /// Port to listen on (default: 8080, overridden by PORT env).
         #[arg(long, default_value_t = 8080)]
         port: u16,
+        /// Address to listen on. Any but a loopback address needs ROKO_WORKER_TOKEN.
+        #[arg(long, default_value = "0.0.0.0")]
+        bind: String,
     },
 
     // ── Interactive ─────────────────────────────────────────────────
@@ -1613,8 +1619,8 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Acp(args) => commands::acp::cmd_acp(cli, args).await,
         Command::Daemon { cmd } => commands::server::cmd_daemon(cli, cmd).await,
         Command::Deploy { cmd } => commands::server::cmd_deploy(cli, cmd).await,
-        Command::Worker { port } => {
-            roko_cli::worker::run_worker(port).await?;
+        Command::Worker { port, bind } => {
+            roko_cli::worker::run_worker(&bind, port).await?;
             Ok(EXIT_SUCCESS)
         }
         // ── Interactive, authentication and utilities ──────────────

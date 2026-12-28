@@ -14,17 +14,16 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-fn scaled_test_timeout_ms(ms: u64) -> u64 {
-    if std::env::var("CI").is_ok_and(|value| value == "true") {
-        ms.saturating_mul(10)
-    } else {
-        ms
-    }
-}
+/// How long a wait for something that must happen may take. The wait ends
+/// as soon as it happens, so the deadline can be long enough for a loaded
+/// machine without slowing an idle one.
+const DEADLINE: Duration = Duration::from_secs(30);
 
-fn scaled_test_duration(ms: u64) -> Duration {
-    Duration::from_millis(scaled_test_timeout_ms(ms))
-}
+/// How often such a wait looks.
+const POLL: Duration = Duration::from_millis(25);
+
+/// How long a child gets between SIGTERM and SIGKILL.
+const GRACE: Duration = Duration::from_millis(50);
 
 fn spawn_config(label: &str, grace_period: Duration) -> SpawnConfig {
     let (program, args) = long_running_command();
@@ -75,12 +74,12 @@ fn long_running_command() -> (String, Vec<String>) {
 }
 
 async fn wait_until_process_stops(pid: u32) {
-    timeout(scaled_test_duration(5_000), async {
+    timeout(DEADLINE, async {
         loop {
             if !process_is_running(pid).await {
                 return;
             }
-            sleep(scaled_test_duration(50)).await;
+            sleep(POLL).await;
         }
     })
     .await
@@ -121,17 +120,27 @@ async fn process_is_running(pid: u32) -> bool {
     }
 }
 
+/// The child says when it ignores SIGTERM by creating a file, and the test
+/// shuts it down only then: a SIGTERM that arrived before its trap would end
+/// it without the escalation under test.
 #[tokio::test(flavor = "current_thread")]
 #[cfg(unix)]
 async fn sigterm_then_sigkill_escalates_when_the_child_ignores_term() {
     let cancel = CancelToken::new();
     let supervisor = ProcessSupervisor::new(cancel);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let trapped = tmp.path().join("trapped");
+    let mut config = spawn_config("sigterm-then-sigkill", GRACE);
+    config.args = vec![
+        "-c".to_string(),
+        format!(
+            "trap '' TERM; : > '{}'; while :; do :; done",
+            trapped.display()
+        ),
+    ];
 
     let id = supervisor
-        .spawn(spawn_config(
-            "sigterm-then-sigkill",
-            scaled_test_duration(50),
-        ))
+        .spawn(config)
         .await
         .expect("spawn should succeed");
 
@@ -143,7 +152,13 @@ async fn sigterm_then_sigkill_escalates_when_the_child_ignores_term() {
         .map(|(pid, _)| pid)
         .expect("child pid should be tracked");
 
-    sleep(scaled_test_duration(100)).await;
+    timeout(DEADLINE, async {
+        while !trapped.exists() {
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the child should set its trap within the deadline");
     let started = Instant::now();
 
     let outcome = supervisor
@@ -156,7 +171,7 @@ async fn sigterm_then_sigkill_escalates_when_the_child_ignores_term() {
         "ignored SIGTERM should force escalation"
     );
     assert!(
-        started.elapsed() >= scaled_test_duration(50),
+        started.elapsed() >= GRACE,
         "shutdown should honor the grace period before escalating"
     );
     wait_until_process_stops(pid).await;
@@ -292,10 +307,7 @@ async fn dropping_the_supervisor_kills_live_children() {
     let supervisor = ProcessSupervisor::new(cancel);
 
     supervisor
-        .spawn(spawn_config(
-            "drop-kills-live-children",
-            scaled_test_duration(50),
-        ))
+        .spawn(spawn_config("drop-kills-live-children", GRACE))
         .await
         .expect("spawn should succeed");
 
@@ -317,7 +329,7 @@ async fn cancellation_token_triggers_shutdown() {
     let root = CancelToken::new();
     let cancellation = CancelToken::new();
     let supervisor = ProcessSupervisor::new(root);
-    let mut config = spawn_config("per-process-cancellation", scaled_test_duration(50));
+    let mut config = spawn_config("per-process-cancellation", GRACE);
     config.cancellation = Some(cancellation.clone());
 
     supervisor
@@ -335,12 +347,12 @@ async fn cancellation_token_triggers_shutdown() {
 
     cancellation.cancel();
 
-    timeout(scaled_test_duration(5_000), async {
+    timeout(DEADLINE, async {
         loop {
             if supervisor.count().await == 0 {
                 break;
             }
-            sleep(scaled_test_duration(25)).await;
+            sleep(POLL).await;
         }
     })
     .await
@@ -356,14 +368,15 @@ async fn wait_timeout_records_resumable_timeout_state() {
     let ledger_path = tmp.path().join("process-sessions.json");
     let root = CancelToken::new();
     let supervisor = ProcessSupervisor::new(root);
-    let mut config = spawn_config("timeout-ledger", scaled_test_duration(50));
+    let mut config = spawn_config("timeout-ledger", GRACE);
     config.session = Some(session_config(ledger_path.clone(), "timeout"));
 
     supervisor
         .spawn(config)
         .await
         .expect("spawn should succeed");
-    let completed = supervisor.wait_all(scaled_test_duration(10)).await;
+    // A wait that must run out stays short: the child never ends by itself.
+    let completed = supervisor.wait_all(Duration::from_millis(10)).await;
     assert!(completed.is_empty(), "long-running process should time out");
 
     let ledger = ProcessSessionLedger::load(&ledger_path).expect("load ledger");
@@ -385,7 +398,7 @@ async fn cancellation_records_cancelled_state() {
     let root = CancelToken::new();
     let cancellation = CancelToken::new();
     let supervisor = ProcessSupervisor::new(root);
-    let mut config = spawn_config("cancel-ledger", scaled_test_duration(50));
+    let mut config = spawn_config("cancel-ledger", GRACE);
     config.session = Some(session_config(ledger_path.clone(), "cancel"));
     config.cancellation = Some(cancellation.clone());
 
@@ -395,7 +408,7 @@ async fn cancellation_records_cancelled_state() {
         .expect("spawn should succeed");
     cancellation.cancel();
 
-    timeout(scaled_test_duration(5_000), async {
+    timeout(DEADLINE, async {
         loop {
             let ledger = ProcessSessionLedger::load(&ledger_path).expect("load ledger");
             if ledger
@@ -404,7 +417,7 @@ async fn cancellation_records_cancelled_state() {
             {
                 return;
             }
-            sleep(scaled_test_duration(25)).await;
+            sleep(POLL).await;
         }
     })
     .await

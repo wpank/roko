@@ -40,7 +40,7 @@ const MAX_BODY_BYTES: usize = 1_024 * 1_024;
 /// Build the [`ToolDef`] for `web_fetch`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Network,

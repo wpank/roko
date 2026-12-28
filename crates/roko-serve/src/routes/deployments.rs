@@ -119,13 +119,19 @@ async fn create_deployment(
     // Generate callback routing and authentication material before handing the
     // environment to the backend. A provider deployment ID does not exist yet,
     // so the worker uses this opaque callback ID while status/teardown continue
-    // to use the provider-assigned deployment ID.
+    // to use the provider-assigned deployment ID. The task token goes the other
+    // way: the worker admits `POST /task` only with it (`proxy_task` sends it).
     let callback_id = uuid::Uuid::new_v4().to_string();
     let callback_token = uuid::Uuid::new_v4().to_string();
+    let task_token = crate::deploy::mint_worker_token();
     env_vars.insert("ROKO_DEPLOYMENT_ID".to_string(), callback_id.clone());
     env_vars.insert(
         "ROKO_WORKER_CALLBACK_TOKEN".to_string(),
         callback_token.clone(),
+    );
+    env_vars.insert(
+        crate::deploy::WORKER_TOKEN_ENV.to_string(),
+        task_token.clone(),
     );
 
     // Read all config values we need from one config snapshot.
@@ -190,6 +196,7 @@ async fn create_deployment(
     deployment.callback_id = Some(callback_id);
     deployment.callback_token_hash = Some(callback_token_hash(&callback_token));
     deployment.callback_token = Some(callback_token);
+    deployment.task_token = Some(task_token);
 
     let dep_id = deployment.id.clone();
     let dep_name = deployment.name.clone();
@@ -388,14 +395,15 @@ async fn get_logs(
     Ok(Json(json!({ "id": id, "logs": logs })))
 }
 
-/// `POST /api/deployments/:id/task` — proxy a task to the deployed worker.
+/// `POST /api/deployments/:id/task` — proxy a task to the deployed worker,
+/// with the worker's task token as the bearer token its `/task` requires.
 async fn proxy_task(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<Value>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Get the deployment URL
-    let worker_url = {
+    // Get the deployment URL and the worker's task token.
+    let (worker_url, task_token) = {
         let deps = state.deployments.read().await;
         let dep = deps
             .get(&id)
@@ -405,8 +413,14 @@ async fn proxy_task(
             .as_ref()
             .ok_or_else(|| ApiError::bad_request("deployment is not ready yet (no URL)"))?
             .clone();
+        let task_token = dep.task_token.clone().ok_or_else(|| {
+            ApiError::conflict(
+                "serve does not hold this worker's task token: it keeps the token in memory \
+                 only, and has restarted since it deployed the worker; redeploy the worker",
+            )
+        })?;
         drop(deps);
-        format!("{url}/task")
+        (format!("{url}/task"), task_token)
     };
 
     let task_id = uuid::Uuid::new_v4().to_string();
@@ -421,6 +435,7 @@ async fn proxy_task(
         .unwrap_or_default();
     let resp = client
         .post(&worker_url)
+        .bearer_auth(&task_token)
         .json(&body)
         .send()
         .await
@@ -731,6 +746,7 @@ mod tests {
                 callback_id: None,
                 callback_token: None,
                 callback_token_hash: None,
+                task_token: None,
             })
         }
 
@@ -752,11 +768,20 @@ mod tests {
         }
     }
 
+    /// What the mock worker received: each task's `Authorization` header, and
+    /// its body.
+    type RecordedTasks = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
     async fn record_task(
-        State(recorded): State<Arc<Mutex<Vec<Value>>>>,
+        State(recorded): State<RecordedTasks>,
+        headers: HeaderMap,
         Json(payload): Json<Value>,
     ) -> Json<Value> {
-        recorded.lock().await.push(payload.clone());
+        let authorization = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        recorded.lock().await.push((authorization, payload.clone()));
         Json(json!({
             "forwarded": true,
             "received": payload,
@@ -764,8 +789,8 @@ mod tests {
     }
 
     async fn spawn_mock_worker_server()
-    -> Result<(String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>)> {
-        let recorded = Arc::new(Mutex::new(Vec::<Value>::new()));
+    -> Result<(String, RecordedTasks, tokio::task::JoinHandle<()>)> {
+        let recorded = RecordedTasks::default();
         let router = Router::new()
             .route("/task", post(record_task))
             .with_state(Arc::clone(&recorded));
@@ -915,6 +940,15 @@ mod tests {
             Some(callback_token.as_str()),
             "plaintext token should remain available only in memory"
         );
+        // SR2-01: the worker gets a task token of its own, which serve keeps
+        // to send with each task it proxies.
+        let task_token = spec
+            .env_vars
+            .get(crate::deploy::WORKER_TOKEN_ENV)
+            .ok_or_else(|| anyhow!("worker env must include a task token"))?;
+        assert!(task_token.starts_with("rkwt_"), "{task_token}");
+        assert_ne!(task_token, callback_token, "one token per direction");
+        assert_eq!(deployment.task_token.as_deref(), Some(task_token.as_str()));
         Ok(())
     }
 
@@ -1011,6 +1045,33 @@ mod tests {
         Ok(())
     }
 
+    /// A ready deployment of the mock worker at `worker_url`, holding
+    /// `task_token` as serve does in memory.
+    fn ready_worker(worker_url: &str, task_token: Option<&str>) -> Deployment {
+        Deployment {
+            id: "dep-1".to_string(),
+            name: "roko-worker-reviewer".to_string(),
+            status: DeploymentStatus::Ready {
+                url: worker_url.to_string(),
+            },
+            url: Some(worker_url.to_string()),
+            created_at: chrono::Utc::now(),
+            callback_id: None,
+            callback_token: None,
+            callback_token_hash: None,
+            task_token: task_token.map(str::to_string),
+        }
+    }
+
+    fn proxied_task() -> Result<Request<Body>> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/deployments/dep-1/task")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "task": "ship tests" }).to_string()))
+            .map_err(|err| anyhow!("failed to build worker proxy request: {err}"))
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn deployments_task_proxy_forwards() -> std::result::Result<(), Box<dyn Error>> {
         let backend: Arc<dyn DeployBackend> = Arc::new(RecordingDeployBackend::with_url(Some(
@@ -1021,30 +1082,12 @@ mod tests {
 
         state.deployments.write().await.insert(
             "dep-1".to_string(),
-            Deployment {
-                id: "dep-1".to_string(),
-                name: "roko-worker-reviewer".to_string(),
-                status: DeploymentStatus::Ready {
-                    url: worker_url.clone(),
-                },
-                url: Some(worker_url),
-                created_at: chrono::Utc::now(),
-                callback_id: None,
-                callback_token: None,
-                callback_token_hash: None,
-            },
+            ready_worker(&worker_url, Some("rkwt_task-token-of-dep-1")),
         );
 
         let app = router(state);
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/deployments/dep-1/task")
-                    .header("content-type", "application/json")
-                    .body(Body::from(json!({ "task": "ship tests" }).to_string()))
-                    .map_err(|err| anyhow!("failed to build worker proxy request: {err}"))?,
-            )
+            .oneshot(proxied_task()?)
             .await
             .map_err(|err| anyhow!("worker proxy request failed: {err}"))?;
 
@@ -1070,11 +1113,51 @@ mod tests {
             1,
             "mock worker should record exactly one forwarded task request"
         );
+        let (authorization, payload) = &forwarded_payloads[0];
         assert_eq!(
-            forwarded_payloads[0]["task"], "ship tests",
+            payload["task"], "ship tests",
             "mock worker should record the forwarded task body without mutation"
         );
+        assert_eq!(
+            authorization.as_deref(),
+            Some("Bearer rkwt_task-token-of-dep-1"),
+            "SR2-01: serve sends the worker's task token, which its /task requires"
+        );
         drop(forwarded_payloads);
+        worker_handle.abort();
+        Ok(())
+    }
+
+    /// SR2-01: a deployment whose task token serve no longer holds (it keeps
+    /// it in memory only, so after a restart) is not proxied, and the worker
+    /// receives nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deployments_task_proxy_needs_the_worker_s_task_token()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let backend: Arc<dyn DeployBackend> = Arc::new(RecordingDeployBackend::with_url(None));
+        let (_dir, state) = test_state(backend)?;
+        let (worker_url, recorded, worker_handle) = spawn_mock_worker_server().await?;
+        state
+            .deployments
+            .write()
+            .await
+            .insert("dep-1".to_string(), ready_worker(&worker_url, None));
+
+        let response = router(state)
+            .oneshot(proxied_task()?)
+            .await
+            .map_err(|err| anyhow!("worker proxy request failed: {err}"))?;
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let payload = json_body(response).await?;
+        assert!(
+            payload.to_string().contains("redeploy the worker"),
+            "{payload}"
+        );
+        assert!(
+            recorded.lock().await.is_empty(),
+            "nothing reached the worker"
+        );
         worker_handle.abort();
         Ok(())
     }
@@ -1100,6 +1183,7 @@ mod tests {
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: Some(token.clone()),
                 callback_token_hash: Some(callback_token_hash(&token)),
+                task_token: None,
             },
         );
         let app = router(Arc::clone(&state));
@@ -1176,6 +1260,7 @@ mod tests {
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: None,
                 callback_token_hash: Some(callback_token_hash(token)),
+                task_token: None,
             },
         );
         let app = router(Arc::clone(&state));
@@ -1283,6 +1368,7 @@ mod tests {
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: None,
                 callback_token_hash: Some(callback_token_hash(token)),
+                task_token: None,
             },
         );
         let app = crate::routes::build_router(Arc::clone(&state), &[], api_auth);
@@ -1349,9 +1435,17 @@ mod tests {
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: Some(token.to_string()),
                 callback_token_hash: Some(callback_token_hash(token)),
+                task_token: Some("rkwt_never-on-disk".to_string()),
             },
         );
         persist_deployments(&state).await;
+        let on_disk = std::fs::read_to_string(
+            roko_fs::RokoLayout::for_project(&state.workdir).deployments_path(),
+        )?;
+        assert!(
+            !on_disk.contains("rkwt_never-on-disk") && !on_disk.contains(token),
+            "no plaintext token is persisted: {on_disk}"
+        );
 
         state.deployments.write().await.clear();
         load_persisted_deployments(&state).await;
@@ -1364,6 +1458,10 @@ mod tests {
             assert!(
                 reloaded.callback_token.is_none(),
                 "plaintext callback token must not be persisted"
+            );
+            assert!(
+                reloaded.task_token.is_none(),
+                "plaintext task token must not be persisted"
             );
             assert_eq!(
                 reloaded.callback_token_hash.as_deref(),

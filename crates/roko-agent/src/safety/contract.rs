@@ -158,9 +158,19 @@ pub struct AgentContract {
     /// before the handler runs. When `None`, the role's names are gated by
     /// the `ForbiddenTools` denylist in `governance` alone, and a tool its
     /// profile does not name by the capabilities the role grants
-    /// ([`super::EffectiveToolPolicy`]).
+    /// ([`super::EffectiveToolPolicy`]), unless this list names it exactly.
     #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
+    /// Whether `allowed_tools` is a task's list alone: the contract had none
+    /// of its own when [`Self::with_tool_restrictions`] narrowed it by its
+    /// task's. A task's list is plan content, which a model writes, so it
+    /// only narrows: its names never lift the role's grant for a tool
+    /// outside the role's profile, as the contract's own exact names do
+    /// ([`super::EffectiveToolPolicy`], rule 3; SR2-05). It travels with
+    /// the contract, so the Claude CLI's hook, which gets the run's contract
+    /// on its command line, judges the list as the task's too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed_tools_from_task: bool,
     /// Maximum trust-origin taint this role accepts at an action boundary.
     ///
     /// Existing bundled assets omit the field, so deserialization defaults to
@@ -181,6 +191,7 @@ impl Default for AgentContract {
             governance: Vec::new(),
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         }
     }
@@ -227,6 +238,7 @@ impl AgentContract {
                 action: RecoveryKind::Abort,
             }],
             allowed_tools: Some(Vec::new()),
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         }
     }
@@ -392,11 +404,14 @@ impl AgentContract {
 
     /// Intersect this contract with task-scoped tool restrictions.
     ///
-    /// Contract and task allowlists are both capabilities, so when both are
-    /// present their intersection is authoritative. Denylists are constraints,
-    /// so task denials are unioned with every `ForbiddenTools` rule and always
-    /// win over an allowlist. `Some([])` remains an explicit deny-all; callers
-    /// that use an empty task list to mean "unspecified" must pass `None`.
+    /// When both the contract and the task have an allowlist, their
+    /// intersection is authoritative. When only the task has one, it becomes
+    /// `allowed_tools`, marked as the task's
+    /// ([`Self::allowed_tools_from_task`]): it narrows the role's tools but
+    /// lifts no grant. Denylists are constraints, so task denials are
+    /// unioned with every `ForbiddenTools` rule and always win over an
+    /// allowlist. `Some([])` remains an explicit deny-all; callers that use
+    /// an empty task list to mean "unspecified" must pass `None`.
     #[must_use]
     pub fn with_tool_restrictions(
         mut self,
@@ -412,6 +427,7 @@ impl AgentContract {
             .filter(|name| !name.is_empty())
             .collect::<BTreeSet<_>>();
 
+        self.allowed_tools_from_task |= self.allowed_tools.is_none() && task_allowed.is_some();
         let allowed = match (self.allowed_tools.take(), task_allowed) {
             (None, None) => None,
             (Some(contract), None) => Some(normalized_tool_names(&contract)),
@@ -1389,6 +1405,7 @@ mod tests {
             governance: Vec::new(),
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let call = ToolCall::new(
@@ -1418,6 +1435,7 @@ mod tests {
             governance: Vec::new(),
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let call = ToolCall::new(
@@ -1444,6 +1462,7 @@ mod tests {
             governance: Vec::new(),
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let call = ToolCall::new(
@@ -1483,6 +1502,7 @@ mod tests {
             governance: vec![GovernanceRule::MaxCostPerTurn(0.01)],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let call = ToolCall::new(
@@ -1506,6 +1526,7 @@ mod tests {
             governance: vec![GovernanceRule::MaxCostPerTurn(0.25)],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let actions = Arc::new(RwLock::new(vec![
@@ -1562,6 +1583,7 @@ mod tests {
             governance: vec![GovernanceRule::RequireToolBeforeEdit("read_file".into())],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let worktree = worktree_with(&["src/lib.rs", "src/main.rs"]);
@@ -1613,6 +1635,7 @@ mod tests {
             ],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         // Results of earlier calls: they satisfy the read-before-edit rule,
@@ -1653,6 +1676,7 @@ mod tests {
             governance: vec![GovernanceRule::RequireToolBeforeEdit("read_file".into())],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         // No prior read_file actions.
@@ -1679,6 +1703,7 @@ mod tests {
             governance: vec![GovernanceRule::RequireToolBeforeEdit("read_file".into())],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         // No prior read_file actions.
@@ -1707,6 +1732,7 @@ mod tests {
             governance: vec![GovernanceRule::RequireToolBeforeEdit("read_file".into())],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let ctx = ToolContext::testing("/tmp/contract-tests");
@@ -1730,6 +1756,7 @@ mod tests {
             governance: vec![GovernanceRule::MaxConsecutiveFailures(3)],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
 
@@ -1777,6 +1804,7 @@ mod tests {
             governance: vec![GovernanceRule::MaxConsecutiveFailures(3)],
             recovery: Vec::new(),
             allowed_tools: None,
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
 
@@ -1876,6 +1904,7 @@ mod tests {
             governance: Vec::new(),
             recovery: Vec::new(),
             allowed_tools: Some(vec!["read_file".into(), "grep".into()]),
+            allowed_tools_from_task: false,
             max_taint_level: default_max_taint_level(),
         };
         let ctx = ToolContext::testing("/tmp/contract-tests");

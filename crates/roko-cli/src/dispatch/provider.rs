@@ -34,6 +34,7 @@ use roko_agent::model_call_service::ProviderOutcomeRecorder;
 use roko_agent::provider::{AgentOptions, LocalToolMcpServer, ProviderSemaphores};
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::contract::AgentContract;
+use roko_agent::safety::role_network;
 use roko_agent::{AgentResult, create_agent_for_model};
 use roko_core::agent::{ProviderKind, resolve_model, try_resolve_model};
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
@@ -1220,7 +1221,7 @@ fn tool_policy_record(
             .into_iter()
             .map(str::to_string)
             .collect(),
-        network_off: !contract.permits_network(),
+        network_off: !role_network(contract),
         denial,
     })
 }
@@ -1811,12 +1812,43 @@ mod tests {
         assert_eq!(record.allowed_tools, None);
         assert_eq!(record.forbidden_tools, ["web_fetch", "web_search"]);
         assert_eq!(record.enforcement, "broker");
-        assert_eq!(record.denied_operations, ["web_search"]);
+        assert_eq!(record.denied_operations, ["web_search", "mcp_tool_call"]);
         assert!(record.network_off);
         assert_eq!(record.denial.as_deref(), Some(denial));
 
         let claude = kind_target(ProviderKind::ClaudeCli);
         assert_eq!(tool_policy_record(&request, &claude, &result), None);
+    }
+
+    /// bug-1c8d6f (gap-1149ce): a Codex attempt's record says the network was
+    /// off unless its role is the researcher, whose contract lets it reach
+    /// the network: a strategist's and an auto-fixer's contracts forbid no
+    /// web tool, yet both run offline, with web search and MCP calls denied.
+    #[test]
+    fn a_codex_attempt_records_the_network_as_the_researchers_alone() {
+        let codex = kind_target(ProviderKind::CodexCli);
+        let result = AgentResult::ok(Signal::builder(Kind::AgentOutput).build());
+        for (role, network_off) in [
+            ("strategist", true),
+            ("auto-fixer", true),
+            ("researcher", false),
+        ] {
+            let mut request = fake_claude_request(Path::new("."), 1_000);
+            request.agent_contract =
+                Some(AgentContract::load_for_role(role).expect("bundled contract"));
+            let record = tool_policy_record(&request, &codex, &result).expect("a Codex record");
+            assert_eq!(record.network_off, network_off, "{role}");
+            let denied = &record.denied_operations;
+            assert_eq!(
+                denied.iter().any(|operation| operation == "web_search"),
+                network_off,
+                "{role}: {denied:?}"
+            );
+            assert!(
+                denied.iter().any(|operation| operation == "mcp_tool_call"),
+                "{role}: {denied:?}"
+            );
+        }
     }
 
     #[test]

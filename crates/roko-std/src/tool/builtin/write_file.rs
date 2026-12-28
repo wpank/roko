@@ -22,7 +22,7 @@ pub const DESCRIPTION: &str = "Write the provided content to a file in the workt
 /// Build the [`ToolDef`] for `write_file`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Write,

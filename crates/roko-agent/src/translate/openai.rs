@@ -182,7 +182,10 @@ fn unsanitize_tool_name(name: &str) -> String {
 
 fn render_strict_tool(t: &ToolDef) -> serde_json::Value {
     match &t.source {
-        ToolSource::Builtin | ToolSource::Mcp { .. } | ToolSource::Plugin { .. } => {
+        ToolSource::Builtin
+        | ToolSource::Std
+        | ToolSource::Mcp { .. }
+        | ToolSource::Plugin { .. } => {
             let mut params = t.parameters.as_value().clone();
             // Strict mode requires additionalProperties: false on every
             // object schema — top level and all nested properties.
@@ -250,7 +253,10 @@ fn enforce_additional_properties_false(schema: &mut serde_json::Value) {
 
 fn render_tool(t: &ToolDef) -> serde_json::Value {
     match &t.source {
-        ToolSource::Builtin | ToolSource::Mcp { .. } | ToolSource::Plugin { .. } => {
+        ToolSource::Builtin
+        | ToolSource::Std
+        | ToolSource::Mcp { .. }
+        | ToolSource::Plugin { .. } => {
             serde_json::json!({
                 "type": "function",
                 "function": {
@@ -276,7 +282,7 @@ fn render_tool_with_source(source: &ToolSource, _t: &ToolDef) -> serde_json::Val
                 "knowledge_id": knowledge_id,
             },
         }),
-        // Builtin/Mcp/Plugin handled by callers; this is unreachable for them.
+        // Builtin/Std/Mcp/Plugin handled by callers; this is unreachable for them.
         _ => {
             serde_json::json!({ "type": "function", "function": { "name": sanitize_tool_name(&_t.name) } })
         }

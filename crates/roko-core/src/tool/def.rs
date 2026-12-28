@@ -298,9 +298,21 @@ impl Default for ToolSchema {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolSource {
-    /// Tool compiled into Roko's built-in registry.
+    /// Tool compiled into Roko: a chain tool, a crate's own tool such as
+    /// ACP's `retrieve`, or a definition that does not say where it comes
+    /// from, since this is the default ([`ToolDef::new`] sets it).
     #[default]
     Builtin,
+    /// One of roko-std's own sixteen tools, which roko-std's definitions mark
+    /// as its own. The role profiles are written in these tools' names, so
+    /// roko-agent's tool policy holds them to a role's name rules alone, and
+    /// every other tool, a [`Self::Builtin`] under one of their names
+    /// included, to the capabilities the role grants as well; roko-std's
+    /// registry refuses a second definition under one of their names. It is
+    /// a builtin in every other respect ([`Self::is_builtin`]). Written as
+    /// `{"type": "std"}`; a record that says `builtin` still reads as
+    /// [`Self::Builtin`].
+    Std,
     /// Tool discovered from an MCP server.
     Mcp {
         /// MCP server identifier that supplied the tool.
@@ -323,6 +335,16 @@ pub enum ToolSource {
         /// Plugin name that supplied the tool.
         name: String,
     },
+}
+
+impl ToolSource {
+    /// Whether the tool is compiled into roko and run by its own handlers
+    /// ([`Self::Builtin`], or roko-std's own, [`Self::Std`]), not served by
+    /// an MCP server, a plugin or a provider.
+    #[must_use]
+    pub const fn is_builtin(&self) -> bool {
+        matches!(self, Self::Builtin | Self::Std)
+    }
 }
 
 // ─── ToolDef ──────────────────────────────────────────────────────────────
@@ -562,6 +584,24 @@ mod tests {
         let decoded: ToolDef = serde_json::from_value(legacy).unwrap();
         assert_eq!(decoded.source, ToolSource::Builtin);
         assert_eq!(decoded.metadata, None);
+    }
+
+    /// SR2-10: roko-std's mark is a source of its own, `std`, which round
+    /// trips; a record written before it, which says `builtin`, still reads
+    /// as `Builtin`. Both are builtins.
+    #[test]
+    fn tool_source_std_round_trips_and_builtin_still_reads() {
+        let std = serde_json::to_value(ToolSource::Std).unwrap();
+        assert_eq!(std, serde_json::json!({"type": "std"}));
+        assert_eq!(
+            serde_json::from_value::<ToolSource>(std).unwrap(),
+            ToolSource::Std
+        );
+        let builtin: ToolSource =
+            serde_json::from_value(serde_json::json!({"type": "builtin"})).unwrap();
+        assert_eq!(builtin, ToolSource::Builtin);
+        assert!(ToolSource::Std.is_builtin() && ToolSource::Builtin.is_builtin());
+        assert!(!ToolSource::Plugin { name: "p".into() }.is_builtin());
     }
 
     #[test]

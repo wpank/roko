@@ -90,6 +90,7 @@ async fn projection_classifier_and_contract_pipeline() {
         governance: Vec::new(),
         recovery: Vec::new(),
         allowed_tools: Some(vec!["read_file".into()]),
+        allowed_tools_from_task: false,
         max_taint_level: roko_core::extension::CamelTaintLevel::External,
     };
     assert!(role.permits_tool("read_file"));
@@ -174,6 +175,7 @@ fn allowed_tools_intersects_with_forbidden_tools_correctly() {
         governance: vec![GovernanceRule::ForbiddenTools(vec!["bash".into()])],
         recovery: Vec::new(),
         allowed_tools: Some(vec!["bash".into(), "read_file".into()]),
+        allowed_tools_from_task: false,
         max_taint_level: roko_core::extension::CamelTaintLevel::External,
     };
     assert!(
@@ -200,6 +202,7 @@ fn a_contract_allowlist_refuses_a_tool_it_does_not_name() {
         governance: Vec::new(),
         recovery: Vec::new(),
         allowed_tools: Some(vec!["read_file".into()]),
+        allowed_tools_from_task: false,
         max_taint_level: roko_core::extension::CamelTaintLevel::External,
     };
     let ctx = ToolContext::new(

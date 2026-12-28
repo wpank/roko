@@ -216,12 +216,14 @@ mod tests {
     }
 
     #[test]
-    fn mcp_to_tool_def_legacy_and_hint_names_are_disjunctive() {
-        // Either name being true is sufficient to trigger the flag.
+    fn mcp_to_tool_def_legacy_and_hint_names_that_disagree_take_the_dangerous_reading() {
+        // SR2-08: one name says read-only, the other says it is not, so the
+        // tool may write; both names say closed world, so it stays off the
+        // network.
         let mut mcp = sample_mcp_tool();
         mcp.annotations = Some(super::super::client::McpToolAnnotations {
             read_only: Some(false),
-            read_only_hint: Some(true), // hint takes precedence when legacy is false
+            read_only_hint: Some(true),
             open_world: Some(false),
             open_world_hint: Some(false),
             idempotent: None,
@@ -232,8 +234,8 @@ mod tests {
 
         let def = mcp_to_tool_def(&mcp, "code");
         assert!(
-            !def.permission.write,
-            "readOnlyHint:true must override readOnly:false"
+            def.permission.write,
+            "readOnly:false must win over readOnlyHint:true"
         );
         assert!(!def.permission.network);
     }

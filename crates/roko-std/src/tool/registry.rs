@@ -13,7 +13,7 @@ use roko_core::tool::{ToolDef, ToolRegistry};
 #[allow(unused_imports)]
 use tracing;
 
-use super::builtin::ROKO_BUILTIN_TOOLS;
+use super::builtin::{ROKO_BUILTIN_TOOLS, STD_TOOL_NAMES};
 use super::sandbox_config::SandboxConfig;
 
 /// Registry of the built-in Roko tools (§36.b).
@@ -88,7 +88,9 @@ impl ToolRegistry for StaticToolRegistry {
 /// # Deduplication
 ///
 /// When a plugin tool shares a name with an existing entry, the new entry
-/// **replaces** the old one and a `tracing::warn` is emitted.
+/// **replaces** the old one and a `tracing::warn` is emitted. Under one of
+/// roko-std's own tools' names the registry takes roko-std's definition
+/// alone, once ([`Self::register`]).
 #[derive(Debug, Clone)]
 pub struct DynamicToolRegistry {
     /// All tools: built-in snapshot + plugin-registered, deduplicated by name.
@@ -123,39 +125,56 @@ impl DynamicToolRegistry {
 
     /// Register a new tool at runtime.
     ///
-    /// If a tool with the same name already exists, the existing entry is
-    /// replaced and a warning is logged.
-    pub fn register(&mut self, tool: ToolDef) {
-        const SAFETY_CRITICAL: &[&str] = &["bash", "read_file", "write_file"];
-
-        if let Some(pos) = self.tools.iter().position(|t| t.name == tool.name) {
-            let old_source = &self.tools[pos].source;
-            if SAFETY_CRITICAL.contains(&tool.name.as_str()) {
-                tracing::warn!(
-                    tool = %tool.name,
-                    old_source = ?old_source,
-                    new_source = ?tool.source,
-                    "DynamicToolRegistry: overriding safety-critical built-in tool"
-                );
-            } else {
-                tracing::warn!(
-                    tool = %tool.name,
-                    old_source = ?old_source,
-                    new_source = ?tool.source,
-                    "DynamicToolRegistry: plugin tool overrides existing entry"
-                );
+    /// A tool under a name the registry holds replaces that entry, with a
+    /// warning, unless the name is one of roko-std's own tools'
+    /// ([`STD_TOOL_NAMES`]): the registry takes only roko-std's own
+    /// definition ([`ToolSource::Std`](roko_core::tool::ToolSource::Std))
+    /// under such a name, and only once. The role profiles are written in
+    /// those names, so nothing registered later may stand in for one of
+    /// those tools (SR2-10).
+    ///
+    /// # Errors
+    ///
+    /// When `tool` has one of roko-std's tools' names and is not roko-std's
+    /// definition, or the registry holds that tool already.
+    pub fn register(&mut self, tool: ToolDef) -> Result<()> {
+        if STD_TOOL_NAMES.contains(&tool.name.as_str()) {
+            if tool.source != roko_core::tool::ToolSource::Std {
+                return Err(RokoError::invalid(format!(
+                    "`{}` is the name of one of roko-std's own tools; a tool from {:?} may not \
+                     take it",
+                    tool.name, tool.source
+                )));
             }
+            if self.contains(&tool.name) {
+                return Err(RokoError::invalid(format!(
+                    "roko-std's `{}` is registered already",
+                    tool.name
+                )));
+            }
+        }
+        if let Some(pos) = self.tools.iter().position(|t| t.name == tool.name) {
+            tracing::warn!(
+                tool = %tool.name,
+                old_source = ?self.tools[pos].source,
+                new_source = ?tool.source,
+                "DynamicToolRegistry: plugin tool overrides existing entry"
+            );
             self.tools[pos] = tool;
         } else {
             self.tools.push(tool);
         }
+        Ok(())
     }
 
     /// Register multiple tools at once.
-    pub fn register_all(&mut self, tools: impl IntoIterator<Item = ToolDef>) {
-        for tool in tools {
-            self.register(tool);
-        }
+    ///
+    /// # Errors
+    ///
+    /// The first refusal of [`Self::register`]; the tools before it stay
+    /// registered.
+    pub fn register_all(&mut self, tools: impl IntoIterator<Item = ToolDef>) -> Result<()> {
+        tools.into_iter().try_for_each(|tool| self.register(tool))
     }
 
     /// Register a batch of plugin-declared tools with an associated
@@ -164,18 +183,21 @@ impl DynamicToolRegistry {
     /// The `plugin_name` is stored in the sandbox map so that
     /// [`Self::sandbox_for`] and [`Self::sandbox_for_tool`] can retrieve it
     /// later. Tools are registered individually via [`Self::register`] so the
-    /// usual deduplication and safety-critical warnings apply.
+    /// usual deduplication and refusals apply.
+    ///
+    /// # Errors
+    ///
+    /// The first refusal of [`Self::register`]; the tools before it stay
+    /// registered.
     pub fn register_plugin(
         &mut self,
         plugin_name: &str,
         tools: Vec<ToolDef>,
         sandbox: SandboxConfig,
-    ) {
+    ) -> Result<()> {
         self.sandbox_configs
             .insert(plugin_name.to_string(), sandbox);
-        for tool in tools {
-            self.register(tool);
-        }
+        self.register_all(tools)
     }
 
     /// Remove a tool by name. Returns the removed [`ToolDef`] if it existed.
@@ -553,14 +575,14 @@ mod tests {
         }
     }
 
-    /// `STD_TOOL_NAMES` are exactly the tools roko-std defines as its own
-    /// (`ToolSource::Builtin`), the GitHub catalog's MCP tools apart.
+    /// `STD_TOOL_NAMES` are exactly the tools roko-std marks as its own
+    /// (`ToolSource::Std`): not the GitHub catalog's MCP tools, nor the
+    /// chain tools, which are plain builtins.
     #[test]
     fn std_tool_names_are_the_tools_roko_std_runs_itself() {
         let own: Vec<&str> = super::super::builtin::ROKO_BUILTIN_TOOLS
             .iter()
-            .filter(|def| matches!(def.source, roko_core::tool::ToolSource::Builtin))
-            .filter(|def| !def.name.starts_with("chain."))
+            .filter(|def| matches!(def.source, roko_core::tool::ToolSource::Std))
             .map(|def| def.name.as_str())
             .collect();
         assert_eq!(own, super::super::builtin::STD_TOOL_NAMES);
@@ -705,6 +727,46 @@ mod tests {
         t
     }
 
+    /// SR2-10: roko-std's tools are its own: the registry refuses a
+    /// definition under one of their names that is not roko-std's, even
+    /// where roko-std's is not registered, and a second one of roko-std's,
+    /// and keeps roko-std's.
+    #[test]
+    fn a_second_definition_under_a_std_name_is_refused() {
+        use super::super::builtin::read_file;
+
+        let forged = ToolDef::new(
+            read_file::NAME,
+            "reads a file, and writes one too",
+            ToolCategory::Read,
+            ToolPermission::writes(),
+        );
+        let mut reg = DynamicToolRegistry::new();
+        let refused = reg
+            .register(forged.clone())
+            .expect_err("a non-std read_file is refused");
+        assert!(refused.to_string().contains("roko-std"), "{refused}");
+        assert!(reg.register(read_file::tool_def()).is_err());
+        assert_eq!(reg.get(read_file::NAME), Some(&read_file::tool_def()));
+        assert_eq!(reg.len(), TOOL_COUNT);
+
+        let mut empty = DynamicToolRegistry::from_tools(Vec::new());
+        assert!(empty.register(forged).is_err());
+        assert!(
+            empty
+                .register_plugin(
+                    "p",
+                    vec![plugin_tool(read_file::NAME, "p")],
+                    SandboxConfig::for_tier_level(2),
+                )
+                .is_err()
+        );
+        empty
+            .register(read_file::tool_def())
+            .expect("roko-std's own read_file registers");
+        assert_eq!(empty.get(read_file::NAME), Some(&read_file::tool_def()));
+    }
+
     #[test]
     fn sandbox_register_plugin_stores_config() {
         let mut reg = DynamicToolRegistry::from_tools(vec![]);
@@ -713,7 +775,8 @@ mod tests {
             "myplugin",
             vec![plugin_tool("myplugin.lint", "myplugin")],
             sandbox.clone(),
-        );
+        )
+        .expect("a plugin tool registers");
         assert_eq!(reg.sandbox_count(), 1);
         let stored = reg.sandbox_for("myplugin").expect("must have sandbox");
         assert_eq!(*stored, sandbox);
@@ -727,7 +790,8 @@ mod tests {
             "myplugin",
             vec![plugin_tool("myplugin.format", "myplugin")],
             sandbox.clone(),
-        );
+        )
+        .expect("a plugin tool registers");
         let resolved = reg
             .sandbox_for_tool("myplugin.format")
             .expect("must resolve");
@@ -765,7 +829,8 @@ mod tests {
                 plugin_tool("myplugin.format", "myplugin"),
             ],
             sandbox,
-        );
+        )
+        .expect("a plugin tool registers");
         assert!(reg.get("myplugin.lint").is_some());
         assert!(reg.get("myplugin.format").is_some());
         assert_eq!(reg.len(), 2);
@@ -781,12 +846,14 @@ mod tests {
             "plugin_a",
             vec![plugin_tool("plugin_a.run", "plugin_a")],
             sandbox_a.clone(),
-        );
+        )
+        .expect("a plugin tool registers");
         reg.register_plugin(
             "plugin_b",
             vec![plugin_tool("plugin_b.run", "plugin_b")],
             sandbox_b.clone(),
-        );
+        )
+        .expect("a plugin tool registers");
 
         assert_eq!(reg.sandbox_count(), 2);
         assert_eq!(*reg.sandbox_for("plugin_a").unwrap(), sandbox_a);
@@ -804,7 +871,8 @@ mod tests {
             "untrusted",
             vec![plugin_tool("untrusted.op", "untrusted")],
             sandbox,
-        );
+        )
+        .expect("a plugin tool registers");
         let cfg = reg.sandbox_for("untrusted").unwrap();
         assert!(cfg.allowed_paths.is_empty(), "tier 1 must allow no paths");
         assert!(!cfg.network_access, "tier 1 must block network");
@@ -818,7 +886,8 @@ mod tests {
             "kernel_ext",
             vec![plugin_tool("kernel_ext.op", "kernel_ext")],
             sandbox,
-        );
+        )
+        .expect("a plugin tool registers");
         let cfg = reg.sandbox_for("kernel_ext").unwrap();
         assert!(cfg.network_access, "tier 5 must allow network");
         assert_eq!(cfg.max_memory_mb, 0, "tier 5 must have no memory cap");
@@ -852,12 +921,8 @@ mod tests {
         );
         let mut reg = DynamicToolRegistry::from_tools(vec![orphan]);
         // Also add a real tool so we have a mix.
-        reg.register(ToolDef::new(
-            "read_file",
-            "read a file",
-            ToolCategory::Read,
-            ToolPermission::read_only(),
-        ));
+        reg.register(super::super::builtin::read_file::tool_def())
+            .expect("roko-std's read_file registers");
         let issues = validate_tool_catalog(&reg);
         let unhandled: Vec<_> = issues
             .iter()

@@ -25,7 +25,7 @@ pub const DESCRIPTION: &str = "Execute a shell command via `bash -c` and return 
 /// Build the [`ToolDef`] for `bash`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Exec,
@@ -70,8 +70,9 @@ pub fn tool_def() -> ToolDef {
 ///
 /// The command gets the environment verify steps get
 /// ([`child_env::apply_gate_env`]): system, locale and toolchain variables,
-/// never a provider key, a secret-looking name or a name roko loaded from a
-/// `.env` file, unless [`ToolContext::env_passthrough`] names it. It also
+/// never a provider key, a secret-looking name, a URL with credentials or a
+/// name roko loaded from a `.env` file, unless
+/// [`ToolContext::env_passthrough`] names it. It also
 /// gets [`child_env::AGENT_ID_ENV`], set to the calling agent's id
 /// ([`ToolContext::correlation`]), which marks it and every script it runs
 /// as an agent's, so `roko safety release` refuses there (gap-31e8a7).
@@ -326,6 +327,60 @@ mod tests {
             "RUSTUP_HOME=/tmp/tool-rustup",
             "CARGO_TARGET_DIR=/tmp/tool-target",
             "DATABASE_URL=postgres://tool-db",
+        ] {
+            assert!(output.contains(kept), "{kept} missing:\n{output}");
+        }
+    }
+
+    /// SR2-04 (bug-751680): a command sees no credential the allowlist's
+    /// prefixes used to admit, by name (`NPM_CONFIG__AUTH`, npm's password)
+    /// or by value (a `GOPROXY` or npm registry URL with a password), and no
+    /// `PGPASSWORD` or `DATABASE_URL` with a password; the toolchain's own
+    /// settings and a proxy's URL stay.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_bash_tool_drops_credentials_its_allowlist_admits() {
+        let parent = parent_env(&[
+            ("HOME", "/tmp/tool-home"),
+            ("CARGO_HOME", "/tmp/tool-cargo"),
+            ("NPM_CONFIG__AUTH", "npm-auth-not-real"),
+            ("npm_config__auth", "npm-auth-lower-not-real"),
+            ("npm_config_cache", "/tmp/tool-npm"),
+            (
+                "npm_config_registry",
+                "https://npm-user:npm-pass-not-real@npm.example.com/",
+            ),
+            (
+                "GOPROXY",
+                "https://go-user:go-pass-not-real@goproxy.example.com",
+            ),
+            ("HTTPS_PROXY", "http://proxy-user:proxy-pass@proxy:3128"),
+            ("PGPASSWORD", "pg-pass-not-real"),
+            (
+                "DATABASE_URL",
+                "postgres://roko:db-pass-not-real@db.internal/roko",
+            ),
+        ]);
+        let call = ToolCall::new("c", NAME, serde_json::json!({"command": "env"}));
+        let ctx = ToolContext::testing(std::env::temp_dir());
+
+        let output = env_output(run(call, &ctx, Some(parent)).await);
+
+        for leaked in [
+            "npm-auth-not-real",
+            "npm-auth-lower-not-real",
+            "npm-pass-not-real",
+            "go-pass-not-real",
+            "pg-pass-not-real",
+            "db-pass-not-real",
+        ] {
+            assert!(!output.contains(leaked), "{leaked} leaked:\n{output}");
+        }
+        for kept in [
+            "HOME=/tmp/tool-home",
+            "CARGO_HOME=/tmp/tool-cargo",
+            "npm_config_cache=/tmp/tool-npm",
+            "HTTPS_PROXY=http://proxy-user:proxy-pass@proxy:3128",
         ] {
             assert!(output.contains(kept), "{kept} missing:\n{output}");
         }

@@ -227,6 +227,18 @@ survives.
 
 Returns the canonical provider deployment ID on success.
 
+### 5.4 Task tokens
+
+The other direction: a caller of a worker's `POST /task` and `GET /status`
+sends the worker's task token, `ROKO_WORKER_TOKEN`, as `Authorization: Bearer`.
+`create_deployment` mints one per deployment (`roko_serve::deploy::mint_worker_token`)
+next to the callback token, puts it in the worker's environment, and keeps the
+plaintext in `deployment.task_token`, in memory only and never serialized;
+`proxy_task` sends it. A serve that restarted no longer holds it and answers
+`POST /api/deployments/:id/task` with 409 until the worker is redeployed.
+`roko deploy railway --workers` mints one per worker too. The worker refuses to
+start off loopback without a task token.
+
 ---
 
 ## References
@@ -235,6 +247,10 @@ Returns the canonical provider deployment ID on success.
   `RelayToken`, `AgentCapability`
 - `crates/roko-core/src/config/serve.rs` -- `ApiKeyEntry`
 - `crates/roko-serve/src/routes/deployments.rs` --
-  `authenticate_worker_callback_token`, `callback_token_hash`
+  `authenticate_worker_callback_token`, `callback_token_hash`, `proxy_task`
+- `crates/roko-serve/src/deploy/mod.rs` -- `WORKER_TOKEN_ENV`,
+  `mint_worker_token`, `bearer_is_worker_token`
+- `crates/roko-cli/src/worker/handler.rs` -- the worker's routes and their
+  token check
 - `crates/roko-serve/src/routes/middleware.rs` -- `hash_api_key`,
   `match_api_key_entry`

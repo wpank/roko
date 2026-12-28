@@ -1379,14 +1379,9 @@ mod tests {
     use crate::http::HttpPostError;
     use crate::provider::ProviderError;
 
-    fn test_timeout(ms: u64) -> Duration {
-        let scaled = if std::env::var("CI").map(|v| v == "true").unwrap_or(false) {
-            ms * 10
-        } else {
-            ms
-        };
-        Duration::from_millis(scaled)
-    }
+    /// How long a wait for something that must happen may take. It ends as
+    /// soon as that happens, so it can be long enough for a loaded machine.
+    const DEADLINE: Duration = Duration::from_secs(30);
 
     #[derive(Clone, Debug)]
     struct RecordedRequest {
@@ -2181,7 +2176,7 @@ mod tests {
                 .await
         });
 
-        let first_chunk = timeout(test_timeout(500), event_rx.recv())
+        let first_chunk = timeout(DEADLINE, event_rx.recv())
             .await
             .expect("stream should emit before completion")
             .expect("stream channel open");
@@ -3652,7 +3647,7 @@ mod tests {
             .await
             .expect("the first call's task")
             .expect("the first call is served");
-        timeout(test_timeout(2_000), waiting)
+        timeout(DEADLINE, waiting)
             .await
             .expect("the second call goes out once the first has ended")
             .expect("the second call's task")

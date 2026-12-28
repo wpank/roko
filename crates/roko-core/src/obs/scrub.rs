@@ -5,12 +5,14 @@
 //! pipeline to prevent secrets from leaking into logs, traces, and signal
 //! bodies.
 //!
-//! Built-in patterns cover the most common leak vectors:
-//! - `sk-...` (`API_KEY`)
-//! - `ghp_...` / `gho_...` / `ghs_...` / `ghu_...` / `ghr_...` (`GitHub` tokens)
-//! - `xoxb-...` (`Slack` bot tokens)
-//! - `Bearer ...` (Authorization headers)
-//! - `ANTHROPIC_API_KEY=...` / `OPENAI_API_KEY=...` (env-var leaks)
+//! Its built-in patterns are, first, roko's one table of credential formats,
+//! [`secret_shapes`]: vendor key prefixes (`sk-`, `ghp_`, `github_pat_`,
+//! `xoxb-`, `AKIA`, `AIza`, `pplx-`, `csk-`, …), JWTs and PEM private keys,
+//! each redacted as `[REDACTED:<label>]`. roko-agent's tool-output scrubber
+//! redacts the same table, and blocks an attempt whose output holds one of
+//! them. Then come looser patterns that only context makes a secret:
+//! `Bearer …` (an Authorization header), `key-…`, and a provider key
+//! assigned in a command (`ANTHROPIC_API_KEY=…`).
 //!
 //! Custom patterns can be added at runtime via [`LogScrubber::add_pattern`].
 //!
@@ -19,9 +21,9 @@
 //! [`install_secret_scrubber`]. Persistence writers pass what they write
 //! through [`scrub_secrets`], [`scrub_secrets_in_json`] or
 //! [`scrub_secrets_in_jsonl`], which remove those exact values and never
-//! apply the heuristic patterns: a heuristic such as `sk-...` also matches
-//! ordinary text (the task id `mask-the-...`), and a record's ids must
-//! survive being written.
+//! apply the heuristic patterns: a heuristic such as `key-...` also matches
+//! ordinary text (the task id `key-rotation-for-serve-tokens`), and a
+//! record's ids must survive being written.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -81,42 +83,145 @@ impl std::fmt::Debug for LogScrubber {
     }
 }
 
-/// Built-in patterns covering common secret formats.
-fn builtin_patterns() -> Vec<ScrubPattern> {
-    // Each pattern captures the secret portion and replaces the whole match.
-    let raw = [
-        // GitHub personal access tokens.
-        (r"ghp_[A-Za-z0-9]{36}", "[REDACTED:GITHUB_PAT]"),
-        // API keys (require 20+ chars after prefix to avoid false positives like `sk-short`).
-        (r"sk-[A-Za-z0-9-]{20,}", "[REDACTED:API_KEY]"),
-        // Slack bot tokens.
-        (r"xoxb-[0-9]+-[A-Za-z0-9]+", "[REDACTED:SLACK_BOT_TOKEN]"),
-        // Anthropic / OpenAI API keys: sk-ant-..., sk-proj-..., sk-... (20+ chars)
-        (r"sk-[A-Za-z0-9_-]{20,}", REDACTED),
-        // Generic `key-...` API key prefix (Perplexity pplx-..., and similar services that
-        // use a `key-<token>` format with 20+ chars after the prefix).
-        (r"key-[A-Za-z0-9_-]{20,}", "[REDACTED:API_KEY]"),
-        // GitHub tokens beyond the PAT shape above.
-        (r"gh[pousr]_[A-Za-z0-9_]{16,}", REDACTED),
-        // Bearer tokens in authorization headers (value after "Bearer ")
-        (r"(?i)Bearer\s+[A-Za-z0-9_.+/=-]{10,}", REDACTED),
-        // Env-var leak: ANTHROPIC_API_KEY=<value>
-        (r"ANTHROPIC_API_KEY=[^\s]+", REDACTED),
-        // Env-var leak: OPENAI_API_KEY=<value>
-        (r"OPENAI_API_KEY=[^\s]+", REDACTED),
-        // Env-var leak: PERPLEXITY_API_KEY=<value>
-        (r"PERPLEXITY_API_KEY=[^\s]+", REDACTED),
-        // Env-var leak: CEREBRAS_API_KEY=<value>
-        (r"CEREBRAS_API_KEY=[^\s]+", REDACTED),
-        // Env-var leak: GEMINI_API_KEY=<value>
-        (r"GEMINI_API_KEY=[^\s]+", REDACTED),
-    ];
-    raw.iter()
-        .map(|p| {
-            ScrubPattern::with_replacement(p.0, p.1).unwrap_or_else(|e| {
-                panic!("built-in scrub pattern {:?} failed to compile: {e}", p.0)
+/// A credential known by its exact format: a vendor's key prefix, a JWT or a
+/// PEM private key ([`secret_shapes`]).
+#[derive(Debug)]
+pub struct SecretShape {
+    /// What the credential is, as a redaction names it:
+    /// `[REDACTED:GITHUB_PAT]`.
+    pub label: &'static str,
+    /// Matches one whole credential of this shape.
+    pub regex: regex::Regex,
+}
+
+/// The labels and patterns of [`secret_shapes`], whose doc says how each is
+/// bounded.
+const SECRET_SHAPE_PATTERNS: &[(&str, &str)] = &[
+    // Anthropic (`sk-ant-api03-…`), OpenAI (`sk-proj-…`, `sk-…`) and other
+    // `sk-` keys.
+    ("API_KEY", r"\bsk-[A-Za-z0-9_-]{20,}"),
+    // GitHub personal access tokens: classic and fine-grained.
+    (
+        "GITHUB_PAT",
+        r"\b(?:ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})",
+    ),
+    // Other GitHub tokens: OAuth, user-to-server, server-to-server, refresh.
+    ("GITHUB_TOKEN", r"\bgh[ousr]_[A-Za-z0-9]{16,}"),
+    ("GITLAB_PAT", r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    // Slack: bot `xoxb-`, user `xoxp-`, app-level `xapp-` and the other
+    // `xox?-` kinds.
+    ("SLACK_TOKEN", r"\b(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}"),
+    // AWS access key ids: long-term `AKIA`, temporary (STS) `ASIA`.
+    ("AWS_ACCESS_KEY_ID", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    // Google API keys (Gemini, Maps, Firebase): `AIza` and 35 more.
+    ("GOOGLE_API_KEY", r"\bAIza[0-9A-Za-z_-]{35}"),
+    ("PERPLEXITY_API_KEY", r"\bpplx-[A-Za-z0-9]{20,}"),
+    ("CEREBRAS_API_KEY", r"\bcsk-[A-Za-z0-9]{20,}"),
+    (
+        "JWT",
+        r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{16,}",
+    ),
+    // RSA, EC, DSA, OpenSSH, PKCS#8 (plain or encrypted) and PGP private
+    // keys, with raw or JSON-escaped line breaks.
+    (
+        "PRIVATE_KEY",
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:\r?\n|\\[rn])+[A-Za-z0-9+/=]{64,}(?:(?:\r?\n|\\[rn])+[A-Za-z0-9+/=]+)*)",
+    ),
+];
+
+/// roko's one table of credential formats, compiled once per process: the
+/// shapes [`LogScrubber::new`] redacts as `[REDACTED:<label>]`, roko-agent's
+/// tool-output scrubber redacts as `[REDACTED]`, and an attempt's output may
+/// not hold (roko-agent's `high_confidence_secret`, which rejects it): vendor
+/// key prefixes (`sk-`, `ghp_`, `github_pat_`, `gho_`, `glpat-`, `xoxb-`,
+/// `xoxp-`, `xapp-`, `AKIA`, `ASIA`, `AIza`, `pplx-`, `csk-`), JWTs and PEM
+/// private keys.
+///
+/// False positives are kept low in two ways. Every vendor prefix must start
+/// a word (`\b`), so it does not match inside a longer one: `mask-the-...`
+/// holds no `sk-` key and `desk-...` no `csk-` one. And each shape asks for
+/// the length its credentials have, so a bare prefix in prose or a test
+/// stand-in (`sk-short`, `pplx-key`) is none. A JWT is bounded by its
+/// structure: three `.`-separated base64url segments, the first two starting
+/// with `eyJ` (`{"` encoded, so both decode to JSON objects), and a signature
+/// of at least 16 characters (an HMAC-SHA256 one has 43); a single base64
+/// blob that starts with `eyJ`, such as a pagination cursor, or a token
+/// without a signature does not match. A PEM private key runs from its
+/// `BEGIN` line to its `END` line, or, in text cut off before one, over the
+/// base64 lines that follow it, the first a full line of at least 64
+/// characters; a `BEGIN` line quoted in prose is none.
+///
+/// # Panics
+///
+/// Never in practice: the patterns are constants, and a test compiles them.
+#[must_use]
+pub fn secret_shapes() -> &'static [SecretShape] {
+    static SHAPES: std::sync::OnceLock<Vec<SecretShape>> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| {
+        SECRET_SHAPE_PATTERNS
+            .iter()
+            .map(|&(label, pattern)| SecretShape {
+                label,
+                regex: regex::Regex::new(pattern).unwrap_or_else(|error| {
+                    panic!("secret shape {label} failed to compile: {error}")
+                }),
             })
+            .collect()
+    })
+}
+
+/// Whether `text` holds a credential of one of the [`secret_shapes`].
+#[must_use]
+pub fn holds_secret_shape(text: &str) -> bool {
+    secret_shapes()
+        .iter()
+        .any(|shape| shape.regex.is_match(text))
+}
+
+/// Patterns that only context makes a secret, which [`LogScrubber::new`]
+/// applies after the [`secret_shapes`]: they also match ordinary text, so
+/// they stay out of that table.
+const CONTEXT_PATTERNS: &[(&str, &str)] = &[
+    // A `key-…` API key, the shape Mailgun's legacy keys have.
+    (r"\bkey-[A-Za-z0-9_-]{20,}", "[REDACTED:API_KEY]"),
+    // The credential in an Authorization header.
+    (r"(?i)Bearer\s+[A-Za-z0-9_.+/=-]{10,}", REDACTED),
+    // A provider key assigned in a command or an environment dump, whatever
+    // its value looks like.
+    (
+        r"(?:ANTHROPIC|OPENAI|PERPLEXITY|CEREBRAS|GEMINI)_API_KEY=[^\s]+",
+        REDACTED,
+    ),
+];
+
+/// The built-in patterns of [`LogScrubber::new`]: the [`secret_shapes`],
+/// then the [`CONTEXT_PATTERNS`]. Compiled once per process and cloned
+/// (a clone of a compiled regex shares it).
+fn builtin_patterns() -> Vec<ScrubPattern> {
+    static CONTEXT: std::sync::OnceLock<Vec<(regex::Regex, &str)>> = std::sync::OnceLock::new();
+    let context = CONTEXT.get_or_init(|| {
+        CONTEXT_PATTERNS
+            .iter()
+            .map(|&(pattern, replacement)| {
+                let regex = regex::Regex::new(pattern).unwrap_or_else(|error| {
+                    panic!("built-in scrub pattern {pattern:?} failed to compile: {error}")
+                });
+                (regex, replacement)
+            })
+            .collect()
+    });
+    secret_shapes()
+        .iter()
+        .map(|shape| ScrubPattern {
+            regex: shape.regex.clone(),
+            replacement: format!("[REDACTED:{}]", shape.label),
+            literal_len: None,
         })
+        .chain(context.iter().map(|(regex, replacement)| ScrubPattern {
+            regex: regex.clone(),
+            replacement: (*replacement).to_string(),
+            literal_len: None,
+        }))
         .collect()
 }
 
@@ -541,7 +646,7 @@ mod tests {
         let input = "Authorization: xoxb-1234567890-abcdefghijklmnopqrstuv";
         let output = scrubber.scrub(input);
         assert!(!output.contains("xoxb-"));
-        assert!(output.contains("[REDACTED:SLACK_BOT_TOKEN]"));
+        assert!(output.contains("[REDACTED:SLACK_TOKEN]"));
     }
 
     #[test]
@@ -636,7 +741,7 @@ mod tests {
         let input = "org token: gho_ABCDEFGHIJKLMNOPqrstuvwx";
         let output = scrubber.scrub(input);
         assert!(!output.contains("gho_"));
-        assert!(output.contains(REDACTED));
+        assert!(output.contains("[REDACTED:GITHUB_TOKEN]"));
     }
 
     #[test]
@@ -748,11 +853,11 @@ mod tests {
         scrubber
             .add_literal_value("canary-literal-9f3e", "CANARY")
             .unwrap();
-        // `sk-...` inside a task id matches a heuristic, not a literal.
-        let text = "task mask-the-secret-values-in-logs saw canary-literal-9f3e";
+        // A task id shaped like `key-...` matches a heuristic, not a literal.
+        let text = "task key-rotation-for-serve-tokens saw canary-literal-9f3e";
         assert_eq!(
             scrubber.scrub_literals(text),
-            "task mask-the-secret-values-in-logs saw [REDACTED:CANARY]"
+            "task key-rotation-for-serve-tokens saw [REDACTED:CANARY]"
         );
         assert!(scrubber.scrub(text).contains("[REDACTED:API_KEY]"));
         assert!(matches!(
@@ -760,7 +865,133 @@ mod tests {
             Cow::Borrowed(_)
         ));
         assert!(scrubber.contains_literal(text));
-        assert!(!scrubber.contains_literal("mask-the-secret-values-in-logs"));
+        assert!(!scrubber.contains_literal("key-rotation-for-serve-tokens"));
+    }
+
+    /// SR2-07 (gap-ad42f5): every shape of roko's one table of credential
+    /// formats is redacted by `LogScrubber::new()`, under its label, with
+    /// the text around it kept. A shape added to the table needs a row here.
+    #[test]
+    fn every_secret_shape_is_redacted_by_the_log_scrubber() {
+        let fine_grained_pat = format!("github_pat_11{}_{}", "A".repeat(20), "b".repeat(59));
+        let pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        let pem =
+            format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\nMwIDAQAB\n-----END PRIVATE KEY-----");
+        let rows: Vec<(&str, String)> = vec![
+            (
+                "API_KEY",
+                "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-ABCDEF_ghij".to_string(),
+            ),
+            (
+                "API_KEY",
+                "sk-proj-abcdefghijklmnopqrstuvwxyz012345".to_string(),
+            ),
+            (
+                "GITHUB_PAT",
+                "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123".to_string(),
+            ),
+            ("GITHUB_PAT", fine_grained_pat),
+            (
+                "GITHUB_TOKEN",
+                "gho_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123".to_string(),
+            ),
+            (
+                "GITHUB_TOKEN",
+                "ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123".to_string(),
+            ),
+            ("GITLAB_PAT", "glpat-abcdefghij0123456789".to_string()),
+            (
+                "SLACK_TOKEN",
+                "xoxb-1234567890-1234567890123-abcdefghijklmnopqrstuvwx".to_string(),
+            ),
+            (
+                "SLACK_TOKEN",
+                "xoxp-1234567890-1234567890-1234567890123-0123456789abcdef".to_string(),
+            ),
+            (
+                "SLACK_TOKEN",
+                "xapp-1-A0123456789-1234567890123-0123456789abcdef".to_string(),
+            ),
+            ("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE".to_string()),
+            ("AWS_ACCESS_KEY_ID", "ASIAIOSFODNN7EXAMPLE".to_string()),
+            (
+                "GOOGLE_API_KEY",
+                "AIzaSyA-abcdefghijklmnopqrstuvwxyz01234".to_string(),
+            ),
+            (
+                "PERPLEXITY_API_KEY",
+                format!("pplx-{}", "a1b2c3d4".repeat(6)),
+            ),
+            ("CEREBRAS_API_KEY", format!("csk-{}", "e5f6g7h8".repeat(6))),
+            (
+                "JWT",
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c".to_string(),
+            ),
+            ("PRIVATE_KEY", pem.clone()),
+            (
+                "PRIVATE_KEY",
+                pem.replace("PRIVATE KEY", "RSA PRIVATE KEY"),
+            ),
+            (
+                "PRIVATE_KEY",
+                pem.replace("PRIVATE KEY", "ENCRYPTED PRIVATE KEY"),
+            ),
+            (
+                "PRIVATE_KEY",
+                pem.replace("PRIVATE KEY", "PGP PRIVATE KEY BLOCK"),
+            ),
+            // In a JSON string, with escaped line breaks.
+            ("PRIVATE_KEY", pem.replace('\n', "\\n")),
+            // Cut off before its END line.
+            (
+                "PRIVATE_KEY",
+                format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{pem_body}\n{pem_body}"),
+            ),
+        ];
+        let scrubber = LogScrubber::new();
+        for (label, secret) in &rows {
+            let text = format!("before {secret} after");
+            let scrubbed = scrubber.scrub(&text);
+            assert_eq!(
+                scrubbed,
+                format!("before [REDACTED:{label}] after"),
+                "{label}: {secret}"
+            );
+        }
+        for shape in secret_shapes() {
+            assert!(
+                rows.iter().any(|(label, _)| *label == shape.label),
+                "no row redacts {}",
+                shape.label
+            );
+        }
+    }
+
+    /// SR2-07 (gap-ad42f5): text that only looks like a credential holds
+    /// none of the shapes: a prefix inside a longer word, a bare prefix, a
+    /// base64 blob that starts with `eyJ`, a token without a signature, a
+    /// PEM header without a key.
+    #[test]
+    fn secret_shapes_leave_ordinary_text_alone() {
+        for text in [
+            "task mask-the-secret-values-in-logs",
+            "desk-abcdefghijklmnopqrstuvwxyz0123",
+            "a sk-short key",
+            "PerplexitySearchClient::new(\"pplx-key\")",
+            "model pplx-embed-v1-4b, id chatcmpl-pplx-001",
+            "token=xoxb-1234 here",
+            "ghp_short and github_pat_short",
+            "AKIA alone, AKIAIOSFODNN7EXAMPLEXYZ0123 too long",
+            "cursor eyJvZmZzZXQiOjEwfQ next",
+            "unsigned eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0. token",
+            "Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature",
+            "the parser looks for -----BEGIN PRIVATE KEY----- first",
+            "commit 0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(!holds_secret_shape(text), "{text}");
+        }
+        let clean = "task mask-the-secret-values-in-logs, model pplx-embed-v1-4b";
+        assert_eq!(LogScrubber::new().scrub(clean), clean);
     }
 
     fn literal_scrubber(secrets: &[(&str, &str)]) -> LogScrubber {

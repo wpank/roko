@@ -867,6 +867,7 @@ impl CliRuntime for RokoCliRuntime {
                     DecideError::AlreadyDecided(id, outcome) => {
                         EffectDecisionError::AlreadyDecided(id, outcome.to_string())
                     }
+                    DecideError::InFlight(id) => EffectDecisionError::InFlight(id),
                     DecideError::Io(error) => EffectDecisionError::Failed(error.to_string()),
                 })?;
         serde_json::to_value(record).map_err(|error| EffectDecisionError::Failed(error.to_string()))

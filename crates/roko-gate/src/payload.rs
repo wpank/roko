@@ -357,14 +357,26 @@ impl BuildSystem {
     /// Returns `true` when the build system's program binary exists on `PATH`.
     #[must_use]
     pub fn is_available(&self) -> bool {
-        let program = self.program();
-        let path_var = std::env::var("PATH").unwrap_or_default();
-        for dir in std::env::split_paths(&path_var) {
-            if dir.join(program).is_file() {
-                return true;
-            }
+        self.is_on_path(std::env::var_os("PATH").as_deref())
+    }
+
+    /// Whether the program runs for `cmd`: whether it is a file in a
+    /// directory of the `PATH` that `cmd` sets (the check environment sets
+    /// one), or of roko's own `PATH` when `cmd` sets none. A gate asks this
+    /// of the command it is about to run, so a payload that gives its check
+    /// a `PATH` of its own is checked against that one.
+    #[must_use]
+    pub fn is_available_to(self, cmd: &std::process::Command) -> bool {
+        match cmd.get_envs().find(|(name, _)| *name == "PATH") {
+            Some((_, path)) => self.is_on_path(path),
+            None => self.is_available(),
         }
-        false
+    }
+
+    fn is_on_path(self, path: Option<&std::ffi::OsStr>) -> bool {
+        path.is_some_and(|path| {
+            std::env::split_paths(path).any(|dir| dir.join(self.program()).is_file())
+        })
     }
 }
 
@@ -595,6 +607,29 @@ mod tests {
     fn cargo_is_available_on_dev_machine() {
         // On any machine running `cargo test`, cargo must be on PATH.
         assert!(BuildSystem::Cargo.is_available());
+    }
+
+    /// A command's own `PATH` decides whether its program is found; a
+    /// command that sets none is looked up on roko's.
+    #[test]
+    fn a_commands_own_path_decides_whether_its_program_is_available() {
+        let empty = TempDir::new().expect("tempdir");
+        let tools = TempDir::new().expect("tempdir");
+        write_marker(tools.path(), "cargo");
+        let with_path = |dir: &Path| {
+            let mut cmd = std::process::Command::new("cargo");
+            cmd.env("PATH", dir);
+            cmd
+        };
+        assert!(!BuildSystem::Cargo.is_available_to(&with_path(empty.path())));
+        assert!(BuildSystem::Cargo.is_available_to(&with_path(tools.path())));
+        let mut removed = std::process::Command::new("cargo");
+        removed.env_remove("PATH");
+        assert!(!BuildSystem::Cargo.is_available_to(&removed));
+        assert_eq!(
+            BuildSystem::Cargo.is_available_to(&std::process::Command::new("cargo")),
+            BuildSystem::Cargo.is_available()
+        );
     }
 
     #[test]

@@ -151,7 +151,7 @@ reason and, when applicable, the endpoint that owns the data.
 | Area | Paths |
 |------|-------|
 | Subscriptions | `GET /api/subscriptions/relay/status` (subscriptions themselves are config: `[[subscriptions]]` and `.roko/subscriptions/`, loaded at start) |
-| Deployments | `GET/POST /api/deployments`, `GET/DELETE /api/deployments/{id}`, `GET /api/deployments/{id}/logs`, `POST /api/deployments/{id}/task`, `POST /api/deployments/callback` |
+| Deployments | `GET/POST /api/deployments`, `GET/DELETE /api/deployments/{id}`, `GET /api/deployments/{id}/logs`, `POST /api/deployments/{id}/task` (proxied to the worker with its task token, which serve mints at deploy and holds in memory only), `POST /api/deployments/{id}/callback` (the worker's callback token) |
 | Config | `GET/PUT /api/config`, `POST /api/config/reload` |
 | Providers | `GET /api/providers/`, `GET /api/providers/{id}/health`, `POST /api/providers/{id}/test`, `GET /api/models/`, `GET /api/models/routing/explain` |
 

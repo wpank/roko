@@ -4,14 +4,6 @@ use std::path::{Path, PathBuf};
 
 pub use crate::plan::plans_dir;
 
-/// Return the relative plans directory (no workspace root prefix).
-///
-/// Used by cloud execution where the workspace root is not yet known.
-#[must_use]
-pub fn relative_plans_dir() -> PathBuf {
-    PathBuf::from("plans")
-}
-
 /// The workspace plans directory ([`plans_dir`]) relative to `workdir`:
 /// `plans`, or `.roko/plans` in a workspace that keeps its plans there. For
 /// prompts that tell an agent where to write plans.

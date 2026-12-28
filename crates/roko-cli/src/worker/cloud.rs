@@ -13,6 +13,19 @@
 //! `.git/config` (a proxy, `sslVerify = false`, an `insteadOf`, a credential
 //! helper), and none of them may reach the push that carries the credential
 //! (gap-46c6b6).
+//!
+//! A task's params name its work and nothing else (SR2-01): the repository,
+//! as a GitHub owner and name, the plan, as a slug, the PR's base, title and
+//! body, and the job's GitHub token. The program the PR is opened through and
+//! the directories the worker works in come from the worker's own environment
+//! ([`CloudSettings`]); a task that names one is refused
+//! ([`WORKER_OWNED_PARAMS`]). The owner, name and slug become path segments
+//! (the clone is `<workspace_dir>/<repo>`, the plan `<plans>/<slug>`) and a
+//! URL, so [`CloudExecution::from_params`] lets through only plain names,
+//! before anything touches the disk. With no token of its own, a task uses
+//! the worker's only when its environment sets one explicitly
+//! (`ROKO_WORKER_GITHUB_TOKEN`); never `GITHUB_TOKEN`, which a deploy may
+//! forward for other reasons.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,24 +35,119 @@ use anyhow::{Context, Result, anyhow, bail};
 use roko_agent::mcp::{McpClient, StdioTransport};
 use roko_agent::process::apply_credential_scrub;
 use roko_core::child_env::CredentialScrub;
-use serde::Deserialize;
 use serde_json::json;
+use tracing::info;
 
 use crate::graph_execution::batch::{
     BATCH_BRANCH_PREFIX, new_batch_run_id, resolve_worktree_per_task,
 };
 use crate::graph_execution::plan_runner::run_graph_plan_in_run;
 use crate::serve::deploy::CloudExecutionConfig;
-use crate::workspace_paths::relative_plans_dir;
+use crate::workspace_paths::plans_dir;
+
+/// Where the worker clones a job's repository (default `/tmp/roko-workspace`).
+const WORKSPACE_DIR_ENV: &str = "ROKO_WORKER_WORKSPACE_DIR";
+/// The command that runs the GitHub MCP server (default `roko-mcp-github`).
+const GITHUB_MCP_COMMAND_ENV: &str = "ROKO_WORKER_GITHUB_MCP_COMMAND";
+/// The GitHub MCP server's arguments, separated by whitespace.
+const GITHUB_MCP_ARGS_ENV: &str = "ROKO_WORKER_GITHUB_MCP_ARGS";
+/// The worker's own GitHub token, for a task that carries none.
+const GITHUB_TOKEN_ENV: &str = "ROKO_WORKER_GITHUB_TOKEN";
+
+/// What the worker's own environment sets for every cloud task.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CloudSettings {
+    /// The directory the job's clone goes in, as `<workspace_dir>/<repo>`.
+    pub workspace_dir: PathBuf,
+    /// The command that runs the GitHub MCP server the PR is opened through.
+    pub github_mcp_command: String,
+    /// That command's arguments.
+    pub github_mcp_args: Vec<String>,
+    /// The token a task that carries no `github_token` uses; with none, such
+    /// a task is refused.
+    pub github_token: Option<String>,
+}
+
+impl CloudSettings {
+    /// The settings in the worker's environment.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let var = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        };
+        Self {
+            workspace_dir: var(WORKSPACE_DIR_ENV).map_or_else(
+                || CloudExecutionConfig::default().workspace_dir,
+                PathBuf::from,
+            ),
+            github_mcp_command: var(GITHUB_MCP_COMMAND_ENV)
+                .unwrap_or_else(|| "roko-mcp-github".to_string()),
+            github_mcp_args: var(GITHUB_MCP_ARGS_ENV)
+                .map(|args| args.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_default(),
+            github_token: var(GITHUB_TOKEN_ENV),
+        }
+    }
+}
+
+impl std::fmt::Debug for CloudSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudSettings")
+            .field("workspace_dir", &self.workspace_dir)
+            .field("github_mcp_command", &self.github_mcp_command)
+            .field("github_mcp_args", &self.github_mcp_args)
+            .field(
+                "github_token",
+                &self.github_token.as_ref().map(|_| "<withheld>"),
+            )
+            .finish()
+    }
+}
+
+/// The task params that once chose a command or a path, each with what sets
+/// it now.
+///
+/// A task that names one is refused: its body could run any program as the
+/// worker's user, or point the worker at any directory.
+pub const WORKER_OWNED_PARAMS: [(&str, &str); 4] = [
+    (
+        "github_mcp_command",
+        "the worker's ROKO_WORKER_GITHUB_MCP_COMMAND sets it",
+    ),
+    (
+        "github_mcp_args",
+        "the worker's ROKO_WORKER_GITHUB_MCP_ARGS sets them",
+    ),
+    (
+        "workspace_dir",
+        "the worker's ROKO_WORKER_WORKSPACE_DIR sets it",
+    ),
+    (
+        "plan_dir",
+        "the plan is plan_slug's, in the clone's plans directory",
+    ),
+];
+
+/// The first of [`WORKER_OWNED_PARAMS`] `params` names, with what sets it.
+#[must_use]
+pub fn worker_owned_param(
+    params: &HashMap<String, String>,
+) -> Option<(&'static str, &'static str)> {
+    WORKER_OWNED_PARAMS
+        .into_iter()
+        .find(|(name, _)| params.contains_key(*name))
+}
 
 /// Cloud execution parameters for a single plan run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CloudExecution {
     /// GitHub repository owner.
     pub owner: String,
     /// GitHub repository name.
     pub repo: String,
-    /// GitHub token used for clone/push and MCP auth.
+    /// The job's GitHub token, for the clone and the push.
     pub github_token: String,
     /// Plan slug used for branch naming.
     pub plan_slug: String,
@@ -55,7 +163,96 @@ pub struct CloudExecution {
     pub github_mcp_args: Vec<String>,
 }
 
+impl std::fmt::Debug for CloudExecution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudExecution")
+            .field("owner", &self.owner)
+            .field("repo", &self.repo)
+            .field("github_token", &"<withheld>")
+            .field("plan_slug", &self.plan_slug)
+            .field("base_branch", &self.base_branch)
+            .field("pr_title", &self.pr_title)
+            .field("pr_body", &self.pr_body)
+            .field("github_mcp_command", &self.github_mcp_command)
+            .field("github_mcp_args", &self.github_mcp_args)
+            .finish()
+    }
+}
+
 impl CloudExecution {
+    /// The execution a task's `params` ask for, with what the worker's own
+    /// `settings` set.
+    ///
+    /// The repository is `github_owner` and `github_repo`, or `repo_url`
+    /// (`https://github.com/<owner>/<repo>` or `git@github.com:<owner>/<repo>`),
+    /// and the plan `plan_slug`; each must be a plain name
+    /// (`[A-Za-z0-9][A-Za-z0-9._-]*`). The token is the task's `github_token`, or else
+    /// the worker's `ROKO_WORKER_GITHUB_TOKEN`. No error holds a param's value.
+    ///
+    /// # Errors
+    ///
+    /// When a param is missing or not a plain name, or when the task carries
+    /// no token and the worker has none of its own.
+    pub fn from_params(params: &HashMap<String, String>, settings: &CloudSettings) -> Result<Self> {
+        let (owner, repo) = match (params.get("github_owner"), params.get("github_repo")) {
+            (Some(owner), Some(repo)) => {
+                plain_name("github_owner", owner)?;
+                plain_name("github_repo", repo)?;
+                (owner.clone(), repo.clone())
+            }
+            _ => {
+                let url = params.get("repo_url").ok_or_else(|| {
+                    anyhow!("missing params: github_owner and github_repo, or repo_url")
+                })?;
+                let (owner, repo) = parse_owner_repo(url)?;
+                plain_name("repo_url's owner", &owner)?;
+                plain_name("repo_url's repository", &repo)?;
+                (owner, repo)
+            }
+        };
+        let plan_slug = params
+            .get("plan_slug")
+            .ok_or_else(|| anyhow!("missing param: plan_slug"))?;
+        plain_name("plan_slug", plan_slug)?;
+
+        let github_token = match params.get("github_token").filter(|token| !token.is_empty()) {
+            Some(token) => token.clone(),
+            None => {
+                let token = settings.github_token.clone().ok_or_else(|| {
+                    anyhow!(
+                        "missing param: github_token (this worker has no \
+                         ROKO_WORKER_GITHUB_TOKEN of its own to use instead)"
+                    )
+                })?;
+                info!(
+                    "the task carries no github_token: it uses the worker's ROKO_WORKER_GITHUB_TOKEN"
+                );
+                token
+            }
+        };
+
+        let branch = format!("impl/{plan_slug}");
+        Ok(Self {
+            owner,
+            repo,
+            github_token,
+            plan_slug: plan_slug.clone(),
+            base_branch: params
+                .get("base_branch")
+                .cloned()
+                .unwrap_or_else(|| "main".to_string()),
+            pr_title: params
+                .get("pr_title")
+                .cloned()
+                .unwrap_or_else(|| format!("Implement {plan_slug}")),
+            pr_body: params.get("pr_body").cloned().unwrap_or_else(|| {
+                format!("Automated implementation for plan `{plan_slug}`.\n\nBranch: `{branch}`")
+            }),
+            github_mcp_command: settings.github_mcp_command.clone(),
+            github_mcp_args: settings.github_mcp_args.clone(),
+        })
+    }
+
     /// Branch name used for implementation work.
     #[must_use]
     pub fn branch_name(&self) -> String {
@@ -69,127 +266,28 @@ impl CloudExecution {
     }
 }
 
-/// Parse cloud execution params from a template invocation.
-#[derive(Debug, Deserialize)]
-pub struct CloudExecutionParams {
-    /// Repository owner.
-    pub github_owner: String,
-    /// Repository name.
-    pub github_repo: String,
-    /// GitHub token.
-    pub github_token: String,
-    /// Plan slug / branch slug.
-    pub plan_slug: String,
-    /// Optional base branch. Defaults to `main`.
-    #[serde(default)]
-    pub base_branch: Option<String>,
-    /// Optional PR title override.
-    #[serde(default)]
-    pub pr_title: Option<String>,
-    /// Optional PR body override.
-    #[serde(default)]
-    pub pr_body: Option<String>,
-    /// Optional plan directory relative to the cloned workspace.
-    #[serde(default)]
-    pub plan_dir: Option<PathBuf>,
-    /// Optional workspace root directory. Defaults to `/tmp/roko-workspace`.
-    #[serde(default)]
-    pub workspace_dir: Option<PathBuf>,
-    /// Optional GitHub MCP command override.
-    #[serde(default)]
-    pub github_mcp_command: Option<String>,
-    /// Optional GitHub MCP args override.
-    #[serde(default)]
-    pub github_mcp_args: Option<Vec<String>>,
+/// Whether `name` is a plain name: an ASCII letter or digit, then letters,
+/// digits, `.`, `_` or `-` (`^[A-Za-z0-9][A-Za-z0-9._-]*$`). It cannot be
+/// `.` or `..` and holds no `/`, so joined to a directory it names a child
+/// of that directory.
+fn is_plain_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-impl CloudExecutionParams {
-    /// Parse execution parameters from a flat string map.
-    pub fn from_map(params: &HashMap<String, String>) -> Result<Self> {
-        let (github_owner, github_repo) = match (
-            params.get("github_owner").cloned(),
-            params.get("github_repo").cloned(),
-        ) {
-            (Some(owner), Some(repo)) => (owner, repo),
-            _ => parse_owner_repo(params.get("repo_url").ok_or_else(|| {
-                anyhow!("missing required params: github_owner/github_repo or repo_url")
-            })?)?,
-        };
-
-        Ok(Self {
-            github_owner,
-            github_repo,
-            github_token: params
-                .get("github_token")
-                .cloned()
-                .or_else(|| std::env::var("GITHUB_TOKEN").ok())
-                .ok_or_else(|| anyhow!("missing required param: github_token"))?,
-            plan_slug: params
-                .get("plan_slug")
-                .cloned()
-                .ok_or_else(|| anyhow!("missing required param: plan_slug"))?,
-            base_branch: params.get("base_branch").cloned(),
-            pr_title: params.get("pr_title").cloned(),
-            pr_body: params.get("pr_body").cloned(),
-            plan_dir: params.get("plan_dir").cloned().map(PathBuf::from),
-            workspace_dir: params.get("workspace_dir").cloned().map(PathBuf::from),
-            github_mcp_command: params.get("github_mcp_command").cloned(),
-            github_mcp_args: params.get("github_mcp_args").map(|args| {
-                args.split_whitespace()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            }),
-        })
+/// `value`, a task's `param`, is a plain name ([`is_plain_name`]); the error
+/// names the param, not the value.
+fn plain_name(param: &str, value: &str) -> Result<()> {
+    if is_plain_name(value) {
+        return Ok(());
     }
-
-    /// Convert parsed params into a concrete execution configuration.
-    #[must_use]
-    pub fn into_execution(&self) -> CloudExecution {
-        let branch = format!("impl/{}", self.plan_slug);
-        CloudExecution {
-            owner: self.github_owner.clone(),
-            repo: self.github_repo.clone(),
-            github_token: self.github_token.clone(),
-            plan_slug: self.plan_slug.clone(),
-            base_branch: self
-                .base_branch
-                .clone()
-                .unwrap_or_else(|| "main".to_string()),
-            pr_title: self
-                .pr_title
-                .clone()
-                .unwrap_or_else(|| format!("Implement {}", self.plan_slug)),
-            pr_body: self.pr_body.clone().unwrap_or_else(|| {
-                format!(
-                    "Automated implementation for plan `{}`.\n\nBranch: `{}`",
-                    self.plan_slug, branch
-                )
-            }),
-            github_mcp_command: self
-                .github_mcp_command
-                .clone()
-                .unwrap_or_else(|| "roko-mcp-github".to_string()),
-            github_mcp_args: self.github_mcp_args.clone().unwrap_or_default(),
-        }
-    }
-
-    /// Plan directory relative to the cloned workspace.
-    #[must_use]
-    pub fn plan_dir(&self) -> PathBuf {
-        self.plan_dir
-            .clone()
-            .unwrap_or_else(|| relative_plans_dir().join(&self.plan_slug))
-    }
-
-    /// Resolve the workspace root using the configured default when absent.
-    #[must_use]
-    pub fn workspace_dir(&self) -> PathBuf {
-        self.workspace_dir
-            .clone()
-            .unwrap_or_else(|| CloudExecutionConfig::default().workspace_dir)
-    }
+    bail!("{param} must be a plain name: a letter or digit, then letters, digits, '.', '_' or '-'")
 }
 
+/// The owner and repository `repo_url` names; the error does not repeat it.
 fn parse_owner_repo(repo_url: &str) -> Result<(String, String)> {
     let trimmed = repo_url.trim().trim_end_matches(".git");
     if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
@@ -208,7 +306,7 @@ fn parse_owner_repo(repo_url: &str) -> Result<(String, String)> {
             return Ok((owner.to_string(), repo.to_string()));
         }
     }
-    bail!("unable to parse GitHub owner/repo from repo_url: {repo_url}");
+    bail!("repo_url must be https://github.com/<owner>/<repo> or git@github.com:<owner>/<repo>");
 }
 
 /// The environment that gives one git command `token` for `url`'s host: an
@@ -741,16 +839,20 @@ pub async fn github_create_pr(workspace: &Path, execution: &CloudExecution) -> R
     Ok(text)
 }
 
-/// Execute the cloud code-implementer flow end-to-end.
+/// Execute the cloud code-implementer flow end-to-end, in a clone under
+/// `workspace_root`.
+///
+/// # Errors
+///
+/// When a git step, the plan run or the pull request fails.
 pub async fn run_code_implementer_cloud(
-    params: &HashMap<String, String>,
+    execution: CloudExecution,
+    workspace_root: &Path,
 ) -> Result<super::handler::TaskResult> {
     let started = std::time::Instant::now();
-    let request = CloudExecutionParams::from_map(params)?;
-    let execution = request.into_execution();
-    let workspace_root = request.workspace_dir();
+    // The repository is a plain name (`CloudExecution::from_params`), so the
+    // clone, and what the cleanup removes, is a child of the root.
     let workspace = workspace_root.join(&execution.repo);
-    let plan_dir = workspace.join(request.plan_dir());
 
     if workspace.exists() {
         git_cleanup(&workspace).await.ok();
@@ -759,6 +861,8 @@ pub async fn run_code_implementer_cloud(
     let result = async {
         git_clone(&execution.repo_url(), &workspace, &execution.github_token).await?;
         git_checkout_new_branch(&workspace, &execution.branch_name()).await?;
+        // The clone's own plans directory: `plans/`, or `.roko/plans/`.
+        let plan_dir = plans_dir(&workspace).join(&execution.plan_slug);
 
         // Gate verdicts come from the run's own hub, tapped before it starts.
         let state_hub = crate::state_hub::shared_state_hub();
@@ -885,28 +989,169 @@ mod tests {
     }
 
     #[test]
-    fn params_default_plan_dir() {
-        let params = CloudExecutionParams {
-            github_owner: "nunchi".into(),
-            github_repo: "roko".into(),
-            github_token: "token".into(),
-            plan_slug: "slug".into(),
-            base_branch: None,
-            pr_title: None,
-            pr_body: None,
-            plan_dir: None,
-            workspace_dir: None,
-            github_mcp_command: None,
-            github_mcp_args: None,
-        };
-        assert_eq!(params.plan_dir(), relative_plans_dir().join("slug"));
-    }
-
-    #[test]
     fn parse_https_repo_url() {
         let (owner, repo) = parse_owner_repo("https://github.com/nunchi/roko.git").unwrap();
         assert_eq!(owner, "nunchi");
         assert_eq!(repo, "roko");
+    }
+
+    fn settings() -> CloudSettings {
+        CloudSettings {
+            workspace_dir: PathBuf::from("/srv/jobs"),
+            github_mcp_command: "roko-mcp-github".to_string(),
+            github_mcp_args: Vec::new(),
+            github_token: None,
+        }
+    }
+
+    fn task_params(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    fn valid_task() -> HashMap<String, String> {
+        task_params(&[
+            ("github_owner", "acme"),
+            ("github_repo", "widget"),
+            ("github_token", "ghs_job-token"),
+            ("plan_slug", "p07-autofix"),
+        ])
+    }
+
+    /// SR2-01: a task names its repository by a GitHub owner and name, and its
+    /// plan by a slug, each `[A-Za-z0-9][A-Za-z0-9._-]*` (so never `.` or
+    /// `..`), because they become path segments and a URL. Anything else, a
+    /// path above all, is refused while the task is parsed, before any
+    /// filesystem call; the refusal names the param, not its value.
+    #[test]
+    fn a_task_names_its_repository_and_plan_by_name_only() {
+        let execution = CloudExecution::from_params(&valid_task(), &settings()).expect("valid");
+        assert_eq!(execution.repo_url(), "https://github.com/acme/widget.git");
+        assert_eq!(execution.branch_name(), "impl/p07-autofix");
+        for name in ["widget.js", "my_repo-2", "A1", "x"] {
+            let mut params = valid_task();
+            params.insert("github_repo".to_string(), name.to_string());
+            assert!(
+                CloudExecution::from_params(&params, &settings()).is_ok(),
+                "{name}"
+            );
+        }
+
+        for (param, value) in [
+            ("github_repo", "/tmp/x"),
+            ("github_repo", ".."),
+            ("github_repo", "."),
+            ("github_repo", "a/b"),
+            ("github_repo", ""),
+            ("github_repo", "-x"),
+            ("github_repo", "x y"),
+            ("github_owner", "/home/app"),
+            ("github_owner", ".."),
+            ("plan_slug", "../../etc"),
+            ("plan_slug", "a/b"),
+            ("plan_slug", ""),
+        ] {
+            let mut params = valid_task();
+            params.insert(param.to_string(), value.to_string());
+            let error = CloudExecution::from_params(&params, &settings())
+                .expect_err(value)
+                .to_string();
+            assert!(error.contains(param), "{param} = {value:?}: {error}");
+            if value.len() > 2 {
+                assert!(!error.contains(value), "{param} = {value:?}: {error}");
+            }
+        }
+    }
+
+    /// The same rule holds for a repository given as `repo_url`.
+    #[test]
+    fn a_repository_url_names_a_github_owner_and_name() {
+        let with_url = |url: &str| {
+            task_params(&[
+                ("repo_url", url),
+                ("github_token", "ghs_job-token"),
+                ("plan_slug", "p07-autofix"),
+            ])
+        };
+        for url in [
+            "https://github.com/acme/widget",
+            "https://github.com/acme/widget.git",
+            "git@github.com:acme/widget.git",
+        ] {
+            let execution = CloudExecution::from_params(&with_url(url), &settings()).expect(url);
+            assert_eq!(
+                (execution.owner.as_str(), execution.repo.as_str()),
+                ("acme", "widget"),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://github.com/acme//tmp/x",
+            "https://github.com/acme/widget/extra",
+            "https://github.com/../widget",
+            "https://gitlab.com/acme/widget",
+            "/tmp/x",
+        ] {
+            assert!(
+                CloudExecution::from_params(&with_url(url), &settings()).is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    /// SR2-01: a task with no `github_token` uses the worker's own token
+    /// only when the worker's environment sets one
+    /// (`ROKO_WORKER_GITHUB_TOKEN`); the task's own token wins.
+    #[test]
+    fn the_worker_s_own_github_token_is_used_only_when_configured() {
+        let mut without = valid_task();
+        without.remove("github_token");
+        let error = CloudExecution::from_params(&without, &settings())
+            .expect_err("no token")
+            .to_string();
+        assert!(
+            error.contains("github_token") && error.contains("ROKO_WORKER_GITHUB_TOKEN"),
+            "{error}"
+        );
+
+        let own = CloudSettings {
+            github_token: Some("ghs_worker-own".to_string()),
+            ..settings()
+        };
+        let execution = CloudExecution::from_params(&without, &own).expect("the worker's own");
+        assert_eq!(execution.github_token, "ghs_worker-own");
+        let execution = CloudExecution::from_params(&valid_task(), &own).expect("the task's own");
+        assert_eq!(execution.github_token, "ghs_job-token");
+    }
+
+    /// SR2-01: the command the PR is opened through is the worker's own.
+    #[test]
+    fn the_github_mcp_command_is_the_worker_s_own() {
+        let custom = CloudSettings {
+            github_mcp_command: "/opt/github-mcp".to_string(),
+            github_mcp_args: vec!["--stdio".to_string()],
+            ..settings()
+        };
+        let execution = CloudExecution::from_params(&valid_task(), &custom).expect("valid");
+        assert_eq!(execution.github_mcp_command, "/opt/github-mcp");
+        assert_eq!(execution.github_mcp_args, ["--stdio"]);
+    }
+
+    /// No `Debug` of a task or of the worker's settings shows a token.
+    #[test]
+    fn debug_output_withholds_the_tokens() {
+        let own = CloudSettings {
+            github_token: Some("ghs_worker-own".to_string()),
+            ..settings()
+        };
+        let execution = CloudExecution::from_params(&valid_task(), &own).expect("valid");
+        let shown = format!("{execution:?} {own:?}");
+        assert!(
+            !shown.contains("ghs_job-token") && !shown.contains("ghs_worker-own"),
+            "{shown}"
+        );
     }
 
     // ── #373 git safety tests ─────────────────────────────────────────

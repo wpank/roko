@@ -374,6 +374,24 @@ mod tests {
         assert_eq!(decoded.mcp_server.as_deref(), Some("code-intel"));
     }
 
+    /// SR2-10: an envelope of one of roko-std's own tools records its
+    /// source as `std`, and an envelope written before roko-std marked its
+    /// tools, whose source says `builtin`, still reads.
+    #[test]
+    fn envelope_with_std_source_and_a_builtin_record() {
+        let mut e = sample_envelope();
+        let written = serde_json::to_value(&e).unwrap();
+        assert_eq!(written["source"], serde_json::json!({"type": "builtin"}));
+        let decoded: ToolExecutionEnvelope = serde_json::from_value(written).unwrap();
+        assert_eq!(decoded.source, ToolSource::Builtin);
+
+        e.source = ToolSource::Std;
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains(r#""source":{"type":"std"}"#), "{json}");
+        let decoded: ToolExecutionEnvelope = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.source, ToolSource::Std);
+    }
+
     #[test]
     fn execution_record_timing_consistency() {
         let r = sample_execution_record();

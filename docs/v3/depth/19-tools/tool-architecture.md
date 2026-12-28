@@ -26,7 +26,7 @@ pub struct ToolDef {
     pub timeout_ms: u64,              // wall-clock limit per call
     pub concurrency: ToolConcurrency, // Serial or Parallel within a turn
     pub idempotent: bool,             // a repeated identical call changes nothing more
-    pub source: ToolSource,           // Builtin, Mcp, WebSearch, Retrieval or Plugin
+    pub source: ToolSource,           // Builtin, Std, Mcp, WebSearch, Retrieval or Plugin
     pub metadata: Option<serde_json::Value>, // source-specific, e.g. MCP annotations
 }
 ```
@@ -80,7 +80,8 @@ has the category and flags of every tool roko ships, MCP, plugin and chain tools
 
 ```rust
 pub enum ToolSource {
-    Builtin,                                                    // compiled into roko-std
+    Builtin,                                                    // compiled into roko (the default)
+    Std,                                                        // one of roko-std's own sixteen
     Mcp { server: String },                                     // discovered from an MCP server
     WebSearch { provider: String, config: serde_json::Value },  // a provider's native web search
     Retrieval { knowledge_id: String },                         // a provider's native retrieval
@@ -89,7 +90,8 @@ pub enum ToolSource {
 ```
 
 MCP-sourced tools are dispatched through an external MCP client and are exempt
-from local handler checks in `validate_tool_catalog()`.
+from local handler checks in `validate_tool_catalog()`. roko-std marks its own sixteen `Std`;
+the tool policy treats a tool as roko-std's by that mark, never by its name.
 
 ---
 

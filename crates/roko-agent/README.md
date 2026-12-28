@@ -72,8 +72,11 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   Claude CLI, roko's `--settings` install PreToolUse hooks that run `roko hook pre-tool-use`
   (`src/claude_cli_agent/hook.rs`), which applies the same shell policy (`check_shell_command`) and key-file rules,
   and, under a contract, holds each MCP tool call to it with the dispatcher's `EffectiveToolPolicy`. A Gemini CLI run
-  under a contract that restricts its tools gets them as the CLI's own `tools.core` allowlist, with MCP servers shut
-  out, in a system settings file of its own (`src/provider/gemini_cli.rs`).
+  under a contract that restricts its tools, or whose role may not reach the network, gets them as the CLI's own
+  `tools.core` allowlist, with MCP servers shut out, in a system settings file of its own
+  (`src/provider/gemini_cli.rs`). Under a contract every CLI adapter keeps the network the researcher's, as roko's
+  tool loop does (`safety::role_network`): the Claude CLI denies WebFetch and WebSearch, Codex runs with its sandbox
+  network and web search off, and Codex's broker (`src/exec.rs`) stops a web search and every MCP call.
 - Every agent process carries `ROKO_AGENT_ID` and runs in its own process group. `roko safety release` refuses to run
   under that variable.
 - Files, all under the workspace root the caller passes:

@@ -461,6 +461,14 @@ The sandbox level propagates to every agent spawned by the pipeline -- strategis
 implementer, auto-fixer, reviewer. There is no per-phase override; the workspace
 configuration is authoritative.
 
+The layer's contract (the phase role's bundled one) is also the contract the phase's Claude CLI
+runs under: `run_claude_cli_via_agent` builds the agent as every Claude CLI agent is built
+(`ClaudeCliAdapter::create_agent`), so the role's forbidden tools, and the web tools for any role
+but the researcher, go to `--disallowed-tools`, and the `--settings` hold every MCP call to the
+contract (the `mcp__.*` PreToolUse hook). A strategist, reviewer, architect or auditor phase
+gets none of Claude Code's file editors, and no phase calls an MCP tool its contract does not
+let it (bug-1295b1).
+
 ---
 
 ## 9. Opaque-Phase Worktree Inspection

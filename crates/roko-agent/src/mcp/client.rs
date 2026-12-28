@@ -153,26 +153,41 @@ impl McpToolAnnotations {
     /// The hints of a tool whose annotations are `annotations` (`None` when
     /// it has none), each spelling merged and the spec's defaults filled in.
     ///
-    /// A hint is `true` when either of its names says so, `false` when the
-    /// names given all say `false`, and the default when none is given.
+    /// A hint one name gives is what that name says. When its two names
+    /// disagree, the dangerous reading wins, as it does for a hint left out:
+    /// not read-only, destructive, not idempotent, open world. A hint neither
+    /// name gives takes the spec's default.
     #[must_use]
     pub fn effective(annotations: Option<&Self>) -> EffectiveHints {
-        let hint = |said: [Option<bool>; 2], default: bool| {
-            if said.contains(&Some(true)) {
-                true
-            } else if said.contains(&Some(false)) {
-                false
+        // `dangerous`: what the hint reads as when one of its names says so.
+        let hint = |said: [Option<bool>; 2], dangerous: bool, default: bool| {
+            if said.contains(&Some(dangerous)) {
+                dangerous
+            } else if said.contains(&Some(!dangerous)) {
+                !dangerous
             } else {
                 default
             }
         };
         let get = |field: fn(&Self) -> Option<bool>| annotations.and_then(field);
-        let read_only = hint([get(|a| a.read_only), get(|a| a.read_only_hint)], false);
+        let read_only = hint(
+            [get(|a| a.read_only), get(|a| a.read_only_hint)],
+            false,
+            false,
+        );
         EffectiveHints {
             read_only,
-            destructive: hint([get(|a| a.destructive_hint), None], !read_only),
-            idempotent: hint([get(|a| a.idempotent), get(|a| a.idempotent_hint)], false),
-            open_world: hint([get(|a| a.open_world), get(|a| a.open_world_hint)], true),
+            destructive: hint([get(|a| a.destructive_hint), None], true, !read_only),
+            idempotent: hint(
+                [get(|a| a.idempotent), get(|a| a.idempotent_hint)],
+                false,
+                false,
+            ),
+            open_world: hint(
+                [get(|a| a.open_world), get(|a| a.open_world_hint)],
+                true,
+                true,
+            ),
         }
     }
 }
@@ -917,6 +932,46 @@ mod tests {
         assert_eq!(annotations.open_world, Some(true));
         assert_eq!(annotations.idempotent, Some(true));
         assert_eq!(annotations.title.as_deref(), Some("Get PR"));
+    }
+
+    /// SR2-08: when a hint's two names disagree, the dangerous reading wins,
+    /// as the doc says: an explicit `false` in either read-only name makes a
+    /// tool that may write, and in either idempotent name one that may not
+    /// be repeated safely. A name given alone decides.
+    #[test]
+    fn conflicting_hint_names_take_the_dangerous_reading() {
+        let conflicting = [
+            McpToolAnnotations {
+                read_only: Some(true),
+                read_only_hint: Some(false),
+                idempotent: Some(true),
+                idempotent_hint: Some(false),
+                ..McpToolAnnotations::default()
+            },
+            McpToolAnnotations {
+                read_only: Some(false),
+                read_only_hint: Some(true),
+                idempotent: Some(false),
+                idempotent_hint: Some(true),
+                ..McpToolAnnotations::default()
+            },
+        ];
+        for annotations in conflicting {
+            let hints = McpToolAnnotations::effective(Some(&annotations));
+            assert!(!hints.read_only, "{annotations:?}");
+            assert!(hints.permission().write, "{annotations:?}");
+            assert!(!hints.idempotent, "{annotations:?}");
+        }
+
+        let alone = McpToolAnnotations {
+            read_only_hint: Some(true),
+            idempotent: Some(true),
+            open_world: Some(false),
+            ..McpToolAnnotations::default()
+        };
+        let hints = McpToolAnnotations::effective(Some(&alone));
+        assert!(hints.read_only && hints.idempotent && !hints.open_world);
+        assert!(!hints.permission().write);
     }
 
     #[tokio::test]

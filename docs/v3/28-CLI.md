@@ -1815,11 +1815,14 @@ JSON with `--json`). The record names the effect, its run, plan, task, tool and 
 the receipt verdicts, but never the call's arguments. The run has usually ended by then, so the
 result goes to the record, not back to the agent. The `outcome` is `applied` (the call ran and
 succeeded), `failed` (it ran and failed), `rejected`, or `ambiguous`: an earlier approval
-started the call and recorded no result, so the call may have run, and it is not run again. A
-receipt rung runs as `sh -c <command>` in the workspace, with `ROKO_EFFECT_FILE` naming a file
-that holds `{"effect": <hold>, "result": <text>}`, and passes when it exits 0. `approve` and
-`reject` exit 0 for an effect that ends `applied` with every receipt passing, or `rejected`; any
-other outcome exits 1, as does an effect that is unknown or decided already.
+started the call and recorded no result, so the call may have run, and it is not run again
+(a `reject` of such an effect records `ambiguous` too). A decision claims the effect first, so
+`approve` and `reject` of one effect from two places never both decide it: the second is refused
+while the first runs, and records nothing. The record is appended under the file's lock and
+synced. A receipt rung runs as `sh -c <command>` in the workspace, with `ROKO_EFFECT_FILE` naming
+a file that holds `{"effect": <hold>, "result": <text>}`, and passes when it exits 0. `approve`
+and `reject` exit 0 for an effect that ends `applied` with every receipt passing, or `rejected`;
+any other outcome exits 1, as does an effect that is unknown, decided already or being decided.
 
 `roko serve` lists and decides the same effects, with `GET /api/effects` and
 `POST /api/effects/{id}/decision`
@@ -2241,6 +2244,11 @@ roko deploy railway [--workdir <path>] [--with-mirage] [--workers <templates>]
                     [--unsafe-public] [--dry-run]
 ```
 
+`--workers` deploys a `roko-worker-<template>` service for each template named, each with a task token of its
+own in its `ROKO_WORKER_TOKEN` variable, which a caller of its `POST /task` sends as the bearer token (see
+[`roko worker`](#roko-worker)). The deploy prints each worker's URL and where its token is, never the token.
+`roko deploy fly` and `roko deploy docker` deploy `roko serve` and start no worker.
+
 #### `roko deploy fly`
 
 Generate `fly.toml` and deploy with Fly.io, or deploy an existing Fly config, such as
@@ -2301,13 +2309,42 @@ printf '%s' "$PASSPHRASE" | roko showcase passphrase hash
 
 ### `roko worker`
 
-Run as a deployed worker (reads template from env, serves tasks).
+Run as a deployed worker: an HTTP server that runs one agent template, read from `ROKO_TEMPLATE_JSON`, for
+each task it is sent.
 
 ```
-roko worker [--port <port>]
+roko worker [--port <port>] [--bind <address>]
 ```
 
-Default port: `8080`, overridden by `PORT` env.
+Default port: `8080`, overridden by `PORT` env. Default address: `0.0.0.0`.
+
+| Route | Who may call it |
+|---|---|
+| `GET /health` | Anyone (the platform's health check) |
+| `POST /task` | A caller that sends the worker's task token as `Authorization: Bearer <token>` |
+| `GET /status` | The same |
+
+The task token is `ROKO_WORKER_TOKEN`. Off loopback the worker does not start without it, because a task runs a
+plan, and the plan's verify commands, on the worker. On a loopback address (`--bind 127.0.0.1`) it may run
+without one, and its startup line then says that any local caller is admitted. `roko deploy railway --workers`
+and serve's `POST /api/deployments` mint a token for each worker they start and set it there; serve sends it
+with each task it proxies (`POST /api/deployments/{id}/task`).
+
+A task is `{"params": {...}}`. Its params name the work, never a command or a path: a task that sets
+`github_mcp_command`, `github_mcp_args`, `workspace_dir` or `plan_dir` is refused with 400. For the
+`code-implementer` template, `github_owner` and `github_repo` (or `repo_url`) and `plan_slug` must each be a
+plain name (`[A-Za-z0-9][A-Za-z0-9._-]*`), and are refused otherwise before the worker touches its disk. The
+worker clones `https://github.com/<owner>/<repo>.git` into `<workspace>/<repo>`, runs the clone's
+`plans/<plan_slug>` (or `.roko/plans/<plan_slug>`) and opens a pull request from `impl/<plan_slug>`. The log
+names a task's params, never their values. What the worker's own environment sets:
+
+| Variable | Meaning |
+|---|---|
+| `ROKO_WORKER_TOKEN` | The task token `POST /task` and `GET /status` need (secret) |
+| `ROKO_WORKER_CALLBACK_TOKEN` | Sent as `X-Roko-Worker-Token` with the result it posts to `ROKO_CONTROL_PLANE_URL` |
+| `ROKO_WORKER_WORKSPACE_DIR` | Where clones go (default `/tmp/roko-workspace`) |
+| `ROKO_WORKER_GITHUB_MCP_COMMAND`, `ROKO_WORKER_GITHUB_MCP_ARGS` | The GitHub MCP server the pull request is opened through (default `roko-mcp-github`, no arguments) |
+| `ROKO_WORKER_GITHUB_TOKEN` | The worker's own GitHub token, for a task that carries no `github_token`. Unset, such a task is refused; the worker never falls back to `GITHUB_TOKEN` |
 
 ---
 
@@ -2657,6 +2694,7 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 | `PERPLEXITY_API_KEY` | Required for `roko research search` and Perplexity-backed research. |
 | `GEMINI_API_KEY` | Required for Gemini-grounded research. |
 | `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on, over its `--port`. |
+| `ROKO_WORKER_TOKEN` | The bearer token `roko worker`'s `POST /task` and `GET /status` need; off loopback the worker does not start without it (see [`roko worker`](#roko-worker)). |
 | `GITHUB_TOKEN` | Required for `roko github status` remote sections. |
 | `ROKO_AUDIT_HOME` | Root of the audit vault that runs write and `roko audit` reads (default `~/.roko/audit`; wins over `[audit] home`). |
 | `ROKO_SHOWCASE_PASSPHRASE_HASH` | The showcase passphrase's Argon2id PHC string, which `roko serve` needs in showcase mode; `roko showcase passphrase` makes it. |

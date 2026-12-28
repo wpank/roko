@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -67,7 +67,6 @@ pub struct CellContext {
     /// Unix millisecond deadline for this execution scope.
     ///
     /// When `Some`, the cell should not begin work after this timestamp.
-    /// Use [`CellContext::time_remaining_ms`] to check how much time is left.
     pub deadline_ms: Option<i64>,
     /// ID of the enclosing `Graph` (for nested execution tracing).
     pub parent_graph_id: Option<String>,
@@ -94,40 +93,10 @@ impl CellContext {
         }
     }
 
-    /// Returns `true` if the budget has been exhausted.
-    ///
-    /// Specifically, returns `true` when `budget_remaining` is `Some(x)` and
-    /// `x <= 0.0`. Returns `false` when no budget limit is set.
-    #[must_use]
-    pub fn is_over_budget(&self) -> bool {
-        self.budget_remaining.is_some_and(|b| b <= 0.0)
-    }
-
-    /// Returns the number of milliseconds remaining before the deadline.
-    ///
-    /// Returns `None` when no deadline is set. Returns a negative value if the
-    /// deadline has already passed.
-    #[must_use]
-    pub fn time_remaining_ms(&self) -> Option<i64> {
-        let deadline = self.deadline_ms?;
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        Some(deadline - now_ms)
-    }
-
     /// Builder: set a Unix millisecond deadline for this execution scope.
     #[must_use]
     pub fn with_deadline(mut self, ms: i64) -> Self {
         self.deadline_ms = Some(ms);
-        self
-    }
-
-    /// Builder: record the ID of the enclosing Graph.
-    #[must_use]
-    pub fn with_parent_graph(mut self, id: String) -> Self {
-        self.parent_graph_id = Some(id);
         self
     }
 

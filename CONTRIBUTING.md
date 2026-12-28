@@ -320,6 +320,28 @@ these stand-ins:
   directory from the test. CI's Test job fails when the suite leaves anything in a `.roko` of the checkout that
   git does not track (bug-5971dc).
 
+### The environment, waits and the clock
+
+libtest runs a crate's tests on several threads of one process, and CI runs at any hour on a loaded runner.
+
+- **Don't change the process environment.** `set_var` reaches every test running beside yours: a `PATH` that is
+  empty for a moment fails whatever test spawns `sh` or `cargo` then. Give the code under test its environment
+  instead: a command's own variables (`GatePayload::with_env`), or a function that takes the variables
+  (`global_config_path_with` in roko-core's config loader). A test that must set one holds its module's lock
+  (`TEST_ENV_LOCK`), and so does every test that reads it: a lock orders only the tests that take it. roko-core's
+  config tests load with `isolated_load_options()`, without `~/.roko/config.toml` and the `ROKO_*` variables.
+- **Waits.** A wait for something that must happen polls under a long deadline (30 s): it ends as soon as the
+  thing happens, so the deadline costs nothing on an idle machine and holds on a loaded one. A wait that must run
+  out (a timeout under test, a check that something did not happen) stays short, and what it races runs far
+  longer (`sleep 10` against a 100 ms timeout). Nothing scales with `CI`: a busy developer machine needs the
+  margin as much as a runner. Don't sleep and then assert that background work happened: wait for a sign of it,
+  such as a file it writes.
+- **The clock.** A test that stamps records with the time and code that asks the clock for "today" read two days
+  when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`, the daily
+  budget's `today`). For a file older than its rewrite, date it an hour back with `File::set_modified`
+  (`crates/roko-gate/tests/compile_real_project.rs`) rather than sleeping: some file systems keep coarse
+  timestamps.
+
 ### Running a plan with no API key
 
 To try a change end to end without a provider, point a scratch workspace's `claude_cli` provider at the fake

@@ -421,16 +421,10 @@ impl Writer {
         }
         let retain = (self.max_lines / 2).max(1);
         let kept = lines[lines.len() - retain..].join("\n") + "\n";
-        // A sibling temp file renamed over the log: a reader sees the old
-        // file or the new one, never half of one.
-        let tmp_path = self.path.with_extension("jsonl.tmp");
-        if let Err(error) = std::fs::write(&tmp_path, &kept) {
-            tracing::debug!(%error, "event log compact: failed to write tmp");
-            return;
-        }
-        if let Err(error) = std::fs::rename(&tmp_path, &self.path) {
-            tracing::debug!(%error, "event log compact: failed to rename");
-            let _ = std::fs::remove_file(&tmp_path);
+        // Replaced atomically (roko_core::io): a reader sees the old file or
+        // the new one, never half of one.
+        if let Err(error) = roko_core::io::atomic_write_bytes(&self.path, kept.as_bytes()) {
+            tracing::debug!(%error, "event log compact: failed to replace the log");
             return;
         }
         self.lines = retain;

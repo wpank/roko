@@ -472,7 +472,8 @@ impl LearningAuditConfig {
     }
 }
 
-/// P3-26: Configurable thresholds for knowledge tier promotion/demotion.
+/// `[learning.knowledge]`: the counts roko-neuro's `PromotionRule` promotes a
+/// knowledge entry by.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KnowledgeProgressionConfig {
     /// Confirmations needed for Transient -> Working promotion.
@@ -481,12 +482,6 @@ pub struct KnowledgeProgressionConfig {
     /// Distinct contexts needed for Working -> Consolidated promotion.
     #[serde(default = "default_working_contexts")]
     pub working_contexts: u32,
-    /// Minimum age in days for Consolidated -> Persistent promotion.
-    #[serde(default = "default_consolidated_age_days")]
-    pub consolidated_age_days: u32,
-    /// Minimum balance for demotion consideration.
-    #[serde(default = "default_demotion_balance")]
-    pub demotion_balance_threshold: f64,
 }
 
 const fn default_transient_confirmations() -> u32 {
@@ -495,20 +490,12 @@ const fn default_transient_confirmations() -> u32 {
 const fn default_working_contexts() -> u32 {
     3
 }
-const fn default_consolidated_age_days() -> u32 {
-    14
-}
-fn default_demotion_balance() -> f64 {
-    0.1
-}
 
 impl Default for KnowledgeProgressionConfig {
     fn default() -> Self {
         Self {
             transient_confirmations: default_transient_confirmations(),
             working_contexts: default_working_contexts(),
-            consolidated_age_days: default_consolidated_age_days(),
-            demotion_balance_threshold: default_demotion_balance(),
         }
     }
 }

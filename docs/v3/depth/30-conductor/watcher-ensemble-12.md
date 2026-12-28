@@ -141,8 +141,8 @@ The Conductor has no watcher of a run's spend, time, context window, disk or
 worktrees, of review cycles, spec drift or retrieval precision, or of an agent
 repeating the same tool call. A plan's spend is held to its budget before each model
 call, disk admission serialises attempts under disk pressure, and the stall watchdog
-cancels an attempt that falls silent. The `[conductor.watchers.*]` keys of those
-watchers parse and do nothing; `plan run` reports a set one as inert.
+cancels an attempt that falls silent. The `[conductor.watchers.*]` sections of
+those watchers were removed: an old roko.toml that sets one loads with a warning.
 
 ---
 

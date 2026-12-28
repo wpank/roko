@@ -132,39 +132,6 @@ pub struct HotReloadResult {
     pub needs_restart: Vec<ConfigChange>,
 }
 
-/// Consumer notified by a CLI-owned filesystem watcher.
-pub trait ConfigWatchCallback {
-    fn on_config_changed(&self, result: HotReloadResult);
-    fn on_config_error(&self, error: String);
-}
-
-/// Fully captured request used by watcher/control-plane integrations.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ConfigReloadRequest {
-    pub old_config: RokoConfig,
-    pub new_config: RokoConfig,
-    pub changes: Vec<ConfigChange>,
-    pub requested_at: DateTime<Utc>,
-}
-
-/// Policy knobs for CLI-owned config watchers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReloadPolicy {
-    pub debounce_ms: u64,
-    pub auto_reload: bool,
-    pub reject_on_invariant_error: bool,
-}
-
-impl Default for ReloadPolicy {
-    fn default() -> Self {
-        Self {
-            debounce_ms: 500,
-            auto_reload: false,
-            reject_on_invariant_error: true,
-        }
-    }
-}
-
 /// Per-section review timestamps persisted under `.roko/state` by callers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigFreshness {
@@ -193,12 +160,6 @@ impl ConfigFreshness {
     pub fn touch(&mut self, section: &str) {
         self.section_timestamps
             .insert(section.to_string(), Utc::now());
-    }
-
-    pub fn touch_changed(&mut self, changes: &[ConfigChange]) {
-        for change in changes {
-            self.touch(change.section.as_key());
-        }
     }
 
     fn persistence_path(path: &Path) -> std::path::PathBuf {

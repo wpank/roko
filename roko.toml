@@ -408,9 +408,6 @@ compile_fail_threshold = 3
 task_stall_secs = 300
 context_pressure_pct = 80
 phase_timeout_secs = 1800
-context_window_small_tokens = 200000
-context_window_opus_tokens = 1000000
-context_pressure_lookback = 3
 
 [conductor.watchers]
 
@@ -432,8 +429,6 @@ max_concurrent = 1
 [learning.knowledge]
 transient_confirmations = 2
 working_contexts = 3
-consolidated_age_days = 14
-demotion_balance_threshold = 0.1
 
 [tui]
 refresh_rate_ms = 250

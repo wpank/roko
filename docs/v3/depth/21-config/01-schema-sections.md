@@ -328,8 +328,6 @@ The `dreams` and `knowledge` fields are the two sub-tables below.
 |-------|------|---------|-------------|
 | `transient_confirmations` | u32 | 2 | Confirmations for Transient -> Working promotion, with confidence at least 0.5. A Graph run re-tiers the entries it confirms by it, from a pass that surfaced an entry or a lesson that repeats it (`roko_neuro::PromotionRule`) |
 | `working_contexts` | u32 | 3 | Distinct contexts for Working -> Consolidated promotion, with confidence at least 0.6; read as `transient_confirmations` is |
-| `consolidated_age_days` | u32 | 14 | Minimum age in days for Consolidated -> Persistent promotion. No effect |
-| `demotion_balance_threshold` | f64 | 0.1 | Minimum balance before an entry is considered for demotion. No effect |
 
 ---
 
@@ -458,6 +456,8 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `prompt.files`, `prompt.budgets`, `prompt.context_budgets` | v1 keys that nothing read (bug-d5051e) |
 | `serve.port` | `[server].port` sets the same port, and `roko serve` counted only one of the two; set the port in `[server].port` (bug-76085e) |
 | `timeouts.hard_run_secs`, `task_attempt_secs`, `gate_effect_secs`, `agent_silence_secs`, `scheduler_no_progress_secs`, `dream_consolidation_secs`, `workspace_lock_secs`, `post_run_cleanup_secs`, `acp_request_ms`, `graph_node_secs`, `lost_effect_secs` | Only Runner-v2 read them, or nothing did. `[timeouts] plan_total_secs` caps a plan run, `agent_dispatch_secs` (or a task's `timeout_secs`) a task attempt, the three gate-step keys the gates, `tool_execution_ms` an agent's tool call (an ACP tool call has a fixed two minutes), and `[conductor] task_stall_secs` ends an attempt that falls silent (find-8208c3) |
+| `learning.knowledge.consolidated_age_days`, `learning.knowledge.demotion_balance_threshold` | Nothing read them: no knowledge entry is promoted past Consolidated, and nothing demotes by balance (find-bc8c2f) |
+| `[conductor.watchers.context_window_pressure]`, `cost_overrun`, `review_loop`, `spec_drift`, `stuck_pattern`, `time_overrun`, `worktree_count`, and `conductor.context_window_small_tokens`, `context_window_opus_tokens`, `context_pressure_lookback` | Their conductor watchers were removed because no Graph run could feed them (find-06bbc6, find-a2f66a); the four watchers a Graph run feeds keep their sections (find-bc8c2f) |
 
 ---
 

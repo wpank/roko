@@ -7,6 +7,7 @@ Run: python3 tools/test_work.py
 
 import contextlib
 import datetime as dt
+import fcntl
 import io
 import json
 import os
@@ -19,6 +20,7 @@ import time
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import work  # noqa: E402
@@ -671,6 +673,60 @@ class TestFolders(RepoTest):
         self.run_work("unpark", "gap-cccccc")
         self.assertTrue((self.root / "work" / "items" / "gap-cccccc-x.md").exists())
         self.assertEqual(work.validate(self.items()), [])
+
+
+class TestItemWrites(RepoTest):
+    """DUR-08: item files change under one lock per checkout, and every write replaces a file whole."""
+
+    def copies(self, name):
+        return [d for d in work.ITEM_DIRS if (self.root / "work" / d / name).exists()]
+
+    def test_a_close_waits_for_the_checkouts_item_lock(self):
+        lock = self.root / ".roko" / "work.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            with self.assertRaises(subprocess.TimeoutExpired, msg="the close did not wait for the lock"):
+                subprocess.run([sys.executable, str(Path(work.__file__)), "close", "gap-cccccc", "--evidence", "x"],
+                               cwd=self.root, env={**os.environ, "WORK_REPO": str(self.root)}, capture_output=True,
+                               timeout=3)
+            self.assertEqual(self.copies("gap-cccccc-x.md"), ["items"])
+            self.assertEqual({i["id"]: i for i in self.items()}["gap-cccccc"]["status"], "open")
+        self.run_work("close", "gap-cccccc", "--evidence", "x")
+        self.assertEqual(self.copies("gap-cccccc-x.md"), ["done"])
+
+    def test_a_kill_while_an_item_moves_leaves_it_in_one_folder(self):
+        it = {i["id"]: i for i in self.items()}["gap-cccccc"]
+        real_replace, real_unlink = os.replace, Path.unlink
+
+        def killed_replace(src, dst):
+            if Path(src).parent != Path(dst).parent:
+                raise KeyboardInterrupt("killed while moving")
+            return real_replace(src, dst)
+
+        def killed_unlink(path, *args, **kwargs):
+            if path.suffix == ".md":
+                raise KeyboardInterrupt("killed while moving")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(os, "replace", killed_replace), mock.patch.object(Path, "unlink", killed_unlink):
+            with self.assertRaises(KeyboardInterrupt):
+                work.close_item(it, evidence="done in test", commit="abc1234")
+        self.assertEqual(len(self.copies("gap-cccccc-x.md")), 1, self.copies("gap-cccccc-x.md"))
+        self.assertIn("tidy: moved 1", self.run_work("tidy").stdout)
+        self.assertEqual(self.copies("gap-cccccc-x.md"), ["done"])
+        self.assertEqual(work.validate(self.items()), [])
+
+    def test_writes_replace_files_whole(self):
+        in_place = [n for n, line in enumerate(Path(work.__file__).read_text().splitlines(), 1) if ".write_text(" in line]
+        self.assertEqual(in_place, [], "files written in place, at these lines of work.py")
+        path = self.root / "work" / "items" / "gap-cccccc-x.md"
+        mode = path.stat().st_mode & 0o777
+        work.atomic_write_text(path, "replaced\n")
+        self.assertEqual(path.read_text(), "replaced\n")
+        self.assertEqual(path.stat().st_mode & 0o777, mode, "the file's mode changed")
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()),
+                         ["bug-aaaaaa-x.md", "bug-bbbbbb-x.md", "gap-cccccc-x.md"])
 
 
 class TestNew(RepoTest):

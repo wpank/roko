@@ -232,10 +232,7 @@ pub use verdict_publisher::VerdictPublisher;
 
 // ─── Production pipeline types (#250 / #275) ────────────────────────────────
 pub use production_request::{GateTaskContextSpec, ProductionGateRequest, VerifyStepSpec};
-pub use production_service::{
-    GatePipelineProgress, NoopProgressSink, ProductionGateRunner, ProductionGateService,
-    ProgressSink,
-};
+pub use production_service::{ProductionGateRunner, ProductionGateService};
 pub use production_verdict::{
     EvidenceRef, PipelineOutcome, ProductionGateRungVerdict, ProductionGateVerdictV1, RungState,
     VERDICT_SCHEMA_VERSION,

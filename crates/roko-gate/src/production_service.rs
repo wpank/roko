@@ -30,65 +30,6 @@ use crate::rung_selector::{CANONICAL_ORDER, PlanComplexity, Rung};
 use crate::shell::ShellGate;
 
 // ────────────────────────────────────────────────────────────────────────────
-// Progress sink
-// ────────────────────────────────────────────────────────────────────────────
-
-/// Progress events emitted during pipeline execution.
-///
-/// Consumers (the graph cell, TUI, telemetry) receive these through the
-/// [`ProgressSink`] callback.
-#[derive(Clone, Debug)]
-#[allow(clippy::large_enum_variant)]
-pub enum GatePipelineProgress {
-    /// A rung is about to start.
-    RungStarted {
-        /// Which canonical rung.
-        rung: Rung,
-        /// Concrete gate name.
-        gate_name: String,
-    },
-    /// Incremental output from a running rung.
-    RungOutput {
-        /// Which canonical rung.
-        rung: Rung,
-        /// Concrete gate name.
-        gate_name: String,
-        /// Bounded output chunk.
-        output: String,
-    },
-    /// A rung has completed.
-    RungCompleted {
-        /// Which canonical rung.
-        rung: Rung,
-        /// The per-rung verdict.
-        verdict: ProductionGateRungVerdict,
-    },
-    /// The entire pipeline has finished.
-    PipelineCompleted {
-        /// Overall outcome.
-        outcome: PipelineOutcome,
-    },
-}
-
-/// Sink for pipeline progress events.
-///
-/// Implementations can forward to a channel, graph event bus, or logging.
-/// The default [`NoopProgressSink`] discards all events.
-#[async_trait]
-pub trait ProgressSink: Send + Sync + 'static {
-    /// Receive a progress event. Must not block.
-    async fn send(&self, event: GatePipelineProgress);
-}
-
-/// Progress sink that discards all events.
-pub struct NoopProgressSink;
-
-#[async_trait]
-impl ProgressSink for NoopProgressSink {
-    async fn send(&self, _event: GatePipelineProgress) {}
-}
-
-// ────────────────────────────────────────────────────────────────────────────
 // ProductionGateRunner trait
 // ────────────────────────────────────────────────────────────────────────────
 
@@ -107,12 +48,10 @@ impl ProgressSink for NoopProgressSink {
 ///   they delegate to `GatePipelineBuilder` and friends.
 #[async_trait]
 pub trait ProductionGateRunner: Send + Sync + 'static {
-    /// Execute the gate pipeline for the given request, emitting progress
-    /// events through `progress_sink`.
+    /// Execute the gate pipeline for the given request.
     async fn run(
         &self,
         request: ProductionGateRequest,
-        progress_sink: Arc<dyn ProgressSink>,
     ) -> roko_core::Result<ProductionGateVerdictV1>;
 }
 
@@ -256,7 +195,6 @@ impl ProductionGateService {
         ctx: &Context,
         complexity: PlanComplexity,
         adaptive: Option<&Arc<Mutex<AdaptiveThresholds>>>,
-        progress: &Arc<dyn ProgressSink>,
     ) -> Vec<ProductionGateRungVerdict> {
         let selected_labels =
             GatePipelineBuilder::selected_rung_labels(&request.gates_config, complexity);
@@ -291,12 +229,6 @@ impl ProductionGateService {
                     input_fingerprint: request.workspace_fingerprint.clone(),
                     skip_reason: Some(format!("max_rung: {} > {}", rung.as_index(), cap)),
                 };
-                progress
-                    .send(GatePipelineProgress::RungCompleted {
-                        rung: *rung,
-                        verdict: rv.clone(),
-                    })
-                    .await;
                 rung_verdicts.push(rv);
                 continue;
             }
@@ -333,23 +265,9 @@ impl ProductionGateService {
                         rung.as_index()
                     )),
                 };
-                progress
-                    .send(GatePipelineProgress::RungCompleted {
-                        rung: *rung,
-                        verdict: rv.clone(),
-                    })
-                    .await;
                 rung_verdicts.push(rv);
                 continue;
             }
-
-            // Emit rung-start event.
-            progress
-                .send(GatePipelineProgress::RungStarted {
-                    rung: *rung,
-                    gate_name: label.to_string(),
-                })
-                .await;
 
             // Execute the rung using the canonical dispatch.
             let verdicts = crate::rung_dispatch::run_canonical_rung(
@@ -373,13 +291,6 @@ impl ProductionGateService {
                 {
                     thresholds.observe(rung.as_index(), rv.passed());
                 }
-
-                progress
-                    .send(GatePipelineProgress::RungCompleted {
-                        rung: *rung,
-                        verdict: rv.clone(),
-                    })
-                    .await;
 
                 let failed = matches!(rv.state, RungState::Failed);
                 rung_verdicts.push(rv);
@@ -409,7 +320,6 @@ impl ProductionGateService {
     async fn run_verify_steps(
         &self,
         request: &ProductionGateRequest,
-        progress: &Arc<dyn ProgressSink>,
     ) -> Vec<ProductionGateRungVerdict> {
         let mut verdicts = Vec::new();
 
@@ -424,13 +334,6 @@ impl ProductionGateService {
             // canonical sequence.
             let rung = Rung::Integration;
 
-            progress
-                .send(GatePipelineProgress::RungStarted {
-                    rung,
-                    gate_name: gate_name.clone(),
-                })
-                .await;
-
             let shell = ShellGate::new("bash", vec!["-c".into(), step.command.clone()])
                 .with_name(&gate_name)
                 .with_timeout_ms(step.timeout_ms);
@@ -444,13 +347,6 @@ impl ProductionGateService {
 
             let verdict = shell.verify(&signal, &ctx).await;
             let rv = Self::verdict_to_rung_verdict(rung, &verdict, &request.workspace_fingerprint);
-
-            progress
-                .send(GatePipelineProgress::RungCompleted {
-                    rung,
-                    verdict: rv.clone(),
-                })
-                .await;
 
             let failed = matches!(rv.state, RungState::Failed);
             verdicts.push(rv);
@@ -487,7 +383,6 @@ impl ProductionGateRunner for ProductionGateService {
     async fn run(
         &self,
         request: ProductionGateRequest,
-        progress_sink: Arc<dyn ProgressSink>,
     ) -> roko_core::Result<ProductionGateVerdictV1> {
         let start = Instant::now();
         let cancel = request.cancel.clone();
@@ -519,11 +414,6 @@ impl ProductionGateRunner for ProductionGateService {
                 task_id = %request.task_id,
                 "production gate pipeline cancelled (pre-run)"
             );
-            progress_sink
-                .send(GatePipelineProgress::PipelineCompleted {
-                    outcome: PipelineOutcome::Cancelled,
-                })
-                .await;
             return Ok(ProductionGateVerdictV1 {
                 schema_version: VERDICT_SCHEMA_VERSION,
                 request_fingerprint: request.request_fingerprint(),
@@ -567,7 +457,6 @@ impl ProductionGateRunner for ProductionGateService {
                     &ctx,
                     complexity,
                     adaptive.as_ref(),
-                    &progress_sink,
                 ).await;
 
                 // Phase 2: authored verify steps (only if canonical passed).
@@ -576,7 +465,7 @@ impl ProductionGateRunner for ProductionGateService {
                 });
                 if !canonical_failed && !request.verify_steps.is_empty() {
                     let verify_verdicts =
-                        self.run_verify_steps(&request, &progress_sink).await;
+                        self.run_verify_steps(&request).await;
                     rung_verdicts.extend(verify_verdicts);
                 }
 
@@ -621,11 +510,6 @@ impl ProductionGateRunner for ProductionGateService {
             adaptive_snapshot,
         };
 
-        // Emit terminal event.
-        progress_sink
-            .send(GatePipelineProgress::PipelineCompleted { outcome })
-            .await;
-
         info!(
             plan_id = %request.plan_id,
             task_id = %request.task_id,
@@ -651,32 +535,7 @@ mod tests {
     use crate::production_request::GateTaskContextSpec;
     use roko_core::config::GatesConfig;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio_util::sync::CancellationToken;
-
-    /// Counting progress sink for tests.
-    struct CountingProgressSink {
-        count: AtomicUsize,
-    }
-
-    impl CountingProgressSink {
-        fn new() -> Self {
-            Self {
-                count: AtomicUsize::new(0),
-            }
-        }
-
-        fn event_count(&self) -> usize {
-            self.count.load(Ordering::SeqCst)
-        }
-    }
-
-    #[async_trait]
-    impl ProgressSink for CountingProgressSink {
-        async fn send(&self, _event: GatePipelineProgress) {
-            self.count.fetch_add(1, Ordering::SeqCst);
-        }
-    }
 
     fn test_request() -> ProductionGateRequest {
         ProductionGateRequest {
@@ -829,40 +688,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn noop_progress_sink_accepts_events() {
-        let sink = NoopProgressSink;
-        sink.send(GatePipelineProgress::PipelineCompleted {
-            outcome: PipelineOutcome::Passed,
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn counting_progress_sink_tracks() {
-        let sink = CountingProgressSink::new();
-        sink.send(GatePipelineProgress::PipelineCompleted {
-            outcome: PipelineOutcome::Passed,
-        })
-        .await;
-        assert_eq!(sink.event_count(), 1);
-    }
-
-    #[tokio::test]
     async fn cancelled_pipeline_returns_cancelled() {
         let svc = ProductionGateService::new();
         let req = test_request();
         req.cancel.cancel(); // Pre-cancel.
 
-        let progress = Arc::new(CountingProgressSink::new());
         let result = svc
-            .run(req, progress.clone())
+            .run(req)
             .await
             .expect("run should succeed even on cancel");
 
         assert_eq!(result.outcome, PipelineOutcome::Cancelled);
         assert!(result.rung_verdicts.is_empty());
-        // Terminal event should still fire.
-        assert!(progress.event_count() >= 1);
     }
 
     #[test]

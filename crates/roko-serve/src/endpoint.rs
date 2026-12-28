@@ -298,6 +298,38 @@ pub fn remove_token_if_owned(workdir: &Path, pid: u32) {
     }
 }
 
+/// Advertise the server `endpoint` describes in `workdir`: its launch
+/// `token` in `serve.token` first, then `serve.json`, then its entry in the
+/// registry at `registry`.
+///
+/// `serve.json` and the registry entry are what a client follows, so they
+/// are written last: whenever one names this server, the token beside it is
+/// this server's. A token that cannot be written advertises nothing, with a
+/// warning, since a client would pair the new address with whatever token
+/// the file held, such as the previous serve's, and get 401s. Otherwise a
+/// file that cannot be written is logged and skipped.
+pub fn advertise(
+    workdir: &Path,
+    endpoint: &ServeEndpoint,
+    token: Option<&str>,
+    registry: Option<&Path>,
+) {
+    if let Some(token) = token
+        && let Err(err) = write_token(workdir, token)
+    {
+        tracing::warn!(%err, "failed to write serve token file; the server is not advertised");
+        return;
+    }
+    if let Err(err) = write_endpoint(workdir, endpoint) {
+        tracing::warn!(%err, "failed to write serve endpoint file");
+    }
+    if let Some(dir) = registry
+        && let Err(err) = write_registry_entry(dir, endpoint)
+    {
+        tracing::warn!(%err, "failed to write the serve registry entry");
+    }
+}
+
 /// Remove what a server advertised for `workdir`, each file only while it
 /// still records `pid`.
 ///
@@ -606,6 +638,52 @@ mod tests {
         remove_registry_entry_if_owned(registry.path(), &workdir, 4242);
         assert!(!path.exists());
         assert!(read_registry(registry.path()).is_empty());
+    }
+
+    /// DUR-09: `serve.json` and the registry entry are what a client
+    /// follows, so they are written last: a launch token that cannot be
+    /// written advertises nothing, since a client would pair the new address
+    /// with whatever token the file held, such as the previous serve's.
+    #[test]
+    fn a_token_that_cannot_be_written_advertises_nothing() {
+        let dir = temp_workdir();
+        let registry = temp_workdir();
+        let token = token_path(dir.path());
+        std::fs::create_dir_all(&token).expect("a directory where the token goes");
+        std::fs::write(token.join("keep"), b"").expect("keep it non-empty");
+        let endpoint = ServeEndpoint {
+            pid: 4321,
+            url: "http://127.0.0.1:6804".to_string(),
+            workdir: dir.path().to_path_buf(),
+            started_at: "2026-12-28T00:00:00Z".to_string(),
+            ..Default::default()
+        };
+
+        advertise(
+            dir.path(),
+            &endpoint,
+            Some("new-token"),
+            Some(registry.path()),
+        );
+        assert!(
+            read_endpoint(dir.path()).is_none(),
+            "serve.json names a server whose token is not there"
+        );
+        assert!(read_registry(registry.path()).is_empty());
+
+        std::fs::remove_dir_all(&token).expect("clear the way");
+        advertise(
+            dir.path(),
+            &endpoint,
+            Some("new-token"),
+            Some(registry.path()),
+        );
+        assert_eq!(read_endpoint(dir.path()), Some(endpoint.clone()));
+        assert_eq!(
+            std::fs::read_to_string(&token).expect("the token"),
+            "new-token"
+        );
+        assert_eq!(read_registry(registry.path()).len(), 1);
     }
 
     /// gap-fb1594: a server's exit removes its token, `serve.json` and

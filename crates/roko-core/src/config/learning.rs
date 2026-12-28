@@ -180,9 +180,9 @@ pub struct LearningConfig {
     /// Learned state is whatever a later prompt, route, retry budget, gate
     /// threshold or reflex reads: in `.roko/learn/`, the cascade router and
     /// its journal, `gate-thresholds.json`, `playbooks/`, `experiments.json`,
-    /// `error-patterns.json`, `post-gate-reflections.json`, the hindsight
-    /// adjustments, `reflexes.jsonl`, `holdout-state.json` and the daimon
-    /// state; the knowledge store in `.roko/neuro/`, with its access counts;
+    /// `error-patterns.json`, the hindsight adjustments, `reflexes.jsonl` and
+    /// the daimon state; the knowledge store in `.roko/neuro/`, with its access
+    /// counts;
     /// and `.roko/episodes.jsonl`. A frozen run assigns no prompt
     /// experiments. Telemetry stays on: the run's `.roko/runs/<run_id>/`
     /// files, `learn/costs.jsonl`, `learn/efficiency.jsonl` and

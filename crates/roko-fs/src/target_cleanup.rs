@@ -61,8 +61,6 @@ pub enum CacheCandidateKind {
     EvidenceRun,
     /// An immutable rotated JSONL generation.
     LogArchive,
-    /// One context-pack cache entry.
-    ContextCache,
 }
 
 /// One safe, bounded cleanup candidate.
@@ -98,8 +96,6 @@ pub struct CacheCleanupPolicy {
     pub target_budget_bytes: u64,
     /// Completed evidence-bundle budget under `.roko/evidence`.
     pub evidence_budget_bytes: u64,
-    /// Context-pack cache budget.
-    pub context_cache_budget_bytes: u64,
     /// Minimum age before rebuildable incremental state is eligible.
     pub min_incremental_age: Duration,
     /// Maximum age of terminal evidence runs and immutable log archives.
@@ -117,7 +113,6 @@ impl Default for CacheCleanupPolicy {
         Self {
             target_budget_bytes: 96 * GIB,
             evidence_budget_bytes: 2 * GIB,
-            context_cache_budget_bytes: GIB,
             min_incremental_age: Duration::from_hours(6),
             max_evidence_age: Duration::from_secs(14 * DAY_SECS),
             preserve_evidence_runs: 10,
@@ -136,8 +131,6 @@ pub struct CacheCleanupReport {
     pub target_bytes: u64,
     /// Combined size of run evidence.
     pub evidence_bytes: u64,
-    /// Combined size of context-pack cache entries.
-    pub context_cache_bytes: u64,
     /// Combined size of immutable log archives.
     pub log_archive_bytes: u64,
     /// Ordered entries selected by the policy.
@@ -334,7 +327,6 @@ fn scan_workspace_caches_sync(
     }
 
     scan_evidence_runs(root, policy, &mut report)?;
-    scan_context_cache(root, policy, &mut report)?;
     scan_log_archives(root, policy, &mut report)?;
     report.candidates.sort_by(|left, right| {
         right
@@ -451,45 +443,6 @@ fn scan_evidence_runs(
             age_hours: age / 3600,
             cold_build_risk: ColdBuildRisk::None,
             reason: "terminal evidence exceeds age or size retention".to_string(),
-        });
-    }
-    Ok(())
-}
-
-fn scan_context_cache(
-    root: &Path,
-    policy: &CacheCleanupPolicy,
-    report: &mut CacheCleanupReport,
-) -> std::io::Result<()> {
-    let cache = crate::RokoLayout::for_project(root).context_pack_cache_dir();
-    let mut entries = Vec::new();
-    for path in real_child_entries(&cache).unwrap_or_default() {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        let size = if metadata.is_dir() {
-            dir_size_bytes(&path)
-        } else {
-            metadata.len()
-        };
-        report.context_cache_bytes = report.context_cache_bytes.saturating_add(size);
-        entries.push((metadata.modified().unwrap_or(UNIX_EPOCH), path, size));
-    }
-    entries.sort_by_key(|(modified, _, _)| std::cmp::Reverse(*modified));
-    let mut pressure = report
-        .context_cache_bytes
-        .saturating_sub(policy.context_cache_budget_bytes);
-    for (index, (modified, path, size)) in entries.into_iter().enumerate() {
-        if index < 32 || pressure == 0 {
-            continue;
-        }
-        pressure = pressure.saturating_sub(size);
-        report.eligible_bytes = report.eligible_bytes.saturating_add(size);
-        report.candidates.push(CacheCleanupCandidate {
-            kind: CacheCandidateKind::ContextCache,
-            path,
-            size_bytes: size,
-            age_hours: age_secs(modified) / 3600,
-            cold_build_risk: ColdBuildRisk::None,
-            reason: "context-pack cache exceeds size budget".to_string(),
         });
     }
     Ok(())
@@ -647,18 +600,16 @@ fn prepare_roko_dir(root: &Path, create: bool) -> std::io::Result<Option<PathBuf
 }
 
 fn real_child_dirs(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, Some(true))
+    real_children(path, true)
 }
 
 fn real_child_files(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, Some(false))
+    real_children(path, false)
 }
 
-fn real_child_entries(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, None)
-}
-
-fn real_children(path: &Path, directory: Option<bool>) -> std::io::Result<Vec<PathBuf>> {
+/// The children of `path` that are directories (`directory`) or files, never
+/// a symlink; nothing when `path` itself is a symlink or not a directory.
+fn real_children(path: &Path, directory: bool) -> std::io::Result<Vec<PathBuf>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -674,7 +625,7 @@ fn real_children(path: &Path, directory: Option<bool>) -> std::io::Result<Vec<Pa
         if metadata.file_type().is_symlink() {
             continue;
         }
-        if directory.is_none_or(|expected| metadata.is_dir() == expected) {
+        if metadata.is_dir() == directory {
             paths.push(entry.path());
         }
     }
@@ -873,9 +824,7 @@ fn locks_for_candidate(
 ) -> std::io::Result<Option<Vec<File>>> {
     let mut workspace_locks = Vec::new();
     let checkout = match candidate.kind {
-        CacheCandidateKind::EvidenceRun
-        | CacheCandidateKind::LogArchive
-        | CacheCandidateKind::ContextCache => Some(root),
+        CacheCandidateKind::EvidenceRun | CacheCandidateKind::LogArchive => Some(root),
         CacheCandidateKind::TargetIncremental | CacheCandidateKind::OrphanTarget => candidate
             .path
             .ancestors()
@@ -927,17 +876,15 @@ fn locks_for_candidate(
             workspace_locks.push(lock);
             Ok(Some(workspace_locks))
         }
-        CacheCandidateKind::EvidenceRun | CacheCandidateKind::ContextCache => {
-            Ok(Some(workspace_locks))
-        }
+        CacheCandidateKind::EvidenceRun => Ok(Some(workspace_locks)),
     }
 }
 
 fn candidate_owner_active(root: &Path, candidate: &CacheCleanupCandidate) -> bool {
     match candidate.kind {
-        CacheCandidateKind::EvidenceRun
-        | CacheCandidateKind::LogArchive
-        | CacheCandidateKind::ContextCache => workspace_is_active(root),
+        CacheCandidateKind::EvidenceRun | CacheCandidateKind::LogArchive => {
+            workspace_is_active(root)
+        }
         CacheCandidateKind::TargetIncremental | CacheCandidateKind::OrphanTarget => candidate
             .path
             .ancestors()
@@ -970,7 +917,6 @@ mod tests {
         CacheCleanupPolicy {
             target_budget_bytes: 0,
             evidence_budget_bytes: 0,
-            context_cache_budget_bytes: 0,
             min_incremental_age: Duration::ZERO,
             max_evidence_age: Duration::ZERO,
             preserve_evidence_runs: 0,

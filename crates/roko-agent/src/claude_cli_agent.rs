@@ -42,6 +42,9 @@ use tokio::time::{Duration, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 pub mod hook;
+pub mod mcp_grants;
+
+use mcp_grants::McpToolGrants;
 
 /// Claude's file tools, whose path arguments the guard checks for provider
 /// key files.
@@ -65,14 +68,15 @@ fn guard_binary() -> Option<&'static Path> {
 }
 
 /// The shell command of a guard hook running `check` (`bash`, `file`, or
-/// `mcp` with the run's contract as `argument`) with `binary`, roko's own
-/// executable. Claude Code runs hooks with `sh -c` and blocks the tool call
-/// only on exit 2; any other failure is a non-blocking error that lets the
-/// call run. So the command lets the call run only when the hook exits 0 and
-/// prints [`hook::ALLOW`], and exits 2 otherwise: a refusal (the hook's
+/// `mcp` with the run's contract, and the file of its MCP tool grants with
+/// that file's SHA-256 when it has one, as `arguments`) with `binary`, roko's
+/// own executable. Claude Code runs hooks with `sh -c` and blocks the tool
+/// call only on exit 2; any other failure is a non-blocking error that lets
+/// the call run. So the command lets the call run only when the hook exits 0
+/// and prints [`hook::ALLOW`], and exits 2 otherwise: a refusal (the hook's
 /// `BLOCKED:` line), a binary that is gone or is not roko, or no binary at
 /// all.
-fn guard_hook_command(check: &str, argument: Option<&str>, binary: Option<&Path>) -> String {
+fn guard_hook_command(check: &str, arguments: &[&str], binary: Option<&Path>) -> String {
     let Some(binary) = binary else {
         return "echo 'BLOCKED: roko could not find its own binary to run the command guard' >&2; \
                 exit 2"
@@ -80,9 +84,11 @@ fn guard_hook_command(check: &str, argument: Option<&str>, binary: Option<&Path>
     };
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     let roko = quote(&binary.to_string_lossy());
-    let argument = argument
-        .map(|argument| format!(" {}", quote(argument)))
-        .unwrap_or_default();
+    let mut argument = String::new();
+    for text in arguments {
+        argument.push(' ');
+        argument.push_str(&quote(text));
+    }
     format!(
         "verdict=$({roko} hook pre-tool-use {check}{argument}); status=$?\n\
          [ \"$status\" -eq 0 ] && [ \"$verdict\" = '{allow}' ] && exit 0\n\
@@ -140,28 +146,34 @@ pub fn build_settings_json() -> String {
 /// every MCP tool call is held to the contract by roko's tool policy, as
 /// roko's own tool loop holds it (the `mcp` check, [`hook::mcp_verdict`]).
 /// The hook gets the contract on its command line, so it judges the run's
-/// own contract, its task's lists included.
+/// own contract, its task's lists included. These settings name no MCP tool
+/// grants, so the hook judges every MCP tool as one with no annotations on a
+/// `sandboxed` server; a run builds its own with the grants of its servers
+/// ([`ClaudeCliAgent::with_contract`]).
 #[must_use]
 pub fn build_settings_json_under(contract: &AgentContract) -> String {
     settings_json_with(
         &roko_core::audit_home::vault_roots(),
         guard_binary(),
         Some(contract),
+        None,
     )
 }
 
 /// [`build_settings_json`] with the audit vault at `vault_roots` and the
 /// hooks running `guard` (none: every guarded call is blocked).
 fn settings_json_for(vault_roots: &[PathBuf], guard: Option<&Path>) -> String {
-    settings_json_with(vault_roots, guard, None)
+    settings_json_with(vault_roots, guard, None, None)
 }
 
 /// [`settings_json_for`], with the MCP hook of a run under `contract` when
-/// there is one ([`build_settings_json_under`]).
+/// there is one ([`build_settings_json_under`]), which reads the run's MCP
+/// tool grants from `grants`, a file and its SHA-256, when it has them.
 fn settings_json_with(
     vault_roots: &[PathBuf],
     guard: Option<&Path>,
     contract: Option<&AgentContract>,
+    grants: Option<(&Path, &str)>,
 ) -> String {
     let mut deny = key_file_deny_rules();
     deny.extend(vault_deny_rules(vault_roots));
@@ -170,14 +182,14 @@ fn settings_json_with(
             "matcher": "Bash",
             "hooks": [{
                 "type": "command",
-                "command": guard_hook_command("bash", None, guard),
+                "command": guard_hook_command("bash", &[], guard),
             }]
         }),
         serde_json::json!({
             "matcher": FILE_TOOL_MATCHER,
             "hooks": [{
                 "type": "command",
-                "command": guard_hook_command("file", None, guard),
+                "command": guard_hook_command("file", &[], guard),
             }]
         }),
     ];
@@ -189,7 +201,14 @@ fn settings_json_with(
                  exit 2"
                     .to_string()
             },
-            |contract| guard_hook_command("mcp", Some(&contract), guard),
+            |contract| {
+                let grants = grants.map(|(path, sha256)| (path.to_string_lossy(), sha256));
+                let mut arguments = vec![contract.as_str()];
+                if let Some((path, sha256)) = &grants {
+                    arguments.extend([path.as_ref(), *sha256]);
+                }
+                guard_hook_command("mcp", &arguments, guard)
+            },
         );
         pre_tool_use.push(serde_json::json!({
             "matcher": MCP_TOOL_MATCHER,
@@ -216,6 +235,23 @@ fn settings_json_with(
 #[must_use]
 pub fn build_settings_json_for_binary(roko: &Path) -> String {
     settings_json_for(&roko_core::audit_home::vault_roots(), Some(roko))
+}
+
+/// The settings of a run under `contract` whose MCP tool grants are
+/// `grants`, a file and its SHA-256 ([`McpToolGrants::write`]), with hooks
+/// that run `roko`: for a test that runs the MCP hook as Claude Code does.
+#[must_use]
+pub fn build_settings_json_for_binary_under(
+    roko: &Path,
+    contract: &AgentContract,
+    grants: Option<(&Path, &str)>,
+) -> String {
+    settings_json_with(
+        &roko_core::audit_home::vault_roots(),
+        Some(roko),
+        Some(contract),
+        grants,
+    )
 }
 
 /// The Claude Code setting sources (`user`, `project`, `local`) an agent
@@ -432,7 +468,12 @@ pub struct ClaudeCliAgent {
     max_turns: Option<u32>,
     /// The CLI's own spend limit, `--max-budget-usd` (gap-e14344).
     max_budget_usd: Option<f64>,
-    settings_json: String,
+    /// The caller's own `--settings`, in place of those each run builds
+    /// ([`Self::with_settings_json`]).
+    settings_json: Option<String>,
+    /// The contract the run's MCP hook holds every MCP tool call to
+    /// ([`Self::with_contract`]).
+    contract: Option<AgentContract>,
     isolation: ClaudeIsolation,
     extra_args: Vec<String>,
     env: Vec<(String, String)>,
@@ -455,12 +496,14 @@ pub struct ClaudeCliAgent {
     pricing: PricingConfig,
 }
 
-/// A `claude` command ready to spawn, with the MCP config file it passes,
-/// which must outlive the run: it is the command for everything else
-/// (`Deref`), and dropping it removes a file written for the run.
+/// A `claude` command ready to spawn, with the MCP config file it passes and
+/// the file of MCP tool grants its MCP hook reads, which must outlive the
+/// run: it is the command for everything else (`Deref`), and dropping it
+/// removes the files written for the run.
 struct ClaudeCommand {
     command: Command,
     _mcp_config: Option<ClaudeMcpConfig>,
+    _mcp_grants: Option<tempfile::TempPath>,
 }
 
 impl std::ops::Deref for ClaudeCommand {
@@ -496,6 +539,38 @@ struct ClaudeMcpConfig {
     _written: Option<tempfile::TempPath>,
 }
 
+/// The MCP config at `source`, in roko's shape or in Claude Code's own
+/// (`mcpServers`): whether it is in Claude Code's, and its servers as roko
+/// reads them ([`McpConfig::from_claude_mcp_servers`] for Claude Code's).
+///
+/// # Errors
+///
+/// The file cannot be read or parsed, or names a server whose name holds
+/// `__` ([`McpConfig::check_server_names`]).
+fn read_run_mcp_config(source: &Path) -> std::io::Result<(bool, McpConfig)> {
+    let invalid = |detail: String| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("MCP config {}: {detail}", source.display()),
+        )
+    };
+    let text = std::fs::read_to_string(source).map_err(|error| invalid(error.to_string()))?;
+    let value: Value = serde_json::from_str(&text).map_err(|error| invalid(error.to_string()))?;
+    let claude_shape = value.get("mcpServers").is_some();
+    let config = if claude_shape {
+        McpConfig::from_claude_mcp_servers(&value).map_err(invalid)?
+    } else {
+        serde_json::from_value(value).map_err(|error| invalid(error.to_string()))?
+    };
+    config.check_server_names().map_err(|server| {
+        invalid(format!(
+            "server `{server}` has `__` in its name, which the Claude CLI uses to separate a \
+             server's name from its tool's (`mcp__<server>__<tool>`): rename the server"
+        ))
+    })?;
+    Ok((claude_shape, config))
+}
+
 impl ClaudeCliAgent {
     /// Construct a new Claude CLI agent rooted at `current_dir`.
     #[must_use]
@@ -519,7 +594,8 @@ impl ClaudeCliAgent {
             disallowed_tools: None,
             max_turns: Some(OperatingFrequency::Theta.turn_limit()),
             max_budget_usd: None,
-            settings_json: build_settings_json(),
+            settings_json: None,
+            contract: None,
             extra_args: Vec::new(),
             env: Vec::new(),
             credential_scrub: CredentialScrub::for_kind(ProviderKind::ClaudeCli),
@@ -687,10 +763,23 @@ impl ClaudeCliAgent {
         self
     }
 
-    /// Override the settings JSON passed via `--settings`.
+    /// Pass `json` as `--settings`, in place of the settings each run builds
+    /// ([`build_settings_json`], with the MCP hook of
+    /// [`with_contract`](Self::with_contract)): the guard hooks are then the
+    /// caller's to write.
     #[must_use]
     pub fn with_settings_json(mut self, json: impl Into<String>) -> Self {
-        self.settings_json = json.into();
+        self.settings_json = Some(json.into());
+        self
+    }
+
+    /// Hold the run's MCP tool calls to `contract`: its settings get the MCP
+    /// hook ([`build_settings_json_under`]), and each run lists the tools of
+    /// its MCP servers for it, so that the hook judges a call by its tool's
+    /// annotations and its server's tier ([`mcp_grants`]).
+    #[must_use]
+    pub fn with_contract(mut self, contract: AgentContract) -> Self {
+        self.contract = Some(contract);
         self
     }
 
@@ -899,29 +988,20 @@ impl ClaudeCliAgent {
     ///
     /// # Errors
     ///
-    /// The config cannot be read or parsed, or the run's file written: the
-    /// run does not start without the servers it was given.
+    /// The config cannot be read or parsed, names a server whose name holds
+    /// `__` (`McpConfig::check_server_names`), or the run's file cannot be
+    /// written: the run does not start without the servers it was given.
     fn claude_mcp_config(&self) -> std::io::Result<Option<ClaudeMcpConfig>> {
         let Some(source) = self.discovered_mcp_config() else {
             return Ok(None);
         };
-        let invalid = |detail: String| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("MCP config {}: {detail}", source.display()),
-            )
-        };
-        let text = std::fs::read_to_string(&source).map_err(|error| invalid(error.to_string()))?;
-        let value: Value =
-            serde_json::from_str(&text).map_err(|error| invalid(error.to_string()))?;
-        if value.get("mcpServers").is_some() {
+        let (claude_shape, config) = read_run_mcp_config(&source)?;
+        if claude_shape {
             return Ok(Some(ClaudeMcpConfig {
                 path: source,
                 _written: None,
             }));
         }
-        let config: McpConfig =
-            serde_json::from_value(value).map_err(|error| invalid(error.to_string()))?;
         let mut file = tempfile::Builder::new()
             .prefix("roko-claude-mcp-")
             .suffix(".json")
@@ -934,6 +1014,22 @@ impl ClaudeCliAgent {
             path: written.to_path_buf(),
             _written: Some(written),
         }))
+    }
+
+    /// What the MCP hook of a run under a contract knows of the run's MCP
+    /// tools: its servers' tools, listed when the run starts or by an
+    /// earlier run with the same config ([`mcp_grants::resolve`]). `None`
+    /// for a run without a contract, whose settings have no MCP hook, for a
+    /// run whose caller wrote its settings, and for a run without an MCP
+    /// config; a config that cannot be read stops the run when its command
+    /// is built.
+    async fn mcp_tool_grants(&self) -> Option<Arc<McpToolGrants>> {
+        if self.contract.is_none() || self.settings_json.is_some() {
+            return None;
+        }
+        let source = self.discovered_mcp_config()?;
+        let (_, config) = read_run_mcp_config(&source).ok()?;
+        Some(mcp_grants::resolve(&config).await)
     }
 
     fn parse_stream_events(stdout: &str) -> Option<Vec<Value>> {
@@ -957,7 +1053,24 @@ impl ClaudeCliAgent {
         })
     }
 
+    /// [`Self::build_command_with`] for a run whose MCP hook knows nothing
+    /// of its tools.
+    #[cfg(test)]
     fn build_command(&self) -> std::io::Result<ClaudeCommand> {
+        self.build_command_with(None)
+    }
+
+    /// The run's `claude` command. Under a contract the settings' MCP hook
+    /// reads `grants`, what roko listed of the run's MCP tools, from a file
+    /// of the run's own, named with its SHA-256 on the hook's command line
+    /// ([`McpToolGrants::write`]); the caller's own settings
+    /// ([`Self::with_settings_json`]) are passed as they are.
+    ///
+    /// # Errors
+    ///
+    /// The process cannot be confined, or the run's MCP config cannot be
+    /// read or written, or its grants cannot be written.
+    fn build_command_with(&self, grants: Option<&McpToolGrants>) -> std::io::Result<ClaudeCommand> {
         let mut cmd =
             confined_command(&self.program, self.resource_limits.as_ref()).map_err(|error| {
                 std::io::Error::new(
@@ -965,6 +1078,25 @@ impl ClaudeCliAgent {
                     format!("process confinement unavailable: {error}"),
                 )
             })?;
+        let mcp_config = self.claude_mcp_config()?;
+        let (settings, mcp_grants) = match &self.settings_json {
+            Some(settings) => (settings.clone(), None),
+            None => {
+                let grants = match (&self.contract, grants) {
+                    (Some(_), Some(grants)) => Some(grants.write()?),
+                    _ => None,
+                };
+                let settings = settings_json_with(
+                    &roko_core::audit_home::vault_roots(),
+                    guard_binary(),
+                    self.contract.as_ref(),
+                    grants
+                        .as_ref()
+                        .map(|(path, sha256)| (&**path, sha256.as_str())),
+                );
+                (settings, grants.map(|(path, _)| path))
+            }
+        };
         cmd.args(&self.extra_args);
         // Claude removed `--bare`, but `--system-prompt` provides the part of
         // its contract Roko relies on: replacing Claude Code's built-in prompt
@@ -981,7 +1113,7 @@ impl ClaudeCliAgent {
             .arg("--effort")
             .arg(&self.effort)
             .arg("--settings")
-            .arg(&self.settings_json)
+            .arg(&settings)
             // The invoking user's Claude Code configuration stays out of the
             // run and the workdir's own CLAUDE.md files come in. The workdir
             // is the working directory, so `--add-dir` grants no file access.
@@ -1018,7 +1150,6 @@ impl ClaudeCliAgent {
         {
             cmd.arg("--disallowed-tools").arg(tools);
         }
-        let mcp_config = self.claude_mcp_config()?;
         if let Some(mcp_config) = &mcp_config {
             cmd.arg("--mcp-config").arg(&mcp_config.path);
         }
@@ -1069,6 +1200,7 @@ impl ClaudeCliAgent {
         Ok(ClaudeCommand {
             command: cmd,
             _mcp_config: mcp_config,
+            _mcp_grants: mcp_grants,
         })
     }
 
@@ -1661,7 +1793,10 @@ impl ClaudeCliAgent {
         // The provider's concurrency cap (bug-eba31d): wait for a permit
         // before spawning, and hold it until the run ends.
         let _permit = self.provider_permit().await;
-        let mut cmd = match self.build_command() {
+        // Under a contract the MCP hook judges each call by what the run's
+        // servers list of their tools (SR2-06).
+        let grants = self.mcp_tool_grants().await;
+        let mut cmd = match self.build_command_with(grants.as_deref()) {
             Ok(command) => command,
             Err(error) => {
                 return self.failure(input, &format!("claude not started: {error}"), started);
@@ -2702,8 +2837,10 @@ mod tests {
         }
     }
 
-    /// gap-6cbbe6: the MCP hook's command hands the hook the run's contract
-    /// as one argument, intact through `sh -c` whatever quotes it holds.
+    /// gap-6cbbe6, SR2-06: the MCP hook's command hands the hook the run's
+    /// contract, and the file of its MCP tool grants with the file's SHA-256,
+    /// each as one argument, intact through `sh -c` whatever quotes they
+    /// hold.
     #[test]
     #[cfg(unix)]
     fn the_mcp_hook_gets_the_run_s_contract_intact() {
@@ -2713,7 +2850,8 @@ mod tests {
         fs::write(
             &recorder,
             format!(
-                "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$4\" > '{}'\necho '{}'\n",
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n%s\\n%s' \"$4\" \"$5\" \"$6\" > '{}'\n\
+                 echo '{}'\n",
                 received.display(),
                 hook::ALLOW
             ),
@@ -2723,22 +2861,35 @@ mod tests {
         let mut contract = AgentContract::load_for_role("researcher").expect("bundled contract");
         contract.role = "it's a \"role\" $(touch x)".to_string();
         let json = serde_json::to_string(&contract).unwrap();
+        let grants = dir.path().join("it's the grants $(touch y).json");
 
-        let output = run_hook(
-            &guard_hook_command("mcp", Some(&json), Some(&recorder)),
-            r#"{"tool_name":"mcp__github__create_issue","tool_input":{}}"#,
-        );
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        assert_eq!(fs::read_to_string(&received).unwrap(), json);
-        assert!(!dir.path().join("x").exists());
-
-        let settings: Value =
-            serde_json::from_str(&settings_json_with(&[], Some(&recorder), Some(&contract)))
-                .unwrap();
+        let settings: Value = serde_json::from_str(&settings_json_with(
+            &[],
+            Some(&recorder),
+            Some(&contract),
+            Some((grants.as_path(), "0f1e")),
+        ))
+        .unwrap();
         assert_eq!(
             settings.pointer("/hooks/PreToolUse/2/matcher"),
             Some(&Value::from(MCP_TOOL_MATCHER))
         );
+        let command = settings
+            .pointer("/hooks/PreToolUse/2/hooks/0/command")
+            .and_then(Value::as_str)
+            .expect("the MCP hook's command");
+        let output = run_hook(
+            command,
+            r#"{"tool_name":"mcp__github__create_issue","tool_input":{}}"#,
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            fs::read_to_string(&received).unwrap(),
+            format!("{json}\n{}\n0f1e", grants.display())
+        );
+        assert!(!dir.path().join("x").exists());
+        assert!(!dir.path().join("y").exists());
+
         let plain: Value = serde_json::from_str(&settings_json_for(&[], Some(&recorder))).unwrap();
         assert!(plain.pointer("/hooks/PreToolUse/2").is_none());
     }
@@ -2764,7 +2915,7 @@ mod tests {
         let gone = dir.path().join("gone");
         let payload = r#"{"tool_input":{"command":"echo ok"}}"#;
 
-        let output = run_hook(&guard_hook_command("bash", None, Some(&allows)), payload);
+        let output = run_hook(&guard_hook_command("bash", &[], Some(&allows)), payload);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         for binary in [
             Some(silent.as_path()),
@@ -2773,7 +2924,7 @@ mod tests {
             Some(gone.as_path()),
             None,
         ] {
-            let output = run_hook(&guard_hook_command("bash", None, binary), payload);
+            let output = run_hook(&guard_hook_command("bash", &[], binary), payload);
             assert_eq!(output.status.code(), Some(2), "{binary:?}: {output:?}");
             assert!(
                 String::from_utf8_lossy(&output.stderr).contains("BLOCKED:"),
@@ -4126,6 +4277,92 @@ mod tests {
             .build_command()
             .expect("build command");
         assert_eq!(mcp_config_of(&args_of(&command)), claudes);
+    }
+
+    /// SR2-06: a run under a contract lists its MCP servers' tools before it
+    /// starts, and its MCP hook's command names the file of what each tool
+    /// needs, with the file's SHA-256: the grants roko listed, in a file
+    /// gone with the run's command. A config with a server whose name holds
+    /// `__` is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_under_a_contract_hands_its_mcp_hook_the_servers_tools() {
+        const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"code","version":"0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"search","annotations":{"readOnlyHint":true,"openWorldHint":false}}]}}\n' "$id" ;;
+  esac
+done
+"#;
+        let workdir = tempdir().unwrap();
+        let server = workdir.path().join("server.sh");
+        fs::write(&server, SERVER).unwrap();
+        let config = |name: &str| {
+            serde_json::json!({"servers": [
+                {"name": name, "command": "/bin/sh", "args": [server.display().to_string()]}
+            ]})
+            .to_string()
+        };
+        fs::write(workdir.path().join(".mcp.json"), config("code")).unwrap();
+        let contract = AgentContract::load_for_role("implementer").expect("bundled contract");
+        let agent = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
+            .with_contract(contract);
+
+        let grants = agent.mcp_tool_grants().await.expect("the run's grants");
+        let (search, _) = grants.judge("mcp__code__search").expect("an MCP tool");
+        assert_eq!(
+            search.permission,
+            roko_core::tool::ToolPermission::read_only()
+        );
+        let command = agent
+            .build_command_with(Some(&grants))
+            .expect("build command");
+        let args = args_of(&command);
+        let settings = args
+            .iter()
+            .position(|arg| arg == "--settings")
+            .map(|flag| &args[flag + 1])
+            .expect("--settings");
+        let settings: Value = serde_json::from_str(settings).unwrap();
+        let hook = settings
+            .pointer("/hooks/PreToolUse/2/hooks/0/command")
+            .and_then(Value::as_str)
+            .expect("the MCP hook's command");
+        let named = regex::Regex::new(&format!(
+            r"'([^']*{}[^']*\.json)' '([0-9a-f]{{64}})'",
+            mcp_grants::GRANTS_FILE_PREFIX
+        ))
+        .unwrap()
+        .captures(hook)
+        .expect("the hook's command names the grants and their digest");
+        let path = PathBuf::from(&named[1]);
+        assert_eq!(
+            McpToolGrants::read_verified(&path, &named[2]).as_ref(),
+            Ok(grants.as_ref())
+        );
+        drop(command);
+        assert!(!path.exists(), "the run's grants outlived its command");
+
+        // The workspace's own `.mcp.json` is then ignored, as one that
+        // cannot be read is, so the run gets no server; an explicit config
+        // stops the run.
+        fs::write(workdir.path().join(".mcp.json"), config("roko__code")).unwrap();
+        assert!(agent.mcp_tool_grants().await.is_none());
+        let args = args_of(&agent.build_command_with(None).expect("build command"));
+        assert!(!args.iter().any(|arg| arg == "--mcp-config"), "{args:?}");
+        let explicit = workdir.path().join("explicit-mcp.json");
+        fs::write(&explicit, config("roko__code")).unwrap();
+        let refused = agent
+            .clone()
+            .with_mcp_config(&explicit)
+            .build_command_with(None)
+            .err()
+            .expect("a server name with `__`");
+        assert!(refused.to_string().contains("roko__code"), "{refused}");
     }
 
     /// bug-a70def: the isolation tests read no managed MCP config from the

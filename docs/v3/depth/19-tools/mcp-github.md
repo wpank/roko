@@ -81,8 +81,10 @@ network. The table test `effective_tool_policy_table` pins this with MCP tools
 of the same shapes (`mcp.fetch`, `mcp.post`). The Claude CLI runs MCP tools in
 its own loop; under a role's contract, its PreToolUse hook (`roko hook
 pre-tool-use mcp`, `crates/roko-agent/src/claude_cli_agent/hook.rs`) holds each
-call to the same policy, judging the tool by the MCP spec's defaults (it writes
-and reaches the network), since the hook does not see the server's hints. In
+call to the same policy and to the server's tier, judging the tool by the hints
+roko listed from the server when it spawned the run
+(`claude_cli_agent/mcp_grants.rs`), and by the MCP spec's defaults (it writes and
+reaches the network) for a tool nobody listed. In
 roko's loop the outbound-effect policy also reads the hints: a write is an
 outbound effect, which the run's contract allows, refuses or stages for a
 person's approval. Each server's `tier` bounds the calls too (section 4).

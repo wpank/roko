@@ -24,6 +24,9 @@ pub struct ConfigCache {
     /// through the same `ArcSwap` so that file-change reloads are visible to
     /// callers immediately.
     config: Arc<ArcSwap<RokoConfig>>,
+    /// How every load of this cache loads: [`LoadOptions::default`], except
+    /// in tests, which leave out the global config and the environment.
+    opts: LoadOptions,
     /// Keeps the watcher alive for the lifetime of the cache.
     _watcher: Option<RecommendedWatcher>,
 }
@@ -38,13 +41,22 @@ impl ConfigCache {
     /// If the file watcher fails to start, the cache still works but won't
     /// pick up live changes (a warning is logged).
     pub fn new(workdir: &Path) -> Result<Arc<Self>, LoadConfigError> {
-        let opts = LoadOptions::default();
+        Self::watched(workdir, LoadOptions::default())
+    }
+
+    /// [`Self::new`], loading with `opts`. The global config is watched only
+    /// when `opts` merge it.
+    fn watched(workdir: &Path, opts: LoadOptions) -> Result<Arc<Self>, LoadConfigError> {
         let config = load_config_with_options(workdir, &opts)?;
         let swap = Arc::new(ArcSwap::from_pointee(config));
 
         // Identify which files to watch.
         let project_path = discover_project_config(workdir);
-        let global_path = global_config_path().filter(|p| p.exists());
+        let global_path = opts
+            .merge_global
+            .then(global_config_path)
+            .flatten()
+            .filter(|p| p.exists());
 
         let swap_clone = Arc::clone(&swap);
         let workdir_owned = workdir.to_path_buf();
@@ -105,16 +117,22 @@ impl ConfigCache {
 
         Ok(Arc::new(Self {
             config: swap,
+            opts,
             _watcher: watcher,
         }))
     }
 
     /// Load config without file watching (useful for tests and short-lived CLIs).
     pub fn new_static(workdir: &Path) -> Result<Arc<Self>, LoadConfigError> {
-        let opts = LoadOptions::default();
+        Self::unwatched(workdir, LoadOptions::default())
+    }
+
+    /// [`Self::new_static`], loading with `opts`.
+    fn unwatched(workdir: &Path, opts: LoadOptions) -> Result<Arc<Self>, LoadConfigError> {
         let config = load_config_with_options(workdir, &opts)?;
         Ok(Arc::new(Self {
             config: Arc::new(ArcSwap::from_pointee(config)),
+            opts,
             _watcher: None,
         }))
     }
@@ -126,8 +144,7 @@ impl ConfigCache {
 
     /// Force a reload from disk right now, ignoring file-watcher events.
     pub fn force_reload(&self, workdir: &Path) {
-        let opts = LoadOptions::default();
-        match load_config_with_options(workdir, &opts) {
+        match load_config_with_options(workdir, &self.opts) {
             Ok(new_config) => {
                 tracing::info!(
                     workdir = %workdir.display(),
@@ -154,21 +171,22 @@ impl std::fmt::Debug for ConfigCache {
 
 #[cfg(test)]
 mod tests {
+    // Each cache here loads with `isolated_load_options`: no test reads the
+    // person's `~/.roko/config.toml`, or a variable another test sets.
     use super::*;
+    use crate::config::loader::isolated_load_options;
 
     #[test]
     fn cache_loads_default_when_no_config_file() {
-        let _env_guard = crate::config::loader::TEST_ENV_LOCK.lock();
         let dir = tempfile::tempdir().unwrap();
-        let cache = ConfigCache::new_static(dir.path()).unwrap();
+        let cache = ConfigCache::unwatched(dir.path(), isolated_load_options()).unwrap();
         let config = cache.get();
-        let expected = load_config_with_options(dir.path(), &LoadOptions::default()).unwrap();
+        let expected = load_config_with_options(dir.path(), &isolated_load_options()).unwrap();
         assert_eq!(*config, expected);
     }
 
     #[test]
     fn cache_loads_from_roko_toml() {
-        let _env_guard = crate::config::loader::TEST_ENV_LOCK.lock();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("roko.toml"),
@@ -183,14 +201,13 @@ base_url = "https://cache-test.example/v1"
         )
         .unwrap();
 
-        let cache = ConfigCache::new_static(dir.path()).unwrap();
+        let cache = ConfigCache::unwatched(dir.path(), isolated_load_options()).unwrap();
         let config = cache.get();
         assert!(config.providers.contains_key("cache-test"));
     }
 
     #[test]
     fn watched_cache_sees_file_change() {
-        let _env_guard = crate::config::loader::TEST_ENV_LOCK.lock();
         // Regression: ConfigCache::new() previously created two independent
         // ArcSwap instances -- the watcher wrote to one while get() read the
         // other. After the fix, both share the same Arc<ArcSwap>.
@@ -208,7 +225,7 @@ base_url = "https://initial.example/v1"
         )
         .unwrap();
 
-        let cache = ConfigCache::new(dir.path()).unwrap();
+        let cache = ConfigCache::watched(dir.path(), isolated_load_options()).unwrap();
         assert!(cache.get().providers.contains_key("initial-provider"));
         assert!(!cache.get().providers.contains_key("added-provider"));
 
@@ -252,7 +269,7 @@ base_url = "https://added.example/v1"
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("roko.toml"), "config_version = 2\n").unwrap();
 
-        let cache = ConfigCache::new_static(dir.path()).unwrap();
+        let cache = ConfigCache::unwatched(dir.path(), isolated_load_options()).unwrap();
         assert!(!cache.get().providers.contains_key("reload-test"));
 
         // Write a new config with a provider.

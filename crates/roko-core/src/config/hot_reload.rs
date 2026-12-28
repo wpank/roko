@@ -461,8 +461,17 @@ pub fn append_config_journal(
 /// Pull the latest workspace config, validate it, diff it, and atomically
 /// apply only hot-reloadable sections to `current`.
 pub fn try_reload(current: &mut RokoConfig, workdir: &Path) -> Result<HotReloadResult, String> {
-    let new_config =
-        super::loader::load_config_unified(workdir).map_err(|error| error.to_string())?;
+    try_reload_with(current, workdir, &super::loader::LoadOptions::default())
+}
+
+/// [`try_reload`], loading with `opts`.
+fn try_reload_with(
+    current: &mut RokoConfig,
+    workdir: &Path,
+    opts: &super::loader::LoadOptions,
+) -> Result<HotReloadResult, String> {
+    let new_config = super::loader::load_config_with_options(workdir, opts)
+        .map_err(|error| error.to_string())?;
     let changes = config_diff(current, &new_config);
     Ok(apply_hot_reload(current, &new_config, &changes))
 }
@@ -546,6 +555,7 @@ pub fn parse_strategy_md(content: &str) -> StrategyDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::loader::isolated_load_options;
 
     /// gap-115bae: adding `[agent.data_llm]` or `[serve.mcp]
     /// allow_without_data_llm`, as `roko config preset chat-host` does, is
@@ -665,7 +675,8 @@ mod tests {
         .expect("write config");
         let mut current = RokoConfig::default();
 
-        let result = try_reload(&mut current, dir.path()).expect("reload");
+        let result =
+            try_reload_with(&mut current, dir.path(), &isolated_load_options()).expect("reload");
         assert!(
             result
                 .applied
@@ -686,7 +697,8 @@ mod tests {
         let mut current = RokoConfig::default();
         let original = current.clone();
 
-        let error = try_reload(&mut current, dir.path()).expect_err("invalid reload");
+        let error = try_reload_with(&mut current, dir.path(), &isolated_load_options())
+            .expect_err("invalid reload");
         assert!(error.contains("invariant 1"), "{error}");
         assert_eq!(current, original);
     }

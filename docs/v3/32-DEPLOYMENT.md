@@ -57,7 +57,7 @@ graph LR
 | `roko daemon stop` | Stop the running daemon |
 | `roko daemon status` | Show daemon state (PID, uptime, subscriptions) |
 | `roko daemon logs` | Tail daemon logs |
-| `roko worker` | Run as a deployed worker (reads template from env, listens on $PORT) |
+| `roko worker` | Run as a deployed worker (reads template from env, listens on $PORT; needs `ROKO_WORKER_TOKEN` off loopback) |
 
 **Source crates:**
 
@@ -919,18 +919,47 @@ The Railway deploy backend is implemented in
 container. It reads configuration from environment variables:
 
 - `ROKO_TEMPLATE_JSON` -- Base64-encoded agent template
+- `ROKO_WORKER_TOKEN` -- The task token: `POST /task` and
+  `GET /status` need it as `Authorization: Bearer <token>`
 - `ROKO_CONTROL_PLANE_URL` -- Optional callback URL for result
   reporting
 - `ROKO_DEPLOYMENT_ID` -- Opaque callback-routing identifier
 - `ROKO_WORKER_CALLBACK_TOKEN` -- Shared secret for callback auth
+- `ROKO_WORKER_WORKSPACE_DIR`, `ROKO_WORKER_GITHUB_MCP_COMMAND`,
+  `ROKO_WORKER_GITHUB_MCP_ARGS`, `ROKO_WORKER_GITHUB_TOKEN` -- Where
+  the `code-implementer` template clones, the GitHub MCP server it
+  opens pull requests through, and its own GitHub token for a task
+  that carries none (no fallback to `GITHUB_TOKEN`)
 - `PORT` -- Listen port (Railway injects this)
 
-**Source:** `crates/roko-cli/src/worker/mod.rs`
+A task runs a plan, and the plan's verify commands, on the worker, so
+the worker listens on `0.0.0.0` (`--bind`) only with a task token, and
+answers `POST /task` and `GET /status` only to a caller that sends it;
+`GET /health` stays open. On a loopback address it may run without a
+token, and its startup line says so. Whatever starts a worker mints a
+token for that worker alone and sets it: `roko deploy railway --workers`
+and serve's `POST /api/deployments`. Serve keeps each token in memory
+and sends it with the tasks it proxies (`POST /api/deployments/{id}/task`);
+after a serve restart it no longer holds the token, and the worker must
+be redeployed before serve can proxy to it again. `roko deploy fly` and
+`roko deploy docker` deploy `roko serve` and start no worker.
+
+A task's params name its work, never a command or a path: one that sets
+`github_mcp_command`, `github_mcp_args`, `workspace_dir` or `plan_dir`
+is refused, and `github_owner`, `github_repo` and `plan_slug` must each
+be a plain name (`[A-Za-z0-9][A-Za-z0-9._-]*`). The worker logs a task's
+param names, never their values. The [CLI reference](28-CLI.md#roko-worker)
+has the details.
+
+**Source:** `crates/roko-cli/src/worker/`; the token contract is in
+`crates/roko-serve/src/deploy/mod.rs`
 
 ### Manual deploy bundle
 
-The `roko deploy docker` command generates a deploy bundle in
-`.roko/deploy-bundles/{name}/` containing a Dockerfile, `.env`, and
+Serve's `manual` deploy backend (`POST /api/deployments` with
+`"backend": "manual"`, or `[deploy] backend = "manual"`) writes a deploy
+bundle in `.roko/deploy-bundles/{name}/` containing a Dockerfile, `.env`
+(the worker's environment, its task and callback tokens included) and
 README. This works for any container platform (Railway, Render, AWS
 ECS, etc.).
 
@@ -1376,6 +1405,7 @@ Isolation without separate code paths per tenant.
 | roko daemon start/stop/status/logs/install | **Wired** | launchd + systemd |
 | roko worker | **Wired** | Worker mode for deployed containers |
 | Worker callback authentication | **Wired** | Deployment-scoped opaque IDs |
+| Worker task authentication | **Wired** | A bearer token per worker on `/task` and `/status`; required off loopback |
 | Docker images | **Designed** | Dockerfiles specified, not in CI |
 | Release pipeline (release-plz + cargo-dist) | **Designed** | Config files specified |
 | Homebrew tap | **Designed** | Depends on cargo-dist pipeline |

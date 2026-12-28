@@ -5,7 +5,7 @@
 
 **Parent:** [32-DEPLOYMENT](../../32-DEPLOYMENT.md)
 
-**Source:** `crates/roko-cli/src/commands/deploy.rs`
+**Source:** `crates/roko-cli/src/commands/server.rs` (`cmd_deploy_railway`)
 
 ---
 
@@ -28,10 +28,13 @@ explicit Dockerfiles.
 roko deploy railway [OPTIONS]
 
 Options:
-  --workers <N>       Deploy N agent worker services (default: 0)
-  --region <REGION>   Railway region (default: us-west1)
-  --env <NAME>        Environment name (default: production)
+  --with-mirage            Also deploy the mirage chain relay service
+  --workers <templates>    Deploy a worker service per template (comma-separated)
+  --unsafe-public          Skip the security posture check
+  --dry-run                Show the deploy plan without performing any mutations
 ```
+
+The region comes from `[deploy] default_region`.
 
 ### Deprecated: --with-mirage
 
@@ -147,20 +150,31 @@ image layers.
 
 ## 6. Worker Services
 
-The `--workers <N>` option deploys N agent worker services from a
-template. Workers connect to roko-serve over Railway's private network
-and pull tasks from the control plane:
+`--workers <templates>` deploys a `roko-worker-<template>` service for
+each template named, built from `docker/worker.Dockerfile`, whose
+command is `roko worker`. A worker does not register or poll: it serves
+HTTP on Railway's public domain, and a caller sends it tasks.
 
 ```
-Worker startup:
-  1. Read ROKO_SERVE_URL from environment
-  2. Register with roko-serve via POST /v1/workers/register
-  3. Poll for tasks via GET /v1/workers/tasks
-  4. Execute tasks, report results
+Each worker's environment:
+  ROKO_TEMPLATE_JSON          its template, base64-encoded JSON
+  ROKO_WORKER_TOKEN           its own task token, minted by the deploy
+  ROKO_CONTROL_PLANE_URL      the control plane, for result callbacks
+  ROKO_DEPLOYMENT_ID          the callback-routing id
+  ROKO_WORKER_CALLBACK_TOKEN  sent as X-Roko-Worker-Token with each callback
+
+Its routes:
+  GET  /health   open (Railway's health check)
+  POST /task     Authorization: Bearer <ROKO_WORKER_TOKEN>
+  GET  /status   Authorization: Bearer <ROKO_WORKER_TOKEN>
 ```
 
-Workers use the same Docker image as roko-serve but run with the
-`roko worker` entrypoint instead of `roko serve`.
+A task runs a plan, and the plan's verify commands, on the worker, so
+the worker does not start on Railway's public address without its task
+token. Each worker gets a token of its own; the control plane gets none
+of them. The deploy prints each worker's URL and where its token is
+(the service's `ROKO_WORKER_TOKEN` variable), never the token. See
+[`roko worker`](../../28-CLI.md#roko-worker) for what a task may carry.
 
 ---
 
@@ -254,6 +268,6 @@ Railway charges per-second for compute. Idle services with auto-sleep
 
 > **Implementation status:** The `roko deploy railway` subcommand exists
 > in the CLI with the Railway GraphQL API integration. The `--with-mirage`
-> flag is deprecated. Worker template deployment is designed but depends
-> on the worker registration API in roko-serve. The deployment trait
+> flag is deprecated. `--workers` deploys one worker service per template,
+> each with its own task token (section 6). The deployment trait
 > interface is shared with the Fly.io target.

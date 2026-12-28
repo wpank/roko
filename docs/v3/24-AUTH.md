@@ -30,6 +30,7 @@
 | Credential storage | `crates/roko-cli/src/credentials.rs` | `~/.roko/credentials.json`, 0600 permissions, profile-based |
 | CLI auth helpers | `crates/roko-cli/src/auth.rs` | 4-source precedence chain, header construction |
 | Worker callback auth | `crates/roko-serve/src/routes/deployments.rs` | Per-deployment opaque IDs, hashed token verifiers, constant-time comparison |
+| Worker task auth | `crates/roko-serve/src/deploy/mod.rs`, `crates/roko-cli/src/worker/handler.rs` | A task token per worker, minted at deploy, required as a bearer token on the worker's `/task` and `/status` (Section 4.3) |
 
 ---
 
@@ -244,6 +245,26 @@ API) use a process-wide `ROKO_WORKER_CALLBACK_TOKEN`. This token is checked as
 a fallback when no per-deployment verifier matches, maintaining backwards
 compatibility. Missing auth configuration is never treated as permission to
 accept an unauthenticated callback.
+
+### 4.3 Worker Task Tokens
+
+The callback token authenticates the worker to serve; the task token
+authenticates a caller to the worker. A task runs a plan, and the plan's verify
+commands, on the worker, so `roko worker` admits `POST /task` and `GET /status`
+only with its task token, `ROKO_WORKER_TOKEN`, as `Authorization: Bearer
+<token>` (compared in constant time, `roko_serve::deploy::bearer_is_worker_token`).
+It does not start on an address that is not loopback without one; on loopback it
+may, and its startup line says so. `GET /health` needs nothing.
+
+Whatever starts a worker mints a token for that worker alone
+(`roko_serve::deploy::mint_worker_token`: `rkwt_` and 244 random bits) and sets
+it in the worker's environment: `create_deployment`, and `roko deploy railway
+--workers`, which prints where the token is (the service's `ROKO_WORKER_TOKEN`
+variable) but never the token. Serve keeps the plaintext in
+`deployment.task_token`, in memory only, and sends it with each task
+`POST /api/deployments/:id/task` proxies. Unlike the callback token, serve must
+present this one, so no verifier on disk can stand in for it: after a restart
+serve answers that route with 409 until the worker is redeployed.
 
 ---
 

@@ -97,8 +97,6 @@ pub mod parity_matrix;
 pub mod perplexity;
 pub mod process;
 pub mod provider;
-/// Provider-change tracking and attempt-scoped attribution (T009).
-pub mod provider_change;
 pub mod rate_limit;
 pub mod retry;
 pub mod runtime_events;
@@ -132,9 +130,8 @@ pub use harness::{
     harness_events_to_agent_result, validate_for_task,
 };
 pub use hermes::{
-    CrashRecoveryConfig, HERMES_TOOL_PROGRESS_EVENT, HermesAcpAgent, HermesAcpConfig, HermesConfig,
-    HermesFlavor, HermesGatewayService, HermesHttpAgent, HermesOneShotAgent, HermesOneShotConfig,
-    ToolProgressInspector, probe_hermes,
+    CrashRecoveryConfig, HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesFlavor,
+    HermesGatewayService, HermesHttpAgent, HermesOneShotAgent, HermesOneShotConfig, probe_hermes,
 };
 pub use http::{HttpPoster, ReqwestPoster, shared_http_client, shared_http_client_from};
 pub use immune_boundary::{

@@ -28,13 +28,10 @@ use crate::provider::{AgentCreationError, AgentOptions, current_safety_layer};
 use crate::rate_limit::ProviderRateLimiter;
 use crate::tool_loop::LlmBackend;
 
-/// Tail-latency hedging for latency-sensitive requests.
 pub mod gemini_native;
-pub mod hedged;
 pub mod openai_compat;
 
 pub use gemini_native::GeminiNativeBackend;
-pub use hedged::HedgedBackend;
 pub use openai_compat::OpenAiCompatBackend;
 
 struct SharedHttpPoster {

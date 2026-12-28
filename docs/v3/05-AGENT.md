@@ -33,7 +33,7 @@
 | Vitality and phases | `crates/roko-daimon/src/lib.rs` | `VitalityTracker`, 5 `BehavioralPhase`s |
 | CorticalState | `crates/roko-runtime/src/heartbeat.rs` | Atomic energy fields, affect coupling |
 | GoalTree | `crates/roko-daimon/src/goals.rs` | Seed promotion, node lifecycle, pruning |
-| MCP integration | `crates/roko-agent/src/process/mcp.rs` | Config discovery, launch normalization |
+| MCP integration | `crates/roko-agent/src/mcp/` | Config discovery (`config.rs`), server launch and tool discovery (`bridge.rs`, `client.rs`) |
 
 ---
 
@@ -655,13 +655,11 @@ Hermes agent run over ACP, get roko's declarative-plugin tools through a
 loopback per-call MCP endpoint whose bearer token carries the task's worktree
 and contract (`crates/roko-cli/src/dispatch/plugin_mcp.rs`).
 
-```rust
-// crates/roko-agent/src/process/mcp.rs
-pub fn normalize_mcp_launch(launch: McpLaunch, probe_root: &Path) -> McpLaunch;
-```
-
-The `normalize_mcp_launch` function resolves relative paths and validates the
-MCP server configuration before launch.
+roko's own tool loops start each `stdio` server of the run's config with
+`discover_mcp_runtime` (`crates/roko-agent/src/mcp/bridge.rs`), which spawns
+it through `StdioTransport::spawn_with_env` (`crates/roko-agent/src/mcp/client.rs`)
+with a credential-scrubbed environment plus the server's own `env` overlay, then
+initializes it and lists its tools. A server with another transport is refused.
 
 ### HTTP clients and resolvers
 

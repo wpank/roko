@@ -14,6 +14,7 @@
 //! - **Budget** (`BudgetTracker` and `BudgetEnforcer` for resource limit enforcement)
 //! - **Condition** (conditional edge evaluation with `CompareOp` and `Condition`)
 //! - **Cells** (built-in cell implementations: `AgentCell`, `ComposeCell`, `GraduationCell`)
+//! - **Checkpoint files** (setting a checkpoint's files aside and putting them back, journaled)
 //!
 //! # Example
 //!
@@ -46,6 +47,7 @@ pub mod budget;
 pub mod builtin_cells;
 pub mod cell;
 pub mod cells;
+pub mod checkpoint_files;
 pub mod condition;
 pub mod control;
 pub mod convert;

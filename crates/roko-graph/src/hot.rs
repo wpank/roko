@@ -11,8 +11,6 @@
 //!      and the graph policy is `FailFast`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +22,7 @@ use tracing::{error, info, warn};
 
 use crate::budget::{BudgetCheckpoint, BudgetEnforcer};
 use crate::cell::CellContext;
+use crate::checkpoint_files::CheckpointFiles;
 use crate::engine::{GraphEngine, GraphOutput};
 use crate::fingerprint::graph_execution_fingerprint;
 use crate::registry::CellRegistry;
@@ -585,6 +584,16 @@ fn prepare_hot_checkpoint(
     let activities_path = options.directory.join(HOT_ACTIVITY_LOG);
     let fingerprint = graph_execution_fingerprint(graph)
         .map_err(|error| HotCheckpointError::new(format!("fingerprint Hot Graph: {error}")))?;
+    // A set-aside a crash cut short is finished first, under its own stamp,
+    // so the files it moves stay together.
+    checkpoint_files(&manifest_path, &activities_path)
+        .finish_pending_move()
+        .map_err(|error| {
+            HotCheckpointError::new(format!(
+                "finish setting aside Hot Graph checkpoint {}: {error}",
+                manifest_path.display()
+            ))
+        })?;
 
     if options.fresh {
         archive_checkpoint_files(&manifest_path, &activities_path)?;
@@ -817,83 +826,45 @@ fn create_hot_checkpoint(
     })
 }
 
+/// The Hot Graph checkpoint's files, which a set-aside moves together,
+/// journaled ([`crate::checkpoint_files`]).
+fn checkpoint_files(manifest_path: &Path, activities_path: &Path) -> CheckpointFiles {
+    CheckpointFiles {
+        named: vec![activities_path.to_path_buf()],
+        manifest: manifest_path.to_path_buf(),
+    }
+}
+
+/// Set the checkpoint's files aside (`<file>.bak.<unix ms>`), journaled.
 fn archive_checkpoint_files(
     manifest_path: &Path,
     activities_path: &Path,
 ) -> Result<(), HotCheckpointError> {
-    let suffix = format!("bak.{}.{}", unix_ms(), uuid::Uuid::new_v4());
-    for path in [manifest_path, activities_path] {
-        if path.exists() {
-            let extension = path
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or("state");
-            let backup = path.with_extension(format!("{extension}.{suffix}"));
-            std::fs::rename(path, &backup).map_err(|error| {
-                HotCheckpointError::new(format!(
-                    "archive Hot Graph checkpoint {} to {}: {error}",
-                    path.display(),
-                    backup.display()
-                ))
-            })?;
-        }
-    }
-    Ok(())
+    checkpoint_files(manifest_path, activities_path)
+        .set_aside()
+        .map(drop)
+        .map_err(|error| {
+            HotCheckpointError::new(format!(
+                "set aside Hot Graph checkpoint {}: {error}",
+                manifest_path.display()
+            ))
+        })
 }
 
+/// Replace the manifest at `path` durably ([`roko_core::io::atomic_write_bytes`]).
 fn write_manifest_atomic(
     path: &Path,
     manifest: &HotGraphCheckpointManifest,
 ) -> Result<(), HotCheckpointError> {
-    let parent = path.parent().ok_or_else(|| {
-        HotCheckpointError::new("Hot Graph checkpoint manifest has no parent directory")
-    })?;
-    std::fs::create_dir_all(parent).map_err(|error| {
-        HotCheckpointError::new(format!(
-            "create Hot Graph checkpoint directory {}: {error}",
-            parent.display()
-        ))
-    })?;
-    let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(manifest).map_err(|error| {
         HotCheckpointError::new(format!("serialize Hot Graph checkpoint: {error}"))
     })?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary)
-        .map_err(|error| {
-            HotCheckpointError::new(format!(
-                "create Hot Graph checkpoint {}: {error}",
-                temporary.display()
-            ))
-        })?;
-    file.write_all(&bytes).map_err(|error| {
-        HotCheckpointError::new(format!(
-            "write Hot Graph checkpoint {}: {error}",
-            temporary.display()
-        ))
-    })?;
-    file.sync_all().map_err(|error| {
-        HotCheckpointError::new(format!(
-            "sync Hot Graph checkpoint {}: {error}",
-            temporary.display()
-        ))
-    })?;
-    std::fs::rename(&temporary, path).map_err(|error| {
+    roko_core::io::atomic_write_bytes(path, &bytes).map_err(|error| {
         HotCheckpointError::new(format!(
             "commit Hot Graph checkpoint {}: {error}",
             path.display()
         ))
-    })?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| {
-            HotCheckpointError::new(format!(
-                "sync Hot Graph checkpoint directory {}: {error}",
-                parent.display()
-            ))
-        })
+    })
 }
 
 fn unix_ms() -> u128 {
@@ -905,6 +876,8 @@ fn unix_ms() -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::OpenOptions;
+    use std::io::Write;
     use std::sync::atomic::AtomicU64;
 
     use async_trait::async_trait;
@@ -1495,6 +1468,69 @@ cell_type = "noop"
             .filter(|name| name.contains(".bak."))
             .count();
         assert_eq!(archived, 2);
+    }
+
+    /// DUR-05: a Hot Graph checkpoint is set aside journaled, as a plan's is
+    /// (bug-6c84f4). A start that finds a set-aside a crash cut short, its
+    /// Activity log moved and its manifest not, finishes the move under the
+    /// same stamp before anything else, so the manifest and its log stay
+    /// together, and the start begins a fresh checkpoint.
+    #[tokio::test]
+    async fn a_hot_set_aside_a_crash_cut_short_is_finished() {
+        let temp = tempdir().expect("tempdir");
+        let checkpoint_dir = temp.path().join("hot");
+        let policy = HotPolicy {
+            tick_interval_ms: 0,
+            max_ticks: Some(1),
+            persist_tick_state: false,
+            loop_level: None,
+        };
+        let start = |policy: HotPolicy| {
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            start_hot_resumable(
+                hot_graph("journaled"),
+                counting_registry(Arc::new(AtomicU64::new(0)), None),
+                policy,
+                Some(cancelled),
+                HotCheckpointOptions::new(&checkpoint_dir),
+            )
+        };
+        let first = start(policy.clone()).expect("create the checkpoint");
+        first.wait_result().await.expect("cancel cleanly");
+        let run_id = checkpoint_manifest(&checkpoint_dir).run_id;
+        let activities = checkpoint_dir.join(HOT_ACTIVITY_LOG);
+        let log = std::fs::read(&activities).expect("the log");
+        // A set-aside recorded its move and moved the log; then the process
+        // was killed.
+        let stamp = 1_700_000_000_000_u128;
+        std::fs::write(
+            checkpoint_dir.join("checkpoint.json.moving"),
+            format!(r#"{{"stamp":{stamp},"direction":"set_aside"}}"#),
+        )
+        .expect("the move's record");
+        let log_aside = checkpoint_dir.join(format!("activities.jsonl.bak.{stamp}"));
+        std::fs::rename(&activities, &log_aside).expect("the log went");
+
+        let next = start(policy).expect("the next start finishes the move");
+        next.wait_result().await.expect("cancel cleanly");
+
+        let manifest_aside = checkpoint_dir.join(format!("checkpoint.json.bak.{stamp}"));
+        let aside: HotGraphCheckpointManifest = serde_json::from_slice(
+            &std::fs::read(&manifest_aside).expect("the manifest went aside with its log"),
+        )
+        .expect("the set-aside manifest");
+        assert_eq!(aside.run_id, run_id);
+        assert_eq!(std::fs::read(&log_aside).expect("the set-aside log"), log);
+        assert!(
+            !checkpoint_dir.join("checkpoint.json.moving").exists(),
+            "the record stays"
+        );
+        assert_ne!(
+            checkpoint_manifest(&checkpoint_dir).run_id,
+            run_id,
+            "a fresh checkpoint"
+        );
     }
 
     #[tokio::test]

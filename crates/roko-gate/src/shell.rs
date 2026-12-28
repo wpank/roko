@@ -413,14 +413,6 @@ mod tests {
     use super::*;
     use roko_core::{Body, Kind};
 
-    fn scaled_test_timeout_ms(ms: u64) -> u64 {
-        if std::env::var("CI").is_ok_and(|value| value == "true") {
-            ms.saturating_mul(10)
-        } else {
-            ms
-        }
-    }
-
     fn empty_signal() -> Signal {
         Signal::builder(Kind::Task).body(Body::empty()).build()
     }
@@ -491,10 +483,11 @@ mod tests {
         assert!(v.reason.contains("spawn failed"));
     }
 
+    /// The timeout must fire, so it stays short: `sleep 10` outlasts it on any
+    /// machine, however loaded.
     #[tokio::test]
     async fn timeout_causes_failure() {
-        let gate =
-            ShellGate::new("sleep", vec!["10".into()]).with_timeout_ms(scaled_test_timeout_ms(100));
+        let gate = ShellGate::new("sleep", vec!["10".into()]).with_timeout_ms(100);
         let v = gate.verify(&empty_signal(), &Context::at(0)).await;
         assert!(!v.passed);
         assert!(v.reason.contains("timed out"));
@@ -505,6 +498,11 @@ mod tests {
         );
     }
 
+    /// The timeout fires 100 ms in, well before the descendant's `sleep 1`
+    /// ends, and the check after it waits past that second. Neither scales
+    /// with the machine's load: a longer timeout would race the descendant,
+    /// and a slow machine can only make the check pass without having seen
+    /// the descendant run.
     #[cfg(unix)]
     #[tokio::test]
     async fn timeout_kills_shell_descendants() {
@@ -513,14 +511,13 @@ mod tests {
         let marker_arg = marker.to_string_lossy();
         assert!(!marker_arg.contains('\''));
         let command = format!("(sleep 1; touch '{marker_arg}') & wait");
-        let gate = ShellGate::new("bash", vec!["-c".into(), command])
-            .with_timeout_ms(scaled_test_timeout_ms(100));
+        let gate = ShellGate::new("bash", vec!["-c".into(), command]).with_timeout_ms(100);
 
         let v = gate.verify(&empty_signal(), &Context::at(0)).await;
 
         assert!(!v.passed);
         assert!(v.reason.contains("timed out"));
-        tokio::time::sleep(Duration::from_millis(scaled_test_timeout_ms(1_500))).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
         assert!(
             !marker.exists(),
             "timed-out shell descendants should not keep running"

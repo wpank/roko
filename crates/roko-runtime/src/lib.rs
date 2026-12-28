@@ -99,11 +99,10 @@ pub use lens_executor::{
     LensRuntimeStatus, QueuedLensExecutor,
 };
 pub use lifecycle::{
-    Agent, AgentLifecycleState, AgentProvisioningState, AgentState, ConfigDrift, DegradationStage,
-    GitOpsConfig, GitOpsRetryPolicy, HealthProbeConfig, HookSpec, LifecycleHooks,
-    LifecycleTransition, LifecycleTransitionReason, MachineLifecycleState, MeshRegistered,
-    NeuroInitialized, ProbeHandler, ProbeSpec, Ready, ResourcesAllocated, RestartBackoff,
-    RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
+    Agent, AgentLifecycleState, AgentProvisioningState, AgentState, DegradationStage,
+    HealthProbeConfig, HookSpec, LifecycleHooks, LifecycleTransition, LifecycleTransitionReason,
+    MachineLifecycleState, MeshRegistered, NeuroInitialized, ProbeHandler, ProbeSpec, Ready,
+    ResourcesAllocated, RestartBackoff, RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
 };
 pub use projection::{RunSummary, RuntimeProjection};
 pub use pulse_bus::{PulseBus, PulseBusReceiver};

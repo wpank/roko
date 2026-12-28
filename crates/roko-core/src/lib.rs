@@ -104,11 +104,9 @@ pub mod feed_bus_bridge;
 pub mod feed_cell;
 /// Supervised feed lifecycle and discovery.
 pub mod feed_runtime;
-/// Built-in and derived feed implementations.
+/// Built-in feed implementations.
 pub mod feeds;
 pub mod foundation;
-/// Shared GitOps types: `GitOpsConfig`, `GitOpsRetryPolicy`, `ConfigDrift`.
-pub mod gitops;
 pub mod groups;
 pub mod hash;
 /// Heartbeat protocol types for health monitoring.
@@ -195,8 +193,6 @@ pub mod retention;
 /// The security of roko's workspace directory, `.roko`: created private,
 /// tightened when others can write it, judged for the secure opens.
 pub mod roko_dir;
-/// ULID-based plan-scoped run identifier.
-pub mod run_id;
 pub use core_event::{CoreEvent, core_event_to_dashboard_events};
 pub mod runtime_event;
 pub mod score;
@@ -291,8 +287,8 @@ pub use feed_cell::{
 };
 pub use feed_runtime::{FeedHandle, ReconnectPolicy, RuntimeRegistry};
 pub use feeds::{
-    DerivedFeedCell, EpisodeOutcomeFeed, EpisodeOutcomeFeedConfig, FeedTransform, FileWatchFeed,
-    ProviderHealthFeed, ProviderHealthSample, ProviderHealthSnapshot,
+    EpisodeOutcomeFeed, EpisodeOutcomeFeedConfig, FileWatchFeed, ProviderHealthFeed,
+    ProviderHealthSample, ProviderHealthSnapshot,
 };
 pub use foundation::{
     BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
@@ -364,7 +360,6 @@ pub use query::{Budget, Query};
 pub use recipe::{Recipe, RecipeEdge, RecipeNode, ScoreOp};
 pub use recipe_store::RecipeStore;
 pub use roko_primitives::HdcVector;
-pub use run_id::{RunId, RunIdParseError};
 pub use runtime_event::{
     RuntimeEvent, RuntimeEventDelivery, RuntimeEventMode, RuntimeEventProjector,
     RuntimeEventPublishDisposition, RuntimeEventPublisher, ToolCallSummary, WorkflowOutcome,
@@ -414,14 +409,13 @@ pub use todo_dag::{
     TodoChanges, TodoDag, TodoDagError, TodoDelta, TodoItem, TodoSnapshot, TodoSource, TodoStatus,
 };
 pub use tool::{
-    Artifact, AuditSink, CancelSource, CancelToken, FailureTrace, KeywordOverlapScorer,
-    MemoryPointer, MetricsKey, MetricsSink, RewardConfig, ToolCall, ToolCategory, ToolConcurrency,
-    ToolContext, ToolDef, ToolError, ToolExecutionEnvelope, ToolExecutionRecord, ToolFormat,
-    ToolFormatProfile, ToolHandler, ToolLifecycleStatus, ToolMetrics, ToolOutcome, ToolPermission,
-    ToolRegistry, ToolRelevanceScorer, ToolResult, ToolResultContent, ToolSchema, ToolSource,
-    ToolTrace, ToolTraceEvent, TraceBuilder, TraceFinishGuard, TraceId, TraceSink, TraceStep,
-    TranscriptEvent, TranscriptEventMeta, TranscriptRecord, VecToolRegistry, classify_tool_error,
-    compute_reward, galileo_tsq, profile_for_model,
+    Artifact, AuditSink, CancelSource, CancelToken, FailureTrace, MetricsKey, MetricsSink,
+    RewardConfig, ToolCall, ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolError,
+    ToolFormat, ToolFormatProfile, ToolHandler, ToolLifecycleStatus, ToolMetrics, ToolOutcome,
+    ToolPermission, ToolRegistry, ToolResult, ToolResultContent, ToolSchema, ToolSource, ToolTrace,
+    ToolTraceEvent, TraceBuilder, TraceId, TraceSink, TraceStep, TranscriptEvent,
+    TranscriptEventMeta, TranscriptRecord, VecToolRegistry, classify_tool_error, compute_reward,
+    galileo_tsq, profile_for_model,
 };
 pub use traits::{Bus, ColdStore, Compose, Connect, React, Store, Verify};
 pub use trigger::{

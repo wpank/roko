@@ -187,7 +187,7 @@ roko-compose import roko-neuro, roko-daimon and roko-dreams):
 | **Store** | MemorySubstrate, FileSubstrate | -- | -- | -- | -- |
 | **ColdStore** | ArchiveColdSubstrate | -- | -- | -- | -- |
 | **Bus** | PulseBus | -- | -- | -- | -- |
-| **Score** | -- | ToolRelevanceScorer | RelevanceScorer, RecencyScorer | -- | -- |
+| **Score** | -- | -- | RelevanceScorer, RecencyScorer | -- | -- |
 | **Verify** | -- | -- | -- | CompileGate, TestGate, etc. | -- |
 | **Route** | -- | CascadeRouter, LinUCBRouter | -- | -- | -- |
 | **Compose** | -- | -- | SystemPromptBuilder, ContextComposer | -- | PlanComposer |

@@ -2,16 +2,16 @@
 id = "bug-8f1297"
 kind = "bug"
 title = "A plan a stop cuts off can still read failed: the Graph runner closes a cancelled or interrupted plan with PlanCompleted success false before its run's run_completed, so the snapshot and the portal phase it failed"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/graph_execution", "roko-core/dashboard", "portal"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
-last_verified_rev = "72adfe066"
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "89cd14415"
 source = "found while fixing bug-a4b5bd (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-a4b5bd"
 anchors = ["crates/roko-cli/src/graph_execution/plan_runner.rs::close_plan", "crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::apply", "apps/portal/src/lib/runState/run.ts::planCompleted"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-a4b5bd"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_plan_a_stop_cut_off_reads_as_stopped' crates/roko-core/src && grep -rqw 'fn a_run_serve_shuts_down_leaves_its_plan_interrupted' crates/roko-cli/src && grep -q \"event.outcome === 'cancelled'\" apps/portal/src/lib/runState/run.ts && cargo test -p roko-core --lib a_plan_a_stop_cut_off_reads_as_stopped && cargo test -p roko-cli --lib -- a_cancelled_run_reports_interrupted_tasks_as_cancelled a_run_serve_shuts_down_leaves_its_plan_interrupted a_stopped_plan_ends_in_its_runs_words"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:09:32Z"
+commit = "b92fef6a9"
+forced = false
+evidence = "b92fef6a9: DashboardEvent::PlanCompleted and serve ServerEvent::PlanCompleted carry an optional outcome in run_completed words. The Graph runner says it for every plan it closes (close_plan takes the outcome and the stop; plan_end_word: interrupted for serve shutdown, cancelled for any other stop or an operator cancel, else the plan label, blocked or cancelled for plans that never started). roko-core snapshot and the portal fold read cancelled or interrupted as that phase, counted neither completed nor failed (one plan_phase_for_outcome with run_completed); serve carries the outcome both ways, its own stop closes say it, a one-shot run plan ends with the run verdict; the terminal event lines and serve_client print it. Order confirmed on real stopped runs in child tests: plan_completed comes before run_completed. Red first: a_cancelled_run_reports_interrupted_tasks_as_cancelled and the new a_run_serve_shuts_down_leaves_its_plan_interrupted read failed, a_plan_a_stop_cut_off_reads_as_stopped read failed, the two new portal plan_completed tests read failed; all pass now, and a_stopped_plan_ends_in_its_runs_words checks plan_end_word against graph_run_outcome for every stop. rcargo test roko-core 2039, roko-runtime 211, roko-serve 1167, roko-cli 4448 passed, 0 failed; portal tsc clean, vitest 86 files 787 tests; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

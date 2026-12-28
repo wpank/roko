@@ -2,15 +2,15 @@
 id = "bug-3e387f"
 kind = "bug"
 title = "The railway-cli deploy backend runs railway service create and railway up --image, which the Railway CLI does not have, so it cannot deploy a worker"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-serve/deploy"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
-last_verified_rev = "72adfe066"
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "89cd14415"
 source = "found while fixing bug-0fe2cf (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-0fe2cf"
 anchors = ["crates/roko-serve/src/deploy/mod.rs::create_backend"]
@@ -18,6 +18,13 @@ links = { depends_on = [], blocks = [], related = ["bug-0fe2cf"], supersedes = [
 
 [[verify]]
 command = "test ! -e crates/roko-serve/src/deploy/railway_cli.rs && ! grep -rqE 'RailwayCliBackend|mod railway_cli|railway_cli::' crates/ --include='*.rs' && grep -qw 'fn the_railway_cli_backend_is_not_offered' crates/roko-serve/src/deploy/mod.rs && cargo test -p roko-serve --lib the_railway_cli_backend_is_not_offered"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:09:26Z"
+commit = "c4d6b431b"
+forced = false
+evidence = "c4d6b431b: removed rather than fixed, as the item Update says. The railway-api backend makes every deploy the CLI backend offered (the same DeployBackend operations through Railway GraphQL API, which roko deploy railway uses too), and the CLI backend never deployed: railway service create, railway up --image and railway status --service are not commands of Railway CLI 4.44 (checked with railway --help only; nothing deployed). deploy/railway_cli.rs is deleted with its test and its create_backend arm; create_backend refuses railway-cli with: unknown deploy backend: railway-cli (the backends are railway-api and manual), so POST /api/deployments answers 400 and a config naming it falls back to manual with a warning; the [deploy] config docs, the route field doc, docs/v3/32-DEPLOYMENT.md and the docs/v2 sample no longer offer it. Red first: the_railway_cli_backend_is_not_offered failed because railway-cli was accepted; it passes now. rcargo test -p roko-serve 1167 passed, 0 failed; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

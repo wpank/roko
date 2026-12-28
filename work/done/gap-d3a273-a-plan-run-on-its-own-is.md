@@ -2,14 +2,15 @@
 id = "gap-d3a273"
 kind = "gap"
 title = "A plan run on its own is refused for a read that a plan it depends on writes with \"no dependency produces it\": the refusal should name that plan and say to run it first or with the set"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/plan_validate"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "89cd14415"
 source = "work/r3-plan-followups (gap-574794), 2026-12-28"
 discovered_from = "gap-574794"
 anchors = ["crates/roko-cli/src/plan_policy.rs::validate_plan_context", "crates/roko-cli/src/plan_validate.rs::missing_prerequisite_diagnostic"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["gap-574794", "gap-4f0538"], 
 
 [[verify]]
 command = "grep -rqw 'fn a_plan_run_alone_names_the_plan_that_writes_its_read' crates/roko-cli/src && cargo test -p roko-cli --lib a_plan_run_alone_names_the_plan_that_writes_its_read"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:09:20Z"
+commit = "f402ae042"
+forced = false
+evidence = "f402ae042: a plan checked without a plan beside it that it depends on (plan run plans/b, serve run of b) is still refused for a read that plan writes, now as PLAN_CONTEXT_MISSING: declared context file `b-input.md` does not exist yet: plan `a`, which this task depends on, writes it, and this run does not include `a`; run `a` first, or run the set: `roko plan run plans` (the lint PLAN_031, or PLAN_030, says the same). plan_validate::outputs_beside collects what the plans of its own set write, only when a task depends on a plan the check leaves out and never for a set at or outside the workspace root; plan_policy::validate_plan_context takes them (plan_beside_that_writes, run_the_set); the rule and its blocking are unchanged. Red first: a_plan_run_alone_names_the_plan_that_writes_its_read got the old words; it passes now in the lib and in tests/plan_validation.rs, and serve_runtime the_editor_saves_a_plan_that_reads_what_a_plan_beside_it_writes pins the new refusal of b alone. rcargo test -p roko-cli, 80 binaries: 4448 passed, 0 failed; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

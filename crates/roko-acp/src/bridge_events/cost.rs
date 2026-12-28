@@ -427,7 +427,9 @@ pub(crate) fn maybe_spawn_dream_consolidation(
     // and carry no reactor context to yield from.
     let handle = tokio::spawn(async move {
         let mut runner = roko_dreams::DreamRunner::new(workdir, dream_config);
-        if let Err(err) = runner.consolidate_async().await {
+        // The session's episodes since the last dream started it.
+        let trigger = roko_dreams::DreamTrigger::EpisodeCount;
+        if let Err(err) = runner.consolidate_async(trigger).await {
             warn!(?err, "background dream consolidation failed");
         }
         // The dream is over, failed or not: free its slot.

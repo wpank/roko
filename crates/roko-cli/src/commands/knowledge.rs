@@ -1119,7 +1119,7 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
     prepare_runtime_hooks(&workdir, cli.quiet);
 
     let mut runner = build_dream_runner(cli, &workdir)?;
-    let report = match runner.consolidate_now() {
+    let report = match runner.consolidate_now(roko_dreams::DreamTrigger::Manual) {
         Ok(report) => report,
         Err(e) => {
             // Appraise dream failure into the daimon affect state.

@@ -17,7 +17,7 @@ anchors = ["crates/roko-dreams/src/runner.rs::persist_journal_entry", "crates/ro
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! sed -n '/fn persist_journal_entry/,/^    }/p' crates/roko-dreams/src/runner.rs | grep -qE 'trigger: DreamTrigger::Manual|total_tokens: 0|let _ = journal.append'"
+command = "grep -rqw 'fn a_dream_journal_entry_records_its_trigger_and_spend' crates/roko-dreams/src && ! sed -n '/fn persist_journal_entry/,/^    }/p' crates/roko-dreams/src/runner.rs | grep -qE 'trigger: DreamTrigger::Manual|total_tokens: 0|let _ = journal.append' && cargo test -p roko-dreams --lib a_dream_journal_entry_records_its_trigger_and_spend"
 +++
 
 `persist_journal_entry` (`roko-dreams/src/runner.rs:1221`) hard-codes `trigger: DreamTrigger::Manual` (`:1228`); per a local audit it also records `total_tokens` as 0 and ignores the append result.

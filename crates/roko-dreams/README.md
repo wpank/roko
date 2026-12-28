@@ -53,6 +53,9 @@ No plan run starts a dream.
   builds from templates stay in its report and staging buffer (bug-7e0556). Prompts keep a dream's entry out until a
   run's lesson confirms it, and a dream's entry confirms no other. Besides its entries, `DreamRunner::consolidate`
   merges similar entries, then runs the store's `decay`, a fixed balance tax (`demurrage`) and `gc_with_freeze`.
+- Each dream's journal entry records the trigger its caller gave (`consolidate_now` and `consolidate_async` take
+  one), the tokens its review calls spent and how long it and its compression took; an entry that cannot be written
+  fails the dream (bug-7257cb).
 - Each dream costs model calls, so nothing schedules one by default on a plan run.
 
 Files:

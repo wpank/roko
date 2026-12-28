@@ -42,6 +42,8 @@ function mapPlanPhase(phase: string, active: boolean): PlanPhase {
       return 'failed';
     case 'cancelled':
       return 'cancelled';
+    case 'interrupted':
+      return 'interrupted';
     default:
       // Unknown phase and not active → pending
       return 'pending';

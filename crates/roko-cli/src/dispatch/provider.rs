@@ -13,8 +13,8 @@
 //! [`ProviderDispatcher::run_agent_result_bridge_with_tools_and_cli_mcp`] makes
 //! the call: it refuses a contract the provider cannot enforce
 //! ([`validate_contract_support`]), builds the agent through roko-agent's
-//! provider factory (`create_agent_for_model`; CLI providers included, there is
-//! no other agent path), runs it, prices its usage ([`super::pricing`]), and
+//! provider factory (`create_agent_for_model_async`; CLI providers included,
+//! there is no other agent path), runs it, prices its usage ([`super::pricing`]), and
 //! records what the call says about its provider: one provider-health record,
 //! and the call's model-call row, which never teaches the cascade router
 //! (bug-07bc75). The attempt's verdict, not the call, is what learners read.
@@ -29,13 +29,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use roko_agent::AgentResult;
 use roko_agent::AgentRuntimeEvent;
 use roko_agent::model_call_service::ProviderOutcomeRecorder;
+use roko_agent::provider::create_agent_for_model_async;
 use roko_agent::provider::{AgentOptions, LocalToolMcpServer, ProviderSemaphores};
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::contract::AgentContract;
 use roko_agent::safety::role_network;
-use roko_agent::{AgentResult, create_agent_for_model};
 use roko_core::agent::{ProviderKind, resolve_model, try_resolve_model};
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
 use roko_core::pricing_snapshot::PriceSnapshot;
@@ -434,12 +435,13 @@ impl ProviderDispatcher {
             // yielding a truthful error when no supported bridge exists.
             options.pre_discovered_local_tools = local_tool_runtime;
         }
-        let agent =
-            create_agent_for_model(&self.config, &request.model_key, options).map_err(|err| {
-                ProviderDispatchError::AgentCreation {
-                    model_key: request.model_key.clone(),
-                    message: err.to_string(),
-                }
+        // Built off the run's runtime when it discovers MCP tools itself, as it
+        // does when the factory's one discovery failed (ASYNC-10).
+        let agent = create_agent_for_model_async(&self.config, &request.model_key, options)
+            .await
+            .map_err(|err| ProviderDispatchError::AgentCreation {
+                model_key: request.model_key.clone(),
+                message: err.to_string(),
             })?;
 
         let input = Signal::builder(Kind::Prompt)

@@ -13,8 +13,16 @@
 //! [`SpawnConfig::output_dir`] or nowhere: never into a pipe nobody reads,
 //! where the child would block once the pipe is full (`output`).
 //!
+//! Each child belongs to one task, [`watch_child`], from its spawn to its exit
+//! (ASYNC-06). The task waits for the child, so it is reaped the moment it
+//! exits, and stops or kills it when its handle asks or its own cancellation
+//! token fires; the handle only asks the task and reads the exit it saw. A
+//! child that exits by itself leaves the supervisor's table at once, its exit
+//! recorded, so nothing counts a dead child as running, and the task ends with
+//! the child.
+//!
 //! [`ProcessSupervisor`] manages a pool of handles and provides bulk operations
-//! (kill all, reap zombies, etc.).
+//! (shut down all, kill all, wait for all).
 
 mod output;
 
@@ -26,7 +34,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -41,6 +49,7 @@ use nix::{
 use parking_lot::Mutex;
 use tokio::{
     process::{Child, Command},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -562,18 +571,45 @@ pub struct ProcessSnapshot {
 }
 
 /// A handle to a managed child process.
+///
+/// The child itself belongs to the task that waits for it ([`watch_child`]):
+/// the handle asks that task to stop or kill it, and reads the exit the task
+/// saw. Dropping the handle kills the child, as dropping the child would.
 pub struct ProcessHandle {
     /// Internal unique identifier.
     pub id: ProcessId,
     /// Human-readable label.
     pub label: String,
-    child: Child,
     os_pid: Option<u32>,
-    grace_period: Duration,
     cancel: CancelToken,
     spawn_config: SpawnConfig,
     session: Option<ProcessSessionConfig>,
     started_at: Instant,
+    /// Requests to the task that owns the child.
+    requests: mpsc::UnboundedSender<Request>,
+    /// The child's end once that task saw it: its exit status, or `None`
+    /// when waiting for it failed.
+    exit: watch::Receiver<Option<Option<ExitStatus>>>,
+}
+
+/// What a [`ProcessHandle`] asks of the task that owns its child.
+enum Request {
+    /// Stop it: SIGTERM, then a kill once the grace period passes.
+    Stop(oneshot::Sender<Stopped>),
+    /// Kill it at once.
+    Kill(oneshot::Sender<Stopped>),
+}
+
+/// How a stop or a kill left a child.
+#[derive(Debug, Clone, Copy)]
+struct Stopped {
+    /// Its exit status, when it could be read.
+    status: Option<ExitStatus>,
+    /// It was killed: it did not exit within its grace period, or a kill
+    /// was asked for.
+    killed: bool,
+    /// It had exited before the request came.
+    already_exited: bool,
 }
 
 impl ProcessHandle {
@@ -636,105 +672,60 @@ impl ProcessHandle {
         }
     }
 
-    async fn wait_for_graceful_exit(&mut self) -> Option<ProcessOutcome> {
-        match timeout(self.grace_period, self.child.wait()).await {
-            Ok(Ok(status)) => {
-                info!(id = %self.id, label = %self.label, code = ?status.code(), "process exited within grace period");
-                Some(self.outcome(Some(status), false))
-            }
-            Ok(Err(e)) => {
-                warn!(id = %self.id, label = %self.label, error = %e, "error waiting for process");
-                None
-            }
-            Err(_) => {
-                debug!(id = %self.id, label = %self.label, "grace period expired, force killing");
-                None
-            }
+    /// Record in the session ledger how a stop or a kill left the child:
+    /// how it exited when it had exited before (`exited_before` says so),
+    /// else `cancelled`.
+    fn record_stop(&self, stopped: Stopped, exited_before: &str) {
+        if stopped.already_exited {
+            self.record_exit(stopped.status, exited_before);
+        } else {
+            let reason = if stopped.killed {
+                "force killed"
+            } else {
+                "shutdown requested"
+            };
+            self.record_session_state(ProcessSessionState::Cancelled, Some(reason.to_string()));
         }
     }
 
-    fn try_wait_outcome(&mut self, was_killed: bool) -> Option<ProcessOutcome> {
-        match self.child.try_wait() {
-            Ok(Some(status)) => Some(self.outcome(Some(status), was_killed)),
-            Ok(None) => None,
-            Err(err) => {
-                warn!(id = %self.id, label = %self.label, error = %err, "error checking process status");
-                None
-            }
-        }
+    /// Record in the session ledger that the child exited by itself, with
+    /// `status`, for `reason`.
+    fn record_exit(&self, status: Option<ExitStatus>, reason: &str) {
+        let state = if status.as_ref().is_some_and(ExitStatus::success) {
+            ProcessSessionState::Succeeded
+        } else {
+            ProcessSessionState::Failed
+        };
+        self.record_session_state(state, Some(reason.to_string()));
     }
 
-    #[cfg(unix)]
-    fn send_signal(&mut self, signal: Signal) {
-        match self.child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => {}
-            Err(err) => {
-                warn!(id = %self.id, label = %self.label, error = %err, "error checking process status before signalling");
-            }
+    /// Ask the task that owns the child to stop or kill it, and wait for its
+    /// answer. A task that has ended answered by ending: its child had
+    /// exited, and its exit is the answer.
+    async fn ask(&mut self, request: fn(oneshot::Sender<Stopped>) -> Request) -> Stopped {
+        let (reply, answer) = oneshot::channel();
+        if self.requests.send(request(reply)).is_ok()
+            && let Ok(stopped) = answer.await
+        {
+            return stopped;
         }
-
-        let Some(pid) = self.os_pid else {
-            return;
-        };
-
-        let Ok(raw_pid) = i32::try_from(pid) else {
-            warn!(id = %self.id, label = %self.label, os_pid = pid, "child pid does not fit into a platform pid_t");
-            return;
-        };
-
-        match kill(Pid::from_raw(raw_pid), signal) {
-            Ok(()) => {
-                debug!(id = %self.id, label = %self.label, signal = ?signal, "sent signal to child process");
-            }
-            Err(Errno::ESRCH) => {
-                debug!(id = %self.id, label = %self.label, signal = ?signal, "child already exited before signalling");
-            }
-            Err(err) => {
-                warn!(id = %self.id, label = %self.label, signal = ?signal, error = %err, "failed to send signal to child process");
-            }
+        Stopped {
+            status: self.wait().await.ok(),
+            killed: false,
+            already_exited: true,
         }
     }
 
     async fn force_kill(&mut self) -> ProcessOutcome {
-        if let Some(outcome) = self.try_wait_outcome(false) {
-            self.record_session_state(
-                if outcome
-                    .exit_status
-                    .as_ref()
-                    .is_some_and(std::process::ExitStatus::success)
-                {
-                    ProcessSessionState::Succeeded
-                } else {
-                    ProcessSessionState::Failed
-                },
-                Some("process exited before force kill".to_string()),
-            );
-            return outcome;
-        }
-
         self.cancel.cancel();
-
-        #[cfg(unix)]
-        self.send_signal(Signal::SIGKILL);
-
-        let _ = self.child.start_kill();
-        let status = self.child.wait().await.ok();
-        warn!(id = %self.id, label = %self.label, "process force-killed");
-        self.record_session_state(
-            ProcessSessionState::Cancelled,
-            Some("force killed".to_string()),
-        );
-        self.outcome(status, true)
+        let stopped = self.ask(Request::Kill).await;
+        self.record_stop(stopped, "process exited before force kill");
+        self.outcome(stopped.status, stopped.killed)
     }
 
-    fn force_kill_sync(&mut self) {
-        self.cancel.cancel();
-
-        #[cfg(unix)]
-        self.send_signal(Signal::SIGKILL);
-
-        let _ = self.child.start_kill();
+    /// Whether the child has exited.
+    fn has_exited(&self) -> bool {
+        self.exit.borrow().is_some()
     }
 
     /// The OS-level PID, if available.
@@ -746,20 +737,26 @@ impl ProcessHandle {
     ///
     /// # Errors
     ///
-    /// Returns any I/O error reported by the underlying child-process handle
-    /// while querying its exit status.
+    /// Returns an error when the child exited but its exit status could not
+    /// be read.
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+        match *self.exit.borrow() {
+            None => Ok(None),
+            Some(Some(status)) => Ok(Some(status)),
+            Some(None) => Err(unknown_exit()),
+        }
     }
 
     /// Wait for the process to exit.
     ///
     /// # Errors
     ///
-    /// Returns any I/O error reported by the underlying child-process handle
-    /// while waiting for the process to exit.
+    /// Returns an error when the child's exit status could not be read.
     pub async fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        self.child.wait().await
+        match self.exit.wait_for(Option::is_some).await {
+            Ok(exit) => (*exit).flatten().ok_or_else(unknown_exit),
+            Err(_) => Err(unknown_exit()),
+        }
     }
 
     /// Gracefully shut down: on Unix send `SIGTERM`, wait `grace_period`, then
@@ -768,34 +765,9 @@ impl ProcessHandle {
     pub async fn shutdown(&mut self) -> ProcessOutcome {
         debug!(id = %self.id, label = %self.label, "shutting down process");
         self.cancel.cancel();
-
-        if let Some(outcome) = self.try_wait_outcome(false) {
-            self.record_session_state(
-                if outcome
-                    .exit_status
-                    .as_ref()
-                    .is_some_and(std::process::ExitStatus::success)
-                {
-                    ProcessSessionState::Succeeded
-                } else {
-                    ProcessSessionState::Failed
-                },
-                Some("process exited before shutdown".to_string()),
-            );
-            return outcome;
-        }
-
-        #[cfg(unix)]
-        self.send_signal(Signal::SIGTERM);
-
-        if let Some(outcome) = self.wait_for_graceful_exit().await {
-            self.record_session_state(
-                ProcessSessionState::Cancelled,
-                Some("shutdown requested".to_string()),
-            );
-            return outcome;
-        }
-        self.force_kill().await
+        let stopped = self.ask(Request::Stop).await;
+        self.record_stop(stopped, "process exited before shutdown");
+        self.outcome(stopped.status, stopped.killed)
     }
 
     /// The cancellation token associated with this process.
@@ -824,15 +796,198 @@ impl fmt::Debug for ProcessHandle {
     }
 }
 
+/// The error of a child whose exit status could not be read.
+fn unknown_exit() -> std::io::Error {
+    std::io::Error::other("the supervised process ended, but its exit status could not be read")
+}
+
+/// The handles a supervisor holds, by id.
+type Handles = Mutex<HashMap<ProcessId, ProcessHandle>>;
+
+/// What the task that owns a child needs to know of it.
+struct Watched {
+    id: ProcessId,
+    label: String,
+    os_pid: Option<u32>,
+    grace_period: Duration,
+}
+
+/// The task that owns supervised child `child` from its spawn to its exit
+/// (ASYNC-06). It waits for the child to exit, which reaps it, while it
+/// serves its handle's requests to stop or kill it; and it stops the child
+/// when `cancellation`, the child's own token, fires, taking its handle out of
+/// `handles` first, as a supervisor's shutdown does. When the child exits it
+/// says so on `exit`. A child that exited by itself, whose handle is still in
+/// `handles`, leaves them, and its exit is recorded in its session ledger; a
+/// handle someone took out is theirs to record. A handle that is dropped
+/// kills its child. The task ends with the child.
+async fn watch_child(
+    mut child: Child,
+    watched: Watched,
+    mut requests: mpsc::UnboundedReceiver<Request>,
+    exit: watch::Sender<Option<Option<ExitStatus>>>,
+    handles: Weak<Handles>,
+    mut cancellation: Option<CancelToken>,
+) {
+    enum Woke {
+        Exited(Option<ExitStatus>),
+        Asked(Option<Request>),
+        Cancelled,
+    }
+    let status = loop {
+        let token = cancellation.clone();
+        let cancelled = async move {
+            match token {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        let woke = tokio::select! {
+            status = child.wait() => Woke::Exited(status.ok()),
+            request = requests.recv() => Woke::Asked(request),
+            () = cancelled => Woke::Cancelled,
+        };
+        match woke {
+            Woke::Exited(status) => break status,
+            Woke::Asked(Some(Request::Stop(reply))) => {
+                let stopped = stop_child(&mut child, &watched).await;
+                let _ = reply.send(stopped);
+                break stopped.status;
+            }
+            Woke::Asked(Some(Request::Kill(reply))) => {
+                let stopped = kill_child(&mut child, &watched).await;
+                let _ = reply.send(stopped);
+                break stopped.status;
+            }
+            // Its handle is gone: nobody can stop the child any more.
+            Woke::Asked(None) => break kill_child(&mut child, &watched).await.status,
+            Woke::Cancelled => {
+                cancellation = None;
+                let held = handles
+                    .upgrade()
+                    .and_then(|handles| handles.lock().remove(&watched.id));
+                // A handle someone took out is theirs to stop.
+                if let Some(handle) = held {
+                    handle.cancel.cancel();
+                    let stopped = stop_child(&mut child, &watched).await;
+                    handle.record_stop(stopped, "process exited before shutdown");
+                    break stopped.status;
+                }
+            }
+        }
+    };
+    // Said before the handle leaves the table: a handle put back after a
+    // wait sees the exit and is not put back.
+    exit.send_replace(Some(status));
+    let held = handles
+        .upgrade()
+        .and_then(|handles| handles.lock().remove(&watched.id));
+    if let Some(handle) = held {
+        debug!(id = %watched.id, label = %watched.label, code = ?status.and_then(|status| status.code()), "supervised process exited");
+        handle.record_exit(status, "process exited");
+    }
+}
+
+/// Whether `child` has exited, and how.
+fn exited(child: &mut Child, watched: &Watched) -> Option<ExitStatus> {
+    match child.try_wait() {
+        Ok(status) => status,
+        Err(error) => {
+            warn!(id = %watched.id, label = %watched.label, %error, "error checking process status");
+            None
+        }
+    }
+}
+
+/// Stop `child`: SIGTERM on Unix, then up to its grace period for it to
+/// exit, then a kill. A child that has exited already is left as it is.
+async fn stop_child(child: &mut Child, watched: &Watched) -> Stopped {
+    if let Some(status) = exited(child, watched) {
+        return Stopped {
+            status: Some(status),
+            killed: false,
+            already_exited: true,
+        };
+    }
+    #[cfg(unix)]
+    send_signal(watched, Signal::SIGTERM);
+    match timeout(watched.grace_period, child.wait()).await {
+        Ok(Ok(status)) => {
+            info!(id = %watched.id, label = %watched.label, code = ?status.code(), "process exited within grace period");
+            return Stopped {
+                status: Some(status),
+                killed: false,
+                already_exited: false,
+            };
+        }
+        Ok(Err(error)) => {
+            warn!(id = %watched.id, label = %watched.label, %error, "error waiting for process");
+        }
+        Err(_) => {
+            debug!(id = %watched.id, label = %watched.label, "grace period expired, force killing");
+        }
+    }
+    kill_child(child, watched).await
+}
+
+/// Kill `child` at once, and wait for it. A child that has exited already
+/// is left as it is.
+async fn kill_child(child: &mut Child, watched: &Watched) -> Stopped {
+    if let Some(status) = exited(child, watched) {
+        return Stopped {
+            status: Some(status),
+            killed: false,
+            already_exited: true,
+        };
+    }
+    #[cfg(unix)]
+    send_signal(watched, Signal::SIGKILL);
+    let _ = child.start_kill();
+    let status = child.wait().await.ok();
+    warn!(id = %watched.id, label = %watched.label, "process force-killed");
+    Stopped {
+        status,
+        killed: true,
+        already_exited: false,
+    }
+}
+
+/// Send `signal` to the child `watched` names. Only the task that owns the
+/// child calls this, after `try_wait` found it running: until that task
+/// reaps it, its pid is its own, so no other process can get the signal.
+#[cfg(unix)]
+fn send_signal(watched: &Watched, signal: Signal) {
+    let Some(pid) = watched.os_pid else {
+        return;
+    };
+    let Ok(raw_pid) = i32::try_from(pid) else {
+        warn!(id = %watched.id, label = %watched.label, os_pid = pid, "child pid does not fit into a platform pid_t");
+        return;
+    };
+    match kill(Pid::from_raw(raw_pid), signal) {
+        Ok(()) => {
+            debug!(id = %watched.id, label = %watched.label, signal = ?signal, "sent signal to child process");
+        }
+        Err(Errno::ESRCH) => {
+            debug!(id = %watched.id, label = %watched.label, signal = ?signal, "child already exited before signalling");
+        }
+        Err(err) => {
+            warn!(id = %watched.id, label = %watched.label, signal = ?signal, error = %err, "failed to send signal to child process");
+        }
+    }
+}
+
 /// Manages a pool of child processes with bulk lifecycle operations.
 pub struct ProcessSupervisor {
-    handles: Arc<Mutex<HashMap<ProcessId, ProcessHandle>>>,
+    handles: Arc<Handles>,
     restart_history: Mutex<HashMap<String, Vec<Instant>>>,
     cancel: CancelToken,
     strategy: SupervisionStrategy,
-    /// Watcher tasks that service external-cancellation tokens (gap-7b065c). Keeping the
-    /// `JoinHandle`s lets `shutdown_all` and `Drop` stop them and surfaces a watcher's panic;
-    /// `spawn` prunes finished ones, so the list holds only live watchers.
+    /// The task that owns each child ([`watch_child`]), which also watches its
+    /// cancellation token (gap-7b065c). Keeping the `JoinHandle`s lets
+    /// `shutdown_all` wait for them and `Drop` stop them, and surfaces a
+    /// task's panic; `spawn` prunes finished ones, so the list holds the tasks
+    /// of live children.
     background_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -856,10 +1011,9 @@ impl ProcessSupervisor {
         }
     }
 
-    /// Drop finished watcher tasks and log any that panicked (gap-7b065c).
-    ///
-    /// `spawn` calls this before it records a new watcher; `shutdown_all` stops the rest.
-    pub async fn reap_background_tasks(&self) {
+    /// Drop the finished tasks of exited children and log any that panicked
+    /// (gap-7b065c). `spawn` calls this before it records a new task.
+    async fn reap_background_tasks(&self) {
         let finished: Vec<_> = {
             let mut tasks = self.background_tasks.lock();
             let mut remaining = Vec::with_capacity(tasks.len());
@@ -953,41 +1107,41 @@ impl ProcessSupervisor {
             "spawned process"
         );
 
+        let (requests, asked) = mpsc::unbounded_channel();
+        let (exited, exit) = watch::channel(None);
         let handle = ProcessHandle {
             id,
-            label,
-            child,
+            label: label.clone(),
             os_pid,
-            grace_period: config.grace_period,
             cancel: child_cancel,
             spawn_config,
             session,
             started_at: Instant::now(),
+            requests,
+            exit,
         };
 
         handle.record_session_state(ProcessSessionState::Started, None);
+        // The handle goes in first, so a child that exits at once finds it.
         self.handles.lock().insert(id, handle);
-
-        if let Some(token) = external_cancellation {
-            let handles = Arc::clone(&self.handles);
-            let task = tokio::spawn(async move {
-                token.cancelled().await;
-                let mut handle = { handles.lock().remove(&id) };
-                if let Some(mut handle) = handle.take() {
-                    let _ = handle.shutdown().await;
-                }
-            });
-            self.reap_background_tasks().await;
-            self.background_tasks.lock().push(task);
-        }
+        let watched = Watched {
+            id,
+            label,
+            os_pid,
+            grace_period: config.grace_period,
+        };
+        let task = tokio::spawn(watch_child(
+            child,
+            watched,
+            asked,
+            exited,
+            Arc::downgrade(&self.handles),
+            external_cancellation,
+        ));
+        self.reap_background_tasks().await;
+        self.background_tasks.lock().push(task);
 
         Ok(id)
-    }
-
-    /// Remove and return a process handle (for exclusive ownership).
-    #[allow(clippy::unused_async)] // Preserve the existing async API for callers across crates.
-    pub async fn take(&self, id: ProcessId) -> Option<ProcessHandle> {
-        self.handles.lock().remove(&id)
     }
 
     /// Shut down a single process by ID.
@@ -1009,7 +1163,7 @@ impl ProcessSupervisor {
             outcomes.push(handle.shutdown().await);
         }
 
-        // Every child is gone, so a watcher still waiting on its token has nothing left to stop.
+        // Every child is gone, so the task that owned it has ended or is ending.
         let watchers: Vec<_> = self.background_tasks.lock().drain(..).collect();
         for task in watchers {
             task.abort();
@@ -1082,8 +1236,16 @@ impl ProcessSupervisor {
 
         if !timed_out.is_empty() {
             let mut map = self.handles.lock();
-            for handle in timed_out {
-                map.insert(handle.id, handle);
+            for mut handle in timed_out {
+                // A child that exited after its wait ran out is not put back:
+                // the task that owns it no longer finds it (`watch_child`).
+                if handle.has_exited() {
+                    let status = handle.try_wait().ok().flatten();
+                    handle.record_exit(status, "process exited");
+                    completed.push(handle.outcome(status, false));
+                } else {
+                    map.insert(handle.id, handle);
+                }
             }
         }
 
@@ -1101,47 +1263,6 @@ impl ProcessSupervisor {
         let mut outcomes = Vec::with_capacity(handles.len());
         for mut handle in handles {
             outcomes.push(handle.force_kill().await);
-        }
-        outcomes
-    }
-
-    /// Reap processes that have already exited (non-blocking).
-    #[allow(clippy::unused_async)] // Preserve the existing async API for callers across crates.
-    pub async fn reap_exited(&self) -> Vec<ProcessOutcome> {
-        let mut map = self.handles.lock();
-        let mut exited_ids = Vec::new();
-
-        for (id, handle) in map.iter_mut() {
-            match handle.try_wait() {
-                Ok(Some(status)) => {
-                    exited_ids.push((*id, status));
-                }
-                Ok(None) => {} // still running
-                Err(e) => {
-                    warn!(id = %id, error = %e, "error checking process status");
-                }
-            }
-        }
-
-        let mut outcomes = Vec::new();
-        for (id, status) in exited_ids {
-            if let Some(handle) = map.remove(&id) {
-                debug!(id = %id, label = %handle.label, code = ?status.code(), "reaped exited process");
-                handle.record_session_state(
-                    if status.success() {
-                        ProcessSessionState::Succeeded
-                    } else {
-                        ProcessSessionState::Failed
-                    },
-                    Some("reaped exited process".to_string()),
-                );
-                outcomes.push(ProcessOutcome {
-                    id: handle.id,
-                    label: handle.label,
-                    exit_status: Some(status),
-                    was_killed: false,
-                });
-            }
         }
         outcomes
     }
@@ -1327,27 +1448,21 @@ async fn open_output_log(dir: Option<&Path>, name: &str, label: &str) -> Option<
 }
 
 impl Drop for ProcessSupervisor {
+    /// Kill every live child: stopping the task that owns it drops the
+    /// child, which kills it (`kill_on_drop`), as dropping its handle tells
+    /// a task that is still running to do.
     fn drop(&mut self) {
         self.cancel.cancel();
-        for task in self.background_tasks.get_mut().drain(..) {
-            task.abort();
-        }
-
-        let children = {
-            let mut handles = self.handles.lock();
-            if handles.is_empty() {
-                return;
-            }
-
+        let children = std::mem::take(&mut *self.handles.lock());
+        if !children.is_empty() {
             warn!(
-                count = handles.len(),
+                count = children.len(),
                 "ProcessSupervisor dropped with live children; force-killing"
             );
-            std::mem::take(&mut *handles)
-        };
-
-        for (_, mut handle) in children {
-            handle.force_kill_sync();
+        }
+        drop(children);
+        for task in self.background_tasks.get_mut().drain(..) {
+            task.abort();
         }
     }
 }
@@ -1355,30 +1470,6 @@ impl Drop for ProcessSupervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn spawn_and_reap() {
-        let cancel = CancelToken::new();
-        let supervisor = ProcessSupervisor::new(cancel);
-
-        let id = supervisor
-            .spawn(SpawnConfig {
-                program: "echo".into(),
-                args: vec!["hello".into()],
-                label: "test-echo".into(),
-                ..Default::default()
-            })
-            .await
-            .expect("spawn should succeed");
-
-        // Give process time to finish.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let reaped = supervisor.reap_exited().await;
-        assert_eq!(reaped.len(), 1);
-        assert_eq!(reaped[0].id, id);
-        assert!(!reaped[0].was_killed);
-    }
 
     #[tokio::test]
     async fn shutdown_all() {
@@ -1443,6 +1534,37 @@ mod tests {
         let outcomes = supervisor.shutdown_all().await;
         assert_eq!(outcomes.len(), 1);
         assert!(supervisor.background_tasks.lock().is_empty());
+    }
+
+    /// ASYNC-06: a child with a cancellation token of its own that exits by
+    /// itself leaves no task behind: the task that watches its token ends
+    /// with it, though the token never fires.
+    #[tokio::test]
+    async fn a_watched_child_that_exits_ends_its_watcher() {
+        let supervisor = ProcessSupervisor::new(CancelToken::new());
+        let token = CancelToken::new();
+        supervisor
+            .spawn(SpawnConfig {
+                program: "true".into(),
+                label: "watched-exits".into(),
+                cancellation: Some(token.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("spawn should succeed");
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !supervisor
+            .background_tasks
+            .lock()
+            .iter()
+            .all(tokio::task::JoinHandle::is_finished)
+        {
+            assert!(Instant::now() < deadline, "the watcher outlived its child");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!token.is_cancelled());
+        assert_eq!(supervisor.count().await, 0);
     }
 
     #[tokio::test]

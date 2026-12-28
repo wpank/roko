@@ -7,7 +7,7 @@ use crate::cost_table::CostTable;
 use crate::gateway_events::{GatewayEvent, GatewayEventWriter};
 use crate::multimodal::contains_images;
 use crate::observer::InferenceObserver;
-use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model};
+use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model_async};
 use crate::rate_limit::ProviderRateLimiter;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -2033,7 +2033,8 @@ impl ProviderCallCell {
     ///
     /// 1. Acquires a slot from the shared `ProviderRateLimiter` (if set) for
     ///    the resolved provider ID -- this is the canonical rate-limit gate.
-    /// 2. Calls `create_agent_for_model()` to get a `Box<dyn Agent>`.
+    /// 2. Calls `create_agent_for_model_async()` to get a `Box<dyn Agent>`:
+    ///    an agent that discovers MCP tools is built off the runtime's workers.
     /// 3. Runs `agent.run()` with the prompt.
     /// 4. Classifies the result as success or failure.
     /// 5. On rate-limit failure, applies exponential backoff (2s / 4s / 8s)
@@ -2093,7 +2094,8 @@ impl ProviderCallCell {
             let mut attempt_options = options.clone();
             attempt_options.system_prompt = system_prompt.map(ToOwned::to_owned);
 
-            let agent = create_agent_for_model(&self.config, attempt_model, attempt_options)
+            let agent = create_agent_for_model_async(&self.config, attempt_model, attempt_options)
+                .await
                 .map_err(|err| CellError::Construction {
                     message: err.to_string(),
                 })?;

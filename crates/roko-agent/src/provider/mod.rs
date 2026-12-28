@@ -196,9 +196,51 @@ pub fn adapter_for_kind(kind: ProviderKind) -> &'static dyn ProviderAdapter {
     }
 }
 
+/// [`create_agent_for_model`] for async callers (ASYNC-10).
+///
+/// An agent whose options name an MCP config ([`AgentOptions::mcp_config`])
+/// and carry no MCP tools found before discovers them as it is built: it
+/// starts each server and waits for its `initialize` and `tools/list`. Built
+/// in place, that would hold the calling thread for the whole discovery, and
+/// on a current-thread runtime (a Graph run's) every task beside it. Such an
+/// agent is built on tokio's blocking pool, under the safety layer the
+/// caller's thread has in scope, while the caller awaits it; any other is
+/// built in place, as building it is quick.
+///
+/// # Errors
+///
+/// As [`create_agent_for_model`].
+pub async fn create_agent_for_model_async(
+    config: &RokoConfig,
+    model_key: &str,
+    options: AgentOptions,
+) -> Result<Box<dyn Agent>, AgentCreationError> {
+    let discovers_mcp_tools = options.mcp_config.is_some()
+        && options.pre_discovered_mcp_runtime.is_none()
+        && options.pre_discovered_mcp_tools.is_none();
+    if !discovers_mcp_tools {
+        return create_agent_for_model(config, model_key, options);
+    }
+    let config = config.clone();
+    let model_key = model_key.to_string();
+    let layer = current_safety_layer();
+    tokio::task::spawn_blocking(move || {
+        with_safety_layer(layer, || {
+            create_agent_for_model(&config, &model_key, options)
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(AgentCreationError::MissingConfig(format!(
+            "building the agent stopped: {error}"
+        )))
+    })
+}
+
 /// Resolve a model key and create a configured agent for it.
 ///
 /// This is the unified entrypoint for provider-aware agent construction.
+/// Async callers use [`create_agent_for_model_async`].
 #[must_use]
 pub fn create_agent_for_model(
     config: &RokoConfig,

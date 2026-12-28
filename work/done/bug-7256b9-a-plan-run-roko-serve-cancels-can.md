@@ -2,16 +2,16 @@
 id = "bug-7256b9"
 kind = "bug"
 title = "A plan run roko serve cancels can end with a 'completed with task-level failures' error, when it settles within the cancel handler's 500 ms"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-serve/plans"]
 created = 2026-10-15
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "3b6f72063"
 source = "roko-checks, bug-1d09e8 serve verification (tmp/hermes-roko-v5/findings/roko-checks.md), 2026-10-15"
 discovered_from = "bug-1d09e8"
 anchors = ["crates/roko-serve/src/routes/plans/run_control.rs::launch_single_plan_run", "crates/roko-serve/src/routes/plans/run_control.rs::cancel_plan_run"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-1d09e8", "bug-db89d4"], 
 
 [[verify]]
 command = "grep -rqw 'fn a_cancelled_run_publishes_no_task_failure_error' crates/roko-serve/src && cargo test -p roko-serve --lib a_cancelled_run_publishes_no_task_failure_error"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T17:32:03Z"
+commit = "3b6f72063"
+forced = false
+evidence = "3b6f72063: launch_single_plan_run reads the run stop (RunState::of_stop of its token) once after the run returns and gives a run that a cancel or the shutdown of serve stopped no failure message, so no ServerEvent::Error \"completed with task-level failures\" goes out beside a cancelled or interrupted status; a run that fails without a stop keeps the error. Red first on 6cc95ee07: a_cancelled_run_publishes_no_task_failure_error (the run own token cancelled, so its task ends by itself, not by the cancel route abort) and a_run_the_shutdown_stops_publishes_no_task_failure_error both failed with [\"plan stopped completed with task-level failures\"]. Green: both pass, and rcargo test -p roko-serve --lib ran 962 passed with only the ASYNC-09 marks test failing, fixed in the next commit."
 +++
 
 ## Problem

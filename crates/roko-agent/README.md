@@ -22,7 +22,8 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
 - `create_agent_for_model`, `AgentOptions`, `ProviderAdapter`, `adapter_for_kind` (`src/provider/mod.rs`): the one
   constructor. It resolves the model key to a provider profile, picks the static adapter for the provider's
   `ProviderKind` (`crates/roko-core/src/agent.rs`), applies the role's safety layer, timeouts and credential scrub,
-  and wraps the agent in the immune boundary.
+  and wraps the agent in the immune boundary. Async callers use `create_agent_for_model_async`, which builds an
+  agent that discovers its MCP tools on tokio's blocking pool, so discovery never holds a runtime's thread.
 - The adapters come in two families:
   - **Opaque harnesses** run their own tool loop, and roko reads their event stream: `ClaudeCliAgent`
     (`src/claude_cli_agent.rs`), the Codex CLI (`ExecAgent` with `src/provider/codex_cli/`), `CursorCliAgent` and
@@ -60,7 +61,9 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
 - `ProviderRateLimiter` (`src/rate_limit.rs`): per-provider requests and tokens a minute, which a plan run builds
   from `[providers.<id>.limits]` and passes to its agents (`AgentOptions::rate_limiter`), and the calls at once each
   endpoint's rate limits showed it takes, which every OpenAI-compatible call learns on one process-wide limiter
-  (`openai_compat_backend::shared_rate_limiter`). It consults provider health.
+  (`openai_compat_backend::shared_rate_limiter`). A call held back while the endpoint is at that limit waits in a
+  first-come queue per endpoint, and each slot that frees goes to the call that has waited longest. It consults
+  provider health.
 
 ## Invariants and files
 

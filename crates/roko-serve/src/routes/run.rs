@@ -302,43 +302,9 @@ pub(crate) async fn cancel_queued_prompt_run(state: &Arc<AppState>, run_id: &str
 /// and its `run_completed`. Nothing is published on the state hub, whose
 /// events another run's index takes (bug-09e21e).
 fn record_unstarted_run(state: &AppState, run_id: &str, outcome: RunState, error: Option<&str>) {
-    use roko_core::DashboardEvent;
-    use std::io::Write as _;
-
-    let now = run_now_millis();
-    let mut events = Vec::new();
-    if let Some(message) = error {
-        events.push(DashboardEvent::Error {
-            message: message.to_string(),
-        });
-    }
-    events.push(DashboardEvent::RunCompleted {
-        run_id: Some(run_id.to_string()),
-        outcome: outcome.as_str().to_string(),
-        duration_ms: 0,
-        cleanup_degraded: false,
-        surviving_agent_ids: Vec::new(),
-        surviving_agent_pids: Vec::new(),
-        reason: None,
-    });
-    // The rows a run's own event log writes: the event, its run and its time.
-    let rows = events.iter().map(|event| {
-        let mut row = serde_json::to_value(event).unwrap_or_default();
-        if let Some(fields) = row.as_object_mut() {
-            fields.insert("run_id".into(), json!(run_id));
-            fields.insert("ts_millis".into(), json!(now));
-        }
-        row
-    });
-    let written =
-        roko_fs::run_index::open_run_index_append(&state.layout.events_jsonl_path(), run_id)
-            .and_then(|(_, mut file)| {
-                for row in rows {
-                    writeln!(file, "{row}")?;
-                }
-                file.sync_data()
-            });
-    if let Err(error) = written {
+    let rows = crate::run_end::unstarted_rows(run_id, error, outcome.as_str(), None, 0);
+    let global_log = state.layout.events_jsonl_path();
+    if let Err(error) = crate::run_end::append(&global_log, run_id, &rows, false) {
         tracing::warn!(%run_id, %error, "could not record how the run ended");
     }
 }

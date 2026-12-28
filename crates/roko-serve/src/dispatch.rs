@@ -21,7 +21,7 @@ use parking_lot::{Mutex, RwLock};
 use regex::Regex;
 use roko_agent::chat_types::FinishReason;
 use roko_agent::mcp::{McpConfig, McpServerConfig, workspace_mcp_config};
-use roko_agent::provider::{AgentOptions, create_agent_for_model};
+use roko_agent::provider::{AgentOptions, create_agent_for_model_async};
 use roko_agent::{Agent, AgentResult};
 use roko_compose::system_prompt_builder::normalize_for_caching;
 use roko_core::OperatingFrequency;
@@ -51,7 +51,7 @@ use uuid::Uuid;
 
 use crate::events::ServerEvent;
 use crate::runtime::RepoInfo;
-use crate::state::{AppState, TemplateRunRecord};
+use crate::state::AppState;
 use crate::templates::{AgentTemplate, TemplateRegistry};
 use roko_fs::layout::RokoLayout;
 
@@ -509,7 +509,8 @@ impl AgentDispatcher for TemplateAgentDispatcher {
             mcp_config.as_ref().map(TemplateMcpConfig::path),
             effective_workdir,
             effective_workdir,
-        )?;
+        )
+        .await?;
         let ctx = dispatch_context(&template, &signal);
         let result = agent.run(&signal, &ctx).await;
         drop(mcp_config);
@@ -1827,7 +1828,6 @@ async fn dispatch_template(
                 .tag("failed", "true")
                 .build();
             let result = AgentResult::fail(failure_output);
-            record_template_run(&state, &template.name, false).await;
             state.event_bus.publish(ServerEvent::OperationCompleted {
                 op_id: format!("{}:{}", template.name, signal.id.to_hex()),
                 kind: format!("template_dispatch:{}", template.name),
@@ -1902,7 +1902,6 @@ async fn dispatch_template(
         agent_latency_ms,
     )
     .await;
-    record_template_run(&state, &template.name, success).await;
 
     let completion_kind = format!("template_dispatch:{}", template.name);
     state.event_bus.publish(ServerEvent::OperationCompleted {
@@ -1926,7 +1925,9 @@ async fn dispatch_template(
     })
 }
 
-fn build_agent(
+/// Build the agent of `template`, off serve's workers when it discovers the
+/// MCP tools of `mcp_config` itself (ASYNC-10).
+async fn build_agent(
     roko_config: &RokoConfig,
     template: &AgentTemplate,
     system_prompt: &str,
@@ -1935,7 +1936,7 @@ fn build_agent(
     working_dir: &Path,
     immune_root: &Path,
 ) -> Result<Box<dyn Agent>> {
-    create_agent_for_model(
+    create_agent_for_model_async(
         roko_config,
         &template.model,
         AgentOptions {
@@ -1986,6 +1987,7 @@ fn build_agent(
             pricing: roko_core::pricing_snapshot::PricingConfig::default(),
         },
     )
+    .await
     .with_context(|| format!("create agent for template '{}'", template.name))
 }
 
@@ -2345,20 +2347,6 @@ async fn run_template_gates(
 ) -> Vec<Verdict> {
     let _ = output;
     Vec::new()
-}
-
-async fn record_template_run(state: &Arc<AppState>, template_name: &str, success: bool) {
-    state
-        .template_runs
-        .write()
-        .await
-        .entry(template_name.to_string())
-        .or_default()
-        .push(TemplateRunRecord {
-            timestamp: chrono::Utc::now(),
-            trigger_kind: "webhook_dispatch".into(),
-            success,
-        });
 }
 
 async fn append_dispatch_episode(

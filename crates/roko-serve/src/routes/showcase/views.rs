@@ -14,7 +14,21 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::bundles::{BundleStatus, Catalog, LoadedBundle, sha256_hex};
+use crate::routes::blocking::blocking_io;
 use crate::state::AppState;
+
+/// The answer `respond` makes, made on the blocking pool (gap-6199dd). Every
+/// showcase route reads the bundles: the first request after their root
+/// changes loads and hashes each one ([`Catalog::load`]), and a file or view
+/// is read and checked against its digest each time it is served.
+pub(super) async fn off_worker(
+    state: Arc<AppState>,
+    respond: impl FnOnce(&AppState) -> Response + Send + 'static,
+) -> Response {
+    blocking_io(move || Ok(respond(&state)))
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+}
 
 /// `bundles/index.json`'s schema, which the manifest route shares (S10 §5.2).
 pub const MANIFEST_SCHEMA: &str = "showcase-manifest/1";
@@ -73,34 +87,43 @@ pub fn summary(bundle: &LoadedBundle) -> Value {
 /// Its `live_enabled` says whether the live slices are in force: the config's key only while
 /// the live posts are open ([`crate::showcase::scope::live_in_force`]).
 pub async fn manifest(State(state): State<Arc<AppState>>) -> Response {
-    let (config, catalog) = catalog(&state);
-    let featured = catalog.featured();
-    let bundles: Vec<Value> = catalog.bundles.iter().map(summary).collect();
-    Json(json!({
-        "schema": MANIFEST_SCHEMA,
-        "showcase_mode": config.showcase.enabled,
-        "live_enabled": crate::showcase::scope::live_in_force(config.showcase.live_enabled),
-        "featured_bundle": featured.map(|bundle| bundle.id.clone()),
-        "bundles": bundles,
-        "harness_commit": featured.and_then(|bundle| bundle.harness_commit.clone()),
-    }))
-    .into_response()
+    off_worker(state, |state| {
+        let (config, catalog) = catalog(state);
+        let featured = catalog.featured();
+        let bundles: Vec<Value> = catalog.bundles.iter().map(summary).collect();
+        Json(json!({
+            "schema": MANIFEST_SCHEMA,
+            "showcase_mode": config.showcase.enabled,
+            "live_enabled": crate::showcase::scope::live_in_force(config.showcase.live_enabled),
+            "featured_bundle": featured.map(|bundle| bundle.id.clone()),
+            "bundles": bundles,
+            "harness_commit": featured.and_then(|bundle| bundle.harness_commit.clone()),
+        }))
+        .into_response()
+    })
+    .await
 }
 
 /// `GET /api/showcase/bundles`: every bundle, with its status.
 pub async fn bundles(State(state): State<Arc<AppState>>) -> Response {
-    let (_, catalog) = catalog(&state);
-    let bundles: Vec<Value> = catalog.bundles.iter().map(summary).collect();
-    Json(json!({ "bundles": bundles })).into_response()
+    off_worker(state, |state| {
+        let (_, catalog) = catalog(state);
+        let bundles: Vec<Value> = catalog.bundles.iter().map(summary).collect();
+        Json(json!({ "bundles": bundles })).into_response()
+    })
+    .await
 }
 
 /// `GET /api/showcase/bundles/{id}`: the bundle's `bundle.json`, once verified.
 pub async fn bundle(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    let (_, catalog) = catalog(&state);
-    match verified(&catalog, &id) {
-        Ok(bundle) => serve_file(bundle, "bundle.json"),
-        Err(response) => response,
-    }
+    off_worker(state, move |state| {
+        let (_, catalog) = catalog(state);
+        match verified(&catalog, &id) {
+            Ok(bundle) => serve_file(bundle, "bundle.json"),
+            Err(response) => response,
+        }
+    })
+    .await
 }
 
 /// `GET /api/showcase/bundles/{id}/files/{*path}`: a file the bundle's `SHA256SUMS` lists, with
@@ -109,11 +132,14 @@ pub async fn bundle_file(
     State(state): State<Arc<AppState>>,
     Path((id, path)): Path<(String, String)>,
 ) -> Response {
-    let (_, catalog) = catalog(&state);
-    match verified(&catalog, &id) {
-        Ok(bundle) => serve_file(bundle, &path),
-        Err(response) => response,
-    }
+    off_worker(state, move |state| {
+        let (_, catalog) = catalog(state);
+        match verified(&catalog, &id) {
+            Ok(bundle) => serve_file(bundle, &path),
+            Err(response) => response,
+        }
+    })
+    .await
 }
 
 /// The verified bundle called `id`: `404` when there is none, `409` when it was rejected.
@@ -226,7 +252,7 @@ macro_rules! view_route {
             State(state): State<Arc<AppState>>,
             Query(query): Query<ViewQuery>,
         ) -> Response {
-            serve_bundle_view(&state, $view, &query)
+            off_worker(state, move |state| serve_bundle_view(state, $view, &query)).await
         }
     };
 }

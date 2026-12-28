@@ -1430,6 +1430,12 @@ pub type PlanState = PlanDisplayState;
 /// Phase of a plan-set member that has not started yet.
 pub const PLAN_SET_PENDING_PHASE: &str = "pending";
 
+/// Phase of a plan whose run ended `interrupted` while it ran: its roko
+/// process stopped (a crash, or `roko serve` stopping it), and nothing in it
+/// failed (bug-a4b5bd). It ends a plan set's member as `cancelled` does, and
+/// the plan can be resumed.
+pub const PLAN_PHASE_INTERRUPTED: &str = "interrupted";
+
 /// Most candidates a [`DashboardEvent::RouteDecided`] carries.
 pub const ROUTE_EVENT_CANDIDATES: usize = 5;
 
@@ -1832,7 +1838,10 @@ impl PlanSetState {
     pub fn is_complete(&self, plans: &HashMap<String, PlanState>) -> bool {
         self.plans.iter().all(|entry| {
             plans.get(&entry.plan_id).is_some_and(|plan| {
-                !plan.active && (is_terminal_phase(&plan.phase) || plan.phase == "cancelled")
+                !plan.active
+                    && (is_terminal_phase(&plan.phase)
+                        || plan.phase == "cancelled"
+                        || plan.phase == PLAN_PHASE_INTERRUPTED)
             })
         })
     }
@@ -3036,12 +3045,16 @@ impl DashboardSnapshot {
                 }
                 self.run_cleanup_degraded = *cleanup_degraded;
                 self.surviving_agent_pids.clone_from(surviving_agent_pids);
+                // A stop is no failure: a cancelled run's plans end
+                // `cancelled`, and one whose roko process stopped (a crash,
+                // or `roko serve` stopping it) `interrupted` (bug-a4b5bd).
                 for plan in self.plans.values_mut().filter(|plan| plan.active) {
                     plan.active = false;
                     plan.finished_at_ms = Some(ts);
                     plan.phase = match outcome.as_str() {
                         "succeeded" => "completed",
                         "cancelled" => "cancelled",
+                        PLAN_PHASE_INTERRUPTED => PLAN_PHASE_INTERRUPTED,
                         _ => "failed",
                     }
                     .into();
@@ -5737,6 +5750,51 @@ mod tests {
         ));
         let unnamed = serde_json::to_value(&older).expect("serialize");
         assert!(unnamed.get("run_id").is_none(), "{unnamed}");
+    }
+
+    /// bug-a4b5bd: a run that ends `interrupted` (its roko process stopped:
+    /// a crash, or `roko serve` stopping it) did not fail. Its running plans
+    /// end `interrupted`, a phase of their own that a plan set counts as
+    /// ended, as a cancelled run's end `cancelled`; a plan that ended before
+    /// keeps its phase.
+    #[test]
+    fn an_interrupted_run_leaves_its_running_plans_interrupted() {
+        let mut snap = DashboardSnapshot::default();
+        snap.apply_with_ts(&plan_set_event(&[("done", 1), ("going", 1)]), 500);
+        for plan_id in ["done", "going"] {
+            snap.apply_with_ts(
+                &DashboardEvent::PlanStarted {
+                    plan_id: plan_id.into(),
+                    tasks_total: 1,
+                },
+                1_000,
+            );
+        }
+        snap.apply_with_ts(
+            &DashboardEvent::PlanCompleted {
+                plan_id: "done".into(),
+                success: true,
+            },
+            1_500,
+        );
+        snap.apply_with_ts(
+            &DashboardEvent::RunCompleted {
+                run_id: Some("run-1".into()),
+                outcome: "interrupted".into(),
+                duration_ms: 2_000,
+                cleanup_degraded: false,
+                surviving_agent_ids: Vec::new(),
+                surviving_agent_pids: Vec::new(),
+                reason: Some("roko serve stopped while this run was going".into()),
+            },
+            2_000,
+        );
+
+        assert_eq!(snap.plans["going"].phase, "interrupted");
+        assert!(!snap.plans["going"].active);
+        assert_eq!(snap.plans["going"].finished_at_ms, Some(2_000));
+        assert_eq!(snap.plans["done"].phase, "completed");
+        assert!(snap.plan_set_complete());
     }
 
     /// bug-60ccba: a run that ends while tasks still run ends them too, at its

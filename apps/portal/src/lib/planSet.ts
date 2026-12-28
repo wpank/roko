@@ -99,6 +99,7 @@ export function waitReason(run: RunState, planId: string): string | null {
     const dep = run.plans[depId];
     if (dep?.phase === 'failed') return `blocked: ${depId} failed`;
     if (dep?.phase === 'cancelled') return `blocked: ${depId} cancelled`;
+    if (dep?.phase === 'interrupted') return `blocked: ${depId} interrupted`;
   }
 
   // 2. Check for unfinished dependencies (in depends_on order)

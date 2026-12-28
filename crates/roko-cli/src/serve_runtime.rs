@@ -625,28 +625,34 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &std::path::Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<roko_learn::task_estimate::PlanEstimate>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
-        let tasks_toml = std::fs::read_to_string(&tasks_path)
-            .with_context(|| format!("read {}", tasks_path.display()))?;
-        let config = load_effective_roko_config(workdir, &self.repo_registry)?;
-        let plan_id = crate::plan::stable_plan_id(&plan_info);
-        crate::plan_estimate::estimate_plan_tasks(workdir, &config, plan_id, &tasks_toml).map(Some)
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let repo_registry = self.repo_registry.clone();
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
+            if !tasks_path.is_file() {
+                return Ok(None);
+            }
+            let tasks_toml = std::fs::read_to_string(&tasks_path)
+                .with_context(|| format!("read {}", tasks_path.display()))?;
+            let config = load_effective_roko_config(&workdir, &repo_registry)?;
+            let plan_id = crate::plan::stable_plan_id(&plan_info);
+            crate::plan_estimate::estimate_plan_tasks(&workdir, &config, plan_id, &tasks_toml)
+                .map(Some)
+        })
+        .await
     }
 
     async fn plan_source(
@@ -701,42 +707,47 @@ impl CliRuntime for RokoCliRuntime {
         plan_id: &str,
         toml: Option<String>,
     ) -> anyhow::Result<Option<PlanValidationDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
-
-        // Where the plan's tasks.toml is, or would be for a plan that is only
-        // a legacy `.md` file.
-        let tasks_path = crate::plan::tasks_path(&plan_info)
-            .unwrap_or_else(|| plan_info.path.with_extension("").join("tasks.toml"));
-        let plan_dir = tasks_path.parent().unwrap_or(workdir);
-        let source_text = match toml {
-            Some(text) => text,
-            None => {
-                if !tasks_path.is_file() {
-                    return Ok(None);
-                }
-                std::fs::read_to_string(&tasks_path).with_context(|| {
-                    format!("failed to read tasks.toml at {}", tasks_path.display())
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let models = self.config.models.clone();
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
                 })?
-            }
-        };
+            else {
+                return Ok(None);
+            };
 
-        let report = crate::plan_authoring::validate_plan_source(
-            workdir,
-            plan_dir,
-            &source_text,
-            &self.config.models,
-        );
-        Ok(Some(plan_source_report_to_dto(report)))
+            // Where the plan's tasks.toml is, or would be for a plan that is
+            // only a legacy `.md` file.
+            let tasks_path = crate::plan::tasks_path(&plan_info)
+                .unwrap_or_else(|| plan_info.path.with_extension("").join("tasks.toml"));
+            let plan_dir = tasks_path.parent().unwrap_or(&workdir);
+            let source_text = match toml {
+                Some(text) => text,
+                None => {
+                    if !tasks_path.is_file() {
+                        return Ok(None);
+                    }
+                    std::fs::read_to_string(&tasks_path).with_context(|| {
+                        format!("failed to read tasks.toml at {}", tasks_path.display())
+                    })?
+                }
+            };
+
+            let report = crate::plan_authoring::validate_plan_source(
+                &workdir,
+                plan_dir,
+                &source_text,
+                &models,
+            );
+            Ok(Some(plan_source_report_to_dto(report)))
+        })
+        .await
     }
 
     async fn save_plan_source(
@@ -745,29 +756,30 @@ impl CliRuntime for RokoCliRuntime {
         plan_id: &str,
         toml: String,
     ) -> anyhow::Result<Option<PlanValidationDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let models = self.config.models.clone();
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
 
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
 
-        let report = crate::plan_authoring::save_plan_source(
-            workdir,
-            &tasks_path,
-            &toml,
-            &self.config.models,
-        )?;
-        Ok(Some(plan_source_report_to_dto(report)))
+            let report =
+                crate::plan_authoring::save_plan_source(&workdir, &tasks_path, &toml, &models)?;
+            Ok(Some(plan_source_report_to_dto(report)))
+        })
+        .await
     }
 
     async fn create_plan(
@@ -776,49 +788,49 @@ impl CliRuntime for RokoCliRuntime {
         slug: &str,
         title: &str,
     ) -> anyhow::Result<CreatePlanOutcome> {
-        let plans_root = crate::plan::plans_dir(workdir);
-        let plan_dir = plans_root.join(slug);
-        let tasks_toml_path = plan_dir.join("tasks.toml");
+        let (workdir, slug, title) = (workdir.to_path_buf(), slug.to_string(), title.to_string());
+        let models = self.config.models.clone();
+        on_blocking_pool(move || {
+            let plans_root = crate::plan::plans_dir(&workdir);
+            let plan_dir = plans_root.join(&slug);
+            let tasks_toml_path = plan_dir.join("tasks.toml");
 
-        // If a plan with this slug already exists, report it rather than overwrite.
-        if tasks_toml_path.is_file() {
-            return Ok(CreatePlanOutcome::AlreadyExists {
-                slug: slug.to_string(),
-            });
-        }
+            // If a plan with this slug already exists, report it rather than
+            // overwrite.
+            if tasks_toml_path.is_file() {
+                return Ok(CreatePlanOutcome::AlreadyExists { slug });
+            }
 
-        let source = crate::plan_authoring::starter_plan_source(slug, title);
-        let report = crate::plan_authoring::validate_plan_source(
-            workdir,
-            &plan_dir,
-            &source,
-            &self.config.models,
-        );
-        if !report.valid {
-            return Ok(CreatePlanOutcome::Rejected {
-                validation: plan_source_report_to_dto(report),
-            });
-        }
+            let source = crate::plan_authoring::starter_plan_source(&slug, &title);
+            let report =
+                crate::plan_authoring::validate_plan_source(&workdir, &plan_dir, &source, &models);
+            if !report.valid {
+                return Ok(CreatePlanOutcome::Rejected {
+                    validation: plan_source_report_to_dto(report),
+                });
+            }
 
-        // Create plan directory and write files.
-        std::fs::create_dir_all(&plan_dir)
-            .with_context(|| format!("create plan directory {}", plan_dir.display()))?;
-        std::fs::write(&tasks_toml_path, &source)
-            .with_context(|| format!("write tasks.toml at {}", tasks_toml_path.display()))?;
-        let plan_md_path = plan_dir.join("plan.md");
-        std::fs::write(&plan_md_path, format!("# {title}\n"))
-            .with_context(|| format!("write plan.md at {}", plan_md_path.display()))?;
+            // Create plan directory and write files.
+            std::fs::create_dir_all(&plan_dir)
+                .with_context(|| format!("create plan directory {}", plan_dir.display()))?;
+            std::fs::write(&tasks_toml_path, &source)
+                .with_context(|| format!("write tasks.toml at {}", tasks_toml_path.display()))?;
+            let plan_md_path = plan_dir.join("plan.md");
+            std::fs::write(&plan_md_path, format!("# {title}\n"))
+                .with_context(|| format!("write plan.md at {}", plan_md_path.display()))?;
 
-        let rel_path = plan_dir
-            .strip_prefix(workdir)
-            .unwrap_or(&plan_dir)
-            .to_string_lossy()
-            .into_owned();
+            let rel_path = plan_dir
+                .strip_prefix(&workdir)
+                .unwrap_or(&plan_dir)
+                .to_string_lossy()
+                .into_owned();
 
-        Ok(CreatePlanOutcome::Created {
-            slug: slug.to_string(),
-            path: rel_path,
+            Ok(CreatePlanOutcome::Created {
+                slug,
+                path: rel_path,
+            })
         })
+        .await
     }
 
     async fn revise_plan(
@@ -827,25 +839,25 @@ impl CliRuntime for RokoCliRuntime {
         plan_id: &str,
         feedback: &str,
     ) -> anyhow::Result<Option<RevisionDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
+        let (io_workdir, io_plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let tasks_path = on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&io_workdir, &io_plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        io_plan_id,
+                        io_workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
+            Ok(crate::plan::tasks_path(&plan_info).filter(|tasks_path| tasks_path.is_file()))
+        })
+        .await?;
+        let Some(tasks_path) = tasks_path else {
             return Ok(None);
         };
-
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
-
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
 
         let outcome = crate::plan_authoring::revise_plan_source(
             workdir,
@@ -884,8 +896,11 @@ impl CliRuntime for RokoCliRuntime {
         use crate::effects_apply::{DecideError, EffectDecision, McpEffectApplier};
         use roko_serve::runtime::EffectDecisionError;
 
-        let config = load_effective_roko_config(workdir, &self.repo_registry)
-            .map_err(|error| EffectDecisionError::Failed(format!("{error:#}")))?;
+        let (io_workdir, repo_registry) = (workdir.to_path_buf(), self.repo_registry.clone());
+        let config =
+            on_blocking_pool(move || load_effective_roko_config(&io_workdir, &repo_registry))
+                .await
+                .map_err(|error| EffectDecisionError::Failed(format!("{error:#}")))?;
         let applier = McpEffectApplier::new(workdir.to_path_buf(), config.clone());
         let decision = EffectDecision {
             approve: decision.approve,
@@ -1014,9 +1029,10 @@ impl RokoCliRuntime {
 }
 
 /// Run `read` on tokio's blocking pool and await it. Serve awaits the
-/// runtime's plan, checkpoint and effect reads on its worker threads, and
-/// these walk directories and parse files: on a worker they stalled every
-/// other request while the disk answered (ASYNC-08).
+/// runtime's plan, checkpoint and effect reads and writes on its worker
+/// threads, and these walk directories and read and write files: on a worker
+/// they stalled every other request while the disk answered (ASYNC-08,
+/// gap-6199dd).
 async fn on_blocking_pool<T: Send + 'static>(
     read: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {

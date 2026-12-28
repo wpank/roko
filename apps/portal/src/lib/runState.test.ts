@@ -175,6 +175,16 @@ describe('run_completed', () => {
     expect(s.plans['p1']!.phase).toBe('cancelled');
   });
 
+  // bug-a4b5bd: a run whose roko process stopped did not fail. Its running
+  // plans read interrupted, as the server's snapshot says, and its running
+  // tasks end interrupted.
+  it('marks running plans interrupted when outcome is interrupted', () => {
+    let s = startTask('p1', 't1');
+    s = applyEvent(s, { type: 'run_completed', outcome: 'interrupted', duration_ms: 100 }, 9000);
+    expect(s.plans['p1']).toMatchObject({ phase: 'interrupted', finishedAtMs: 9000 });
+    expect(s.tasks[taskKey('p1', 't1')]!.status).toBe('interrupted');
+  });
+
   it('deactivates all agents', () => {
     let s = startPlan('p1');
     s = applyEvent(s, {
@@ -631,6 +641,15 @@ describe('fromSnapshot', () => {
     const s = fromSnapshot(makeSnapshot());
     expect(s.plans['p1']!.phase).toBe('running');
     expect(s.plans['p2']!.phase).toBe('completed');
+  });
+
+  // bug-a4b5bd: the server's snapshot keeps a plan its run's stop ended
+  // interrupted, and so does the portal.
+  it('keeps an interrupted plan apart from a failed one', () => {
+    const snap = makeSnapshot();
+    snap.plans['p2']!.phase = 'interrupted';
+    const s = fromSnapshot(snap);
+    expect(s.plans['p2']!.phase).toBe('interrupted');
   });
 
   it('sets planSet from snapshot.plan_set', () => {

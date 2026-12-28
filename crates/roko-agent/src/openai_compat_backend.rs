@@ -47,7 +47,10 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// after the provider's last refusal, so a hold rarely lasts this long.
 pub const HELD_CALL_WAIT: Duration = Duration::from_secs(300);
 
-/// How often a held call looks for its slot (bug-33a61f).
+/// How often a call that waits for a slot says again that it is queued
+/// (bug-33a61f): the run's own last events reach the live output through the
+/// immune boundary's buffer, and one that lands after the first would end the
+/// queue there.
 const HELD_CALL_POLL: Duration = Duration::from_millis(250);
 
 /// How often a streamed Responses call that is reasoning says it is alive,
@@ -688,34 +691,29 @@ impl OpenAiCompatLlmBackend {
     /// once it showed it takes, parallel tasks do not all call a provider that
     /// refuses them (bug-4b6844): the call waits for a slot, without calling,
     /// until one of the calls in flight ends, and then goes out in the same
-    /// run, its conversation intact (bug-33a61f). The wait is said on the live
-    /// output as queued, so the stall watchdog and the try's time bound skip
-    /// it. A call held [`Self::with_held_call_wait`] long fails as a rate
-    /// limit, still without calling, and the tool loop and dispatch take it
-    /// from there as they do a 429.
+    /// run, its conversation intact (bug-33a61f). Held calls take the slots in
+    /// the order they came (ASYNC-12). The wait is said on the live output as
+    /// queued, so the stall watchdog and the try's time bound skip it. A call
+    /// held [`Self::with_held_call_wait`] long fails as a rate limit, still
+    /// without calling, and leaves the queue; the tool loop and dispatch take
+    /// it from there as they do a 429.
     async fn admit(&self) -> Result<crate::rate_limit::AdmittedCall, LlmError> {
         let endpoint = self.limiter_key();
-        let mut held_since: Option<std::time::Instant> = None;
+        let mut held = match self.calls_at_once.admit(&endpoint) {
+            Ok(call) => return Ok(call),
+            Err(held) => held,
+        };
+        tracing::info!(
+            provider = %self.provider_id,
+            in_flight = held.in_flight,
+            limit = held.limit,
+            "holding a call back: its provider rate-limited one with this many calls in flight, \
+             so it waits its turn for one of them to end without calling the provider"
+        );
+        let since = std::time::Instant::now();
         let admitted = loop {
-            let held = match self.calls_at_once.admit(&endpoint) {
-                Ok(call) => break Ok(call),
-                Err(held) => held,
-            };
-            let since = match held_since {
-                Some(since) => since,
-                None => {
-                    tracing::info!(
-                        provider = %self.provider_id,
-                        in_flight = held.in_flight,
-                        limit = held.limit,
-                        "holding a call back: its provider rate-limited one with this many calls \
-                         in flight, so it waits for one of them to end without calling the \
-                         provider"
-                    );
-                    *held_since.insert(std::time::Instant::now())
-                }
-            };
-            if since.elapsed() >= self.held_call_wait {
+            let left = self.held_call_wait.saturating_sub(since.elapsed());
+            if left.is_zero() {
                 tracing::warn!(
                     provider = %self.provider_id,
                     waited_secs = since.elapsed().as_secs(),
@@ -726,22 +724,19 @@ impl OpenAiCompatLlmBackend {
                     retry_after_ms: None,
                 }));
             }
-            // Said on every look: the run's own last events, its tool's
-            // result among them, reach the live output through the immune
-            // boundary's buffer, and one that lands after this would end the
-            // queue.
             self.say_queued(true);
-            tokio::time::sleep(HELD_CALL_POLL).await;
-        };
-        if let Some(since) = held_since {
-            self.say_queued(false);
-            if admitted.is_ok() {
-                tracing::info!(
-                    provider = %self.provider_id,
-                    waited_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    "a held call got its slot"
-                );
+            if let Ok(call) = tokio::time::timeout(HELD_CALL_POLL.min(left), held.admitted()).await
+            {
+                break Ok(call);
             }
+        };
+        self.say_queued(false);
+        if admitted.is_ok() {
+            tracing::info!(
+                provider = %self.provider_id,
+                waited_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "a held call got its slot"
+            );
         }
         admitted
     }

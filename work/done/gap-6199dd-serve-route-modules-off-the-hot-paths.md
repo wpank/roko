@@ -2,7 +2,7 @@
 id = "gap-6199dd"
 kind = "gap"
 title = "Serve route modules off the hot paths (meta, showcase bundles, registries, agents, team, jobs, safety, deployments) and the CLI runtime's plan actions still do file I/O on tokio workers"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
@@ -11,11 +11,21 @@ subsystem = ["roko-serve/routes"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
-last_verified_rev = "552af8dad"
+last_verified_rev = "36d267f79"
 source = "audit async-concurrency ASYNC-08, the part the hot-path fix left (refactor round 3, 2026-12-28)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-08"
 anchors = ["crates/roko-serve/src/routes/meta.rs::persist_store", "crates/roko-serve/src/routes/showcase/bundles.rs::Catalog::load", "crates/roko-serve/src/routes/blocking.rs::blocking_io", "crates/roko-cli/src/serve_runtime.rs::on_blocking_pool"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'blocking_io(move || get_me_now' crates/roko-serve/src/routes/team.rs && grep -q 'fn load_vaults_off_worker' crates/roko-serve/src/routes/safety.rs && grep -q 'pub(super) async fn off_worker' crates/roko-serve/src/routes/showcase/views.rs && grep -q 'fn stamp_off_worker' crates/roko-serve/src/routes/auth.rs && grep -q 'persist_store(&path, &changed)' crates/roko-serve/src/routes/meta.rs && grep -q 'persist_local_state(&path, &changed)' crates/roko-serve/src/routes/registries.rs && grep -q 'fn load_transcript_off_worker' crates/roko-serve/src/routes/shared_runs.rs && grep -q 'on_blocking_pool(move || load_effective_roko_config' crates/roko-cli/src/serve_runtime.rs && cargo test -p roko-serve --lib -- routes::team routes::safety routes::showcase routes::meta routes::auth routes::shared_runs routes::agents routes::rbac"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:44:55Z"
+commit = "36d267f79"
+forced = false
+evidence = "36d267f79: the serve route modules off the hot paths do their file I/O on the blocking pool (blocking_io), owned arguments in and the result out: MetaAgentRuntime and RegistryRuntime persist (fsync of file and directory) under their store lock on the pool; the showcase routes answer through views::off_worker (bundle loads and hashes, file and view reads, the admin reload); the team handlers run their locked read-modify-write whole on the pool and role_for_member, asked by the RBAC middleware for each JWT caller, is async; safety vaults and isolation controls, the agents root, share links, the API-key and token registries freshness stat and re-read (stamp_off_worker, read_off_worker) and the generated-plan title rewrite wrap theirs; in roko-cli the runtime estimate_plan, validate_plan_source, save_plan_source, create_plan, revise_plan lookup and decide_effect config load use on_blocking_pool. A scan of every async fn in crates/roko-serve/src/routes finds none that calls std::fs or an std::fs helper outside a blocking closure. Behaviour kept: rcargo test -p roko-serve (lib 963 passed, api_integration 73 and every other integration binary passed), rcargo test -p roko-cli --lib serve/dispatch filters 913 passed; clippy -D warnings clean for roko-serve, roko-serve --features chain (registries) and roko-cli."
 +++
 
 ## Problem

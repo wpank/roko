@@ -2,7 +2,7 @@
 id = "bug-96c2df"
 kind = "bug"
 title = "Stopping roko serve while a plan run goes leaves an orphan Ctrl-C cannot stop: the run's cancel token is not a child of the server's, so the shutdown never stops it, and the process lets go of its workspace, then hangs in its runtime running the plan, while serve stop reports it stopped and restart starts a second serve beside it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-serve/shutdown", "roko-cli/serve"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "f9af42d7f"
 source = "audit async-concurrency ASYNC-01 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-01"
 anchors = ["crates/roko-serve/src/state.rs::AppState::shutdown", "crates/roko-serve/src/routes/plans/run_control.rs::launch_single_plan_run", "crates/roko-serve/src/routes/plans/run_control.rs::launch_plan_set_run", "crates/roko-cli/src/commands/server.rs::cmd_serve", "crates/roko-cli/src/main.rs::run_command", "crates/roko-cli/src/serve_lifecycle.rs::stop", "crates/roko-cli/src/serve_lifecycle.rs::restart", "crates/roko-cli/src/graph_execution/plan_runner.rs::PlanRunInterrupt"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn shutdown_interrupts_a_live_plan_run_and_waits_for_it' crates/roko-serve/src && grep -rqw 'fn sigterm_interrupts_the_running_plan_and_serve_exits' crates/roko-cli/tests && grep -q 'state.cancel.child()' crates/roko-serve/src/routes/plans/run_control.rs && grep -q 'StopOutcome::Survived' crates/roko-cli/src/serve_lifecycle.rs && cargo test -p roko-serve --lib shutdown_ && cargo test -p roko-cli --test serve_lifecycle sigterm_interrupts_the_running_plan_and_serve_exits"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:12:58Z"
+commit = "f9af42d7f"
+forced = false
+evidence = "f9af42d7f: every run serve hosts takes a child of the server cancel token (plan runs and plan sets in run_control.rs, the queued stand-in; gated prompt runs already did), so one cancel reaches them all. CancelToken::is_cancelled_by_ancestor tells a cancel through the parent from one of the token itself: a run the shutdown stops ends interrupted (PlanRunInterrupt::Shutdown, RunState::of_stop), not cancelled, its checkpoint interrupted with stop cause shutdown and resumable, its manifest closed interrupted, and its own run_completed row says interrupted with interrupted_runs::SERVE_STOPPED_REASON through the new optional DashboardEvent::RunCompleted reason, which a later serve reports. AppState::shutdown cancels, waits up to RUN_SETTLE_GRACE (10 s) for plan and gated prompt runs to settle and reports the rest; cmd_serve and the --tui path hold the workspace until then, and for runs that did not settle, or on a second signal, kill every process serve started, mark open checkpoints interrupted and exit holding the lock; no run starts once the shutdown began (409). run_command bounds the runtime drop to 10 s. serve stop waits for the process to exit, SIGKILLs after --timeout and reports killed; a process that outlives SIGKILL is reported survived (still_running) and restart starts no serve beside it. Red first on the base code: routes::plans::tests::shutdown_interrupts_a_live_plan_run_and_waits_for_it failed (the shutdown never cancelled the run) and serve_lifecycle::sigterm_interrupts_the_running_plan_and_serve_exits failed (serve still running 40 s after SIGTERM, its plan going). Green: both (the verify), shutdown_reports_a_run_that_ignores_its_cancel_and_starts_no_more, serve_lifecycle unit tests stop_waits_for_the_process_and_says_when_it_killed_it and restart_starts_no_serve_beside_one_that_outlived_sigkill, and the cancel and RunCompleted tests. rcargo test -p roko-runtime -p roko-core -p roko-serve -p roko-cli --no-fail-fast: roko-runtime lib 130, roko-core lib 1981, roko-serve lib 952 passed, roko-cli lib 3617 passed and 1 failed (the load flake bug-5c77d6, which passed alone), every integration test binary and doctest passed; clippy on the four crates --no-deps -D warnings and nightly fmt clean; the Hermes plugin live contract tests passed 8 of 8 against this build."
 +++
 
 ## Problem

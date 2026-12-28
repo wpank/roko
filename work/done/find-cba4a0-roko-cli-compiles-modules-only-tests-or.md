@@ -2,14 +2,16 @@
 id = "find-cba4a0"
 kind = "finding"
 title = "roko-cli compiles modules only tests or examples use: the projection module and seven inline primitives"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/inline"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "a70df3268"
 source = "audit orphans ORPH-12 (refactor round 3, 2026-12-28)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-12"
 anchors = ["crates/roko-cli/src/lib.rs", "crates/roko-cli/src/inline/primitives/mod.rs", "crates/roko-cli/examples/inline_demo.rs", "crates/roko-cli/examples/inline_autoplay.rs", "crates/roko-cli/tests/dispatch_feedback_projection_e2e.rs"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-aabeff", "find-efe653"],
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/projection && ! ls crates/roko-cli/src/inline/primitives | grep -qE '^(error_block|replan_block|session_summary|cost_waterfall|diff_block|progress_tree|tool_call)[.]rs$' && cargo check -p roko-cli --examples"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:02:31Z"
+commit = "53a98ee10"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "53a98ee10 deleted roko-cli src/projection/ (CliProgressPrinter, DashboardProjection, the subscriber facade; only step 4 of tests/dispatch_feedback_projection_e2e.rs used them, and that step goes) and seven inline primitives only the two examples used: error_block, replan_block, session_summary, cost_waterfall (the audit four) and diff_block, progress_tree, tool_call (example-only since be05d29e0 deleted inline_output.rs); inline_demo and inline_autoplay keep the run and gate blocks, markdown and the spinner. -2,755 lines. src/transcript/ (the audit TranscriptProjection) has no user outside its own tests either, but stays: open p1 gap-aabeff recommends rendering the TUI from it. runner/projection.rs and RunConfig::projection are test-only too: filed find-efe653. Verify passes: the modules are gone and check -p roko-cli --examples has 0 warnings; dispatch_feedback_projection_e2e 3 passed, roko-cli lib 3620 passed (one known load flake, bug-5c77d6)."
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "find-f05a4f"
 kind = "finding"
 title = "Code that only parked features use compiled into the default build: roko-compose's arbitration and ComposeError, roko-daimon's somatic TA, roko-runtime's demurrage consumer and two relay-only helpers in serve"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-compose"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "a70df3268"
 source = "audit orphans ORPH-11 (refactor round 3, 2026-12-28)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-11"
 anchors = ["crates/roko-compose/src/auction.rs::CrossCutArbitrator", "crates/roko-compose/src/error.rs::ComposeError", "crates/roko-daimon/src/somatic_ta.rs::SomaticRetrieval", "crates/roko-runtime/src/demurrage_consumer.rs::DemurrageConsumer", "crates/roko-serve/src/relay.rs::normalize_relay_base_url"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -B1 -E '^pub mod (auction|error);' crates/roko-compose/src/lib.rs | grep -c 'cross-cut-functors' | grep -qx 2 && grep -B1 '^pub mod somatic_ta;' crates/roko-daimon/src/lib.rs | grep -q 'cross-cut-functors' && grep -B1 '^pub mod demurrage_consumer;' crates/roko-runtime/src/lib.rs | grep -q 'knowledge-decay' && grep -B1 '^pub fn normalize_relay_base_url' crates/roko-serve/src/relay.rs | grep -q 'feature = \"relay\"' && cargo check -p roko-compose --features cross-cut-functors && cargo check -p roko-serve --features knowledge-decay,relay"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:01:48Z"
+commit = "7eef62242"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "7eef62242 (with f85c26356, which moved two roko-runtime README lines the hunk staging put one line early) parks the code only parked features use, deleting nothing: roko-compose auction.rs and error.rs behind cross-cut-functors (their 16 item cfgs gone); roko-daimon gets a cross-cut-functors feature for somatic_ta.rs, which roko-compose forwards; roko-runtime gets a knowledge-decay feature for demurrage_consumer.rs, which roko-serve forwards, and CI now checks roko-serve with knowledge-decay; relay.rs gates normalize_relay_base_url and DataFreshness mark_confirmed and check (and 3 tests) behind relay, its health types stay for the default GET /api/relay/health (9220). About 1,690 lines leave the default build; +128/-92 lines of code and docs. Verify passes (static gating greps). All parked builds CI runs plus knowledge-decay for roko-serve, roko-cli and roko-runtime and cross-cut-functors for roko-daimon: 0 warnings (19 checks incl. the chain workspace). Tests: roko-compose lib 161 and roko-daimon lib 100 with cross-cut-functors, roko-runtime demurrage 10 with knowledge-decay, roko-serve relay 51 with relay."
 +++
 
 ## Problem

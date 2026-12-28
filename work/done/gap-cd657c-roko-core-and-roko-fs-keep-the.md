@@ -2,14 +2,16 @@
 id = "gap-cd657c"
 kind = "gap"
 title = "roko-core and roko-fs keep the accessors, cache scan and env registry entry that the round-3 orphan deletions left without a caller"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-fs"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "a70df3268"
 source = "what ORPH-05, ORPH-22, ORPH-30, ORPH-31 and gap-c332f6 left in roko-core and roko-fs (refactor round 3, 2026-12-28)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-30"
 anchors = ["crates/roko-core/src/layout.rs::gateway_events_path", "crates/roko-core/src/layout.rs::retrieval_outcomes_path", "crates/roko-core/src/layout.rs::context_tuning_path", "crates/roko-core/src/layout.rs::context_pack_cache_dir", "crates/roko-fs/src/target_cleanup.rs::scan_context_cache", "crates/roko-core/src/config/env_registry.rs:1334", "crates/roko-core/src/config/learning.rs:183"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqwE 'fn (gateway_events_path|retrieval_outcomes_path|context_tuning_path|context_pack_cache_dir|scan_context_cache)' crates/roko-core/src crates/roko-fs/src && ! grep -rq '\"ROKO_MCP_CONFIG\"' crates/roko-core/src && ! grep -rq 'post-gate-reflections' crates/roko-core/src && cargo test -p roko-fs --lib target_cleanup"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:02:15Z"
+commit = "9bb3598da"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "9999cb36f deleted RokoLayout gateway_events_path, retrieval_outcomes_path, context_tuning_path and context_pack_cache_dir with their layout test, and roko-fs target_cleanup scan_context_cache, the ContextCache candidate kind, the policy budget, the report context_cache_bytes and real_child_entries (only the scan used it); roko cache prune loses --context-budget-mb and the status view its context cache line; learning.rs frozen doc drops post-gate-reflections.json and holdout-state.json; 28-CLI and 07-fast-development follow. 9bb3598da fixes cache_dir own doc. -103 lines (+1 doc). ROKO_MCP_CONFIG was already gone on main (e0f4195b5). Re-checked with rg over crates, apps, tests and docs: no other caller (the loop census reads retrieval-outcomes.jsonl by its own constant). Verify static part passes; cargo test -p roko-fs --lib target_cleanup passes within roko-fs lib 153 passed; roko-core lib 1917 and roko-cli lib 3620 passed (its one failure is the known load flake bug-5c77d6); check --workspace --all-targets 0 warnings."
 +++
 
 ## Problem

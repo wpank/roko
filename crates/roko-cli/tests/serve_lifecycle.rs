@@ -525,9 +525,8 @@ fn sigterm_interrupts_the_running_plan_and_serve_exits() {
         "gates.sibling_settle_secs = 0\n",
     );
     let repo = &workspace.repo;
-    // One the OS picks: `free_port`'s range is the other case's, which runs
-    // beside this one.
-    let port = common::pick_unused_port();
+    // A port the OS picks, which serve.json then records: `free_port`'s range
+    // is the other case's, which runs beside this one.
     let log = workspace.root.join("serve.log");
     let file = std::fs::File::create(&log).expect("create the serve log");
     let child = Command::new(env!("CARGO_BIN_EXE_roko"))
@@ -535,7 +534,7 @@ fn sigterm_interrupts_the_running_plan_and_serve_exits() {
         .env("HOME", &workspace.home)
         .env("ROKO_LOG", "info")
         .current_dir(repo)
-        .args(["serve", "--bind", "127.0.0.1", "--port", &port.to_string()])
+        .args(["serve", "--bind", "127.0.0.1", "--port", "0"])
         .arg("--workdir")
         .arg(repo)
         .stdin(Stdio::null())
@@ -545,7 +544,20 @@ fn sigterm_interrupts_the_running_plan_and_serve_exits() {
         .expect("start roko serve");
     let mut serve = ForegroundServe { child, log };
     let pid = serve.child.id();
-    let base = format!("http://127.0.0.1:{port}");
+    let mut base = String::new();
+    assert!(
+        wait_for(Duration::from_secs(60), || {
+            match roko_serve::endpoint::read_endpoint(repo) {
+                Some(served) if served.pid == pid && served.port != 0 => {
+                    base = served.url;
+                    true
+                }
+                _ => false,
+            }
+        }),
+        "roko serve did not record where it listens\n{}",
+        serve.tail()
+    );
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()

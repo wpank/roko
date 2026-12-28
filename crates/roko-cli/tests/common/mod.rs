@@ -792,35 +792,74 @@ impl Drop for ServeHandle {
     }
 }
 
+/// How long a spawned server gets to bind and say where: it ends as soon as
+/// the server has, and a debug binary on a loaded machine can take a while.
+const SERVER_START: Duration = Duration::from_secs(60);
+
+/// The URL a server `child` bound, once `bound` finds it: polls until then,
+/// failing (and stopping the child) if it exits first or takes longer than
+/// [`SERVER_START`].
+fn wait_for_bound_url(
+    child: &mut Child,
+    what: &str,
+    mut bound: impl FnMut() -> Option<String>,
+) -> String {
+    let deadline = Instant::now() + SERVER_START;
+    loop {
+        if let Some(url) = bound() {
+            return url;
+        }
+        let failure = match child.try_wait() {
+            Ok(Some(status)) => Some(format!("{what} exited ({status}) before it listened")),
+            Ok(None) if Instant::now() >= deadline => Some(format!(
+                "{what} did not say where it listens within {SERVER_START:?}"
+            )),
+            Ok(None) => None,
+            Err(err) => Some(format!("poll {what}: {err}")),
+        };
+        if let Some(failure) = failure {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{failure}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `roko serve` for `workdir` on a port the OS picks (`--port 0`), once its
+/// `serve.json` names it, with the URL that file records. A port probed,
+/// released and then passed to the server could be taken by any other
+/// socket in between.
 pub fn spawn_roko_serve_on_random_port(workdir: &Path) -> ServeHandle {
-    let port = pick_unused_port();
-    let base_url = format!("http://127.0.0.1:{port}");
     let bin = cargo_bin("roko");
-    let child = ProcessCommand::new(bin)
+    let mut child = ProcessCommand::new(bin)
         .isolated()
         .current_dir(workdir)
-        .arg("serve")
-        .arg("--bind")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("--workdir")
+        .args(["serve", "--bind", "127.0.0.1", "--port", "0", "--workdir"])
         .arg(workdir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap_or_else(|err| panic!("spawn roko serve: {err}"));
+    let pid = child.id();
+    let base_url = wait_for_bound_url(&mut child, "roko serve", || {
+        roko_serve::endpoint::read_endpoint(workdir)
+            .filter(|served| served.pid == pid && served.port != 0)
+            .map(|served| served.url)
+    });
 
     ServeHandle { base_url, child }
 }
 
+/// `roko agent serve` in `workdir` on a port the OS picks
+/// (`--bind 127.0.0.1:0`), once the workspace's `agents.json` records the URL
+/// it bound, with that URL. It registers with and reports to no control
+/// plane: its `--serve-url` names port 0, where nothing listens, rather than
+/// whatever `roko serve` runs on the machine's default port.
 pub fn spawn_roko_agent_serve_on_random_port(
     workdir: &Path,
     config: AgentServeConfig<'_>,
 ) -> ServeHandle {
-    let port = pick_unused_port();
-    let bind = format!("127.0.0.1:{port}");
-    let base_url = format!("http://{bind}");
     let bin = cargo_bin("roko");
     let mut command = ProcessCommand::new(bin);
     command
@@ -830,8 +869,7 @@ pub fn spawn_roko_agent_serve_on_random_port(
         .arg("serve")
         .arg("--agent-id")
         .arg(config.agent_id)
-        .arg("--bind")
-        .arg(&bind);
+        .args(["--bind", "127.0.0.1:0", "--serve-url", "http://127.0.0.1:0"]);
 
     if let Some(relay_url) = config.relay_url {
         command.arg("--relay-url").arg(relay_url);
@@ -852,11 +890,24 @@ pub fn spawn_roko_agent_serve_on_random_port(
         command.env("ROKO_CONFIG", roko_config);
     }
 
-    let child = command
+    let mut child = command
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap_or_else(|err| panic!("spawn roko agent serve: {err}"));
+    let pid = child.id();
+    let base_url = wait_for_bound_url(&mut child, "roko agent serve", || {
+        roko_cli::agents_registry::read(workdir)
+            .ok()?
+            .into_iter()
+            .find(|entry| {
+                entry.name == config.agent_id
+                    && entry.pid == pid
+                    && entry.bind.starts_with("http://")
+                    && !entry.bind.ends_with(":0")
+            })
+            .map(|entry| entry.url())
+    });
 
     ServeHandle { base_url, child }
 }
@@ -932,11 +983,4 @@ pub async fn wait_for_http_ok(url: &str, timeout: Duration) -> reqwest::Response
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-}
-
-pub fn pick_unused_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind random port");
-    let port = listener.local_addr().expect("listener addr").port();
-    drop(listener);
-    port
 }

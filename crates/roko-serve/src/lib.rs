@@ -1131,8 +1131,9 @@ pub fn validate_showcase_mode(config: &RokoConfig, passphrase_hash: Option<&str>
 /// auth off no JWT is checked, so the app id plays no part there.
 ///
 /// Every serve start checks this before it listens: [`ServerBuilder`] (behind
-/// `roko serve`, which `roko serve --detach` starts as a child),
-/// [`run_server_with_state`] and `roko daemon`.
+/// `roko serve`, which `roko serve --detach` starts as a child) and `roko
+/// daemon`, and [`run_server_with_state`] before it serves on the listener it
+/// is given.
 ///
 /// # Errors
 ///
@@ -1179,15 +1180,25 @@ pub fn validate_bind_safety(addr: &str, serve: &ServeConfig) -> Result<()> {
     );
 }
 
-/// Run the HTTP server against an already constructed [`AppState`].
+/// Run the HTTP server against an already constructed [`AppState`], on a
+/// listener the caller bound. A caller that wants a free port binds
+/// `127.0.0.1:0` and reads the port from the listener before handing it
+/// over, so nothing else can take the port in between, as it can when a
+/// port is probed, released and bound again.
 ///
 /// # Errors
 ///
-/// Returns an error if the listener cannot bind to `bind:port` or if the
-/// Axum server exits with an error.
-pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) -> Result<()> {
+/// Returns an error if the state's config or the listener's address is
+/// refused, or if the Axum server exits with an error.
+pub async fn run_server_with_state(state: Arc<AppState>, listener: TcpListener) -> Result<()> {
+    let local_addr = listener
+        .local_addr()
+        .context("read the address the listener is bound to")?;
+    let bind = local_addr.ip().to_string();
+    let bind = bind.as_str();
     // Validation is the first operation: an invalid caller-constructed state
-    // must not restore snapshots, start workers/watchers, or touch a listener.
+    // must not restore snapshots, start workers/watchers, or serve on the
+    // listener.
     let mut roko_config = state.load_roko_config().as_ref().clone();
     normalize_serve_dispatch_config(&mut roko_config)?;
     roko_config.server.bind = bind.to_string();
@@ -1198,7 +1209,7 @@ pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) 
         ..state.config_overrides().as_ref().clone()
     });
 
-    let addr = format!("{bind}:{port}");
+    let addr = local_addr.to_string();
     validate_bind_safety(&addr, &roko_config.serve)?;
     let passphrase_hash = std::env::var(PASSPHRASE_HASH_ENV).ok();
     validate_showcase_mode(&roko_config, passphrase_hash.as_deref())?;
@@ -1238,14 +1249,9 @@ pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) 
         roko_config.serve.auth.clone(),
     );
     let trigger_tls = trigger_tls::load(state.as_ref()).await?;
-    let listener = TcpListener::bind(&addr)
-        .await
-        .with_context(|| format!("bind to {addr}"))?;
-    if let Ok(local_addr) = listener.local_addr() {
-        state
-            .terminal_sessions
-            .configure_server_env_from_addr(local_addr, &roko_config);
-    }
+    state
+        .terminal_sessions
+        .configure_server_env_from_addr(local_addr, &roko_config);
     let telemetry_observer = telemetry_observer::start_periodic_telemetry_observer(state.as_ref());
 
     let scheme = if trigger_tls.is_some() {
@@ -4621,13 +4627,11 @@ mod tests {
             .expect("build app state"),
         );
         let before = snapshot_tree(dir.path());
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("reserve probe port");
-        let port = probe.local_addr().expect("probe address").port();
-        drop(probe);
+            .expect("bind a loopback port");
 
-        let error = run_server_with_state(Arc::clone(&state), "127.0.0.1", port)
+        let error = run_server_with_state(Arc::clone(&state), listener)
             .await
             .expect_err("invalid state must not start");
         assert!(
@@ -4642,10 +4646,6 @@ mod tests {
         );
         assert_eq!(state.supervisor.count().await, 0, "a process was started");
         assert_eq!(snapshot_tree(dir.path()), before, "workdir was mutated");
-        let rebound = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .expect("validation must happen before listener bind");
-        drop(rebound);
     }
 
     /// backlog 2124: the serve lifecycle runs its periodic telemetry
@@ -4664,19 +4664,20 @@ mod tests {
             )
             .expect("build app state"),
         );
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("reserve probe port");
-        let port = probe.local_addr().expect("probe address").port();
-        drop(probe);
+            .expect("bind a loopback port");
+        let url = format!(
+            "http://{}/health",
+            listener.local_addr().expect("listener address")
+        );
 
         let server_state = Arc::clone(&state);
-        let server = tokio::spawn(run_server_with_state(server_state, "127.0.0.1", port));
-        let listening = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_err()
-            {
+        let server = tokio::spawn(run_server_with_state(server_state, listener));
+        // A connection to a bound listener succeeds before anything accepts
+        // it: the server serves once it answers a request, whatever status.
+        let listening = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while reqwest::get(&url).await.is_err() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })

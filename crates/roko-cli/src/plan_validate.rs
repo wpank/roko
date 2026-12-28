@@ -384,9 +384,11 @@ fn validate_plans_dir_impl(
 /// validate` runs on that one plan, so a source passes here exactly when it
 /// would pass there once saved, and is refused on the same findings
 /// ([`PlanDiagnostics::blocking`]). `plan_outputs` holds what the plans of
-/// the plan's set write ([`collect_plan_output_paths`]) when it is checked as
-/// one of a set, as `plan validate` checks a plans directory; a plan checked
-/// on its own has none.
+/// the plan's set write ([`collect_plan_output_paths`], or
+/// [`collect_set_output_paths`] for a source about to be saved) when it is
+/// checked as one of a set, as `plan validate` checks a plans directory and
+/// the editor's save a plan of the workspace's; a plan checked on its own
+/// has none.
 #[must_use]
 pub fn validate_plan_text(
     plan_dir: &Path,
@@ -2854,21 +2856,41 @@ fn parsed_plan_id(parsed: &Value) -> String {
 #[must_use]
 pub fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> PlanOutputs {
     let mut outputs = PlanOutputs::new();
-
     for tasks_path in tasks_files {
-        let Ok(content) = std::fs::read_to_string(tasks_path) else {
-            continue;
-        };
-        let Ok(parsed) = toml::from_str::<Value>(&content) else {
-            continue;
-        };
-        let plan_outputs = outputs.entry(parsed_plan_id(&parsed)).or_default();
-        for task in collect_task_path_references(&parsed) {
-            plan_outputs.extend(task.outputs);
+        if let Ok(content) = std::fs::read_to_string(tasks_path) {
+            add_plan_output_paths(&mut outputs, &content);
         }
     }
-
     outputs
+}
+
+/// [`collect_plan_output_paths`] of the plans under `dir`, as `plan
+/// validate` and `plan run` find them ([`collect_tasks_files`]), with
+/// `content` read as the tasks.toml at `tasks_path`, one of them or about to
+/// be: the source an editor is about to save there, in place of the file.
+/// A `dir` whose plans cannot be found adds none.
+#[must_use]
+pub fn collect_set_output_paths(dir: &Path, tasks_path: &Path, content: &str) -> PlanOutputs {
+    let others: Vec<PathBuf> = collect_tasks_files(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|file| file != tasks_path)
+        .collect();
+    let mut outputs = collect_plan_output_paths(&others);
+    add_plan_output_paths(&mut outputs, content);
+    outputs
+}
+
+/// Add what the plan whose tasks.toml is `content` writes to `outputs`,
+/// under its `[meta] plan`. A text that does not parse writes nothing.
+fn add_plan_output_paths(outputs: &mut PlanOutputs, content: &str) {
+    let Ok(parsed) = toml::from_str::<Value>(content) else {
+        return;
+    };
+    let plan_outputs = outputs.entry(parsed_plan_id(&parsed)).or_default();
+    for task in collect_task_path_references(&parsed) {
+        plan_outputs.extend(task.outputs);
+    }
 }
 
 fn dependency_created_paths(

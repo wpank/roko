@@ -2646,30 +2646,7 @@ files = ["src/parser.rs"]
 phase = "test"
 command = "grep -q '///' src/parser.rs"
 "#;
-        let runtime = RokoCliRuntime::new(Config::default(), RepoRegistry::default());
-        let state = std::sync::Arc::new(
-            roko_serve::state::AppState::new(
-                workdir.path().to_path_buf(),
-                runtime.into_arc(),
-                roko_core::config::schema::RokoConfig::default(),
-                std::sync::Arc::from(
-                    roko_serve::deploy::create_backend("manual", None, None, None)
-                        .expect("manual backend"),
-                ),
-            )
-            .expect("serve state"),
-        );
-        let app = roko_serve::routes::build_router(
-            std::sync::Arc::clone(&state),
-            &[],
-            roko_core::config::ServeAuthConfig {
-                enabled: false,
-                ..roko_core::config::ServeAuthConfig::default()
-            },
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (state, base) = served(workdir.path()).await;
         let client = reqwest::Client::new();
 
         let saved = client
@@ -2713,6 +2690,106 @@ command = "grep -q '///' src/parser.rs"
             .await
             .unwrap();
         assert!(refused.is_none(), "{refused:?}");
+    }
+
+    /// gap-574794: serve's plan routes check a plan as one of the
+    /// workspace's plans. Plan `b` reads `a/src/lib.rs`, which plan `a`, the
+    /// plan it depends on (`depends_on_plan`), writes: `PUT
+    /// /api/plans/b/source` saves it (200, the file written) and `POST
+    /// /api/plans/b/validate` says it is valid, as a run of the set takes
+    /// it. A run of `b` alone is still refused: nothing it waits for there
+    /// writes the file.
+    #[tokio::test]
+    async fn the_editor_saves_a_plan_that_reads_what_a_plan_beside_it_writes() {
+        let workdir = tempfile::tempdir().unwrap();
+        let plans = workdir.path().join("plans");
+        let starter = crate::plan_authoring::starter_plan_source;
+        for id in ["a", "b"] {
+            std::fs::create_dir_all(plans.join(id)).unwrap();
+            std::fs::write(plans.join(id).join("tasks.toml"), starter(id, "Start")).unwrap();
+        }
+        let reads_a = starter("b", "Summarize a").replace(
+            "depends_on = []\n",
+            "depends_on = []\ndepends_on_plan = [\"a\"]\n\n[task.context]\n\
+             read_files = [{ path = \"a/src/lib.rs\", why = \"plan a writes it\" }]\n",
+        );
+        let (state, base) = served(workdir.path()).await;
+        let client = reqwest::Client::new();
+
+        let saved = client
+            .put(format!("{base}/api/plans/b/source"))
+            .json(&serde_json::json!({ "toml": reads_a }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+        let saved: serde_json::Value = saved.json().await.unwrap();
+        assert_eq!(saved["saved"], true, "{saved}");
+        assert_eq!(saved["errors"], serde_json::json!([]), "{saved}");
+        assert_eq!(
+            std::fs::read_to_string(plans.join("b/tasks.toml")).unwrap(),
+            reads_a
+        );
+
+        let checked: serde_json::Value = client
+            .post(format!("{base}/api/plans/b/validate"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(checked["valid"], true, "{checked}");
+
+        let set = state
+            .runtime
+            .validate_plan_run(workdir.path(), &plans, None)
+            .await
+            .unwrap();
+        assert!(set.is_none(), "{set:?}");
+        let alone = state
+            .runtime
+            .validate_plan_run(workdir.path(), &plans.join("b"), None)
+            .await
+            .unwrap()
+            .expect("a run of b alone is refused");
+        assert_eq!(
+            alone.errors,
+            [
+                "PLAN_CONTEXT_MISSING: declared context file `a/src/lib.rs` does not exist and no \
+              dependency produces it"
+            ]
+        );
+    }
+
+    /// Serve `workdir` through this runtime and serve's routes, without
+    /// auth, on a port the OS picks: the server's state and its base URL.
+    async fn served(workdir: &Path) -> (std::sync::Arc<roko_serve::state::AppState>, String) {
+        let runtime = RokoCliRuntime::new(Config::default(), RepoRegistry::default());
+        let state = std::sync::Arc::new(
+            roko_serve::state::AppState::new(
+                workdir.to_path_buf(),
+                runtime.into_arc(),
+                roko_core::config::schema::RokoConfig::default(),
+                std::sync::Arc::from(
+                    roko_serve::deploy::create_backend("manual", None, None, None)
+                        .expect("manual backend"),
+                ),
+            )
+            .expect("serve state"),
+        );
+        let app = roko_serve::routes::build_router(
+            std::sync::Arc::clone(&state),
+            &[],
+            roko_core::config::ServeAuthConfig {
+                enabled: false,
+                ..roko_core::config::ServeAuthConfig::default()
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (state, base)
     }
 
     /// A plan-set directory (no top-level tasks.toml) must also be returned

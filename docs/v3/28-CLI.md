@@ -777,7 +777,8 @@ after the other), is shown and refuses nothing: the save writes the plan and ret
 Run button stays on. A read prerequisite that is missing is refused as `PLAN_CONTEXT_MISSING`, which the lint shows as
 its `PLAN_030` or `PLAN_031` warning; a refusal lists it once, as `PLAN_CONTEXT_MISSING`. A file that a plan the task
 depends on (`depends_on_plan`) writes is not missing when the two plans are checked, loaded or run as one set
-(`plan validate plans`, `plan run plans`), since the set runs that plan first; checked on its own, the task's plan has
+(`plan validate plans`, `plan run plans`), since the set runs that plan first, and the editor's save checks a plan of
+the workspace's plans directory as one of that set. Checked on its own (`plan run plans/<plan>`), the task's plan has
 nothing that writes it. `plan validate` itself exits 1 on any error, and with `--strict` on any warning, whatever the
 rule. A test keeps this table equal to the code's:
 

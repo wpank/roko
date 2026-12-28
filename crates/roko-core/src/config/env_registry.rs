@@ -1334,18 +1334,6 @@ fn agent_dispatch() -> Vec<EnvVarSpec> {
             replacement: None,
         },
         EnvVarSpec {
-            name: "ROKO_MCP_CONFIG",
-            owner: "Agent dispatch",
-            purpose: "Explicit path to .mcp.json configuration",
-            value_type: ValueType::Path,
-            default: "walk-up .mcp.json discovery",
-            precedence: "env > walk-up discovery",
-            scope: Scope::Agent,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_WORKSPACE_ROOT",
             owner: "Agent dispatch",
             purpose: "Override workspace root for code intelligence MCP",

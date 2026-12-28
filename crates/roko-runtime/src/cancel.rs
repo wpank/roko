@@ -78,6 +78,14 @@ impl CancelToken {
         self.inner.notify.notify_waiters();
     }
 
+    /// Whether this token is cancelled only through an ancestor: an ancestor
+    /// was cancelled, and this token never was itself. A host that gives each
+    /// piece of work a child of its own token tells its own shutdown, which
+    /// cancels its token, from a cancel of that one piece of work.
+    pub fn is_cancelled_by_ancestor(&self) -> bool {
+        !self.inner.cancelled.load(Ordering::Acquire) && self.is_cancelled()
+    }
+
     /// Returns `true` if this token (or any ancestor) has been cancelled.
     pub fn is_cancelled(&self) -> bool {
         if self.inner.cancelled.load(Ordering::Acquire) {
@@ -202,6 +210,36 @@ mod tests {
             !parent.is_cancelled(),
             "child cancel must not propagate upward"
         );
+    }
+
+    #[test]
+    fn a_cancel_through_an_ancestor_is_told_from_a_cancel_of_the_token() {
+        let root = CancelToken::new();
+        let stopped = root.child();
+        let left = root.child();
+        assert!(!stopped.is_cancelled_by_ancestor(), "nothing is cancelled");
+
+        stopped.cancel();
+        assert!(stopped.is_cancelled());
+        assert!(
+            !stopped.is_cancelled_by_ancestor(),
+            "it was cancelled itself"
+        );
+
+        root.cancel();
+        assert!(
+            left.is_cancelled_by_ancestor(),
+            "only the root was cancelled"
+        );
+        assert!(
+            left.child().is_cancelled_by_ancestor(),
+            "a grandchild sees it too"
+        );
+        assert!(
+            !stopped.is_cancelled_by_ancestor(),
+            "its own cancel came first and still counts"
+        );
+        assert!(!root.is_cancelled_by_ancestor(), "a root has no ancestor");
     }
 
     #[tokio::test]

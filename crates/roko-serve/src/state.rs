@@ -448,8 +448,9 @@ pub enum RunState {
     Unverified,
     /// Cancelled before it ended.
     Cancelled,
-    /// The roko process running it stopped before it ended, a machine restart
-    /// or a crash; it is no longer running (bug-dceafd).
+    /// The roko process running it stopped before it ended: a machine restart
+    /// or a crash (bug-dceafd), or `roko serve` shutting down, which stops the
+    /// runs it holds (ASYNC-01). It is no longer running.
     Interrupted,
 }
 
@@ -474,23 +475,38 @@ impl RunState {
         !matches!(self, Self::Queued | Self::Running)
     }
 
-    /// The state of a run that has ended, from whether it was cancelled,
-    /// whether it reported success, and the classes of the outcomes its
-    /// tasks ended with. The plan-run handle and the run summary both use it,
-    /// so the two never disagree: `cancelled` for a cancelled run, `failed`
-    /// when a task failed, `unverified` when a task ended unverified and none
-    /// failed, which is never a success (G42), and otherwise `succeeded` if
-    /// the run reported success, else `failed`.
+    /// How the run whose cancel token is `cancel` was stopped, if it was:
+    /// `interrupted` when the server shut down while it ran, which reaches
+    /// the run through its token's parent, the server's own token (ASYNC-01);
+    /// `cancelled` when the run itself was cancelled; `None` when nothing
+    /// stopped it.
+    #[must_use]
+    pub fn of_stop(cancel: &CancelToken) -> Option<Self> {
+        if cancel.is_cancelled_by_ancestor() {
+            Some(Self::Interrupted)
+        } else {
+            cancel.is_cancelled().then_some(Self::Cancelled)
+        }
+    }
+
+    /// The state of a run that has ended, from how it was stopped, when
+    /// something stopped it (`stopped`: `cancelled` or `interrupted`, as
+    /// [`Self::of_stop`] says), whether it reported success, and the classes
+    /// of the outcomes its tasks ended with. The plan-run handle and the run
+    /// summary both use it, so the two never disagree: the stop for a stopped
+    /// run, `failed` when a task failed, `unverified` when a task ended
+    /// unverified and none failed, which is never a success (G42), and
+    /// otherwise `succeeded` if the run reported success, else `failed`.
     #[must_use]
     pub fn of_ended_run(
-        cancelled: bool,
+        stopped: Option<Self>,
         succeeded: bool,
         tasks: impl IntoIterator<Item = roko_core::dashboard_snapshot::TaskOutcomeClass>,
     ) -> Self {
         use roko_core::dashboard_snapshot::TaskOutcomeClass;
 
-        if cancelled {
-            return Self::Cancelled;
+        if let Some(stopped) = stopped {
+            return stopped;
         }
         let mut unverified = false;
         for class in tasks {
@@ -518,6 +534,29 @@ pub const FINISHED_PLAN_RUN_RETENTION_SECS: i64 = 60 * 60;
 /// How many plan runs may wait behind the live one. A run past this is
 /// refused with 409.
 pub const PLAN_RUN_QUEUE_CAPACITY: usize = 8;
+
+/// How long [`AppState::shutdown`] waits for the runs it stopped to settle.
+///
+/// A stopped Graph run drains its graph for 3 s and its attempts for 2 s
+/// more before it finalizes its checkpoint, and it is the grace a CLI plan
+/// run gives itself after a signal. `roko serve stop` sends SIGKILL after 20 s
+/// by default, so a serve whose runs settle in time exits first.
+pub const RUN_SETTLE_GRACE: Duration = Duration::from_secs(10);
+
+/// How often [`AppState::shutdown`] looks again for the runs it waits for.
+const RUN_SETTLE_POLL: Duration = Duration::from_millis(100);
+
+/// What [`AppState::shutdown`] did to the runs serve held: the ids of the
+/// ones that settled once it stopped them, and of the ones still going when
+/// it stopped waiting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// Runs that were going and settled within the grace.
+    pub stopped: Vec<String>,
+    /// Runs still going when the grace ran out: their work did not stop when
+    /// their cancel token fired.
+    pub unsettled: Vec<String>,
+}
 
 /// What starts a plan run: `POST /api/plans/{id}/execute` and `POST
 /// /api/plans/execute` start one at once, or queue it behind the live run
@@ -1852,15 +1891,61 @@ impl AppState {
             .publish(roko_core::DashboardEvent::MarketplaceJobsUpdated { jobs });
     }
 
-    /// Initiate graceful shutdown: cancel all work and stop supervised processes.
-    pub async fn shutdown(&self) {
-        tracing::info!("server shutdown initiated");
+    /// Shut the server down: [`Self::shutdown_within`] [`RUN_SETTLE_GRACE`].
+    pub async fn shutdown(&self) -> ShutdownReport {
+        self.shutdown_within(RUN_SETTLE_GRACE).await
+    }
+
+    /// Shut the server down, in this order (ASYNC-01):
+    ///
+    /// 1. Cancel the server's token. Every plan run and gated prompt run
+    ///    serve holds took a child of it, so this stops them all: each ends
+    ///    `interrupted` ([`RunState::of_stop`]). No queued run starts after
+    ///    it.
+    /// 2. Wait up to `grace` for those runs to settle. Their work runs on a
+    ///    blocking thread until its token stops it, and the process cannot
+    ///    end while one goes on: tokio's runtime waits for its blocking tasks
+    ///    when it drops.
+    /// 3. Save the server's state, stop the processes it supervises, and say
+    ///    the server shut down.
+    ///
+    /// The caller holds the workspace until this returns, and decides what
+    /// to do about runs that did not settle ([`ShutdownReport::unsettled`]).
+    pub async fn shutdown_within(&self, grace: Duration) -> ShutdownReport {
+        let going = self.runs.read().await.runs_to_settle();
+        tracing::info!(
+            runs = going.len(),
+            grace_secs = grace.as_secs(),
+            "server shutdown initiated; stopping its runs"
+        );
+        self.cancel.cancel();
+        let deadline = Instant::now() + grace;
+        let unsettled = loop {
+            let unsettled = self.runs.read().await.runs_to_settle();
+            if unsettled.is_empty() || Instant::now() >= deadline {
+                break unsettled;
+            }
+            tokio::time::sleep(RUN_SETTLE_POLL).await;
+        };
+        let stopped: Vec<String> = going
+            .into_iter()
+            .filter(|run| !unsettled.contains(run))
+            .collect();
+        if unsettled.is_empty() {
+            tracing::info!(runs = stopped.len(), "the server's runs stopped");
+        } else {
+            tracing::warn!(
+                ?unsettled,
+                grace_secs = grace.as_secs(),
+                "runs did not stop within the shutdown's grace"
+            );
+        }
         if let Err(err) = self.save_snapshot().await {
             tracing::warn!(error = %err, "failed to save server state on shutdown");
         }
-        self.cancel.cancel();
         self.supervisor.shutdown_all().await;
         self.event_bus.publish(ServerEvent::ServerShutdown);
+        ShutdownReport { stopped, unsettled }
     }
 
     fn snapshot_path(&self) -> PathBuf {

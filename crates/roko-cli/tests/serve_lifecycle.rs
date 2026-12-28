@@ -6,15 +6,18 @@
 //! Each project is a git checkout set up with `roko init`, with `[server]
 //! port` pinned to one port in 6800–6849, and every `roko` (and every serve it
 //! starts) runs with a temporary `HOME`, so the machine's serve registry is the
-//! test's own. No model runs.
+//! test's own. No model runs: the one case with a plan run going
+//! (`sigterm_interrupts_the_running_plan_and_serve_exits`) runs it on the
+//! shared scripted Claude CLI.
 
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use common::Isolated;
+use common::scripted_provider::{Script, Turn};
+use common::{Isolated, ScriptedPlanWorkspace};
 use serde_json::Value;
 
 /// The serves this test started, killed when it ends however it ends: a
@@ -431,4 +434,215 @@ fn serve_detach_lifecycle_end_to_end() {
     let (code, all) = serve_cmd(&home, temp.path(), &["status", "--all"]);
     assert_eq!(code, Some(0), "{all}");
     assert_eq!(all["serves"], serde_json::json!([]), "{all}");
+}
+
+// ── A shutdown with a plan run going (ASYNC-01) ─────────────────────────
+
+/// The plan of the shutdown case: one task, whose agent works on, silently,
+/// for a minute.
+const SHUTDOWN_PLAN: &str = "serve-shutdown";
+
+const SHUTDOWN_TASKS: &str = r#"[meta]
+plan = "serve-shutdown"
+total = 1
+max_parallel = 1
+skip_enrichment = true
+
+[[task]]
+id = "T1"
+title = "Task T1"
+description = "Report a finished turn."
+role = "implementer"
+status = "ready"
+tier = "focused"
+model_hint = "scripted"
+files = ["NOTES.md"]
+depends_on = []
+timeout_secs = 300
+max_retries = 0
+verify = [{ phase = "structural", command = "test -d ." }]
+"#;
+
+/// How long a stopped serve may take to exit: its runs' settle grace
+/// (`roko_serve::state::RUN_SETTLE_GRACE`, 10 s), with room for a loaded
+/// machine.
+const SERVE_STOP_LIMIT: Duration = Duration::from_secs(40);
+
+/// A `roko serve` the test started in the foreground, its output in `log`;
+/// killed when the test ends however it ends.
+struct ForegroundServe {
+    child: Child,
+    log: PathBuf,
+}
+
+impl ForegroundServe {
+    /// The last lines of its output, for failure messages.
+    fn tail(&self) -> String {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(80)..].join("\n")
+    }
+
+    /// Wait up to `limit` for it to exit.
+    fn wait(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().expect("poll roko serve") {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+}
+
+impl Drop for ForegroundServe {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// ASYNC-01: SIGTERM to a serve with a plan run going stops the run, which
+/// ends `interrupted` and says why, and then the serve exits 0. Before, the
+/// run kept a token of its own that the shutdown never cancelled: the serve
+/// let go of its workspace, then hung in its runtime, deaf to further
+/// signals, while the run went on spending. No agent outlives the serve, and
+/// the workspace is free once it is gone.
+#[test]
+fn sigterm_interrupts_the_running_plan_and_serve_exits() {
+    let script = Script::new().otherwise(
+        Turn::reply()
+            .append("NOTES.md", "attempt\n")
+            .silent_for(60.0),
+    );
+    let (workspace, provider) = ScriptedPlanWorkspace::with_provider_at_short_path(
+        SHUTDOWN_PLAN,
+        SHUTDOWN_TASKS,
+        &script,
+        "gates.sibling_settle_secs = 0\n",
+    );
+    let repo = &workspace.repo;
+    // One the OS picks: `free_port`'s range is the other case's, which runs
+    // beside this one.
+    let port = common::pick_unused_port();
+    let log = workspace.root.join("serve.log");
+    let file = std::fs::File::create(&log).expect("create the serve log");
+    let child = Command::new(env!("CARGO_BIN_EXE_roko"))
+        .isolated()
+        .env("HOME", &workspace.home)
+        .env("ROKO_LOG", "info")
+        .current_dir(repo)
+        .args(["serve", "--bind", "127.0.0.1", "--port", &port.to_string()])
+        .arg("--workdir")
+        .arg(repo)
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().expect("share the serve log"))
+        .stderr(file)
+        .spawn()
+        .expect("start roko serve");
+    let mut serve = ForegroundServe { child, log };
+    let pid = serve.child.id();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("an HTTP client");
+
+    assert!(
+        wait_for(Duration::from_secs(60), || {
+            client
+                .get(format!("{base}/health"))
+                .send()
+                .is_ok_and(|response| response.status().is_success())
+        }),
+        "roko serve did not answer\n{}",
+        serve.tail()
+    );
+    let token = std::fs::read_to_string(serve_token(repo)).unwrap_or_default();
+    let started = client
+        .post(format!("{base}/api/plans/{SHUTDOWN_PLAN}/execute"))
+        .bearer_auth(token.trim())
+        .send()
+        .expect("start the plan run");
+    assert_eq!(
+        started.status().as_u16(),
+        202,
+        "the plan run did not start\n{}",
+        serve.tail()
+    );
+    let started: Value = started.json().expect("the start's JSON");
+    let run_id = started["run_id"].as_str().expect("a run id").to_string();
+    assert!(
+        wait_for(Duration::from_secs(90), || {
+            provider.calls().iter().any(|call| call.pid.is_some())
+        }),
+        "the run's agent never started\n{}",
+        serve.tail()
+    );
+
+    // SAFETY: kill(2) on the serve this test started.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    let Some(status) = serve.wait(SERVE_STOP_LIMIT) else {
+        panic!(
+            "roko serve was still running {}s after SIGTERM, with its plan run going\n{}",
+            SERVE_STOP_LIMIT.as_secs(),
+            serve.tail()
+        );
+    };
+    assert!(status.success(), "{status}\n{}", serve.tail());
+
+    // The run ended interrupted, in its checkpoint, its manifest and its own
+    // event index, which a serve started later reads it from.
+    let checkpoint: Value = serde_json::from_slice(
+        &std::fs::read(
+            repo.join(".roko/state/graph")
+                .join(SHUTDOWN_PLAN)
+                .join("checkpoint.json"),
+        )
+        .expect("read the checkpoint"),
+    )
+    .expect("the checkpoint's JSON");
+    assert_eq!(checkpoint["status"], "interrupted", "{checkpoint}");
+    assert_eq!(
+        roko_cli::graph_checkpoint::canonical_stop_cause(repo, SHUTDOWN_PLAN).as_deref(),
+        Some("shutdown")
+    );
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(repo.join(".roko/runs").join(&run_id).join("manifest.json"))
+            .expect("read the run's manifest"),
+    )
+    .expect("the manifest's JSON");
+    assert_eq!(manifest["closed"]["status"], "interrupted", "{manifest}");
+    let index = roko_fs::run_index::run_index_path(&repo.join(".roko/events.jsonl"), &run_id)
+        .expect("the run's index path");
+    let ends: Vec<Value> = std::fs::read_to_string(&index)
+        .expect("read the run's index")
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["type"] == "run_completed")
+        .collect();
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["outcome"], "interrupted", "{ends:?}");
+    assert_eq!(
+        ends[0]["reason"],
+        roko_serve::interrupted_runs::SERVE_STOPPED_REASON,
+        "{ends:?}"
+    );
+
+    // Nothing of the serve is left running, and the workspace is free.
+    for call in provider.calls() {
+        let agent = call.pid.expect("the agent's pid");
+        assert!(
+            wait_for(Duration::from_secs(5), || !alive(agent)),
+            "agent {agent} outlived roko serve"
+        );
+    }
+    assert!(!lock_held(repo), "the workspace is still held");
+    assert!(!serve_json(repo).exists(), "serve.json is left");
 }

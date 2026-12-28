@@ -38,6 +38,13 @@ pub const INTERRUPTED: &str = "interrupted";
 pub const INTERRUPTED_REASON: &str =
     "roko stopped while this run was going (machine restart or crash)";
 
+/// What happened to a run serve stopped as it shut down (ASYNC-01).
+///
+/// `roko serve stop` or `restart`, a signal or `--idle-exit` stopped serve,
+/// and the run settled, ending [`INTERRUPTED`], before serve exited. Its own
+/// `run_completed` row says so.
+pub const SERVE_STOPPED_REASON: &str = "roko serve stopped while this run was going";
+
 /// How many runs serve settles when it starts, the most recently written
 /// manifests first.
 const MAX_SETTLED_AT_START: usize = 256;
@@ -331,6 +338,7 @@ fn record_end(
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
+        reason: None,
     })
     .map_err(std::io::Error::other)?;
     if let Some(fields) = row.as_object_mut() {

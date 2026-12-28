@@ -12,6 +12,7 @@ use std::sync::{
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use roko_core::config::ServeAuthConfig;
+use roko_runtime::cancel::CancelToken;
 use tempfile::tempdir;
 use tokio::sync::Notify;
 use tower::ServiceExt;
@@ -1763,6 +1764,7 @@ impl CliRuntime for HubLifecycleRuntime {
             cleanup_degraded: false,
             surviving_agent_ids: Vec::new(),
             surviving_agent_pids: Vec::new(),
+            reason: None,
         });
         Ok(PlanExecutionResult {
             success: true,
@@ -4404,4 +4406,188 @@ async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
     let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
     assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
     check_portal_golden("plan-detail.json", detail);
+}
+
+// ── Shutdown (ASYNC-01) ──────────────────────────────────────────────
+
+/// How long an [`UntilStopped`] run goes on when nothing stops it, so a
+/// server that never stops it fails its test instead of hanging it.
+const UNSTOPPED_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A plan runtime whose runs work on a blocking thread, as the Graph
+/// runtime's do (`spawn_blocking`), until their cancel token fires, but for
+/// at least `deaf_for`, as work that does not look at its token does; then
+/// take `settle` to stop and return unsuccessful, as a stopped Graph run
+/// does. It keeps each run's token.
+struct UntilStopped {
+    tokens: Arc<Mutex<Vec<CancelToken>>>,
+    settle: std::time::Duration,
+    deaf_for: std::time::Duration,
+}
+
+impl UntilStopped {
+    fn new(settle: std::time::Duration, deaf_for: std::time::Duration) -> Arc<Self> {
+        Arc::new(Self {
+            tokens: Arc::default(),
+            settle,
+            deaf_for,
+        })
+    }
+
+    /// The tokens of the runs started so far.
+    fn tokens(&self) -> Vec<CancelToken> {
+        self.tokens.lock().expect("lock tokens").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl CliRuntime for UntilStopped {
+    async fn run_once(
+        &self,
+        _workdir: &std::path::Path,
+        _prompt: &str,
+    ) -> anyhow::Result<RunResult> {
+        anyhow::bail!("UntilStopped only runs plans")
+    }
+
+    async fn load_plan_summary(
+        &self,
+        _workdir: &std::path::Path,
+        plan_id: &str,
+    ) -> anyhow::Result<Option<crate::plan_types::PlanSummaryDto>> {
+        Ok(Some(crate::plan_types::PlanSummaryDto {
+            id: plan_id.to_string(),
+            title: "A plan that runs until it is stopped".to_string(),
+            task_count: 1,
+            tasks_done: 0,
+            tasks_failed: 0,
+            completed: false,
+            status: "ready".to_string(),
+            superseded_by: None,
+            fixture: false,
+            old_format: false,
+            last_error: None,
+            group: None,
+            estimated_minutes: None,
+        }))
+    }
+
+    async fn run_plan_with_options(
+        &self,
+        _workdir: &std::path::Path,
+        _plan_target: &std::path::Path,
+        options: PlanRunOptions,
+    ) -> anyhow::Result<PlanExecutionResult> {
+        let cancel = options.cancel.expect("a plan run serve starts has a token");
+        self.tokens
+            .lock()
+            .expect("lock tokens")
+            .push(cancel.clone());
+        let (settle, deaf_for) = (self.settle, self.deaf_for);
+        tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            while (started.elapsed() < deaf_for || !cancel.is_cancelled())
+                && started.elapsed() < UNSTOPPED_RUN_LIMIT
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(settle);
+        })
+        .await?;
+        Ok(PlanExecutionResult {
+            success: false,
+            output_text: None,
+            gate_results: Vec::new(),
+        })
+    }
+
+    fn session_status(&self, workdir: PathBuf) -> SessionStatusInfo {
+        SessionStatusInfo {
+            session_id: None,
+            workdir,
+            daemon_running: false,
+            signal_count: None,
+            episode_count: None,
+            last_episode_passed: None,
+        }
+    }
+
+    fn dashboard_scaffold(&self, _workdir: &std::path::Path) -> DashboardInfo {
+        DashboardInfo {
+            rendered: String::new(),
+        }
+    }
+}
+
+/// ASYNC-01: stopping serve stops its live plan run. The run's cancel token
+/// is a child of the server's, so the shutdown reaches it, and the shutdown
+/// returns only once the run has settled. The run ends `interrupted`: nobody
+/// cancelled it, serve stopped while it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_interrupts_a_live_plan_run_and_waits_for_it() {
+    let runtime = UntilStopped::new(
+        std::time::Duration::from_millis(300),
+        std::time::Duration::ZERO,
+    );
+    let (_dir, state) = test_state_with_runtime(runtime.clone());
+    let started = start_plan_run(&state, "held".into(), false)
+        .await
+        .expect("start the run");
+    wait_until(|| !runtime.tokens().is_empty()).await;
+
+    let report = tokio::time::timeout(std::time::Duration::from_secs(30), state.shutdown())
+        .await
+        .expect("the shutdown returns");
+
+    assert!(
+        runtime.tokens()[0].is_cancelled(),
+        "the shutdown cancelled the run"
+    );
+    assert_eq!(report.stopped, [started.run_id.clone()], "{report:?}");
+    assert!(report.unsettled.is_empty(), "{report:?}");
+    let Json(status) = plan_status(State(Arc::clone(&state)), Path(started.run_id.clone()))
+        .await
+        .expect("the run's status");
+    assert_eq!(status["status"], "interrupted", "{status}");
+    assert_eq!(status["finished"], true, "{status}");
+}
+
+/// ASYNC-01: the shutdown waits for a run only as long as its grace: one
+/// whose work does not stop when its token fires is reported unsettled, so
+/// the process can end it. No run starts once the shutdown has begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_reports_a_run_that_ignores_its_cancel_and_starts_no_more() {
+    let runtime = UntilStopped::new(std::time::Duration::ZERO, std::time::Duration::from_secs(3));
+    let (_dir, state) = test_state_with_runtime(runtime.clone());
+    let started = start_plan_run(&state, "stubborn".into(), false)
+        .await
+        .expect("start the run");
+    wait_until(|| !runtime.tokens().is_empty()).await;
+
+    let begun = std::time::Instant::now();
+    let report = state
+        .shutdown_within(std::time::Duration::from_millis(300))
+        .await;
+    assert!(begun.elapsed() >= std::time::Duration::from_millis(300));
+    assert!(
+        begun.elapsed() < std::time::Duration::from_secs(3),
+        "it waited for the run past its grace"
+    );
+    assert_eq!(report.unsettled, [started.run_id.clone()], "{report:?}");
+    assert!(report.stopped.is_empty(), "{report:?}");
+    assert!(
+        runtime.tokens()[0].is_cancelled(),
+        "the run was told to stop"
+    );
+
+    let Err(refused) = start_plan_run(&state, "next".into(), false).await else {
+        panic!("no run starts while serve shuts down");
+    };
+    assert_eq!(refused.status, axum::http::StatusCode::CONFLICT);
+    assert!(
+        refused.message.contains("shutting down"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(runtime.tokens().len(), 1, "the refused run never ran");
 }

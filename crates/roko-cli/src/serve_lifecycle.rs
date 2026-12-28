@@ -314,6 +314,8 @@ pub enum ErrorCode {
     Busy,
     /// The serve holds its workspace but does not answer.
     Unresponsive,
+    /// The serve's process did not exit, even after SIGKILL.
+    StillRunning,
 }
 
 impl ErrorCode {
@@ -329,6 +331,7 @@ impl ErrorCode {
             Self::Locked => "locked",
             Self::Busy => "busy",
             Self::Unresponsive => "unresponsive",
+            Self::StillRunning => "still_running",
         }
     }
 
@@ -1060,8 +1063,18 @@ fn prune_registry_entry(workdir: &Path, pid: u32) {
 /// How a stop of one workspace's serve ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopOutcome {
-    /// It was stopped.
+    /// It was stopped: it exited after SIGTERM, or after SIGKILL when it had
+    /// not exited within the timeout.
     Stopped {
+        /// The serve's process.
+        pid: u32,
+        /// It got SIGKILL: it had not exited within the timeout.
+        killed: bool,
+    },
+    /// It got SIGTERM and then SIGKILL, and its process is still there
+    /// (stuck in the kernel): nothing it left was removed, and a restart
+    /// starts no serve beside it.
+    Survived {
         /// The serve's process.
         pid: u32,
     },
@@ -1081,10 +1094,14 @@ pub enum StopOutcome {
     },
 }
 
-/// Stop `workdir`'s serve: only one that runs ([`check_workspace_serve`]),
-/// and a busy one (runs going, or unknown) only with `force`. SIGTERM, a wait
-/// of up to `timeout` for it to let go of the workspace, then SIGKILL; what it
-/// left behind is removed.
+/// Stop `workdir`'s serve: SIGTERM, a wait of up to `timeout` for its
+/// process to exit, then SIGKILL.
+///
+/// Only a serve that runs ([`check_workspace_serve`]) is stopped, and a busy
+/// one (runs going, or unknown) only with `force`; what it left behind is
+/// removed. A serve stops its runs on SIGTERM and holds its workspace until
+/// they have settled (ASYNC-01), so its process is gone only once nothing of
+/// it runs: letting go of the workspace is not enough.
 #[must_use]
 pub fn stop(workdir: &Path, force: bool, timeout: Duration) -> StopOutcome {
     let check = check_workspace_serve(workdir);
@@ -1107,7 +1124,10 @@ pub fn stop(workdir: &Path, force: bool, timeout: Duration) -> StopOutcome {
                 }
             }
             let pid = served.pid;
-            terminate_pid_until(pid, timeout, || !holds_workspace(workdir, pid));
+            let ended = terminate_pid_until(pid, timeout, || !process_is_alive(pid));
+            if ended == Termination::Survived {
+                return StopOutcome::Survived { pid };
+            }
             // A serve stopped gracefully removed these already; one that was
             // killed did not.
             endpoint::remove_advertisement_if_owned(
@@ -1115,7 +1135,10 @@ pub fn stop(workdir: &Path, force: bool, timeout: Duration) -> StopOutcome {
                 endpoint::registry_dir().as_deref(),
                 pid,
             );
-            StopOutcome::Stopped { pid }
+            StopOutcome::Stopped {
+                pid,
+                killed: ended == Termination::Killed,
+            }
         }
     }
 }
@@ -1133,22 +1156,36 @@ pub enum RestartOutcome {
     },
     /// It was stopped, but did not start again.
     Failed(LifecycleError),
-    /// It was not stopped: no serve ran, it is busy, or it does not answer.
+    /// It was not stopped: no serve ran, it is busy, it does not answer, or
+    /// its process outlived SIGKILL.
     NotStopped(StopOutcome),
 }
 
 /// Restart `workdir`'s serve on this executable: [`stop`] it (same busy
-/// rule), then [`detach`] it again with what it was started with — its bind,
-/// `--idle-exit`, `--enable-terminal` and `--config`, and its port, waiting up
-/// to [`PORT_FREE_WAIT`] for that to come free; a serve that has to move says
-/// from where (`moved_from`). A workspace whose serve does not run is not
-/// started.
+/// rule), then [`detach`] it again with what it was started with.
+///
+/// That is its bind, `--idle-exit`, `--enable-terminal` and `--config`, and
+/// its port, waiting up to [`PORT_FREE_WAIT`] for that to come free; a serve
+/// that has to move says from where (`moved_from`). A workspace whose serve
+/// does not run is not started, and no serve is started while the old one's
+/// process is still there ([`StopOutcome::Survived`]): two serves would run
+/// in one workspace.
 #[must_use]
 pub fn restart(workdir: &Path, force: bool, wait: Duration) -> RestartOutcome {
+    restart_within(workdir, force, wait, DEFAULT_STOP_TIMEOUT)
+}
+
+/// [`restart`], giving the old serve `stop_timeout` to exit after SIGTERM.
+fn restart_within(
+    workdir: &Path,
+    force: bool,
+    wait: Duration,
+    stop_timeout: Duration,
+) -> RestartOutcome {
     let Some(served) = running_workspace_serve(workdir) else {
-        return RestartOutcome::NotStopped(stop(workdir, force, DEFAULT_STOP_TIMEOUT));
+        return RestartOutcome::NotStopped(stop(workdir, force, stop_timeout));
     };
-    match stop(workdir, force, DEFAULT_STOP_TIMEOUT) {
+    match stop(workdir, force, stop_timeout) {
         StopOutcome::Stopped { .. } => {}
         other => return RestartOutcome::NotStopped(other),
     }
@@ -1166,19 +1203,31 @@ pub fn restart(workdir: &Path, force: bool, wait: Duration) -> RestartOutcome {
 }
 
 /// The JSON of `roko serve stop` over `outcomes`, one per workspace, and its
-/// exit status: `{"ok", "stopped": [{workdir, pid}], "not_running": [w],
-/// "busy": [{workdir, active_runs}], "unresponsive": [{workdir, pid}]}`. A busy
-/// or unresponsive serve is listed either way; for one workspace (`all` is
-/// false) it also fails the command (`ok: false`, an `error`, exit 1), while
-/// `--all` skips it.
+/// exit status.
+///
+/// The JSON is `{"ok", "stopped": [{workdir, pid, killed}], "not_running":
+/// [w], "busy": [{workdir, active_runs}], "unresponsive": [{workdir, pid}],
+/// "survived": [{workdir, pid}]}`. `killed` says the serve got SIGKILL after
+/// the timeout. A busy or unresponsive serve is listed either way; for one
+/// workspace (`all` is false) it also fails the command (`ok: false`, an
+/// `error`, exit 1), while `--all` skips it. A serve that outlived SIGKILL
+/// fails the command, also with `--all`.
 #[must_use]
 pub fn stop_report(outcomes: &[(PathBuf, StopOutcome)], all: bool) -> (Value, i32) {
     let mut report = json!({"ok": true, "stopped": [], "not_running": [], "busy": [],
-                            "unresponsive": []});
+                            "unresponsive": [], "survived": []});
     let mut error = None;
+    let mut failed = None;
     for (workdir, outcome) in outcomes {
         let (list, entry) = match outcome {
-            StopOutcome::Stopped { pid } => ("stopped", json!({"workdir": workdir, "pid": pid})),
+            StopOutcome::Stopped { pid, killed } => (
+                "stopped",
+                json!({"workdir": workdir, "pid": pid, "killed": killed}),
+            ),
+            StopOutcome::Survived { pid } => {
+                failed.get_or_insert_with(|| survived_error(workdir, *pid));
+                ("survived", json!({"workdir": workdir, "pid": pid}))
+            }
             StopOutcome::NotRunning => ("not_running", json!(workdir)),
             StopOutcome::Busy { active_runs } => {
                 error.get_or_insert_with(|| busy_error(workdir, *active_runs, "stopping"));
@@ -1194,15 +1243,17 @@ pub fn stop_report(outcomes: &[(PathBuf, StopOutcome)], all: bool) -> (Value, i3
         };
         push(&mut report, list, entry);
     }
-    finish(report, if all { None } else { error })
+    finish(report, failed.or(if all { None } else { error }))
 }
 
-/// The JSON of `roko serve restart` over `outcomes` and its exit status:
-/// `{"ok", "restarted": [<--detach objects with "moved_from">], "busy",
-/// "not_running", "unresponsive", "failed": [{workdir, error}]}`, by
+/// The JSON of `roko serve restart` over `outcomes` and its exit status.
+///
+/// The JSON is `{"ok", "restarted": [<--detach objects with "moved_from">],
+/// "busy", "not_running", "unresponsive", "failed": [{workdir, error}]}`, by
 /// [`stop_report`]'s rules; a serve that did not start again fails the
-/// command, also with `--all`. `moved_from` is the port a serve listened on
-/// before when it had to move, else null.
+/// command, also with `--all`, and so does one whose old process outlived
+/// SIGKILL (listed under `failed`, code `still_running`). `moved_from` is the
+/// port a serve listened on before when it had to move, else null.
 #[must_use]
 pub fn restart_report(outcomes: &[(PathBuf, RestartOutcome)], all: bool) -> (Value, i32) {
     let mut report = json!({"ok": true, "restarted": [], "not_running": [], "busy": [],
@@ -1236,6 +1287,14 @@ pub fn restart_report(outcomes: &[(PathBuf, RestartOutcome)], all: bool) -> (Val
             RestartOutcome::NotStopped(StopOutcome::Unresponsive { pid }) => {
                 refused.get_or_insert_with(|| unresponsive_error(workdir, *pid));
                 ("unresponsive", json!({"workdir": workdir, "pid": pid}))
+            }
+            RestartOutcome::NotStopped(StopOutcome::Survived { pid }) => {
+                let error = survived_error(workdir, *pid);
+                failed.get_or_insert_with(|| error.clone());
+                (
+                    "failed",
+                    json!({"workdir": workdir, "error": error.to_json()}),
+                )
             }
             RestartOutcome::NotStopped(_) => ("not_running", json!(workdir)),
         };
@@ -1281,6 +1340,18 @@ fn busy_error(workdir: &Path, active_runs: Option<u64>, doing: &str) -> Lifecycl
         ),
     };
     LifecycleError::new(ErrorCode::Busy, message)
+}
+
+fn survived_error(workdir: &Path, pid: u32) -> LifecycleError {
+    LifecycleError::new(
+        ErrorCode::StillRunning,
+        format!(
+            "roko serve (PID {pid}) for {} did not exit after SIGTERM and SIGKILL, so no serve \
+             was started beside it; see {}, and whether the process still runs with `ps -p {pid}`",
+            workdir.display(),
+            serve_log_path(workdir).display()
+        ),
+    )
 }
 
 fn unresponsive_error(workdir: &Path, pid: u32) -> LifecycleError {
@@ -1402,14 +1473,19 @@ pub enum Termination {
     NotRunning,
     /// It stopped after SIGTERM.
     Stopped,
-    /// It got SIGKILL.
+    /// It got SIGKILL, and stopped.
     Killed,
+    /// It got SIGKILL, and `stopped` still did not say so after
+    /// [`KILL_WAIT`].
+    Survived,
 }
 
 /// Stop `pid`: SIGTERM, then wait up to `timeout` for `stopped` to say so,
-/// then SIGKILL — only while `pid` is still the process SIGTERM went to (its
+/// then SIGKILL, and wait up to [`KILL_WAIT`] again.
+///
+/// SIGKILL goes only while `pid` is still the process SIGTERM went to (its
 /// start time is unchanged), so a recycled PID is never killed. The one
-/// terminate-with-timeout of the CLI (`roko serve stop`, `roko dev`).
+/// terminate-with-timeout of the CLI (`roko serve stop`).
 pub fn terminate_pid_until(
     pid: u32,
     timeout: Duration,
@@ -1440,10 +1516,17 @@ pub fn terminate_pid_until(
     }
     send_signal(pid, Signal::Kill);
     let deadline = Instant::now() + KILL_WAIT;
-    while !stopped() && Instant::now() < deadline {
+    while Instant::now() < deadline {
+        if stopped() {
+            return Termination::Killed;
+        }
         std::thread::sleep(POLL);
     }
-    Termination::Killed
+    if stopped() {
+        Termination::Killed
+    } else {
+        Termination::Survived
+    }
 }
 
 /// [`terminate_pid_until`] the process is gone.
@@ -1921,6 +2004,111 @@ mod tests {
         );
         assert!(process_is_alive(std::process::id()));
         assert!(!process_is_alive(0));
+    }
+
+    /// A stand-in serve in `dir`: process `pid` holds the workspace (this
+    /// test holds the lock, and the lock file names `pid`), and `health`
+    /// answers as it. Returns the lock, which keeps the stand-in running.
+    fn stand_in_serve(
+        dir: &Path,
+        pid: u32,
+        health: &FakeHealth,
+    ) -> crate::workspace_lock::WorkspaceLockGuard {
+        let lock = crate::workspace_lock::acquire_workspace_lock(&dir.join(".roko")).unwrap();
+        std::fs::write(dir.join(".roko/runtime/roko.lock"), format!("{pid}\n")).unwrap();
+        let served = endpoint_for(dir, pid, &health.url(), "me");
+        endpoint::write_endpoint(dir, &served).unwrap();
+        assert_eq!(check_workspace_serve(dir).state, ServeState::Running);
+        lock
+    }
+
+    /// Reap `child` as soon as it exits, as a serve's parent does.
+    fn reaped(mut child: std::process::Child) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        })
+    }
+
+    /// ASYNC-01: stop waits for the serve's process to exit, not only for it
+    /// to let go of its workspace, and says how it went: one that exits on
+    /// SIGTERM is stopped, one that does not within the timeout gets SIGKILL
+    /// and is reported `killed`.
+    #[cfg(unix)]
+    #[test]
+    fn stop_waits_for_the_process_and_says_when_it_killed_it() {
+        let health = FakeHealth::answering("me");
+
+        let dir = tempfile::tempdir().unwrap();
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let reaper = reaped(child);
+        let _lock = stand_in_serve(dir.path(), pid, &health);
+        let outcome = stop(dir.path(), true, Duration::from_secs(10));
+        assert_eq!(outcome, StopOutcome::Stopped { pid, killed: false });
+        assert!(!process_is_alive(pid));
+        reaper.join().unwrap();
+
+        let stubborn = tempfile::tempdir().unwrap();
+        let child = Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let reaper = reaped(child);
+        let _lock = stand_in_serve(stubborn.path(), pid, &health);
+        let started = Instant::now();
+        let outcome = stop(stubborn.path(), true, Duration::from_millis(500));
+        assert_eq!(outcome, StopOutcome::Stopped { pid, killed: true });
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        assert!(!process_is_alive(pid));
+        reaper.join().unwrap();
+        assert!(
+            endpoint::read_endpoint(stubborn.path()).is_none(),
+            "what the killed serve left is removed"
+        );
+        let (report, code) = stop_report(&[(stubborn.path().to_path_buf(), outcome)], false);
+        assert_eq!(code, 0, "{report}");
+        assert_eq!(report["stopped"][0]["pid"], pid, "{report}");
+        assert_eq!(report["stopped"][0]["killed"], true, "{report}");
+    }
+
+    /// ASYNC-01: a serve whose process is still there after SIGTERM and
+    /// SIGKILL (here one that exited but that nobody reaps, which kill(2)
+    /// still finds, as it would one stuck in the kernel) is not stopped:
+    /// restart starts no serve beside it, and fails saying so.
+    #[cfg(unix)]
+    #[test]
+    fn restart_starts_no_serve_beside_one_that_outlived_sigkill() {
+        let health = FakeHealth::answering("me");
+        let dir = tempfile::tempdir().unwrap();
+        let mut zombie = Command::new("true").spawn().unwrap();
+        let pid = zombie.id();
+        std::thread::sleep(Duration::from_millis(200));
+        let _lock = stand_in_serve(dir.path(), pid, &health);
+
+        let outcome = restart_within(
+            dir.path(),
+            true,
+            Duration::from_secs(5),
+            Duration::from_millis(200),
+        );
+        assert!(
+            matches!(&outcome, RestartOutcome::NotStopped(StopOutcome::Survived { pid: left }) if *left == pid),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            endpoint::read_endpoint(dir.path()).map(|served| served.pid),
+            Some(pid),
+            "nothing replaced the old serve's files"
+        );
+        let (report, code) = restart_report(&[(dir.path().to_path_buf(), outcome)], true);
+        assert_eq!(code, 1, "{report}");
+        assert_eq!(report["restarted"], json!([]), "{report}");
+        assert_eq!(
+            report["failed"][0]["error"]["code"], "still_running",
+            "{report}"
+        );
+        zombie.wait().unwrap();
     }
 
     /// gap-fb1594: SIGTERM first; a process that stops on it is never killed.

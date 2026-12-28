@@ -502,8 +502,7 @@ pub struct PromptRun<'a> {
 /// the run.
 pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
     use crate::graph_execution::plan_runner::{
-        PlanRunInterrupt, PlanRunInterruptHandle, install_plan_run_signal_handlers,
-        run_graph_plan_in_run,
+        PlanRunInterruptHandle, install_plan_run_signal_handlers, run_graph_plan_in_run,
     };
     use crate::graph_execution::{
         BudgetMode, GraphPlanRunParams, RunOutput, RunSwitches, WorktreeMode,
@@ -561,15 +560,12 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
         .with_context(|| format!("create run directory {}", run_dir.display()))?;
     // SIGINT, SIGTERM and SIGHUP stop the run gracefully for as long as the
     // guard lives. A run with a cancel token, as serve's are, stops when the
-    // token fires instead and leaves the process's signals to its host.
+    // token fires instead (as interrupted when serve shuts down, ASYNC-01) and
+    // leaves the process's signals to its host.
     let interrupt = PlanRunInterruptHandle::default();
     let _signals = match run.cancel {
         Some(cancel) => {
-            let interrupt = interrupt.clone();
-            tokio::spawn(async move {
-                cancel.cancelled().await;
-                interrupt.request(PlanRunInterrupt::Cancel);
-            });
+            interrupt.stop_when_cancelled(cancel);
             None
         }
         None => Some(install_plan_run_signal_handlers(interrupt.clone())?),

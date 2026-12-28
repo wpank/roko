@@ -1370,11 +1370,20 @@ fn init_tracing(
     log_guard
 }
 
+/// How long the runtime may wait, once the command returned, for blocking
+/// work it left running. Dropping a Tokio runtime waits for every blocking
+/// task, however long: a serve run that ignored its cancel would keep the
+/// process alive, deaf to signals, after the command let go of its workspace
+/// (ASYNC-01).
+const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// Run the parsed command on a multi-threaded Tokio runtime, with SIGTERM
 /// leading to a graceful shutdown, and return its result: its exit code, or
 /// the error `main` prints (with a hint when one fits) before exiting with
 /// [`EXIT_SYSTEM_ERROR`]. A runtime that cannot be built ends the process
-/// with [`EXIT_FAILURE`].
+/// with [`EXIT_FAILURE`]. Blocking work still going
+/// [`RUNTIME_SHUTDOWN_GRACE`] after the command returned is left behind, and
+/// ends with the process.
 fn run_command(cli: Cli) -> Result<i32> {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1389,7 +1398,9 @@ fn run_command(cli: Cli) -> Result<i32> {
     let shutdown = setup_graceful_shutdown();
     install_sigterm_handler(&runtime, shutdown.clone());
 
-    runtime.block_on(dispatch(cli))
+    let result = runtime.block_on(dispatch(cli));
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
+    result
 }
 
 // -----------------------------------------------------------------------

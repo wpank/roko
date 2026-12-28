@@ -24,7 +24,7 @@ use roko_serve::runtime::{
 };
 
 use crate::config::{Config, RepoRegistry};
-use crate::graph_execution::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
+use crate::graph_execution::plan_runner::PlanRunInterruptHandle;
 use crate::plan_generate;
 use crate::runner::tui_bridge::TuiBridge;
 use crate::state_hub::SharedStateHub;
@@ -1150,17 +1150,15 @@ fn run_plan_on_local_runtime(
         let events_offset = runner_events_offset(&workdir);
 
         // Create the interrupt handle shared between the cancel bridge and the
-        // graph run. The first `cancel.cancelled()` fires `PlanRunInterrupt::Cancel`,
-        // which cancels the in-flight graph, SIGTERMs/SIGKILLs agent processes,
-        // finalizes the checkpoint as `interrupted`, and returns exit code 130.
-        // The run names the cancel as such, not as a SIGINT (bug-1d09e8).
+        // graph run. When the token fires, the run stops: as `Shutdown` when
+        // serve is shutting down (the token's parent, the server's, was
+        // cancelled; ASYNC-01), as `Cancel` when the run itself was cancelled,
+        // never as a SIGINT (bug-1d09e8). The stop cancels the in-flight graph,
+        // SIGTERMs/SIGKILLs agent processes and finalizes the checkpoint as
+        // `interrupted`.
         let interrupt_handle = PlanRunInterruptHandle::default();
-        if let Some(cancel_token) = cancel {
-            let handle_for_cancel = interrupt_handle.clone();
-            tokio::spawn(async move {
-                cancel_token.cancelled().await;
-                handle_for_cancel.request(PlanRunInterrupt::Cancel);
-            });
+        if let Some(cancel) = cancel {
+            interrupt_handle.stop_when_cancelled(cancel);
         }
 
         // The run takes the id the server returned to its client, so the
@@ -1290,7 +1288,7 @@ fn run_prompt_plan_on_local_runtime(
         Ok(prompt_plan_result(
             &report,
             &snapshot,
-            cancel.is_cancelled(),
+            roko_serve::state::RunState::of_stop(&cancel),
         ))
     })
 }
@@ -1335,12 +1333,13 @@ fn refuse_unscreened_chat_run(
 }
 
 /// What a prompt run reports to serve: its id; its verdict, which
-/// [`roko_serve::state::RunState::of_ended_run`] gives from its task's outcome
-/// as for plan runs; its output and its cost.
+/// [`roko_serve::state::RunState::of_ended_run`] gives from how it was
+/// `stopped`, if it was, and its task's outcome, as for plan runs; its output
+/// and its cost.
 pub(crate) fn prompt_plan_result(
     report: &roko_runtime::run_report::WorkflowRunReport,
     snapshot: &roko_core::DashboardSnapshot,
-    cancelled: bool,
+    stopped: Option<roko_serve::state::RunState>,
 ) -> roko_serve::runtime::PromptPlanResult {
     use roko_core::dashboard_snapshot::classify_task_outcome;
     use roko_serve::state::RunState;
@@ -1351,7 +1350,7 @@ pub(crate) fn prompt_plan_result(
         .filter(|task| task.plan_id == report.run_id)
         .filter_map(|task| task.outcome.as_deref())
         .map(classify_task_outcome);
-    let verdict = RunState::of_ended_run(cancelled, report.success, tasks);
+    let verdict = RunState::of_ended_run(stopped, report.success, tasks);
     roko_serve::runtime::PromptPlanResult {
         run_id: report.run_id.clone(),
         verdict,

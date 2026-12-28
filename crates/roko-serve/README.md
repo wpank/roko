@@ -25,6 +25,26 @@ let server = RokoServer::new(ServerConfig {
 server.serve().await?;
 ```
 
+## Stop it
+
+A signal (SIGINT, SIGTERM, SIGHUP), `roko serve stop` or `restart`, and `--idle-exit` all stop serve
+through `AppState::shutdown` (`src/state.rs`), in one order:
+
+1. It cancels the server's token. Every plan run and gated prompt run serve holds takes a child of that
+   token (`src/routes/plans/run_control.rs`, `src/routes/run.rs`), so the cancel reaches each of them:
+   the run stops as `interrupted`, with `interrupted_runs::SERVE_STOPPED_REASON` as its reason, and its
+   checkpoint can be resumed. A run that was cancelled itself (`run_cancel`) ends `cancelled`.
+2. It waits up to `RUN_SETTLE_GRACE` (10 s) for those runs to settle: their work runs on a blocking
+   thread, which the process cannot end while it goes on. A run asked for meanwhile is refused (409).
+3. It stops the agent sidecars it supervises, and the HTTP listener drains.
+
+serve keeps its workspace lock until then. When a run has not settled within the grace, or a second
+signal comes, `roko serve` kills every process it started, marks the running plans' checkpoints
+`interrupted` and exits still holding the lock, so `roko serve stop` and `restart` (roko-cli's
+`serve_lifecycle`) see it go only once nothing of it runs. `stop` waits `--timeout` seconds (20) for the
+process to exit before it sends SIGKILL and says so (`killed`); `restart` starts the new serve only once
+the old process is gone.
+
 ## Embedded UIs
 
 roko-serve embeds two front ends at compile time, and its build script never runs npm for either:

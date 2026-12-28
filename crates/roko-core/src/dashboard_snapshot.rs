@@ -106,6 +106,11 @@ pub enum DashboardEvent {
         surviving_agent_ids: Vec<String>,
         #[serde(default)]
         surviving_agent_pids: Vec<u32>,
+        /// Why the run ended so, when its outcome alone does not say: what
+        /// stopped an `interrupted` run, its roko process dying (bug-dceafd)
+        /// or `roko serve` shutting down (ASYNC-01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// A task started executing.
     TaskStarted {
@@ -5671,6 +5676,7 @@ mod tests {
                 cleanup_degraded: false,
                 surviving_agent_ids: Vec::new(),
                 surviving_agent_pids: Vec::new(),
+                reason: None,
             },
             6_000,
         );
@@ -5682,7 +5688,8 @@ mod tests {
     }
 
     /// gap-6f0eca: a run's end names the run when its publisher knows it, and an
-    /// older end without a run id still reads.
+    /// older end without a run id still reads. An end says why only when its
+    /// outcome alone does not (ASYNC-01).
     #[test]
     fn run_completed_carries_its_run_id() {
         let named = DashboardEvent::RunCompleted {
@@ -5692,12 +5699,31 @@ mod tests {
             cleanup_degraded: false,
             surviving_agent_ids: Vec::new(),
             surviving_agent_pids: Vec::new(),
+            reason: None,
         };
         let json = serde_json::to_value(&named).expect("serialize");
         assert_eq!(json["type"], "run_completed");
         assert_eq!(json["run_id"], "run-1");
+        assert!(json.get("reason").is_none(), "{json}");
         let back: DashboardEvent = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, named);
+
+        let stopped = DashboardEvent::RunCompleted {
+            run_id: Some("run-2".into()),
+            outcome: "interrupted".into(),
+            duration_ms: 5,
+            cleanup_degraded: false,
+            surviving_agent_ids: Vec::new(),
+            surviving_agent_pids: Vec::new(),
+            reason: Some("roko serve stopped while this run was going".into()),
+        };
+        let json = serde_json::to_value(&stopped).expect("serialize");
+        assert_eq!(
+            json["reason"],
+            "roko serve stopped while this run was going"
+        );
+        let back: DashboardEvent = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, stopped);
 
         let older: DashboardEvent = serde_json::from_value(serde_json::json!({
             "type": "run_completed",
@@ -5732,6 +5758,7 @@ mod tests {
             cleanup_degraded: false,
             surviving_agent_ids: Vec::new(),
             surviving_agent_pids: Vec::new(),
+            reason: None,
         };
 
         let mut snap = DashboardSnapshot::default();

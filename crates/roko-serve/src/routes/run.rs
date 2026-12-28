@@ -197,6 +197,7 @@ pub(crate) async fn start_gated_run(
     // Lock the run table once to check and start or queue in one step. A queue
     // left waiting with no live run starts first, and this run goes behind it.
     let mut table = state.runs.write().await;
+    super::plans::refuse_while_shutting_down(state)?;
     super::plans::start_queued_run(state, &mut table);
     let Some(live) = super::plans::workspace_busy(&table) else {
         let run_workdir = workdir.clone().unwrap_or_else(|| state.workdir.clone());
@@ -318,6 +319,7 @@ fn record_unstarted_run(state: &AppState, run_id: &str, outcome: RunState, error
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
+        reason: None,
     });
     // The rows a run's own event log writes: the event, its run and its time.
     let rows = events.iter().map(|event| {

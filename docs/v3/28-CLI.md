@@ -2176,6 +2176,14 @@ roko serve [--bind <addr>] [--port <port>] [--workdir <path>]
 | `--tui` | false | Run the interactive TUI dashboard embedded in the server process. Reads live state from StateHub (zero-copy, no file polling). |
 | `--enable-terminal` | false | Expose the PTY terminal routes. |
 
+Stopping serve (SIGINT, SIGTERM or SIGHUP, `roko serve stop` or `restart`, `--idle-exit`) stops the plan runs and
+gated prompt runs it holds first: each ends `interrupted` ("roko serve stopped while this run was going"), and its
+checkpoint can be resumed. serve waits up to 10 seconds for them to settle and keeps its workspace until it exits. A
+run that has not settled by then, or a second signal, ends it at once: it kills every process it started, marks the
+running plans' checkpoints `interrupted` and exits. `roko serve stop` waits `--timeout` seconds (default 20) for the
+process to exit before it sends SIGKILL, and its JSON says `"killed": true` when it did; `roko serve restart` starts
+the new serve only once the old process is gone.
+
 ### `roko acp`
 
 Start ACP (Agent Client Protocol) server for editor integration. Uses stdio for JSON-RPC;

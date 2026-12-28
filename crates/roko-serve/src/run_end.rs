@@ -117,6 +117,7 @@ pub fn refused_rows(run_id: &str, message: &str, reason: &str, duration_ms: u64)
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
+        reason: None,
     })
     .unwrap_or_else(|_| json!({"type": "run_completed", "run_id": run_id, "outcome": REFUSED}));
     if let Some(fields) = end.as_object_mut() {

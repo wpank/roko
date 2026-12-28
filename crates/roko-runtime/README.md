@@ -18,6 +18,8 @@ here rather than in roko-serve because it needs the event bus and only roko-core
   publishes a runtime event with the per-run cursor its durable consumer returned.
 - `PulseBus` (`src/pulse_bus.rs`): the kernel `Bus` implementation, an `EventBus` of `Pulse`s with topic filters.
 - `CancelToken` (`src/cancel.rs`): cooperative, hierarchical cancellation; cancelling a parent cancels its children.
+  `is_cancelled_by_ancestor` tells a cancel that came through a parent from one of the token itself: roko serve
+  gives each run a child of its own token, and a run stopped by serve's shutdown ends `interrupted`, not `cancelled`.
 - `ProcessSupervisor` and `ProcessHandle` (`src/process.rs`): spawn, track, stop with a grace period, and reap child
   processes; `ProcessSessionLedger` persists their sessions. roko-serve runs its agent sidecars with it
   (`crates/roko-serve/src/state.rs`); roko-cli's plan-run control adapter

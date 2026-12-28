@@ -239,6 +239,7 @@ impl RuntimeEventDashboardProjector {
                     cleanup_degraded: false,
                     surviving_agent_ids: vec![],
                     surviving_agent_pids: vec![],
+                    reason: None,
                 });
                 events
             }
@@ -260,6 +261,7 @@ impl RuntimeEventDashboardProjector {
                     cleanup_degraded: false,
                     surviving_agent_ids: vec![],
                     surviving_agent_pids: vec![],
+                    reason: None,
                 }]
             }
 

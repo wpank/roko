@@ -317,6 +317,7 @@ fn connected_app_exits_when_run_reaches_terminal_outcome() {
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
+        reason: None,
     });
     app.drain_snapshot_channel();
     assert!(!app.running);

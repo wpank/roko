@@ -1214,6 +1214,7 @@ mod tests {
             cleanup_degraded: false,
             surviving_agent_ids: Vec::new(),
             surviving_agent_pids: Vec::new(),
+            reason: None,
         });
         // Serve's heartbeat for this run's own one-shot plan, and a run-wide line.
         sender.publish(DashboardEvent::AgentHeartbeat {

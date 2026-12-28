@@ -332,8 +332,9 @@ impl RokoLayout {
         self.agents_dir().join(name)
     }
 
-    /// `.roko/runtime/agents/<name>/` — the logs of running agent `name`,
-    /// which `roko agent start` writes and `roko agent status` reads.
+    /// `.roko/runtime/agents/<name>/` — the logs of running agent `name`
+    /// (`stdout.log`, `stderr.log`), which `roko agent start` and serve's
+    /// `POST /api/agents/{id}/start` write and `roko agent status` reads.
     #[must_use]
     pub fn agent_log_dir(&self, name: &str) -> PathBuf {
         self.runtime_dir().join("agents").join(name)

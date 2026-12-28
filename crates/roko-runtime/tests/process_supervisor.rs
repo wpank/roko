@@ -177,6 +177,129 @@ async fn sigterm_then_sigkill_escalates_when_the_child_ignores_term() {
     wait_until_process_stops(pid).await;
 }
 
+/// ASYNC-05: a supervised child never blocks on a full output pipe. One that
+/// writes far more than a pipe holds (16–64 KiB) to stdout and to stderr goes
+/// on running.
+#[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
+async fn a_child_writing_more_than_a_pipe_holds_is_not_blocked() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wrote_it_all = tmp.path().join("wrote-it-all");
+    let supervisor = ProcessSupervisor::new(CancelToken::new());
+    supervisor
+        .spawn(SpawnConfig {
+            program: "sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                format!(
+                    "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2; : > '{}'; \
+                     exec sleep 30",
+                    wrote_it_all.display()
+                ),
+            ],
+            grace_period: GRACE,
+            label: "chatty".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("spawn should succeed");
+
+    timeout(DEADLINE, async {
+        while !wrote_it_all.exists() {
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the child wrote all its output without blocking");
+    assert_eq!(supervisor.count().await, 1, "the child still runs");
+    supervisor.shutdown_all().await;
+}
+
+/// The text of `path`, or nothing while it does not exist.
+fn read_log(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Wait, at most [`DEADLINE`], until `done` holds; `what` names the wait.
+async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    timeout(DEADLINE, async {
+        while !done() {
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
+/// ASYNC-05: a supervised child's stdout and stderr go to `stdout.log` and
+/// `stderr.log` in its output directory, each keeping the newest output: at
+/// most `OUTPUT_LOG_MAX_BYTES` in the log, and the bytes before in
+/// `<log>.1`. A new start moves the last start's logs to `<log>.1`, so a
+/// restarted child's previous output is still there.
+#[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
+async fn a_childs_output_is_kept_in_bounded_logs() {
+    use roko_runtime::process::{OUTPUT_LOG_MAX_BYTES, STDERR_LOG, STDOUT_LOG};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let logs = tmp.path().join("logs");
+    let stdout_log = logs.join(STDOUT_LOG);
+    let stderr_log = logs.join(STDERR_LOG);
+    let rolled = |log: &std::path::Path| {
+        let mut path = log.as_os_str().to_owned();
+        path.push(".1");
+        std::path::PathBuf::from(path)
+    };
+    let supervisor = ProcessSupervisor::new(CancelToken::new());
+    let start = |script: String| SpawnConfig {
+        program: "sh".to_string(),
+        args: vec!["-c".to_string(), script],
+        output_dir: Some(logs.clone()),
+        grace_period: GRACE,
+        label: "chatty".to_string(),
+        ..Default::default()
+    };
+
+    // Three logs' worth of stdout, then a last line; one line of stderr.
+    supervisor
+        .spawn(start(format!(
+            "yes xxxxxxxxxxxxxxx | head -c {}; echo; echo last-line; echo on-stderr >&2",
+            3 * OUTPUT_LOG_MAX_BYTES
+        )))
+        .await
+        .expect("spawn should succeed");
+    wait_until("the first start's output is kept", || {
+        read_log(&stdout_log).ends_with("\nlast-line\n") && read_log(&stderr_log) == "on-stderr\n"
+    })
+    .await;
+    let kept = std::fs::metadata(&stdout_log).expect("stdout.log").len();
+    let before = std::fs::metadata(rolled(&stdout_log))
+        .expect("stdout.log.1")
+        .len();
+    assert!(
+        kept <= OUTPUT_LOG_MAX_BYTES,
+        "stdout.log holds {kept} bytes"
+    );
+    assert!(
+        before > 0 && before <= OUTPUT_LOG_MAX_BYTES,
+        "stdout.log.1 holds {before} bytes"
+    );
+
+    // A new start keeps the last start's output beside its own.
+    supervisor
+        .spawn(start("echo second-start".to_string()))
+        .await
+        .expect("spawn should succeed");
+    wait_until("the second start's output is kept", || {
+        read_log(&stdout_log) == "second-start\n"
+    })
+    .await;
+    assert!(read_log(&rolled(&stdout_log)).ends_with("\nlast-line\n"));
+    assert_eq!(read_log(&rolled(&stderr_log)), "on-stderr\n");
+    assert_eq!(read_log(&stderr_log), "");
+    supervisor.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dropping_the_supervisor_kills_live_children() {
     let cancel = CancelToken::new();

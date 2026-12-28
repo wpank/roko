@@ -2674,13 +2674,14 @@ fn run_summary(
         }
     }
 
-    let ended = completion.map(|(_, value)| match completion_status(value) {
-        crate::interrupted_runs::INTERRUPTED => RunState::Interrupted,
-        end => RunState::of_ended_run(
-            end == "cancelled",
-            end == "completed",
-            tasks.values().copied(),
-        ),
+    let ended = completion.map(|(_, value)| {
+        let end = completion_status(value);
+        let stopped = match end {
+            crate::interrupted_runs::INTERRUPTED => Some(RunState::Interrupted),
+            "cancelled" => Some(RunState::Cancelled),
+            _ => None,
+        };
+        RunState::of_ended_run(stopped, end == "completed", tasks.values().copied())
     });
     let (state, position) = match in_memory {
         Some((live, position)) if !live.is_terminal() => (live, position),

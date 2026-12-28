@@ -32,6 +32,7 @@ use futures::StreamExt as _;
 use roko_core::config::homeostasis::HomeostasisMode;
 use roko_core::config::learning::GuardedCommitMode;
 use roko_fs::RokoLayout;
+use roko_runtime::cancel::CancelToken;
 
 use super::plan_set::{BlockReason, PlanConflicts, PlanOutcome, PlanSetOrder, PlanSetScheduler};
 pub use super::run_params::GraphPlanRunParams;
@@ -171,6 +172,12 @@ pub enum PlanRunInterrupt {
     /// The run's time limit, `[timeouts] plan_total_secs`, elapsed
     /// (bug-bfb75a). It exits as SIGTERM does.
     TimeLimit,
+    /// The host that runs the plan is shutting down: `roko serve` stopping
+    /// (`roko serve stop` or `restart`, a signal, `--idle-exit`) stops every
+    /// run it holds through its cancel token, a child of the server's own
+    /// (ASYNC-01). Nobody cancelled the run: it ends `interrupted`, and can
+    /// be resumed. It exits as SIGTERM does.
+    Shutdown,
 }
 
 impl PlanRunInterrupt {
@@ -182,7 +189,7 @@ impl PlanRunInterrupt {
     }
 
     /// Every stop cause, e.g. to tell a stopped run's exit status apart.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Interrupt,
         Self::Terminate,
         Self::Hangup,
@@ -191,20 +198,39 @@ impl PlanRunInterrupt {
         Self::Cancel,
         Self::TuiClosed,
         Self::TimeLimit,
+        Self::Shutdown,
     ];
+
+    /// The stop a host's cancel token asks for once it fired: [`Self::Shutdown`]
+    /// when it fired through its parent, the host's own token, which `roko
+    /// serve` cancels as it shuts down (ASYNC-01); [`Self::Cancel`] when the run
+    /// itself was cancelled (`run_cancel`, `POST /api/plans/{id}/cancel`).
+    #[must_use]
+    pub fn of_cancelled(token: &CancelToken) -> Self {
+        if token.is_cancelled_by_ancestor() {
+            Self::Shutdown
+        } else {
+            Self::Cancel
+        }
+    }
 
     /// Conventional shell status for the signal: 128 + signal number.
     #[must_use]
     pub const fn exit_code(self) -> i32 {
         match self {
             Self::Interrupt | Self::Cancel | Self::TuiClosed => 130,
-            Self::Terminate | Self::Deadline | Self::Conductor | Self::TimeLimit => 143,
+            Self::Terminate
+            | Self::Deadline
+            | Self::Conductor
+            | Self::TimeLimit
+            | Self::Shutdown => 143,
             Self::Hangup => 129,
         }
     }
 
-    /// Signal name, `deadline`, `conductor`, `cancel`, `tui-closed` or
-    /// `time-limit`, for logs, summaries and the checkpoint's stop cause.
+    /// Signal name, `deadline`, `conductor`, `cancel`, `tui-closed`,
+    /// `time-limit` or `shutdown`, for logs, summaries and the checkpoint's
+    /// stop cause.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -216,6 +242,7 @@ impl PlanRunInterrupt {
             Self::Cancel => "cancel",
             Self::TuiClosed => "tui-closed",
             Self::TimeLimit => "time-limit",
+            Self::Shutdown => "shutdown",
         }
     }
 
@@ -232,6 +259,7 @@ impl PlanRunInterrupt {
             Self::Cancel => "a cancel request",
             Self::TuiClosed => "closing the TUI",
             Self::TimeLimit => "the run's time limit ([timeouts] plan_total_secs)",
+            Self::Shutdown => "roko serve's shutdown",
         }
     }
 
@@ -245,6 +273,7 @@ impl PlanRunInterrupt {
             Self::Cancel => 6,
             Self::TuiClosed => 7,
             Self::TimeLimit => 8,
+            Self::Shutdown => 9,
         }
     }
 
@@ -258,6 +287,7 @@ impl PlanRunInterrupt {
             6 => Some(Self::Cancel),
             7 => Some(Self::TuiClosed),
             8 => Some(Self::TimeLimit),
+            9 => Some(Self::Shutdown),
             _ => None,
         }
     }
@@ -282,6 +312,18 @@ impl PlanRunInterruptHandle {
     #[must_use]
     pub fn requested(&self) -> Option<PlanRunInterrupt> {
         PlanRunInterrupt::from_code(self.requested.load(Ordering::SeqCst))
+    }
+
+    /// Stop the run when `cancel`, its host's token for it, fires, with the
+    /// stop [`PlanRunInterrupt::of_cancelled`] gives: a host's run stops when
+    /// the token fires, and leaves the process's signals to its host. Spawns
+    /// the waiting task on the current runtime.
+    pub fn stop_when_cancelled(&self, cancel: CancelToken) {
+        let interrupt = self.clone();
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            interrupt.request(PlanRunInterrupt::of_cancelled(&cancel));
+        });
     }
 
     /// Wait for a stop request and return it, looking every
@@ -458,10 +500,7 @@ fn spawn_forced_exit_deadline(interrupt: PlanRunInterrupt) {
 fn force_exit(interrupt: PlanRunInterrupt, reason: &str) -> ! {
     crate::tui::app::restore_terminal_for_forced_exit();
     restore_redirected_stderr();
-    let killed = signal_processes(
-        roko_agent::process::collect_descendants(std::process::id()),
-        libc::SIGKILL,
-    );
+    let killed = kill_descendants();
     let interrupted = crate::graph_checkpoint::mark_open_checkpoints_interrupted(
         interrupt.label(),
         FORCED_EXIT_CHECKPOINT_TIMEOUT,
@@ -480,6 +519,26 @@ fn force_exit(interrupt: PlanRunInterrupt, reason: &str) -> ! {
         interrupt.label()
     );
     std::process::exit(interrupt.exit_code());
+}
+
+/// Kill every process this one started, and their descendants, with
+/// SIGKILL; returns how many took it.
+///
+/// A process that exits before its runs settled calls it first, so none of
+/// their agents outlives it: a CLI run's forced exit, and `roko serve`'s when
+/// its runs did not stop within its shutdown's grace (ASYNC-01).
+#[cfg(unix)]
+pub fn kill_descendants() -> usize {
+    signal_processes(
+        roko_agent::process::collect_descendants(std::process::id()),
+        libc::SIGKILL,
+    )
+}
+
+/// No processes to signal on this platform.
+#[cfg(not(unix))]
+pub fn kill_descendants() -> usize {
+    0
 }
 
 /// This run's agent processes that are still descendants of this process,
@@ -943,6 +1002,11 @@ pub(crate) async fn run_graph_plan_observed(
         Ok(exit) => graph_run_outcome(Some(exit.code), &interrupt_handle),
         Err(_) => graph_run_outcome(None, &interrupt_handle),
     };
+    // A run ends `interrupted` here only when serve's shutdown stopped it
+    // (`graph_run_outcome`): its end says so, which a serve started later
+    // reports as the run's reason.
+    let reason = (outcome == roko_serve::interrupted_runs::INTERRUPTED)
+        .then(|| roko_serve::interrupted_runs::SERVE_STOPPED_REASON.to_string());
     hub_sender.publish(roko_core::DashboardEvent::RunCompleted {
         run_id: Some(completed_run_id),
         outcome: outcome.to_string(),
@@ -950,6 +1014,7 @@ pub(crate) async fn run_graph_plan_observed(
         cleanup_degraded: false,
         surviving_agent_ids: vec![],
         surviving_agent_pids: vec![],
+        reason,
     });
     status.finish(outcome).await;
     if let Some(events) = events {
@@ -984,25 +1049,25 @@ impl From<i32> for RunExit {
 /// label for `DashboardEvent::RunCompleted`.
 ///
 /// - `"succeeded"`: exit code `EXIT_SUCCESS`.
-/// - `"cancelled"`: a stop request whose exit code matches the returned code
-///   (TUI cancel routes through the same handle via `PlanRunInterrupt`).
+/// - `"interrupted"`: its host's shutdown stopped it
+///   ([`PlanRunInterrupt::Shutdown`], ASYNC-01): nobody cancelled it.
+/// - `"cancelled"`: any other stop request whose exit code matches the
+///   returned code (TUI cancel routes through the same handle via
+///   `PlanRunInterrupt`).
 /// - `"failed"`: an error and every other non-zero exit code.
 ///
 /// A run whose plans ended unverified is `"unverified"`, decided before this.
 fn graph_run_outcome(code: Option<i32>, interrupt: &PlanRunInterruptHandle) -> &'static str {
-    match code {
-        Some(EXIT_SUCCESS) => "succeeded",
-        Some(code) => {
-            if interrupt
-                .requested()
-                .is_some_and(|req| req.exit_code() == code)
-            {
-                "cancelled"
+    match (code, interrupt.requested()) {
+        (Some(EXIT_SUCCESS), _) => "succeeded",
+        (Some(code), Some(stop)) if stop.exit_code() == code => {
+            if stop == PlanRunInterrupt::Shutdown {
+                roko_serve::interrupted_runs::INTERRUPTED
             } else {
-                "failed"
+                "cancelled"
             }
         }
-        None => "failed",
+        _ => "failed",
     }
 }
 

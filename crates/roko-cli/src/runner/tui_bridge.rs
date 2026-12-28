@@ -482,6 +482,7 @@ impl TuiBridge {
                 cleanup_degraded: *cleanup_degraded,
                 surviving_agent_ids: surviving_agent_ids.clone(),
                 surviving_agent_pids: surviving_agent_pids.clone(),
+                reason: None,
             });
         }
         self.sender.publish(DashboardEvent::EventLogEntry {

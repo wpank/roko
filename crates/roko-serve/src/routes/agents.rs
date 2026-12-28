@@ -909,6 +909,9 @@ async fn start_agent(
             timeout_ms: None,
             ledger_path: default_process_session_ledger_path(&state.workdir),
         }),
+        // Its stdout and stderr go where `roko agent start` keeps a
+        // sidecar's, bounded, never into a pipe nobody reads (ASYNC-05).
+        output_dir: Some(state.layout.agent_log_dir(&agent_id)),
         label: agent_id.clone(),
         ..Default::default()
     };

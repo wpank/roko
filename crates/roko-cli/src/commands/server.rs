@@ -46,21 +46,23 @@ pub(crate) enum ServeCmd {
         /// Every roko serve on this machine; busy ones are skipped.
         #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Stop it even while runs are going; they stop too.
+        /// Stop it even while runs are going; they stop too, as interrupted.
         #[arg(long)]
         force: bool,
-        /// Seconds to wait for it to let go of its workspace before SIGKILL.
+        /// Seconds to wait for it to exit before SIGKILL. It stops its runs
+        /// first, which takes up to 10 seconds.
         #[arg(long, value_name = "SECS", default_value_t = 20)]
         timeout: u64,
     },
     /// Restart a project's roko serve on this roko binary, with the flags it
-    /// was started with and its port when that is free again. A serve with
-    /// runs going is left alone unless --force is given.
+    /// was started with and its port when that is free again, once the old
+    /// one has exited. A serve with runs going is left alone unless --force
+    /// is given.
     Restart {
         /// Every roko serve on this machine; busy ones are skipped.
         #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Restart it even while runs are going; they stop.
+        /// Restart it even while runs are going; they stop, as interrupted.
         #[arg(long)]
         force: bool,
     },
@@ -326,7 +328,9 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         let tui_result =
             super::dashboard::cmd_dashboard(cli, None, false, false, Some(state.state_hub.clone()))
                 .await;
-        state.cancel.cancel();
+        // Closing the dashboard stops the server as SIGINT would: its runs
+        // first (ASYNC-01).
+        shut_down(&state, &wd, signal_exit_code("SIGINT")).await;
         match server_handle.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::error!(%e, "server error on shutdown"),
@@ -337,10 +341,11 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         tui_result
     } else {
         // SIGINT, SIGTERM and SIGHUP stop the server gracefully, and so does
-        // its own cancel (`--idle-exit`): it removes serve.json, serve.token
-        // and its registry entry, releases the workspace lock and exits 0
-        // (gap-fb1594, bug-06ac5f). The listeners are installed before the
-        // server starts, so a signal during startup is not lost.
+        // its own cancel (`--idle-exit`): it stops its runs and waits for them
+        // (ASYNC-01), removes serve.json, serve.token and its registry entry,
+        // releases the workspace lock and exits 0 (gap-fb1594, bug-06ac5f).
+        // The listeners are installed before the server starts, so a signal
+        // during startup is not lost.
         let mut signals = ServeSignals::install()?;
         let _claim = roko_cli::cli_signals::claim_termination_signals();
         // Expand run() inline so the portal line is printed after bind.
@@ -354,19 +359,21 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         } else {
             println!("portal: {}", portal_base);
         }
-        tokio::select! {
+        let forced_code = tokio::select! {
             signal = signals.next() => {
                 tracing::info!(signal, "shutting down roko serve");
                 println!("{signal}: shutting down");
+                signal_exit_code(signal)
             }
             () = state.cancel.cancelled() => {
                 tracing::info!("roko serve cancelled itself (idle exit); shutting down");
                 println!("idle: shutting down");
+                signal_exit_code("SIGTERM")
             }
-        }
+        };
         // A second signal while shutting down forces the exit.
         let forced = tokio::spawn(exit_on_second_signal(signals, wd.clone()));
-        state.shutdown().await;
+        shut_down(&state, &wd, forced_code).await;
         match handle.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::error!(%e, "server error on shutdown"),
@@ -456,23 +463,90 @@ impl ServeSignals {
 }
 
 /// After a first signal began the shutdown, a second one ends the process at
-/// once, with its conventional status, after removing what this serve
-/// advertised.
+/// once ([`force_serve_exit`]), with its conventional status.
 async fn exit_on_second_signal(mut signals: ServeSignals, workdir: PathBuf) {
     let signal = signals.next().await;
     tracing::warn!(signal, "second signal while shutting down; exiting now");
-    roko_serve::endpoint::remove_advertisement_if_owned(
+    force_serve_exit(
         &workdir,
-        roko_serve::endpoint::registry_dir().as_deref(),
-        std::process::id(),
+        &format!("{signal} while shutting down"),
+        signal_exit_code(signal),
     );
-    let code = match signal {
+}
+
+/// The conventional status of a process `signal` (`SIGHUP`, `SIGINT` or
+/// `SIGTERM`) ended: 128 + its number.
+fn signal_exit_code(signal: &str) -> i32 {
+    match signal {
         "SIGHUP" => 129,
         "SIGINT" => 130,
         _ => 143,
-    };
+    }
+}
+
+/// Shut `state`'s server down ([`roko_serve::state::AppState::shutdown`]):
+/// stop its runs, which end `interrupted`, and wait for them to settle while
+/// this serve still holds its workspace (ASYNC-01). Runs that did not settle
+/// within the grace end the process at once ([`force_serve_exit`]) with
+/// `code`: otherwise it would go on running their work after it let go of
+/// its workspace.
+async fn shut_down(state: &roko_serve::state::AppState, workdir: &Path, code: i32) {
+    let report = state.shutdown().await;
+    if !report.stopped.is_empty() {
+        println!(
+            "stopped {} run(s), which end interrupted: {}",
+            report.stopped.len(),
+            report.stopped.join(", ")
+        );
+    }
+    if !report.unsettled.is_empty() {
+        force_serve_exit(
+            workdir,
+            &format!(
+                "{} run(s) did not stop within {}s of the shutdown: {}",
+                report.unsettled.len(),
+                roko_serve::state::RUN_SETTLE_GRACE.as_secs(),
+                report.unsettled.join(", ")
+            ),
+            code,
+        );
+    }
+}
+
+/// End this serve now, after `why`, with `code`: kill every process it
+/// started (its runs' agents, its sidecars), mark the running plans'
+/// checkpoints `interrupted`, remove what it advertised, and exit. The
+/// process ends holding the workspace lock, so `roko serve stop` and
+/// `restart` see this serve go only once nothing of it runs (ASYNC-01).
+fn force_serve_exit(workdir: &Path, why: &str, code: i32) -> ! {
+    use roko_cli::graph_execution::plan_runner::{PlanRunInterrupt, kill_descendants};
+
+    let killed = kill_descendants();
+    let marked = roko_cli::graph_checkpoint::mark_open_checkpoints_interrupted(
+        PlanRunInterrupt::Shutdown.label(),
+        FORCED_EXIT_CHECKPOINT_TIMEOUT,
+    );
+    tracing::error!(
+        why,
+        killed,
+        checkpoints_interrupted = marked,
+        "roko serve is exiting now"
+    );
+    eprintln!(
+        "roko serve: exiting now ({why}); killed {killed} process(es) and marked {marked} \
+         checkpoint(s) interrupted"
+    );
+    roko_serve::endpoint::remove_advertisement_if_owned(
+        workdir,
+        roko_serve::endpoint::registry_dir().as_deref(),
+        std::process::id(),
+    );
     std::process::exit(code);
 }
+
+/// How long a forced exit waits to mark the running plans' checkpoints
+/// `interrupted` before it exits without them.
+const FORCED_EXIT_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `roko serve --detach`: start the workdir's server in the background, or
 /// report the one that runs, as a JSON object or short lines (gap-fb1594).
@@ -722,7 +796,16 @@ fn describe_stop(workdir: &Path, outcome: &roko_cli::serve_lifecycle::StopOutcom
 
     let workdir = workdir.display();
     match outcome {
-        StopOutcome::Stopped { pid } => format!("stopped roko serve for {workdir} (pid {pid})"),
+        StopOutcome::Stopped { pid, killed: false } => {
+            format!("stopped roko serve for {workdir} (pid {pid})")
+        }
+        StopOutcome::Stopped { pid, killed: true } => format!(
+            "killed roko serve for {workdir} (pid {pid}): it had not exited after SIGTERM within \
+             the timeout"
+        ),
+        StopOutcome::Survived { pid } => {
+            format!("roko serve for {workdir} (pid {pid}) did not exit, even after SIGKILL")
+        }
         StopOutcome::NotRunning => format!("roko serve is not running for {workdir}"),
         StopOutcome::Busy {
             active_runs: Some(runs),

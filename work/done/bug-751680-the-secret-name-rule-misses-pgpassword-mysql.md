@@ -2,7 +2,7 @@
 id = "bug-751680"
 kind = "bug"
 title = "The secret-name rule misses PGPASSWORD, MYSQL_PWD, *_PASS, *_PAT, *_DSN, NPM_CONFIG__AUTH, DOCKER_AUTH_CONFIG and URLs with a password, so they reach every agent's environment unscrubbed, and free-form config keys such as api_key_prod are no longer redacted"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/child_env"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "07c3718de"
 source = "audit safety-r2 SR2-04 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/safety-r2.md#SR2-04"
 anchors = ["crates/roko-core/src/child_env.rs::is_secret_env_name", "crates/roko-core/src/child_env.rs::is_secret_config_key", "crates/roko-core/src/child_env.rs::CredentialScrub::strips", "crates/roko-fs/src/observability.rs::is_env_file_secret", "crates/roko-core/src/config/loader.rs::redact_secrets_in_toml_keyed"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["gap-9462b3", "bug-6fe6ff"], 
 
 [[verify]]
 command = "grep -qw 'fn a_provider_cli_loses_pgpassword_and_a_url_with_a_password' crates/roko-core/src/child_env.rs && grep -qw 'fn the_bash_tool_drops_credentials_its_allowlist_admits' crates/roko-std/src/tool/builtin/bash.rs && cargo test -p roko-core --lib child_env::tests && cargo test -p roko-std --lib tool::builtin::bash::tests"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T13:58:24Z"
+commit = "07c3718de"
+by = "r3-secret-names (refactor round 3)"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "07c3718de: child_env::is_secret_env_name counts PASS, PWD, PAT and DSN and any word ending in PASSWORD, TOKEN or SECRET (PGPASSWORD), and AUTH, COOKIE and PRIVATE unless the last word names a place, an owner or a mode (SSH_AUTH_SOCK, KEYCLOAK_AUTH_URL, AUTH_MODE, CARGO_REGISTRIES_PRIVATE_INDEX stay settings); PWD and OLDPWD never count. is_secret_env_value (a URL with userinfo; roko-fs observability test moved to roko-core as is_credential_url) drops such a variable from gate, check and provider-CLI environments, proxy variables excepted, and RunScrubber::install registers every such value of roko environment. is_secret_config_key counts api_key, private_key and auth_token anywhere unless the key ends in env; qualifier words stay out of config keys so serve.auth settings stay in the fingerprint; config_fingerprint_golden.json describes the rule and gains a 7th case computed with the reference blake3 package. Red first on HEAD production code: 11 new tests failed (PGPASSWORD and db_pass not secret, api_key_prod not redacted, a provider CLI kept DATABASE_URL and GITHUB_PAT, a check kept GOPROXY with a password, the bash tool printed NPM_CONFIG__AUTH, install left the DATABASE_URL password in clear). Green on the branch tree: rcargo test -p roko-core -p roko-agent -p roko-fs -p roko-std 4849 passed, 0 failed; roko-cli lib 3616 passed, 0 failed, 8 ignored, plus config_secrets, config_show_redact, secret_canary, secrets_and_git_guard_canary and tool_audit_evidence 26 passed; roko-serve route subset 221 passed; clippy -D warnings clean on roko-core, roko-agent, roko-fs, roko-std and roko-cli; nightly fmt. Filed bug-adf799."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "bug-a49f41"
 kind = "bug"
 title = "A showcase session may post the live actions once a config reload turns [showcase] live_enabled on: serve refuses the key only at startup, and the session check reads it on every request"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
@@ -11,6 +11,7 @@ subsystem = ["roko-serve/showcase"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "29e362e00"
 source = "audit safety-r2 SR2-09 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/safety-r2.md#SR2-09"
 anchors = ["crates/roko-serve/src/showcase/scope.rs::session_may_access", "crates/roko-serve/src/routes/middleware.rs::require_showcase_credential", "crates/roko-serve/src/lib.rs::validate_showcase_mode"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["gap-62db53"], supersedes = [
 
 [[verify]]
 command = "grep -q 'const LIVE_POSTS_OPEN: bool = false' crates/roko-serve/src/showcase/scope.rs && grep -qw 'fn showcase_session_cannot_post_live_actions_even_with_live_enabled' crates/roko-serve/src/routes/middleware.rs && grep -qw 'fn live_posts_stay_closed_whatever_live_enabled_says' crates/roko-serve/src/showcase/scope.rs && cargo test -p roko-serve --lib showcase && cargo test -p roko-serve --lib route_guard_snapshot_lists_every_route"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T14:10:30Z"
+commit = "29e362e00"
+forced = false
+evidence = "session_may_access refuses the six LIVE_POSTS through const LIVE_POSTS_OPEN = false (crates/roko-serve/src/showcase/scope.rs), whatever the current config says; the startup refusal (validate_showcase_mode) stays. Red first, on the old check: showcase::scope::tests::live_posts_stay_closed_whatever_live_enabled_says failed (/showcase/runs, live_enabled = true) and routes::middleware::tests::showcase_session_cannot_post_live_actions_even_with_live_enabled got 204 for a session POST /showcase/runs after store_roko_config(live_enabled = true). Green: both pass (403 forbidden_for_session on all six, the admin key still 204), route_guard_snapshot_lists_every_route passes with the break route now -, rcargo test -p roko-core -p roko-serve --lib 1981 and 954 passed, api_integration 72 and route_coverage_matrix 5 passed, clippy -D warnings on roko-core, roko-serve and roko-cli and nightly fmt clean."
 +++
 
 ## Problem

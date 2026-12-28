@@ -19,7 +19,7 @@ pub const DESCRIPTION: &str = "Exit plan-mode and submit the drafted plan for ap
 #[must_use]
 pub fn tool_def() -> ToolDef {
     // Meta-signal with no capability requirements.
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Meta,

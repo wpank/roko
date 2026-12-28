@@ -235,6 +235,8 @@ The permission system fails closed at every decision point:
 - Role not recognized: all tools denied.
 - A tool outside roko-std's own (an MCP server's, a plugin's) that no allow list names: it
   needs what the role's own profile grants.
+- A tool under one of roko-std's names that roko-std did not define: it is not roko-std's, so
+  it needs what the role's own profile grants, and roko-std's registry refuses it.
 
 ---
 

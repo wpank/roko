@@ -23,7 +23,7 @@ pub fn tool_def() -> ToolDef {
     // `todo_write` mutates only in-memory agent state (the todo list),
     // so it intentionally requires *no* capability flags — any role can
     // call it regardless of its `ToolPermissions`.
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Meta,

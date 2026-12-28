@@ -21,7 +21,7 @@ pub const DESCRIPTION: &str = "Find files in the worktree matching a glob patter
 /// Build the [`ToolDef`] for `glob`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Read,

@@ -35,7 +35,7 @@ pub const DESCRIPTION: &str = "Run the project's tests (or a filtered subset) an
 /// Build the [`ToolDef`] for `run_tests`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Exec,

@@ -95,7 +95,8 @@ A tool is refused when
    `[agent.roles.<role>] tools`) does not name it;
 3. it needs a capability that is not granted. The tool loop's grant applies to every tool. A
    tool that is not one of roko-std's sixteen (an MCP server's, a plugin's) needs the role's
-   grant as well, unless a list in 2 names it.
+   grant as well, unless a list in 2 names it. roko-std's sixteen are the definitions roko-std
+   marks as its own (`ToolSource::Std`), not any tool under one of their names.
 
 The role grants a capability when its name rules let it run every one of roko-std's tools that
 needs it: writing, the five file editors; running commands, `bash` and `run_tests`; the network,

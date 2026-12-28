@@ -90,7 +90,7 @@ pub fn get_sub_agent_dispatcher() -> Option<&'static Arc<dyn SubAgentDispatcher>
 /// Build the [`ToolDef`] for `task`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Meta,

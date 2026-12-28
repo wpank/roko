@@ -25,7 +25,7 @@ pub const DESCRIPTION: &str = "Execute a shell command via `bash -c` and return 
 /// Build the [`ToolDef`] for `bash`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Exec,

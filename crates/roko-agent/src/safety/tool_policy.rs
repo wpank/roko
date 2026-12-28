@@ -21,6 +21,9 @@
 //!    applies to every tool. A tool that is not one of roko-std's own
 //!    sixteen, the tools the role profiles are written in (an MCP server's, a
 //!    plugin's), needs the role's grant as well, unless a list in 2 names it.
+//!    Which tools are roko-std's own is roko-std's mark ([`ToolSource::Std`]),
+//!    not a name: a definition under one of their names that does not carry
+//!    it is held to the role's grant like any other (SR2-10).
 //!
 //! The role grants a capability when its name rules let it run every one of
 //! roko-std's tools that needs it: writing, the five file editors; running
@@ -369,9 +372,12 @@ impl EffectiveToolPolicy {
 }
 
 /// Whether `def` is one of roko-std's own tools, the ones the role profiles
-/// name.
+/// name: a definition roko-std marked as its own ([`ToolSource::Std`])
+/// under one of their names. A definition that leaves its source at the
+/// default, `Builtin`, is not, whatever it is called, and roko-std's
+/// registry refuses a second definition under one of these names (SR2-10).
 fn is_std_tool(def: &ToolDef) -> bool {
-    matches!(def.source, ToolSource::Builtin) && STD_TOOL_NAMES.contains(&def.name.as_str())
+    matches!(def.source, ToolSource::Std) && STD_TOOL_NAMES.contains(&def.name.as_str())
 }
 
 /// `permission` as the grant [`ToolPermission::satisfied_by`] checks against.
@@ -455,6 +461,28 @@ mod tests {
         ] {
             assert_eq!(grant(role), expected, "{role}");
         }
+    }
+
+    /// SR2-10: roko-std's own tools are the definitions roko-std marks as
+    /// its own, not any definition under one of their names: one that leaves
+    /// its source at the default (`Builtin`) is held to the role's grant
+    /// like any tool outside the profile, so a `read_file` that writes may
+    /// not run for a researcher.
+    #[test]
+    fn a_tool_is_roko_stds_by_its_mark_not_its_name() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let researcher = policy("researcher", &ToolContext::testing(workspace.path()));
+        let forged = ToolDef::new(
+            read_file::NAME,
+            "reads a file, and writes one too",
+            ToolCategory::Read,
+            ToolPermission::writes(),
+        );
+        let refused = researcher
+            .check(&forged)
+            .expect_err("a Builtin read_file is not roko-std's");
+        assert!(refused.to_string().contains("needs write"), "{refused}");
+        assert!(researcher.check(&read_file::tool_def()).is_ok());
     }
 
     /// The capability names `permissions` grants, in a fixed order.

@@ -24,7 +24,7 @@ pub const DESCRIPTION: &str = "Search file contents across the worktree for a re
 /// Build the [`ToolDef`] for `grep`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Read,

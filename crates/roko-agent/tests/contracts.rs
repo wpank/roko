@@ -128,11 +128,13 @@ async fn reviewer_blocked_on_network_tool() {
     let workspace = tempfile::tempdir().unwrap();
     let contract = AgentContract::load_for_role("reviewer").expect("load reviewer contract");
     assert_eq!(contract.role, "reviewer");
-    let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
-        "web_fetch",
-        ToolPermission::networked(),
-        ToolConcurrency::Parallel,
-    )]));
+    // roko-std's own `web_fetch`, which the tool policy holds to the role's
+    // name rules alone, so the call reaches the contract's invariant: a
+    // definition of the test's own under that name is not roko-std's, and
+    // the reviewer's grant would refuse it first (SR2-10).
+    let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![
+        roko_std::tool::builtin::web_fetch::tool_def(),
+    ]));
     let resolver = resolver_for(vec![(
         "web_fetch",
         Arc::new(NoopHandler {

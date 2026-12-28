@@ -867,7 +867,9 @@ refuses a tool when:
    plugin's, also needs the role's own grant, unless a list in 2 names it. The
    role grants a capability when it may run every roko-std tool that needs it,
    so a researcher, which may not edit files, may not call an MCP server's
-   `write_file` either.
+   `write_file` either. roko-std's own tools are the definitions roko-std
+   marks as its own (`ToolSource::Std`), not any tool that takes one of their
+   names; roko-std's registry refuses such a tool (SR2-10).
 
 A role roko ships no contract for gets the restricted contract, whose empty
 `allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names

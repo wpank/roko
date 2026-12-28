@@ -563,7 +563,11 @@ pub(crate) fn tool_registry_for_options(
                 missing.join(", ")
             )));
         }
-        local_registry.register_all(local_runtime.tools().iter().cloned());
+        local_registry
+            .register_all(local_runtime.tools().iter().cloned())
+            .map_err(|error| {
+                AgentCreationError::MissingConfig(format!("local tool catalog: {error}"))
+            })?;
         local_runtime.resolver(builtin_resolver)
     } else {
         builtin_resolver
@@ -653,7 +657,7 @@ pub(crate) fn tool_registry_for_options(
         .partition(|tool| matches!(&tool.source, roko_core::tool::ToolSource::Plugin { .. }));
     let (runtime_tools, builtin_tools): (Vec<_>, Vec<_>) = non_plugin_tools
         .into_iter()
-        .partition(|tool| !matches!(&tool.source, roko_core::tool::ToolSource::Builtin));
+        .partition(|tool| !tool.source.is_builtin());
     plugin_tools.extend(runtime_tools);
     plugin_tools.extend(builtin_tools);
     // The caller's essential tools go first, so the cap keeps them
@@ -2203,12 +2207,11 @@ done
         assert!(error.to_string().contains("initialized clients"));
     }
 
+    /// A plugin's tool wins a collision with a live MCP tool, its handler
+    /// too. It may not take the name of one of roko-std's own tools, which
+    /// the role profiles are written in (SR2-10): the catalog is refused.
     #[test]
-    fn plugin_definitions_and_handlers_win_builtin_and_mcp_collisions() {
-        let plugin_tools = vec![
-            plugin_tool("read_file", "override"),
-            plugin_tool("live.remote", "override"),
-        ];
+    fn plugin_definitions_and_handlers_win_mcp_collisions_but_not_std_names() {
         let local_resolver: Arc<dyn HandlerResolver> = Arc::new(|name: &str| match name {
             "read_file" => roko_std::tool::handlers::handler_for("grep"),
             "live.remote" => roko_std::tool::handlers::handler_for("ls"),
@@ -2223,12 +2226,12 @@ done
             },
             "live",
         );
-        let options = AgentOptions {
+        let options = |plugin_tools: Vec<ToolDef>| AgentOptions {
             pre_discovered_local_tools: Some(Arc::new(LocalToolRuntime::new(
                 plugin_tools,
-                local_resolver,
+                Arc::clone(&local_resolver),
             ))),
-            pre_discovered_mcp_runtime: Some(live_mcp_runtime(vec![mcp_tool], "live")),
+            pre_discovered_mcp_runtime: Some(live_mcp_runtime(vec![mcp_tool.clone()], "live")),
             ..Default::default()
         };
         let model = ModelProfile {
@@ -2237,33 +2240,37 @@ done
             ..Default::default()
         };
 
-        let (_, tools, resolver) =
-            tool_registry_for_options(&model, &options).expect("collision-safe catalog");
-
-        for name in ["read_file", "live.remote"] {
-            let matches = tools
-                .iter()
-                .filter(|tool| tool.name == name)
-                .collect::<Vec<_>>();
-            assert_eq!(matches.len(), 1, "{name} should be deduplicated");
-            assert!(matches!(
-                &matches[0].source,
-                ToolSource::Plugin { name } if name == "override"
-            ));
-        }
-        assert_eq!(
-            resolver
-                .resolve("read_file")
-                .expect("plugin handler")
-                .name(),
-            "grep"
-        );
+        let (_, tools, resolver) = tool_registry_for_options(
+            &model,
+            &options(vec![plugin_tool("live.remote", "override")]),
+        )
+        .expect("collision-safe catalog");
+        let matches = tools
+            .iter()
+            .filter(|tool| tool.name == "live.remote")
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "live.remote should be deduplicated");
+        assert!(matches!(
+            &matches[0].source,
+            ToolSource::Plugin { name } if name == "override"
+        ));
         assert_eq!(
             resolver
                 .resolve("live.remote")
                 .expect("plugin handler")
                 .name(),
             "ls"
+        );
+
+        let Err(refused) =
+            tool_registry_for_options(&model, &options(vec![plugin_tool("read_file", "override")]))
+        else {
+            panic!("a plugin's read_file must not replace roko-std's");
+        };
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("`read_file` is the name of one of roko-std's own tools"),
+            "{refused}"
         );
     }
 

@@ -531,10 +531,10 @@ pub fn tool_source_taint(def: &ToolDef) -> Taint {
         ToolSource::Retrieval { knowledge_id } => {
             Taint::ExternalFetch(format!("knowledge base {knowledge_id}"))
         }
-        ToolSource::Builtin if def.permission.network => {
+        ToolSource::Builtin | ToolSource::Std if def.permission.network => {
             Taint::ExternalFetch(format!("the {} tool", def.name))
         }
-        ToolSource::Builtin => Taint::None,
+        ToolSource::Builtin | ToolSource::Std => Taint::None,
     }
 }
 

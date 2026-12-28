@@ -1373,8 +1373,10 @@ fn tool_result_taint(def: &ToolDef) -> CamelTaintLevel {
         | ToolSource::WebSearch { .. }
         | ToolSource::Retrieval { .. }
         | ToolSource::Plugin { .. } => CamelTaintLevel::Untrusted,
-        ToolSource::Builtin if def.permission.network => CamelTaintLevel::Untrusted,
-        ToolSource::Builtin => CamelTaintLevel::Local,
+        ToolSource::Builtin | ToolSource::Std if def.permission.network => {
+            CamelTaintLevel::Untrusted
+        }
+        ToolSource::Builtin | ToolSource::Std => CamelTaintLevel::Local,
     }
 }
 
@@ -3113,7 +3115,7 @@ mod tests {
         };
         let mut defs: Vec<ToolDef> = roko_std::tool::builtin::ROKO_BUILTIN_TOOLS
             .iter()
-            .filter(|def| matches!(def.source, ToolSource::Builtin))
+            .filter(|def| matches!(def.source, ToolSource::Std))
             .cloned()
             .collect();
         defs.extend([

@@ -50,7 +50,9 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
   sibling.
 - A line of `knowledge.jsonl` that does not parse (a torn line, a newer binary's entry in a shape this one does not
   know, bytes that are not UTF-8) is skipped by reads, with a warning, and kept byte for byte by every rewrite, after
-  the entries: no rewrite deletes what it did not understand. Imports and exports refuse such a store.
+  the entries: no rewrite deletes what it did not understand. Imports and exports refuse such a store. An append
+  after a torn last line starts on a new line, so the rows it adds read; the confirmations, held confirmations and
+  retirement logs append the same way.
 - A guarded run's entries are invisible to other runs until its batch commits. The batch commits only when the run
   delivered every plan it set out to (`Delivery`); a rollback deletes the entries.
 - A retired entry stays retired whatever writes it back (a restore, an import, a sync, a rollback): every read applies

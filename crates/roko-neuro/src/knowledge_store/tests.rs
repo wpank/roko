@@ -2878,6 +2878,137 @@ mod tests {
         assert_rewrites_keep(&[b"{\"id\":\"bytes\",\"content\":\"\xff\xfe\"}"]);
     }
 
+    /// The torn last line a crash left in a store's file: an entry cut
+    /// short, with no newline after it.
+    const TORN: &[u8] = br#"{"id":"torn","kind":"insight","content":"cut sh"#;
+
+    /// Whether `path` holds [`TORN`] as a line of its own.
+    fn keeps_the_torn_line(path: &Path) -> bool {
+        let bytes = std::fs::read(path).expect("read the file");
+        bytes.split(|byte| *byte == b'\n').any(|line| line == TORN)
+    }
+
+    /// bug-055ab1: an entry ingested after a crash tore the store's last
+    /// line reads, and the torn line stays in the file as a line of its own.
+    #[test]
+    fn an_entry_appended_after_a_torn_line_reads() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = KnowledgeStore::new(dir.path().join("knowledge.jsonl"));
+        let now = Utc::now();
+        let kept = entry(
+            KnowledgeKind::Insight,
+            "kept",
+            "retry flaky network tests with backoff",
+            &["network"],
+            0.9,
+            &["ep-1"],
+            now,
+        );
+        let mut file = store_line(&kept).into_bytes();
+        file.push(b'\n');
+        file.extend_from_slice(TORN);
+        std::fs::write(store.path(), &file).expect("seed the store");
+
+        // Unrelated to `kept`, so it confirms nothing and the ingest appends
+        // without rewriting the file first.
+        let new = entry(
+            KnowledgeKind::Insight,
+            "new",
+            "PostgreSQL requires VACUUM for dead tuple cleanup",
+            &["postgres", "maintenance"],
+            0.9,
+            &["ep-2"],
+            now,
+        );
+        store.ingest(vec![new]).expect("ingest");
+
+        let mut ids: Vec<String> = store
+            .read_all()
+            .expect("read")
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["kept", "new"]);
+        assert!(keeps_the_torn_line(store.path()));
+    }
+
+    /// bug-055ab1: a confirmation recorded after a crash tore the
+    /// confirmations log's last line reads.
+    #[test]
+    fn a_confirmation_appended_after_a_torn_line_reads() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = KnowledgeStore::new(tmp.path().join("neuro").join("knowledge.jsonl"));
+        let now = Utc::now();
+        std::fs::create_dir_all(tmp.path().join("neuro")).expect("the store's directory");
+        std::fs::write(store.confirmations_path(), TORN).expect("seed the log");
+
+        for (id, content, confidence, episode) in [
+            (
+                "k1",
+                "Rust async actors are useful for concurrent pipelines",
+                1.0,
+                "ep-a",
+            ),
+            (
+                "k2",
+                "Rust async runtime handles concurrent execution well",
+                0.9,
+                "ep-b",
+            ),
+        ] {
+            store
+                .add(entry(
+                    KnowledgeKind::Insight,
+                    id,
+                    content,
+                    &["rust", "async"],
+                    confidence,
+                    &[episode],
+                    now,
+                ))
+                .expect("add");
+        }
+
+        let records = store.read_confirmations().expect("read confirmations");
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].confirmed_entry_id, "k1");
+        assert_eq!(records[0].confirming_entry_id, "k2");
+        assert!(keeps_the_torn_line(&store.confirmations_path()));
+    }
+
+    /// bug-055ab1: a retirement recorded after a crash tore the retirement
+    /// ledger's last line holds, in the ledger as in the store.
+    #[test]
+    fn a_retirement_appended_after_a_torn_line_reads() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = KnowledgeStore::new(dir.path().join("knowledge.jsonl"));
+        let gamed = entry(
+            KnowledgeKind::Insight,
+            "gamed",
+            "showcase renders come out quiet",
+            &["showcase"],
+            0.9,
+            &["ep-1"],
+            Utc::now(),
+        );
+        std::fs::write(store.path(), format!("{}\n", store_line(&gamed))).expect("seed the store");
+        std::fs::write(store.retired_path(), TORN).expect("seed the ledger");
+
+        store
+            .retire("gamed", "a gamed pass taught it", "human", dir.path())
+            .expect("retire");
+
+        let retired: Vec<String> = store
+            .retirements()
+            .expect("the ledger")
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(retired, ["gamed"]);
+        assert!(keeps_the_torn_line(&store.retired_path()));
+    }
+
     /// DUR-03: an entry whose kind and tier a newer binary added reads, and
     /// a rewrite writes both names back as they were.
     #[test]

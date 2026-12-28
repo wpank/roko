@@ -14,8 +14,8 @@
 //! is a signal for that person.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -243,18 +243,9 @@ impl KnowledgeStore {
     /// Append `row` to the ledger.
     fn append_retirement(&self, row: &RetirementRow) -> Result<()> {
         let path = self.retired_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .with_context(|| format!("open {}", path.display()))?;
         let mut line = serde_json::to_string(row).context("serialize a retirement")?;
         line.push('\n');
-        file.write_all(line.as_bytes())
-            .and_then(|()| file.sync_all())
+        super::append_rows(&path, line.as_bytes())
             .with_context(|| format!("append to {}", path.display()))
     }
 }

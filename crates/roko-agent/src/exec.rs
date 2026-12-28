@@ -16,7 +16,8 @@ use crate::process::{
 use crate::provider::codex_cli::stream::parse_stream_line as parse_codex_line;
 use crate::provider::error_classify::{ProviderExhaustion, detect_provider_exhaustion};
 use crate::runtime_events::AgentRuntimeEvent;
-use crate::safety::SafetyLayer;
+use crate::safety::tool_policy::tool_loop_grant;
+use crate::safety::{EffectiveToolPolicy, SafetyLayer, role_network};
 use crate::usage::{Usage, UsageObservation, UsageSource};
 use async_trait::async_trait;
 use roko_core::child_env::CredentialScrub;
@@ -168,17 +169,29 @@ impl CodexOperationPolicy {
     /// - If `allowed_tools` is `Some([…])`, only operations whose tool names
     ///   appear in the allowlist are permitted.
     /// - `ForbiddenTools` governance rules are always applied as a denylist.
-    /// - Web search is denied unless the contract permits the network.
+    /// - Web search is denied unless the role may reach the network
+    ///   ([`role_network`]: the researcher, unless its contract keeps it off).
+    /// - An MCP call is denied unless the role's grant (its role grant within
+    ///   its tool loop's, [`EffectiveToolPolicy::granted`]) covers writing and
+    ///   the network. Codex calls the MCP servers of the user's own Codex
+    ///   configuration, which roko never lists or ranks and whose annotations
+    ///   it never sees, so a call is held to the MCP spec's defaults (the tool
+    ///   may write and reaches the open world), as the Claude CLI's hook holds
+    ///   an MCP call. No bundled role's grant covers both.
     ///
     /// [`AgentContract`]: crate::safety::contract::AgentContract
     #[must_use]
     pub fn from_contract(contract: &crate::safety::contract::AgentContract) -> Self {
         let forbidden = contract.forbidden_tool_names();
-        let offline = !contract.permits_network();
+        let offline = !role_network(contract);
+        let grant =
+            EffectiveToolPolicy::of_contract(contract, tool_loop_grant(Some(contract))).granted();
+        let no_mcp = !(grant.write && grant.network);
         let denied: Vec<CodexOperationType> = ALL_CODEX_OPERATION_TYPES
             .iter()
             .filter(|op| {
                 (offline && **op == CodexOperationType::WebSearch)
+                    || (no_mcp && **op == CodexOperationType::McpToolCall)
                     || forbidden.iter().any(|name| op.matches_tool_name(name))
             })
             .cloned()
@@ -1681,9 +1694,12 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_inp
         assert!(!restricted.permits(&CodexOperationType::CommandExecution));
         assert!(!restricted.permits(&CodexOperationType::FileChange));
 
+        // A contract that forbids nothing still keeps a run whose role may
+        // not reach the network off it, and off MCP servers (gap-1149ce).
         let open = CodexOperationPolicy::from_contract(&AgentContract::default());
-        assert!(!open.has_constraints());
         assert!(open.permits(&CodexOperationType::CommandExecution));
+        assert!(open.permits(&CodexOperationType::FileChange));
+        assert_eq!(open.denied_operations(), ["web_search", "mcp_tool_call"]);
     }
 
     #[test]
@@ -1728,6 +1744,8 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_inp
     /// gap-baab0a: web search and MCP calls are Codex operations a contract
     /// governs too. A role kept off the network may not search, and a
     /// forbidden MCP tool denies Codex's MCP calls, which it can't tell apart.
+    /// A researcher's contract with none of its profile's denials grants
+    /// writing and the network, so it is the one that may call MCP tools.
     #[test]
     fn codex_policy_covers_web_search_and_mcp_calls() {
         use crate::safety::contract::{AgentContract, GovernanceRule, Invariant};
@@ -1741,22 +1759,26 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_inp
         };
         let policy = CodexOperationPolicy::from_contract(&implementer);
         assert!(!policy.permits(&CodexOperationType::WebSearch));
-        assert!(policy.permits(&CodexOperationType::McpToolCall));
 
+        let open = AgentContract {
+            role: "researcher".into(),
+            ..AgentContract::default()
+        };
+        let policy = CodexOperationPolicy::from_contract(&open);
+        assert!(policy.permits(&CodexOperationType::WebSearch));
+        assert!(policy.permits(&CodexOperationType::McpToolCall));
         let offline = AgentContract {
             invariants: vec![Invariant::NoNetworkAccess],
-            ..AgentContract::default()
+            ..open.clone()
         };
         let policy = CodexOperationPolicy::from_contract(&offline);
         assert!(!policy.permits(&CodexOperationType::WebSearch));
-        let open = CodexOperationPolicy::from_contract(&AgentContract::default());
-        assert!(open.permits(&CodexOperationType::WebSearch));
 
         let forbids_one_mcp_tool = AgentContract {
             governance: vec![GovernanceRule::ForbiddenTools(vec![
                 "mcp__github__delete_repo".into(),
             ])],
-            ..AgentContract::default()
+            ..open
         };
         let policy = CodexOperationPolicy::from_contract(&forbids_one_mcp_tool);
         assert!(!policy.permits(&CodexOperationType::McpToolCall));
@@ -1775,6 +1797,33 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_inp
         let violation = codex_line_violation(mcp, &deny_all, None);
         let expected = "mcp_tool_call denied by policy: github/delete_repo";
         assert_eq!(violation.as_deref(), Some(expected));
+    }
+
+    /// bug-1c8d6f (gap-1149ce): the broker holds a Codex run to its role's
+    /// network. A strategist, an auto-fixer or an implementer may not search
+    /// the web, a researcher may. No role may call an MCP tool: Codex calls
+    /// the servers of the user's own Codex configuration, which roko never
+    /// lists or ranks, so a call is held to the MCP spec's defaults (it may
+    /// write and reaches the open world), which no role's grant covers.
+    #[test]
+    fn codex_web_search_is_the_researchers_and_mcp_calls_are_nobodys() {
+        use crate::safety::contract::AgentContract;
+
+        for (role, searches) in [
+            ("strategist", false),
+            ("auto-fixer", false),
+            ("implementer", false),
+            ("researcher", true),
+        ] {
+            let contract = AgentContract::load_for_role(role).expect("bundled contract");
+            let policy = CodexOperationPolicy::from_contract(&contract);
+            assert_eq!(
+                policy.permits(&CodexOperationType::WebSearch),
+                searches,
+                "{role}"
+            );
+            assert!(!policy.permits(&CodexOperationType::McpToolCall), "{role}");
+        }
     }
 
     /// gap-baab0a: a file change the policy permits must still stay inside

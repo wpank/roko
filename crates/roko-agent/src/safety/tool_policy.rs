@@ -132,6 +132,24 @@ pub(crate) fn tool_loop_grant(contract: Option<&AgentContract>) -> ToolPermissio
     }
 }
 
+/// Whether an agent run under `contract` may reach the network, whoever runs
+/// its tools: the network of its tool loop's grant ([`tool_loop_grant`]),
+/// the researcher's alone and only while its contract does not keep it off.
+///
+/// roko's own tool loop holds every call to that grant. A CLI provider runs
+/// its own tools, which roko's loop never sees, so its adapter reads this
+/// answer to switch the CLI's web tools and network off: the Claude CLI
+/// denies `WebFetch` and `WebSearch`, Codex's sandbox loses its network and
+/// web search (and its operation broker stops a search), and the Gemini CLI's
+/// settings leave out `web_fetch` and `google_web_search`. So a strategist,
+/// an architect or an auto-fixer, whose contracts forbid no web tool, is kept
+/// off the network on those CLIs as in roko's own loop (gap-1149ce, Will's
+/// decision of 2026-12-17: the network stays the researcher's).
+#[must_use]
+pub fn role_network(contract: &AgentContract) -> bool {
+    tool_loop_grant(Some(contract)).network
+}
+
 /// The tools a role needs to be allowed to read with ([`EffectiveToolPolicy`]).
 const READ_TOOLS: [&str; 4] = [read_file::NAME, grep::NAME, glob::NAME, ls::NAME];
 

@@ -2,14 +2,16 @@
 id = "bug-6811e4"
 kind = "bug"
 title = "The Claude CLI's MCP hook judges every MCP tool as unannotated and applies no server tier, so under a contract an implementer may call no MCP tool, not even a read-only one"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "M"
 subsystem = ["roko-agent/claude-cli"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "bfbd57098"
 source = "audit safety-r2 SR2-06 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/safety-r2.md#SR2-06"
 anchors = ["crates/roko-agent/src/claude_cli_agent/hook.rs::mcp_verdict", "crates/roko-agent/src/claude_cli_agent/mcp_grants.rs::resolve", "crates/roko-agent/src/mcp/config.rs::check_server_names"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = ["gap-6cbbe6", "bug-fce8cc", "
 
 [[verify]]
 command = "grep -rqw 'fn an_implementer_may_call_a_read_only_mcp_tool' crates/roko-agent/src && grep -rqw 'fn a_sandboxed_servers_annotated_write_tool_is_refused_by_tier' crates/roko-agent/src && grep -rqw 'fn loading_a_config_refuses_a_server_name_with_a_double_underscore' crates/roko-agent/src && grep -rqw 'fn a_run_under_a_contract_hands_its_mcp_hook_the_servers_tools' crates/roko-agent/src && cargo test -p roko-agent --lib -- an_implementer_may_call_a_read_only_mcp_tool a_sandboxed_servers_annotated_write_tool_is_refused_by_tier loading_a_config_refuses_a_server_name_with_a_double_underscore a_run_under_a_contract_hands_its_mcp_hook_the_servers_tools"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:30:29Z"
+commit = "bfbd57098"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "bfbd57098: a Claude CLI run under a contract lists its MCP servers tools when it starts (claude_cli_agent/mcp_grants.rs resolve, through bridge::list_mcp_server_tools, cached per config text for the process, not cached when a server failed), and writes each tool permission bits from its annotations and each server tier into a file of the run own, which the MCP hook command line names with its SHA-256 (McpToolGrants::write; the hook reads it only while the digest matches, read_verified). hook::mcp_verdict checks the role tool policy with the real bits, then check_tool_tier (tier_refusal shared with roko loop); an unlisted tool keeps the MCP defaults on its server tier, sandboxed when unknown. mcp/config.rs check_server_names refuses a server name with __ at load (ConfigError::InvalidServerName), and roko config mcp add refuses one. The bug-fce8cc exact-name rule is unchanged. Red first on the warm roko binary: implementer plus mcp__code__search was BLOCKED (needs write and network); green after: an_implementer_may_call_a_read_only_mcp_tool, a_sandboxed_servers_annotated_write_tool_is_refused_by_tier, a_run_under_a_contract_hands_its_mcp_hook_the_servers_tools, loading_a_config_refuses_a_server_name_with_a_double_underscore, and roko-cli claude_hook the_mcp_hook_judges_a_call_by_the_run_s_grants on the built binary. rcargo test -p roko-agent 2274 passed 0 failed 28 ignored; -p roko-acp 253; roko-cli --lib dispatch 717, --test claude_hook 6, --bin roko commands::mcp 1; clippy on roko-agent, roko-acp, roko-cli -D warnings clean; nightly fmt."
 +++
 
 ## Problem

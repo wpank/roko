@@ -537,8 +537,9 @@ async fn settle_if_process_gone(state: &AppState, run_id: &str) -> Result<(), Ap
 /// read: what a read of it is keyed by.
 type FileMark = Option<(u64, SystemTime)>;
 
-/// What run `run_id`'s summary ([`summarize_run`]) is read from, as one look
-/// found it (ASYNC-09): what this server holds of the run in memory, the
+/// What a run's summary ([`summarize_run`]) is read from, as one look found it.
+///
+/// That is (ASYNC-09): what this server holds of the run in memory, the
 /// config the summary reads, where its event index's complete rows ended, and
 /// the size and modification time of each file of its run directory (its
 /// records, manifest and census) and of the workspace's `learn/costs.jsonl`

@@ -2314,9 +2314,10 @@ impl AppState {
     }
 }
 
-/// Serializable snapshot of server state that survives restarts, in
-/// `.roko/state/server-state.json`. A snapshot an older serve wrote also has
-/// `template_runs`, a record per webhook dispatch and worker callback that
+/// Serializable snapshot of server state that survives restarts.
+///
+/// It is `.roko/state/server-state.json`. A snapshot an older serve wrote also
+/// has `template_runs`, a record per webhook dispatch and worker callback that
 /// nothing read (ASYNC-07); it is ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServerStateSnapshot {

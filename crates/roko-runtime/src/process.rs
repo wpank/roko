@@ -570,17 +570,17 @@ pub struct ProcessSnapshot {
     pub timeout_ms: Option<u64>,
 }
 
-/// A handle to a managed child process. The child itself belongs to the task
-/// that waits for it ([`watch_child`]): the handle asks that task to stop or
-/// kill it, and reads the exit the task saw. Dropping the handle kills the
-/// child, as dropping the child would.
+/// A handle to a managed child process.
+///
+/// The child itself belongs to the task that waits for it ([`watch_child`]):
+/// the handle asks that task to stop or kill it, and reads the exit the task
+/// saw. Dropping the handle kills the child, as dropping the child would.
 pub struct ProcessHandle {
     /// Internal unique identifier.
     pub id: ProcessId,
     /// Human-readable label.
     pub label: String,
     os_pid: Option<u32>,
-    grace_period: Duration,
     cancel: CancelToken,
     spawn_config: SpawnConfig,
     session: Option<ProcessSessionConfig>,
@@ -1113,7 +1113,6 @@ impl ProcessSupervisor {
             id,
             label: label.clone(),
             os_pid,
-            grace_period: config.grace_period,
             cancel: child_cancel,
             spawn_config,
             session,

@@ -112,11 +112,11 @@ pub fn refused_rows(run_id: &str, message: &str, reason: &str, duration_ms: u64)
     rows
 }
 
-/// The rows that end run `run_id`, which never started: an `error` row with
-/// `message` when one says why, then a `run_completed` row with `outcome`,
-/// `reason` when one is given, and `duration_ms`.
+/// The rows that end run `run_id`, which never started.
 ///
-/// A run refused at its start ends [`REFUSED`] ([`refused_rows`]); a queued
+/// They are an `error` row with `message` when one says why, then a
+/// `run_completed` row with `outcome`, `reason` when one is given, and
+/// `duration_ms`. A run refused at its start ends [`REFUSED`] ([`refused_rows`]); a queued
 /// run that was cancelled ends `cancelled`; one waiting in the queue when serve
 /// stopped ends [`INTERRUPTED`](crate::interrupted_runs::INTERRUPTED), with
 /// [`SERVE_STOPPED_BEFORE_START_REASON`](crate::interrupted_runs::SERVE_STOPPED_BEFORE_START_REASON)

@@ -752,10 +752,11 @@ impl Drop for AdmittedCall {
     }
 }
 
-/// A call [`ProviderRateLimiter::admit`] held back: its provider is at the
-/// calls at once it showed it takes, or other calls wait before it. It holds
-/// the call's place in the endpoint's queue: [`Self::admitted`] waits for its
-/// turn, and dropping it leaves the queue.
+/// A call [`ProviderRateLimiter::admit`] held back, and its place in the queue.
+///
+/// Its provider is at the calls at once it showed it takes, or other calls
+/// wait before it. [`Self::admitted`] waits for its turn; dropping it leaves
+/// the queue.
 #[derive(Debug)]
 pub struct HeldCall {
     /// The provider's endpoint.
@@ -770,10 +771,12 @@ pub struct HeldCall {
 }
 
 impl HeldCall {
-    /// Wait for the call's turn: a slot that a call in flight frees, or that
-    /// the learned limit opens as it lapses. Cancel-safe: a call that stops
-    /// waiting keeps its place until it drops. A call has one turn, so this
-    /// is awaited until it returns, and not again.
+    /// Wait for the call's turn.
+    ///
+    /// The turn is a slot that a call in flight frees, or that the learned
+    /// limit opens as it lapses. Cancel-safe: a call that stops waiting keeps
+    /// its place until it drops. A call has one turn, so this is awaited until
+    /// it returns, and not again.
     pub async fn admitted(&mut self) -> AdmittedCall {
         enum Woke {
             Admitted(AdmittedCall),

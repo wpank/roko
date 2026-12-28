@@ -2,16 +2,16 @@
 id = "bug-df0e79"
 kind = "bug"
 title = "A dead CLI run reads as running forever: only serve settles a run whose process died, so plan status, diagnose and show plans keep saying running, and serve's settle misses the run's events id"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "visibility"
 size = "M"
 subsystem = ["roko-cli/commands", "roko-serve/runs"]
 created = 2026-10-26
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "1fa201da0"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask"
 discovered_from = "agent:roko-recovery (round v7, 4d22b94e8)"
 anchors = ["crates/roko-serve/src/interrupted_runs.rs::settle", "crates/roko-cli/src/commands/diagnose.rs::build_report", "crates/roko-cli/src/commands/plan.rs::plan_status", "crates/roko-cli/src/commands/plan.rs::plan_status_label", "crates/roko-cli/src/graph_checkpoint/inspect.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan"]
@@ -19,6 +19,14 @@ links = { depends_on = ["bug-c872f6"], blocks = [], related = ["bug-dceafd"], su
 
 [[verify]]
 command = "grep -rqw 'fn a_resume_records_the_dead_invocations_interruption' crates/roko-cli/src && grep -rqw 'fn plan_status_reports_a_dead_runs_interruption' crates/roko-cli/src && grep -rqw 'fn global_plan_status_reads_a_dead_runners_status_as_interrupted' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- plan_status_reports_a_dead_runs_interruption global_plan_status_reads_a_dead_runners_status_as_interrupted && cargo test -p roko-cli --lib -- a_resume_records_the_dead_invocations_interruption"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:12:00Z"
+commit = "4fca6163c"
+executor = "claude-agent"
+forced = false
+evidence = "4fca6163c and 644f99930: the global roko plan status reads status.json through read_runner_status, so a file whose writer is gone reads interrupted with no agent running and names the process and the phase it stopped in, and a resume records its dead invocation interruption in the run manifest through interrupted_runs::dead_invocation, which settle shares. Red first: global_plan_status_reads_a_dead_runners_status_as_interrupted (phase dispatch for a dead pid) and a_resume_records_the_dead_invocations_interruption (no interruption recorded) failed and pass. Checked with the branch binary on a status.json naming a reaped pid. The [[verify]] passes as written. roko-cli lib 3655, bin 424, plan_branch_integration 5, graph_timeout_matrix 7, scheduler_canary 2, graph_budget_resume 1, cli_fallback 27, attempt_diff_canary 2, honest_verdicts_canary 1; roko-serve lib 967; clippy clean. Not rerun: the kill matrix E4."
 +++
 
 ## Problem
@@ -107,3 +115,5 @@ What's left:
   - The roko-recovery p1: what a resume does after a kill.
 
 2026-12-22 sweep (main 0fce7fe60): 167ddf269 (bug-c872f6) landed after the progress note: a single-plan terminal run now takes one id for its records, events and status.json, so serve's settle closes the manifest and the run index under that id. The kill matrix's E4 still has to be rerun to confirm serve's summary reads interrupted (a multi-plan run's plan records keep another id). What remains: (1) the global `roko plan status` (commands/plan.rs plan_status, about line 1379) prints status.json's phase and active agents without checking whether its pid is alive; (2) a resume does not settle the dead invocation first: nothing in roko-cli calls roko_serve::interrupted_runs::settle (graph_checkpoint/inspect.rs:50 only asks run_has_stopped), so a CLI resume still records no interruption.
+
+2026-12-28 (round 3, work/r3-partials, 4fca6163c): the remaining parts are fixed. The global `roko plan status` reads status.json through read_runner_status: a file whose writer is gone reads `interrupted`, with no agent, plan or task running, and names the dead process and the phase it stopped in, in the text and in --json. A resume records its dead invocation's interruption in the run's manifest before opening its own (RunManifests::open, through roko-serve's interrupted_runs::dead_invocation, which settle now shares); it writes no run_completed into the run's index, since the run goes on. Not rerun: the kill matrix's E4 (harness/check.py --only E4); serve's summary of a CLI run under its one id came with bug-c872f6. The [[verify]] names the new status test and runs the resume test in the lib alone.

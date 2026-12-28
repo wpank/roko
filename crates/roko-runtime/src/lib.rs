@@ -19,9 +19,10 @@
 //!
 //! Parked behind cargo features (decision 9201, decision 12): the cognitive
 //! clock (`cognitive-clock`: `heartbeat`, `heartbeat_attention`,
-//! `heartbeat_probes`, `theta_consumer`, `delta_consumer`) and the channel
+//! `heartbeat_probes`, `theta_consumer`, `delta_consumer`), the channel
 //! layer (`channels`: `platforms`, `adapters`, `channel_binding` and the
-//! `reactive_agent` supervisor it runs on).
+//! `reactive_agent` supervisor it runs on) and serve's knowledge demurrage
+//! (`knowledge-decay`: `demurrage_consumer`).
 //!
 //! # Design principles
 //!
@@ -42,6 +43,7 @@ pub mod channel_binding;
 pub mod connector_runtime;
 #[cfg(feature = "cognitive-clock")]
 pub mod delta_consumer;
+#[cfg(feature = "knowledge-decay")]
 pub mod demurrage_consumer;
 pub mod event_bus;
 mod event_log;

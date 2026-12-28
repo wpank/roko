@@ -51,8 +51,8 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `ConnectorRuntime` and `HttpJsonConnector` (`src/connector_runtime.rs`): supervised HTTP JSON transports for
   roko-core's `connector::Connect` contract. Nothing outside this crate's tests starts one.
 - `src/lifecycle.rs`: domain-neutral agent lifecycle records, which roko-cli's knowledge helpers use.
-- `DemurrageConsumer` (`src/demurrage_consumer.rs`): the tick loop of serve's knowledge-demurrage timer, which only
-  roko-serve's parked `knowledge-decay` feature starts.
+- `DemurrageConsumer` (`src/demurrage_consumer.rs`, behind the `knowledge-decay` feature): the tick loop of serve's
+  knowledge-demurrage timer, which only roko-serve's parked `knowledge-decay` feature starts.
 
 ## Invariants and files
 
@@ -90,6 +90,8 @@ Files it reads and writes:
   `heartbeat_probes`, `theta_consumer` and `delta_consumer`: the heartbeat scheduler, `CorticalState`, the theta and
   delta consumers, the attention auction and the heartbeat probes. roko-cli's `cognitive-clock` feature turns it on.
 - `channels` (off by default; parked, decision 9201): the modules `platforms` (`ChatBridge`, `PlatformRegistry`),
+- `knowledge-decay` (off by default; parked, decision 9201): the module `demurrage_consumer`. roko-serve's
+  `knowledge-decay` feature, the one that starts serve's knowledge-demurrage timer, turns it on.
   `adapters` (the stub platform adapters), `channel_binding` (`ChannelBindingRouter`) and the `reactive_agent`
   supervisor they run on. It turns on roko-core's `channels` config types; no other crate forwards it.
 
@@ -98,6 +100,7 @@ Files it reads and writes:
 ```bash
 cargo test -p roko-runtime
 cargo test -p roko-runtime --test process_supervisor
+cargo test -p roko-runtime --features knowledge-decay   # the demurrage consumer's tests
 cargo check -p roko-runtime --features cognitive-clock
 cargo check -p roko-runtime --features channels
 ```

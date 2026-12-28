@@ -391,9 +391,10 @@ with the feature to bring one back. Measurements are in `benchmarks/park/`.
 | `groups` | `roko-cli`, `roko-serve` | Agent groups, membership and pheromone state, and their routes |
 | `relay` | `roko-cli`, `roko-serve` | Relay registration, the subscription and feed relay bridge, the `/relay` proxy |
 | `cognitive-clock` | `roko-cli`, `roko-runtime` | The heartbeat clock, `CorticalState`, the theta and delta consumers and plan-completion sinks, the attention auction, heartbeat probes |
-| `cross-cut-functors` | `roko-compose` | The memory, daimon, dreams and safety functors, natural transformations, `CrossCutArbitrator` |
+| `cross-cut-functors` | `roko-compose` (forwarded to `roko-daimon`) | The memory, daimon, dreams and safety functors, natural transformations, `CrossCutArbitrator` and its arbitration, `ComposeError`, roko-daimon's somatic TA |
 | `spc` | `roko-gate` | CUSUM/EWMA/BOCPD detectors, PELT, Hotelling's T-squared in the adaptive thresholds |
 | `active-inference` | `roko-learn` | The expected-free-energy tier selector |
+| `knowledge-decay` | `roko-cli`, `roko-serve` (forwarded to `roko-runtime`) | `roko serve`'s knowledge-demurrage timer and its `DemurrageConsumer` |
 | `channels` | `roko-core`, `roko-runtime` | The `ChatBridge` contract and `PlatformRegistry`, the six stub platform adapters (Discord, Slack, Matrix, Mattermost, Telegram, WhatsApp), `ChannelBindingRouter`, and the `[[platforms]]` and `[[channels]]` config types; decision 12 parked these files, which were never compiled before |
 
 ### Kernel layer
@@ -779,7 +780,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Marketplace contracts (E38 9/9) | **Complete (contract/stub)** | Artifact/package/publish/economics tested; durable storage remains |
 | Payments (E36 8/8) | **Complete** | x402 batching, MPP sessions, reputation pricing, cost persistence |
 | Config evolution (E42 8/8) | **Complete** | Priority/provenance, 7 invariants, migrations, profiles, transactional reload |
-| Cross-cut functors (E44 8/8) | **Complete** | Memory/Daimon/Dreams/Safety functors, VCG arbitration, gate-failure cascade |
+| Cross-cut functors (E44 8/8) | **Parked** | Memory/Daimon/Dreams/Safety functors, VCG arbitration, gate-failure cascade, behind roko-compose's `cross-cut-functors` (9223); nothing outside roko-compose calls them |
 | GitHub integration (E46 12/12) | **Wired** | Draft PRs, terminal comments/issues, accepted-commit publication |
 | Connectivity/relay (E29 + R01/R02) | **Scoped complete** | HTTP JSON adapter, bounded delivery, atomic cursor restore |
 | Registries/identity | **Local tranche complete** | Transferable identity, TraceRank, gossip, passport/knowledge routes |

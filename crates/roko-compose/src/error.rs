@@ -1,4 +1,8 @@
-//! Crate-level error types for roko-compose.
+//! The error the cross-cut functors return.
+//!
+//! Only the functors parked behind `cross-cut-functors` return a
+//! [`ComposeError`], so the module is parked with them. Prompt assembly
+//! reports its errors as roko-core's `RokoError`.
 
 /// Error from prompt assembly or composition operations.
 #[derive(Debug, thiserror::Error)]

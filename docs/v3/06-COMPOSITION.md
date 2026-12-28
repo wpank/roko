@@ -8,12 +8,13 @@
 
 > **Implementation status (2026-09):** The Composer trait, PromptComposer,
 > 9-layer SystemPromptBuilder, 12 role identities,
-> 9 AttentionBidder variants, VCG allocation with
-> LearningBidder + Thompson sampling, cache alignment markers,
+> 9 AttentionBidder variants, cache alignment markers,
 > affect-guided PAD modulation, complexity-adaptive budgets, and U-shape
 > placement are implemented and shipping. The 10th layer (PEEK orientation
-> cache) is target design. Full VCG payment diagnostics and active inference
-> EFE scoring are designed but not yet wired.
+> cache) is target design. The VCG section allocation and its learning
+> bidders were retired (4218, `5ff47ffde`): every composition strategy runs
+> density-greedy, so the VCG sections below describe the design. Active
+> inference EFE scoring is designed but not yet wired.
 
 ### Implementation sources
 
@@ -23,7 +24,7 @@
 | PromptComposer | `crates/roko-compose/src/prompt.rs` | Greedy budget-fitting, U-shape placement, AttentionBidder enum, VCG auto-select |
 | SystemPromptBuilder | `crates/roko-compose/src/system_prompt_builder.rs` | 9 layers, cache alignment markers, PAD affect guidance, budget profiles, section-effectiveness learning |
 | Role identities | `crates/roko-compose/src/role_identity.rs` | The opening text of each built-in role's system prompt; `RoleSystemPromptSpec` (`role_prompts.rs`) builds the rest |
-| VCG auction | `crates/roko-compose/src/auction.rs` | `vcg_allocate`, `LearningBidder`, `AuctionDiagnostics`, `FairnessConfig`, Pareto check |
+| Cross-cut arbitration | `crates/roko-compose/src/auction.rs`, parked behind `cross-cut-functors` | `CrossCutArbitrator`, `resolve_by_priority`, `resolve_by_vcg` ([33-CROSS-CUTS](33-CROSS-CUTS.md)); the VCG section allocation it held was retired (4218) |
 | Budget system | `crates/roko-compose/src/budget.rs` | `PromptBudget`, `budget_for`, `adaptive_budget_for` |
 
 ---
@@ -1210,7 +1211,7 @@ modulation.
 # Composer and prompt tests
 cargo test -p roko-compose -- prompt
 cargo test -p roko-compose -- system_prompt_builder
-cargo test -p roko-compose -- auction
+cargo test -p roko-compose --features cross-cut-functors -- auction
 cargo test -p roko-compose -- role_prompts
 
 # Full compose crate

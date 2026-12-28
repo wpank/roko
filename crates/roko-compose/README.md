@@ -76,8 +76,10 @@ let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000),
 - `hdc` (default): turns on roko-neuro's `hdc` feature, and compiles `PromptComposer::with_hdc_dedup`, an opt-in
   filter of duplicate sections that no caller in the workspace turns on.
 - `cross-cut-functors` (off by default; parked, decision 9201): the cross-cut functors (`cross_cut`,
-  `memory_functor`, `daimon_functor`, `dreams_functor`, `safety_functor`, `natural_transforms`) and
-  `CrossCutArbitrator`. Nothing outside the crate calls them (decision 9223).
+  `memory_functor`, `daimon_functor`, `dreams_functor`, `safety_functor`, `natural_transforms`),
+  `CrossCutArbitrator` with the arbitration it runs (`auction`), and `ComposeError` (`error`), which only the
+  functors return. Nothing outside the crate calls them (decision 9223). It turns on roko-daimon's own
+  `cross-cut-functors` feature, for the somatic TA the daimon functor reads.
 
 ## Testing
 

@@ -3,6 +3,12 @@
 //! Nexus is a WebSocket relay that sits between roko-serve and remote
 //! surfaces (dashboard, remote TUI). It forwards events and aggregates
 //! heartbeats but does NOT serve as a second backend.
+//!
+//! The health types ([`RelayHealth`] and the types it holds) are compiled in
+//! every build: `GET /api/relay/health` and the relay-stats feed agent report
+//! them, as `Local` when no relay runs. Everything that changes them, the
+//! workspace registration and its heartbeat loop with the data-freshness
+//! updates, needs the parked `relay` feature (9220).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -75,6 +81,7 @@ impl DataFreshness {
     }
 
     /// Mark the data as freshly confirmed from the source.
+    #[cfg(feature = "relay")]
     pub fn mark_confirmed(&mut self) {
         self.last_confirmed_at = now_epoch_secs();
         self.age_secs = 0;
@@ -82,6 +89,7 @@ impl DataFreshness {
     }
 
     /// Recompute age and staleness against the current time.
+    #[cfg(feature = "relay")]
     pub fn check(&mut self) {
         let now = now_epoch_secs();
         self.age_secs = now.saturating_sub(self.last_confirmed_at);
@@ -153,9 +161,6 @@ impl RelayHealth {
 // Workspace registration (roko-serve → relay)
 // ---------------------------------------------------------------------------
 
-// Registration needs the `relay` feature (9220); the health types above
-// stay compiled for `GET /api/relay/health` and the relay-stats feed agent.
-
 #[cfg(feature = "relay")]
 use std::sync::Arc;
 
@@ -196,6 +201,7 @@ fn resolve_public_url(config: &RelayConfig, port: u16) -> String {
 
 /// Extract `scheme://host:port` from a relay URL, stripping any path.
 /// Keeps the original scheme (ws/wss/http/https).
+#[cfg(feature = "relay")]
 pub fn normalize_relay_base_url(url: &str) -> String {
     if let Some(idx) = url.find("://") {
         let after_scheme = &url[idx + 3..];
@@ -432,6 +438,7 @@ mod tests {
         assert_eq!(freshness.age_secs, 0);
     }
 
+    #[cfg(feature = "relay")]
     #[test]
     fn mark_confirmed_resets_staleness() {
         let mut freshness = DataFreshness {
@@ -445,6 +452,7 @@ mod tests {
         assert_eq!(freshness.age_secs, 0);
     }
 
+    #[cfg(feature = "relay")]
     #[test]
     fn check_detects_stale_data() {
         let mut freshness = DataFreshness {
@@ -482,6 +490,7 @@ mod tests {
         assert!(!health.is_healthy());
     }
 
+    #[cfg(feature = "relay")]
     #[test]
     fn relay_health_stale_data_is_not_healthy() {
         let mut freshness = DataFreshness::new(DEFAULT_STALE_THRESHOLD_SECS);

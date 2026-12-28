@@ -39,7 +39,9 @@ mod phase2_stubs;
 /// AffectPolicy adapter for WorkflowEngine integration.
 pub mod policy;
 /// Somatic TA integration: somatic marker bias for oracle predictions,
-/// IIT Phi metric, and PID synergy detection (TA-11).
+/// IIT Phi metric, and PID synergy detection (TA-11). Only roko-compose's
+/// parked daimon functor uses it, so it is parked with it.
+#[cfg(feature = "cross-cut-functors")]
 pub mod somatic_ta;
 
 pub use self::goals::{GoalNode, GoalSeed, GoalStatus, GoalTree};
@@ -53,6 +55,7 @@ pub use self::phase2_stubs::{
     TierBias, TierThresholds, ValidationArc, adjusted_thresholds, contagion,
     contagion_susceptibility, fatigue_response, pad_cosine_similarity,
 };
+#[cfg(feature = "cross-cut-functors")]
 pub use self::somatic_ta::{
     IitPhiMetric, MutualInfoMatrix, SomaticOracleContext, SomaticRetrieval, SomaticRetrievalConfig,
     SubsystemActivity, apply_somatic_confidence_bias, detect_synergy, somatic_confidence_bias,

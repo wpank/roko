@@ -44,7 +44,7 @@ impl ProviderAdapter for CursorCliAdapter {
             return Err(AgentCreationError::InvalidKind(provider.kind));
         }
         // The CLI is held to no contract restriction (see the module doc).
-        refuse_unenforced_contract(self, provider, options)?;
+        refuse_unenforced_contract(self, provider, model, options)?;
 
         let command = provider
             .command

@@ -13,24 +13,62 @@
 //! every MCP tool.
 //!
 //! Each adapter says which of the three it holds its agent to
-//! ([`ProviderAdapter::contract_enforcement`]). A contract that restricts the
-//! agent in a way its adapter cannot hold it to is refused before the agent
-//! exists ([`refuse_unenforced_contract`]): by the agent factory
+//! ([`ProviderAdapter::contract_enforcement`]). A model that searches the web
+//! on its provider's side ([`searches_the_web`]: Perplexity's, and the same
+//! kind of model on another provider) reaches the network whatever its
+//! adapter tells it, so its agent is held to no network ban. A contract that
+//! restricts the agent in a way it cannot be held to is refused before the
+//! agent exists ([`refuse_unenforced_contract`]): by the agent factory
 //! ([`super::create_agent_for_model`]) for every adapter, and by each adapter
-//! that cannot enforce all three in its own `create_agent`, for a caller that
-//! builds through it directly. Graph dispatch asks the same question before
-//! it calls ([`unenforced_restriction`]), so failover moves the task to a
-//! provider that can. Missing safety fails closed: a contract that restricts
-//! nothing runs on any provider, and one that restricts what a provider
-//! cannot enforce never runs there.
+//! whose agent may not be held to all three in its own `create_agent`, for a
+//! caller that builds through it directly. Graph dispatch asks the same
+//! question before it calls ([`unenforced_restriction`]), so failover moves
+//! the task to a provider that can. Missing safety fails closed: a contract
+//! that restricts nothing runs on any provider, and one that restricts what a
+//! provider cannot enforce never runs there. Gemini's Google Search grounding
+//! is a tool the Gemini adapter asks for, so it switches grounding off
+//! instead ([`crate::gemini`]).
 
 use std::fmt;
 
-use roko_core::config::schema::ProviderConfig;
+use roko_core::agent::ProviderKind;
+use roko_core::config::schema::{ModelProfile, ProviderConfig};
 
 use super::{AgentCreationError, AgentOptions, ProviderAdapter, adapter_for_kind};
 use crate::safety::contract::AgentContract;
 use crate::safety::role_network;
+
+/// Whether `provider`'s `model` searches the web on the provider's side,
+/// beyond anything roko tells its agent, on every request:
+///
+/// - every model of Perplexity's API but an embedding one: its Sonar models
+///   search before each answer, and deep research runs many searches;
+/// - a profile that declares Sonar's web-grounded search (`supports_search`),
+///   and a Sonar model on another provider (a `sonar…` slug, or OpenRouter's
+///   `perplexity/…`);
+/// - OpenAI's search models (`…-search-preview`, `…-search-api`), which
+///   search on every chat completion;
+/// - an OpenRouter `:online` model, which runs OpenRouter's web plugin on
+///   every request.
+///
+/// Gemini's Google Search grounding is not among them: it is a tool roko
+/// asks for, and the Gemini adapter asks only for a role that may reach the
+/// network.
+#[must_use]
+pub fn searches_the_web(provider: &ProviderConfig, model: &ModelProfile) -> bool {
+    if model.is_embedding_model {
+        return false;
+    }
+    let slug = model.slug.trim().to_ascii_lowercase();
+    let name = slug.rsplit('/').next().unwrap_or_default();
+    provider.kind == ProviderKind::PerplexityApi
+        || model.supports_search
+        || slug.starts_with("perplexity/")
+        || name.starts_with("sonar")
+        || name.contains("-search-preview")
+        || name.contains("-search-api")
+        || slug.ends_with(":online")
+}
 
 /// One way a contract restricts an agent that runs its own tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,32 +164,67 @@ impl ContractEnforcement {
     }
 }
 
-/// The first restriction of `contract` that the adapter of `provider`'s kind
-/// cannot hold its agent for `provider` to, or `None` when it holds every
-/// one, as it does a contract that restricts nothing.
+/// A restriction of a contract that an agent cannot be held to
+/// ([`unenforced_restriction`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unenforced {
+    /// The restriction.
+    pub restriction: ContractRestriction,
+    /// The agent's model, when it breaks the restriction itself: a model that
+    /// searches the web on the provider's side ([`searches_the_web`]) breaks
+    /// the network ban.
+    pub searching_model: Option<String>,
+}
+
+impl Unenforced {
+    /// What a refusal says the agent cannot be held to, for a contract of
+    /// `role`: "the `<role>` contract's <restriction>", and the model that
+    /// breaks it, as the agent factory's refusal says it.
+    #[must_use]
+    pub fn describe(&self, role: &str) -> String {
+        unenforced_text(role, &self.restriction, self.searching_model.as_deref())
+    }
+}
+
+/// The first restriction of `contract` that an agent of `provider` for
+/// `model` cannot be held to, or `None` when it is held to every one, as it
+/// is to a contract that restricts nothing.
 #[must_use]
 pub fn unenforced_restriction(
     provider: &ProviderConfig,
+    model: &ModelProfile,
     contract: &AgentContract,
-) -> Option<ContractRestriction> {
-    first_unenforced(
-        adapter_for_kind(provider.kind).contract_enforcement(provider),
-        contract,
-    )
+) -> Option<Unenforced> {
+    first_unenforced(adapter_for_kind(provider.kind), provider, model, contract)
 }
 
+/// The first restriction of `contract` that `adapter`'s agent for
+/// `provider`'s `model` is not held to: one the adapter does not hold its
+/// agent to, or the network ban for a model that searches the web on the
+/// provider's side, which nothing the adapter tells it keeps off the network.
 fn first_unenforced(
-    enforcement: ContractEnforcement,
+    adapter: &dyn ProviderAdapter,
+    provider: &ProviderConfig,
+    model: &ModelProfile,
     contract: &AgentContract,
-) -> Option<ContractRestriction> {
+) -> Option<Unenforced> {
+    let enforcement = adapter.contract_enforcement(provider);
+    let searches = searches_the_web(provider, model);
     ContractRestriction::of(contract)
         .into_iter()
-        .find(|restriction| !enforcement.holds(restriction))
+        .find_map(|restriction| {
+            let searched = searches && restriction == ContractRestriction::NoNetwork;
+            (searched || !enforcement.holds(&restriction)).then(|| Unenforced {
+                restriction,
+                searching_model: searched.then(|| model.slug.clone()),
+            })
+        })
 }
 
-/// Refuse to build `adapter`'s agent for `provider` under `options`'
-/// contract when the adapter cannot hold the agent to one of its
-/// restrictions. No contract, or one the adapter enforces whole, passes.
+/// Refuse to build `adapter`'s agent for `provider`'s `model` under
+/// `options`' contract when the agent cannot be held to one of its
+/// restrictions ([`first_unenforced`]). No contract, or one the agent is
+/// held to whole, passes.
 ///
 /// # Errors
 ///
@@ -159,27 +232,42 @@ fn first_unenforced(
 pub(crate) fn refuse_unenforced_contract(
     adapter: &dyn ProviderAdapter,
     provider: &ProviderConfig,
+    model: &ModelProfile,
     options: &AgentOptions,
 ) -> Result<(), AgentCreationError> {
     let Some(contract) = &options.agent_contract else {
         return Ok(());
     };
-    match first_unenforced(adapter.contract_enforcement(provider), contract) {
+    match first_unenforced(adapter, provider, model, contract) {
         None => Ok(()),
-        Some(restriction) => Err(AgentCreationError::ContractUnenforceable {
+        Some(unenforced) => Err(AgentCreationError::ContractUnenforceable {
             provider: adapter.kind(),
             role: contract.role.clone(),
-            restriction,
+            restriction: unenforced.restriction,
+            searching_model: unenforced.searching_model,
         }),
     }
 }
 
-/// "the `<role>` contract's <restriction>", for a refusal's message.
-pub(crate) fn contract_restriction_text(role: &str, restriction: &ContractRestriction) -> String {
-    if role.trim().is_empty() {
+/// "the `<role>` contract's <restriction>", and the model that breaks it
+/// when it searches the web on the provider's side: what a refusal says an
+/// agent cannot be held to.
+pub(crate) fn unenforced_text(
+    role: &str,
+    restriction: &ContractRestriction,
+    searching_model: Option<&str>,
+) -> String {
+    let restriction = if role.trim().is_empty() {
         format!("the contract's {restriction}")
     } else {
         format!("the `{role}` contract's {restriction}")
+    };
+    match searching_model {
+        Some(model) => format!(
+            "{restriction}, which model `{model}` breaks by searching the web on the provider's \
+             side"
+        ),
+        None => restriction,
     }
 }
 
@@ -187,7 +275,6 @@ pub(crate) fn contract_restriction_text(role: &str, restriction: &ContractRestri
 mod tests {
     use super::*;
     use crate::safety::contract::GovernanceRule;
-    use roko_core::agent::ProviderKind;
 
     fn role(name: &str) -> AgentContract {
         AgentContract::load_for_role(name).expect("bundled contract")
@@ -306,28 +393,125 @@ mod tests {
             kind: ProviderKind::CodexCli,
             ..ProviderConfig::default()
         };
-        assert_eq!(unenforced_restriction(&hermes, &unrestricted()), None);
-        assert_eq!(unenforced_restriction(&codex, &unrestricted()), None);
-        let restriction = unenforced_restriction(&hermes, &role("implementer"))
+        let model = ModelProfile::default();
+        assert_eq!(
+            unenforced_restriction(&hermes, &model, &unrestricted()),
+            None
+        );
+        assert_eq!(
+            unenforced_restriction(&codex, &model, &unrestricted()),
+            None
+        );
+        let unenforced = unenforced_restriction(&hermes, &model, &role("implementer"))
             .expect("Hermes cannot hold its agent to forbidden tools");
         assert_eq!(
-            contract_restriction_text("implementer", &restriction),
+            unenforced.describe("implementer"),
             "the `implementer` contract's forbidden tools (ForbiddenTools: web_fetch, web_search)"
         );
         // Codex holds its agent to forbidden tools and the network, not to
         // an allowlist.
-        assert_eq!(unenforced_restriction(&codex, &role("implementer")), None);
+        assert_eq!(
+            unenforced_restriction(&codex, &model, &role("implementer")),
+            None
+        );
         let allowlist = AgentContract {
             allowed_tools: Some(vec!["read_file".to_string()]),
             governance: vec![GovernanceRule::ForbiddenTools(vec!["bash".to_string()])],
             ..unrestricted()
         };
         assert_eq!(
-            unenforced_restriction(&codex, &allowlist),
-            Some(ContractRestriction::ToolAllowlist(vec![
-                "read_file".to_string()
-            ]))
+            unenforced_restriction(&codex, &model, &allowlist),
+            Some(Unenforced {
+                restriction: ContractRestriction::ToolAllowlist(vec!["read_file".to_string()]),
+                searching_model: None,
+            })
         );
+    }
+
+    /// Which models search the web on the provider's side: Perplexity's
+    /// models but an embedding one, Sonar on any provider, OpenAI's search
+    /// models and OpenRouter's `:online` variants. Their agents are held to
+    /// no network ban whatever their adapter holds them to, so the network
+    /// is the restriction a refusal names, with the model; the researcher
+    /// takes them, and any other model takes any role (gap-1149ce).
+    #[test]
+    fn a_model_that_searches_the_web_is_held_to_no_network_ban() {
+        let provider = |kind| ProviderConfig {
+            kind,
+            ..ProviderConfig::default()
+        };
+        let model = |slug: &str| ModelProfile {
+            slug: slug.to_string(),
+            ..ModelProfile::default()
+        };
+        let perplexity = provider(ProviderKind::PerplexityApi);
+        let compat = provider(ProviderKind::OpenAiCompat);
+        let searching = [
+            (&perplexity, model("sonar")),
+            (&perplexity, model("sonar-deep-research")),
+            // Every Perplexity chat model searches, whatever its name.
+            (&perplexity, model("r2-research")),
+            (&compat, model("perplexity/sonar-pro")),
+            (&compat, model("sonar-reasoning-pro")),
+            (&compat, model("gpt-4o-mini-search-preview")),
+            (&compat, model("openai/gpt-5-search-api")),
+            (&compat, model("openai/gpt-5.4:online")),
+            (
+                &compat,
+                ModelProfile {
+                    supports_search: true,
+                    ..model("web-model")
+                },
+            ),
+        ];
+        let plain = [
+            (
+                &perplexity,
+                ModelProfile {
+                    is_embedding_model: true,
+                    ..model("sonar-embeddings")
+                },
+            ),
+            (&compat, model("gpt-5.4-mini")),
+            (&compat, model("deepseek/deepseek-v4")),
+            // Grounding is the Gemini adapter's to switch off.
+            (
+                &provider(ProviderKind::GeminiApi),
+                ModelProfile {
+                    supports_grounding: true,
+                    ..model("gemini-3-flash-preview")
+                },
+            ),
+        ];
+        for (provider, model) in &searching {
+            assert!(searches_the_web(provider, model), "{}", model.slug);
+            let unenforced = unenforced_restriction(provider, model, &role("auto-fixer"))
+                .expect("a searching model is held to no network ban");
+            assert_eq!(unenforced.restriction, ContractRestriction::NoNetwork);
+            assert_eq!(
+                unenforced.describe("auto-fixer"),
+                format!(
+                    "the `auto-fixer` contract's network ban (the network is the researcher's \
+                     alone), which model `{}` breaks by searching the web on the provider's side",
+                    model.slug
+                )
+            );
+            assert_eq!(
+                unenforced_restriction(provider, model, &role("researcher")),
+                None,
+                "{}",
+                model.slug
+            );
+        }
+        for (provider, model) in &plain {
+            assert!(!searches_the_web(provider, model), "{}", model.slug);
+            assert_eq!(
+                unenforced_restriction(provider, model, &role("auto-fixer")),
+                None,
+                "{}",
+                model.slug
+            );
+        }
     }
 
     /// The agent factory, which every caller builds through, refuses a
@@ -386,6 +570,105 @@ mod tests {
             );
             let built =
                 super::super::create_agent_for_model(&config, model, options(unrestricted()));
+            assert!(built.is_ok(), "{model}: {:?}", built.err());
+        }
+    }
+
+    /// A model that searches the web on its provider's side puts whatever
+    /// role it runs on the network, which is the researcher's alone
+    /// (gap-1149ce). The factory refuses a Perplexity model, and Sonar on
+    /// another provider, under a contract that keeps its role off the
+    /// network, naming the role, the provider and the model; it builds both
+    /// for the researcher.
+    #[test]
+    fn the_factory_refuses_a_model_that_searches_the_web_for_a_role_kept_off_the_network() {
+        use roko_core::config::schema::{ModelProfile, RokoConfig};
+
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        for (id, kind, base_url) in [
+            (
+                "perplexity",
+                ProviderKind::PerplexityApi,
+                "https://api.perplexity.ai",
+            ),
+            (
+                "openrouter",
+                ProviderKind::OpenAiCompat,
+                "https://openrouter.ai/api/v1",
+            ),
+        ] {
+            config.providers.insert(
+                id.to_string(),
+                ProviderConfig {
+                    kind,
+                    base_url: Some(base_url.to_string()),
+                    // `PATH` is always set, standing in for the provider's key.
+                    api_key_env: Some("PATH".to_string()),
+                    ..ProviderConfig::default()
+                },
+            );
+        }
+        for (key, provider, slug) in [
+            ("sonar-pro", "perplexity", "sonar-pro"),
+            ("openrouter-sonar", "openrouter", "perplexity/sonar-pro"),
+        ] {
+            config.models.insert(
+                key.to_string(),
+                ModelProfile {
+                    provider: provider.to_string(),
+                    slug: slug.to_string(),
+                    supports_tools: true,
+                    ..ModelProfile::default()
+                },
+            );
+        }
+        let options = |contract: AgentContract| AgentOptions {
+            name: "search-check".to_string(),
+            immune_root: Some(workspace.path().to_path_buf()),
+            agent_contract: Some(contract),
+            ..AgentOptions::default()
+        };
+        for (model, kind, slug) in [
+            ("sonar-pro", ProviderKind::PerplexityApi, "sonar-pro"),
+            (
+                "openrouter-sonar",
+                ProviderKind::OpenAiCompat,
+                "perplexity/sonar-pro",
+            ),
+        ] {
+            for role_name in ["implementer", "strategist", "auto-fixer"] {
+                let refused =
+                    super::super::create_agent_for_model(&config, model, options(role(role_name)));
+                let error = match refused {
+                    Err(error @ AgentCreationError::ContractUnenforceable { .. }) => error,
+                    other => panic!("{model} ran as {role_name}: {:?}", other.err()),
+                };
+                assert!(
+                    matches!(
+                        &error,
+                        AgentCreationError::ContractUnenforceable {
+                            provider,
+                            role,
+                            restriction: ContractRestriction::NoNetwork,
+                            ..
+                        } if *provider == kind && role == role_name
+                    ),
+                    "{error}"
+                );
+                let message = error.to_string();
+                for named in [
+                    format!("{kind:?}"),
+                    format!("the `{role_name}` contract's network ban"),
+                    format!("model `{slug}` breaks by searching the web on the provider's side"),
+                ] {
+                    assert!(message.contains(&named), "{message}");
+                }
+            }
+            let built =
+                super::super::create_agent_for_model(&config, model, options(role("researcher")));
             assert!(built.is_ok(), "{model}: {:?}", built.err());
         }
     }

@@ -4322,7 +4322,10 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"in
             .as_str()
             .expect("failover reason");
         assert!(
-            reason.contains("cannot enforce the resolved agent contract"),
+            reason.contains(
+                "provider `codex_cli` (codex_cli) cannot enforce the `implementer` contract's \
+                 tool allowlist"
+            ),
             "{reason}"
         );
     }
@@ -4680,6 +4683,139 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"in
         for (id, _) in &agents {
             let target = dispatcher.resolve_candidate(&candidate(id));
             assert_eq!(dispatcher.unguarded_in_checkout(&target), None, "{id}");
+        }
+    }
+
+    /// A model that searches the web on its provider's side, here a
+    /// Perplexity Sonar model with tools, would put an implementer on the
+    /// network, which is the researcher's alone (gap-1149ce). Failover passes
+    /// it over before any call, runs the task on a provider that keeps the
+    /// role off the network, and records why, naming the role, the provider
+    /// and the model.
+    #[tokio::test]
+    async fn a_model_that_searches_the_web_fails_over_before_any_call() {
+        let temp = tempdir().expect("tempdir");
+        let workdir = temp.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("workdir");
+        let claude = temp.path().join("fake-claude.sh");
+        write_executable(
+            &claude,
+            r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"ran"}}'
+printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
+"#,
+        );
+        let (sonar_url, sonar_requests) = spawn_openai_mock(vec![final_turn("sonar ran")]);
+        let provider =
+            |kind, command: Option<&Path>, base_url: Option<&str>, key_env: Option<&str>| {
+                ProviderConfig {
+                    kind,
+                    base_url: base_url.map(str::to_string),
+                    api_key_env: key_env.map(str::to_string),
+                    command: command.map(|path| path.display().to_string()),
+                    timeout_ms: Some(FIXTURE_PROVIDER_TIMEOUT_MS),
+                    ttft_timeout_ms: Some(FIXTURE_PROVIDER_TIMEOUT_MS),
+                    connect_timeout_ms: Some(FIXTURE_PROVIDER_TIMEOUT_MS),
+                    ..ProviderConfig::default()
+                }
+            };
+        let mut config = fixture_config();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.default_model = "claude-sonnet-4-6".to_string();
+        config.agent.bare_mode = false;
+        config.providers.insert(
+            "claude_cli".to_string(),
+            provider(ProviderKind::ClaudeCli, Some(&claude), None, None),
+        );
+        // `PATH` is always set, standing in for `PERPLEXITY_API_KEY`.
+        config.providers.insert(
+            "perplexity".to_string(),
+            provider(
+                ProviderKind::PerplexityApi,
+                None,
+                Some(&sonar_url),
+                Some("PATH"),
+            ),
+        );
+        config.models.insert(
+            "claude-sonnet-4-6".to_string(),
+            ModelProfile {
+                provider: "claude_cli".to_string(),
+                slug: "claude-sonnet-4-6".to_string(),
+                ..ModelProfile::default()
+            },
+        );
+        config.models.insert(
+            "sonar-pro".to_string(),
+            ModelProfile {
+                provider: "perplexity".to_string(),
+                slug: "sonar-pro".to_string(),
+                context_window: 128_000,
+                max_output: Some(1_024),
+                max_tools: Some(32),
+                supports_tools: true,
+                tool_format: "openai_json".to_string(),
+                cost_input_per_m: Some(3.0),
+                cost_output_per_m: Some(15.0),
+                ..ModelProfile::default()
+            },
+        );
+        // Keys in the environment must not synthesize other usable providers.
+        for (id, kind) in [
+            ("anthropic", ProviderKind::AnthropicApi),
+            ("openai", ProviderKind::OpenAiCompat),
+            ("gemini", ProviderKind::GeminiApi),
+        ] {
+            let keyless = provider(kind, None, None, Some("ROKO_TEST_FAILOVER_KEY_NEVER_SET"));
+            config.providers.insert(id.to_string(), keyless);
+        }
+        let config = Arc::new(config);
+        let factory =
+            Arc::new(SharedAgentFactory::new(Arc::clone(&config), None, None, None).await);
+        let dispatcher = GraphTaskDispatcher::new(factory, Arc::clone(&config), workdir.clone())
+            .with_feedback(recording_feedback(&workdir));
+        let task = TaskDef {
+            id: "T12".to_string(),
+            title: "Implement without the web".to_string(),
+            model_hint: Some("sonar-pro".to_string()),
+            timeout_secs: FIXTURE_HANG_GUARD_SECS,
+            ..make_task_def("focused")
+        };
+        let run = "graph-search-model-failover-run";
+        dispatcher
+            .dispatch(
+                &make_spec(&task),
+                Vec::new(),
+                &CellContext::new().with_run_id(run.to_string()),
+            )
+            .await
+            .expect("claude_cli runs the task");
+        drop(dispatcher);
+
+        assert!(
+            sonar_requests.lock().is_empty(),
+            "the Sonar model was called"
+        );
+        let verdicts = jsonl_rows_where(
+            &workdir.join(".roko/runs").join(run).join("attempts.jsonl"),
+            1,
+            |row| row["schema_version"] == "roko.verdict/1",
+        )
+        .await;
+        let executed = &verdicts[0]["executed"];
+        assert_eq!(executed["provider"], "claude_cli");
+        assert_eq!(executed["failover_chain"], serde_json::json!(["sonar-pro"]));
+        let reason = executed["failover_reason"]
+            .as_str()
+            .expect("failover reason");
+        for named in [
+            "provider `perplexity`",
+            "the `implementer` contract's network ban",
+            "model `sonar-pro` breaks by searching the web on the provider's side",
+        ] {
+            assert!(reason.contains(named), "{reason}");
         }
     }
 

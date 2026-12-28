@@ -428,6 +428,12 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
   forbids tools, names the only ones a role may call or keeps its role off the network is
   refused for them before any call, naming the restriction, and failover moves it on. An
   OpenClaw `infer` run calls no tool and takes any contract (`provider/contract_support.rs`).
+- **A model that searches the web on its provider's side** (every Perplexity model, Sonar on
+  another provider, OpenAI's search models, an OpenRouter `:online` model) reaches the network
+  whatever roko tells it, so a task whose role may not reach the network, every role's but the
+  researcher's, is refused for it before any call, naming the role, the provider and the
+  model, and failover moves it on. The Gemini API asks for Google Search grounding only for a
+  role that may reach the network (bug-cf376b).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 

@@ -338,7 +338,7 @@ graph LR
 | **Models** | sonar, sonar-pro, sonar-deep-research, sonar-reasoning, sonar-reasoning-pro |
 | **Tool format** | `openai_json` |
 | **Config** | `base_url` (default: `https://api.perplexity.ai`), `api_key_env` (PERPLEXITY_API_KEY), `timeout_ms` |
-| **Limitations** | Per-request fee (`cost_per_request`) in addition to token-based pricing; search_context_size values: `"low"`, `"medium"`, `"high"` |
+| **Limitations** | Per-request fee (`cost_per_request`) in addition to token-based pricing; search_context_size values: `"low"`, `"medium"`, `"high"`. Every model but an embedding one searches the web on Perplexity's side, so it runs for the researcher alone: a task of any other role is refused for it before any call, and failover moves it on (bug-cf376b) |
 
 ### 3.8 GeminiApi
 
@@ -349,7 +349,7 @@ graph LR
 | **Capabilities** | Tool calling, vision, grounding, thinking, safety settings (forwarded from `config.gemini.safety_settings`) |
 | **Models** | gemini-2.5-pro, gemini-2.5-flash, gemini-2.0-flash, etc. |
 | **Config** | `base_url`, `api_key_env` (GEMINI_API_KEY or GOOGLE_API_KEY), `timeout_ms` |
-| **Limitations** | Uses native Gemini API format, not OpenAI compat; safety settings are per-request configurable |
+| **Limitations** | Uses native Gemini API format, not OpenAI compat; safety settings are per-request configurable. Google Search grounding (`supports_grounding`) is asked for only for a role that may reach the network, the researcher; for any other a grounding model runs on roko's tool loop without it (bug-cf376b) |
 
 ### 3.9 GeminiCli
 

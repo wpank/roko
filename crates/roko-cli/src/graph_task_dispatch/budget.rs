@@ -1434,10 +1434,23 @@ impl GraphTaskSpendLedger {
 ///
 /// A call whose cost was never priced makes the day's spend unknown, and an
 /// unknown spend counts as over the ceiling: a money control fails closed.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct GraphDailyBudget {
     /// The day the log was last read for, and what it held then.
     baseline: parking_lot::Mutex<Option<DailyBaseline>>,
+    /// Which UTC calendar day it is: the clock's. A test fixes the day, so
+    /// that the day it stamps the costs log with is the day the budget
+    /// reads, even when the test runs across midnight UTC.
+    today: fn() -> chrono::NaiveDate,
+}
+
+impl Default for GraphDailyBudget {
+    fn default() -> Self {
+        Self {
+            baseline: parking_lot::Mutex::default(),
+            today: || chrono::Utc::now().date_naive(),
+        }
+    }
 }
 
 /// What the costs log held for `day`, and this process's spend just before
@@ -1782,7 +1795,7 @@ impl GraphTaskDispatcher {
             return None;
         }
         let ceiling = DailyCeiling::from_config(self.config.budget.max_daily_usd);
-        let today = chrono::Utc::now().date_naive();
+        let today = (self.daily_budget.today)();
         let baseline =
             (*self.daily_budget.baseline.lock()).filter(|baseline| baseline.day == today);
         daily_stop(ceiling, baseline?, self.task_spend.process_spend()).map(|stop| stop.to_string())
@@ -1791,7 +1804,7 @@ impl GraphTaskDispatcher {
     /// Today's baseline: the one read for today, or a fresh read of the
     /// costs log. An unreadable log counts as no spend, with a warning.
     async fn daily_baseline(&self) -> DailyBaseline {
-        let today = chrono::Utc::now().date_naive();
+        let today = (self.daily_budget.today)();
         let cached = *self.daily_budget.baseline.lock();
         if let Some(baseline) = cached
             && baseline.day == today
@@ -3036,6 +3049,18 @@ exit 1
 
     // ── budget.max_daily_usd (bug-ae28ac) ───────────────────────────────
 
+    /// The UTC day these tests run on, whatever the clock says: their costs
+    /// logs are stamped on it, and their dispatchers' budgets read it.
+    fn test_day() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 6, 15).expect("a date")
+    }
+
+    /// Noon (UTC) of the test day, less `days_before` days.
+    fn test_noon(days_before: i64) -> chrono::DateTime<chrono::Utc> {
+        let noon = test_day().and_hms_opt(12, 0, 0).expect("noon").and_utc();
+        noon - chrono::Duration::days(days_before)
+    }
+
     /// A call an earlier run recorded at `timestamp`.
     fn earlier_call(timestamp: chrono::DateTime<chrono::Utc>, cost_usd: f64) -> CostRecord {
         CostRecord {
@@ -3060,9 +3085,10 @@ exit 1
         }
     }
 
-    /// A batch dispatcher whose workspace costs log holds `earlier` calls,
-    /// under `budget.max_daily_usd = max_daily_usd`. Each call costs $0.10,
-    /// or, unless `priced`, uses tokens at $0 of a model with no price.
+    /// A batch dispatcher on [`test_day`] whose workspace costs log holds
+    /// `earlier` calls, under `budget.max_daily_usd = max_daily_usd`. Each
+    /// call costs $0.10, or, unless `priced`, uses tokens at $0 of a model
+    /// with no price.
     async fn daily_dispatcher(
         temp: &tempfile::TempDir,
         max_daily_usd: f32,
@@ -3084,10 +3110,11 @@ exit 1
             }
         })
         .await;
-        let dispatcher = dispatcher.with_feedback(GraphFeedbackContext {
+        let mut dispatcher = dispatcher.with_feedback(GraphFeedbackContext {
             costs_path: Some(costs_path),
             ..GraphFeedbackContext::default()
         });
+        dispatcher.daily_budget.today = test_day;
         (dispatcher, task)
     }
 
@@ -3102,11 +3129,10 @@ exit 1
     #[tokio::test]
     async fn graph_daily_budget_blocks_dispatch() {
         let temp = tempdir().expect("tempdir");
-        let now = chrono::Utc::now();
         let earlier = [
-            earlier_call(now - chrono::Duration::days(1), 5.0),
-            earlier_call(now, 0.60),
-            earlier_call(now, 0.40),
+            earlier_call(test_noon(1), 5.0),
+            earlier_call(test_noon(0), 0.60),
+            earlier_call(test_noon(0), 0.40),
         ];
         let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &earlier, true).await;
         let spec = make_spec(&task);
@@ -3144,7 +3170,7 @@ exit 1
     #[tokio::test]
     async fn the_runs_own_spend_counts_toward_the_daily_ceiling() {
         let temp = tempdir().expect("tempdir");
-        let earlier = [earlier_call(chrono::Utc::now(), 0.15)];
+        let earlier = [earlier_call(test_noon(0), 0.15)];
         let (dispatcher, task) = daily_dispatcher(&temp, 0.20, &earlier, true).await;
         let spec = make_spec(&task);
         dispatcher.prime_daily_budget().await;
@@ -3177,7 +3203,7 @@ exit 1
     /// lifts only the plan ceiling (`a_budget_override_leaves_a_spent_day_spent`).
     #[tokio::test]
     async fn no_budget_and_a_zero_daily_ceiling_let_a_spent_day_dispatch() {
-        let earlier = [earlier_call(chrono::Utc::now(), 3.0)];
+        let earlier = [earlier_call(test_noon(0), 3.0)];
         for (label, max_daily_usd, override_ceiling) in [
             ("--no-budget", 1.0, Some(0.0)),
             ("max_daily_usd = 0", 0.0, None),
@@ -3211,7 +3237,7 @@ exit 1
     #[tokio::test]
     async fn a_budget_override_leaves_a_spent_day_spent() {
         let temp = tempdir().expect("tempdir");
-        let earlier = [earlier_call(chrono::Utc::now(), 3.0)];
+        let earlier = [earlier_call(test_noon(0), 3.0)];
         let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &earlier, true).await;
         // The policy `--budget-override 10` runs with.
         let dispatcher = dispatcher.with_plan_budget(10.0, 0.0, false);
@@ -3240,7 +3266,7 @@ exit 1
     #[tokio::test]
     async fn unknown_spend_counts_as_over_the_daily_ceiling() {
         let temp = tempdir().expect("tempdir");
-        let earlier = [earlier_call(chrono::Utc::now(), 0.0)];
+        let earlier = [earlier_call(test_noon(0), 0.0)];
         let (dispatcher, task) = daily_dispatcher(&temp, 5.0, &earlier, true).await;
         let error = dispatcher
             .dispatch(&make_spec(&task), Vec::new(), &batch_ctx())
@@ -3425,7 +3451,7 @@ exit 1
     async fn a_new_utc_day_reads_the_costs_log_again() {
         let temp = tempdir().expect("tempdir");
         let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &[], true).await;
-        let today = chrono::Utc::now().date_naive();
+        let today = test_day();
         *dispatcher.daily_budget.baseline.lock() = Some(DailyBaseline {
             day: today.pred_opt().expect("yesterday"),
             logged: roko_learn::costs_log::DaySpend {

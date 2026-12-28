@@ -236,12 +236,27 @@ and never fails the task, so no verify step runs it. A `judge` rung advises unle
 
 ## `[budget]` -- BudgetConfig
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `max_plan_usd` | f64 | 0.0 | Plan spending ceiling (0 = unlimited) |
-| `max_task_usd` | f64 | 0.0 | Per-task ceiling |
-| `max_turn_usd` | f32 | 0.0 | Per-turn ceiling |
-| `prompt_token_budget` | u32 | 8000 | Token budget for prompt composition |
+Every ceiling is in USD, and `0` turns it off. A negative, NaN or infinite value is malformed: the session and
+daily ceilings then refuse every call. Defaults come from `BudgetConfig` (`crates/roko-core/src/config/budget.rs`).
+
+| Field | Type | Default | What it caps |
+|-------|------|---------|--------------|
+| `max_plan_usd` | f32 | 0.0 | One plan run, and nothing else. `roko plan run --budget-override` replaces it for one run |
+| `max_task_usd` | f32 | 0.0 | One task of a plan run, scaled by `tier_multipliers` |
+| `max_task_retry_usd` | f32 | 5.0 | One task of a plan run, across all its attempts |
+| `max_turn_usd` | f32 | 0.0 | One model call of a plan run |
+| `max_session_usd` | f32 | 0.0 | One ACP or chat session, across its prompts or turns, checked before each model call. A call whose cost was never priced leaves the session's spend unknown, which refuses the next call |
+| `max_daily_usd` | f32 | 0.0 | One UTC day of the workspace, across the runs and commands that record to the costs log: plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools, distillation. The day's spend is read again from `.roko/learn/costs.jsonl`, rotated archives included, before every model call; distillation is skipped quietly once the day is spent. An unpriced call, or a costs log that cannot be read, leaves the day's spend unknown, which refuses the next call. `--no-budget` lifts it for a plan run |
+| `alert_at_percent` | [u8] | [50, 80] | Percentages of a plan's ceiling at which a plan run raises a budget alert |
+| `prompt_token_budget` | usize | 10000 | Token budget for prompt composition |
+| `tier_multipliers` | table | 0.2 / 1.0 / 3.0 / 5.0 | Multipliers of `max_task_usd` for mechanical, standard, complex and expert tasks |
+| `max_agent_lifetime_usd` | f32 | 0.0 | Not enforced: no code reads it |
+
+The session and daily ceilings are one helper, roko-learn's `spend_ceilings` (`DailyCeiling`, `SessionCeiling`,
+`SpendGuard`), which the paths the `max_daily_usd` row names ask before a model call; the per-agent sidecar, dream
+cycles and serve's provider probe neither write cost rows nor ask it yet (gap-48fca4). `max_plan_usd` used to cap more than plans; a config
+that sets it is told once, in one sentence, where it would have: an ACP session or roko serve's dispatch while
+`max_session_usd` is unset, `roko run "<prompt>"` while `max_daily_usd` is unset.
 
 ---
 

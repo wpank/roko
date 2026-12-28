@@ -572,6 +572,7 @@ async fn call_tool(
         }
         "run_prompt" => {
             let prompt = required_str(&arguments, name, "prompt")?.to_string();
+            refuse_spent_day(state).await?;
             let options = PromptPlanOptions {
                 domain: optional_domain(&arguments)?,
                 max_usd: Some(run_cap(state, &arguments)?),
@@ -585,6 +586,7 @@ async fn call_tool(
             let plan_id = required_str(&arguments, name, "plan_id")?.to_string();
             let start = plan_start(&arguments)?;
             let max_usd = run_cap(state, &arguments)?;
+            refuse_spent_day(state).await?;
             let origin = mcp_origin(auth);
             start_plan(state, plan_id, start, origin, max_usd).await
         }
@@ -598,6 +600,7 @@ async fn call_tool(
             let title = optional_title(&arguments)?;
             // gap-33d458: a cap the call names, under the run tools' ceiling.
             let cap = super::plans::GenerationCap::resolve(state, mcp_cap(state, &arguments)?);
+            refuse_spent_day(state).await?;
             let origin = mcp_origin(auth);
             Ok(generate_plan(state, request, &origin, title, cap, spec_path).await)
         }
@@ -886,6 +889,19 @@ fn mcp_cap(state: &AppState, arguments: &Value) -> Result<Option<f64>, JsonRpcEr
         ))),
         cap => Ok(cap),
     }
+}
+
+/// Refuse paid work over `/mcp` once today's spend reached `[budget]
+/// max_daily_usd` (bug-390c5c): a chat host's runs and generations are capped
+/// one at a time by `[serve.mcp] max_run_usd`, and together by the day. A run
+/// that starts reads the day again before each of its model calls.
+async fn refuse_spent_day(state: &AppState) -> Result<(), JsonRpcError> {
+    let budget = state.load_roko_config().budget.clone();
+    roko_learn::spend_ceilings::DailyCeiling::for_workspace(&state.workdir, &budget)
+        .admit_async(roko_learn::spend_ceilings::Unlogged::default())
+        .await
+        .map(|_| ())
+        .map_err(|stop| JsonRpcError::invalid_params(format!("{stop}; nothing was started")))
 }
 
 /// The origin of a run a chat host starts over `/mcp` (9116): the calling
@@ -2556,6 +2572,56 @@ mod tests {
         assert_eq!(plans[0].max_usd, Some(3.0));
         assert_eq!(plans[0].origin, chat);
         runtime.gate.add_permits(1);
+    }
+
+    /// bug-390c5c: once today's spend reaches `[budget] max_daily_usd`, a
+    /// chat host's `run_prompt`, `plan_run` and `plan_generate` are refused
+    /// with why, before anything starts; under it they start.
+    #[tokio::test]
+    async fn mcp_paid_work_is_refused_once_the_day_is_spent() {
+        let runtime = Arc::new(HeldPlans::new());
+        let mut config = open_config();
+        config.serve.mcp.max_run_usd = 3.0;
+        config.budget.max_daily_usd = 1.0;
+        let (_dir, state, open) = state_and_router(runtime.clone(), config);
+        // Today's and tomorrow's: the route reads the clock's day, which may
+        // be tomorrow by then (CONTRIBUTING, "The clock").
+        let now = chrono::Utc::now();
+        let rows = [now, now + chrono::Duration::days(1)]
+            .iter()
+            .map(|at| {
+                json!({
+                    "timestamp": at.to_rfc3339(),
+                    "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                    "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                    "complexity_band": "focused", "input_tokens": 1000, "output_tokens": 200,
+                    "cached_tokens": 0, "cost_usd": 1.0, "duration_ms": 1000, "success": true,
+                    "session_id": "", "priced": true,
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        let learn = state.workdir.join(".roko").join("learn");
+        std::fs::create_dir_all(&learn).expect("learn dir");
+        std::fs::write(learn.join("costs.jsonl"), rows).expect("costs log");
+
+        let refused = [
+            (
+                "run_prompt",
+                json!({ "prompt": "fix the parser", "max_usd": 1.0 }),
+            ),
+            ("plan_run", json!({ "plan_id": "alpha", "max_usd": 1.0 })),
+            ("plan_generate", json!({ "prompt": "plan the parser fix" })),
+        ];
+        for (id, (name, arguments)) in (1..).zip(refused) {
+            let (_, body) = post_mcp(&open, &call(id, name, arguments), &[]).await;
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("budget.max_daily_usd"), "{name}: {body}");
+        }
+        assert!(state.runs.read().await.is_empty());
+        assert!(runtime.prompts.lock().expect("lock prompt runs").is_empty());
+        assert!(runtime.run_ids().is_empty());
     }
 
     /// gap-5fda00: a prompt run the `run_prompt` tool starts publishes the

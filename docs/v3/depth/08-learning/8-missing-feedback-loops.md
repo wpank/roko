@@ -478,14 +478,18 @@ fn skills_to_prompt_transform(
 **Target:** `CascadeRouter::select()` (model tier bias)
 **Mechanism:** When spending approaches budget limits, force the router to
 select cheaper models.
-**Status:** Wired. `BudgetGuardrail` checks current spend before dispatch.
+**Status:** Wired on Graph runs through the per-plan budget reservation
+(`GraphPlanBudgetPolicy`, see [08-LEARNING](../../08-LEARNING.md) loop 6). The
+transform below is a design: no `BudgetGuardrail` exists in the code, and the
+daily and session ceilings (`roko_learn::spend_ceilings`) refuse calls rather
+than steer routing.
 
 ### 8.1 Data Flow
 
 ```
 +-----------------------+     +-------------------------+     +------------------+
-|  CostsLog (running    |---->|  BudgetGuardrail         |---->|  CascadeRouter   |
-|  cost accumulator)    |     |  check() -> action       |     |  cost_weight or  |
+|  CostsLog (running    |---->|  Plan budget ledger      |---->|  CascadeRouter   |
+|  cost accumulator)    |     |  (reserve per dispatch)  |     |  cost_weight or  |
 |                       |     |                          |     |  candidate filter |
 +-----------------------+     +-------------------------+     +------------------+
 ```

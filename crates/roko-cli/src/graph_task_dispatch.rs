@@ -298,8 +298,8 @@ pub struct GraphTaskDispatcher {
     reflex_store: Option<ReflexStore>,
     /// Per-task spend across attempts, enforcing `budget.max_task_usd` and
     /// `budget.max_task_retry_usd`.
-    task_spend: GraphTaskSpendLedger,
-    /// Today's spend before this process, for `budget.max_daily_usd`.
+    task_spend: Arc<GraphTaskSpendLedger>,
+    /// The day's ceiling over the costs log, for `budget.max_daily_usd`.
     daily_budget: GraphDailyBudget,
     /// Cancelled once the plan run began to stop ([`Self::begin_stop`]), so
     /// waits can end on it (bug-3a3968).
@@ -407,7 +407,7 @@ impl GraphTaskDispatcher {
             static_prompt_cache: std::sync::OnceLock::new(),
             learned_tier_limits: std::sync::OnceLock::new(),
             reflex_store: None,
-            task_spend: GraphTaskSpendLedger::default(),
+            task_spend: Arc::default(),
             daily_budget: GraphDailyBudget::default(),
             stopping: tokio_util::sync::CancellationToken::new(),
             plan_runs: PlanRuns::default(),

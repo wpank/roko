@@ -6,84 +6,71 @@
 
 ## Overview
 
-Each ACP session tracks accumulated USD cost and enforces a configurable budget
-cap. When the budget is exhausted, the session rejects further prompts with
-error code `-32002` (`SESSION_BUDGET_EXCEEDED`).
+Each ACP session tracks the USD cost of its prompts and is held to two ceilings
+from `[budget]` in `roko.toml`: `max_session_usd`, the session's own cap, and
+`max_daily_usd`, the workspace's spend per UTC day. Zero leaves either off. When
+one is spent, or the spend it counts is unknown, the session refuses further
+prompts with error code `-32002` (`SESSION_BUDGET_EXCEEDED`). `max_plan_usd`
+caps plan runs only (gap-027d52): a session whose config sets it without
+`max_session_usd` lists a warning that says so at its start.
 
 ## Session Cost State
 
-Every ACP session maintains running cost counters:
+Every ACP session keeps its spend in its persisted state:
+
+- `costBudgetUsd`: the session cap the last prompt was held to, absent when off;
+- `accumulatedCostUsd`: the cost of its priced prompts;
+- `unpricedPrompts`: prompts whose cost was never priced (no pricing row for
+  the model). One of them leaves the session's spend unknown, which refuses the
+  next prompt under a cap (bug-6e4288).
+
+The status sent to the editor is `SessionBudgetStatus`:
 
 ```rust
 pub struct SessionBudgetStatus {
-    pub total_cost_usd: f64,
-    pub budget_limit_usd: Option<f64>,
-    pub budget_remaining_usd: Option<f64>,
-    pub turns_used: u32,
-    pub input_tokens_total: u64,
-    pub output_tokens_total: u64,
-}
-```
-
-Cost is computed from provider usage reports after each `session/prompt` call.
-The `BudgetGuardrail` from `roko-learn` provides the enforcement boundary:
-
-```rust
-pub struct BudgetGuardrail {
-    max_usd: f64,
-    spent_usd: f64,
-}
-
-impl BudgetGuardrail {
-    pub fn check(&self, estimated_cost: f64) -> BudgetAction {
-        if self.spent_usd + estimated_cost > self.max_usd {
-            BudgetAction::Deny
-        } else {
-            BudgetAction::Allow
-        }
-    }
+    pub cost_budget_usd: Option<f64>,
+    pub accumulated_cost_usd: Option<f64>,
+    pub budget_remaining_usd: Option<f64>, // 0 once the spend is unknown
 }
 ```
 
 ## Budget Configuration
 
-Budget limits are set at the workspace level in `roko.toml`:
-
 ```toml
-[agent]
-max_cost_usd = 5.0  # Per-session cost cap
-```
-
-They can also be set per-session via `session/config/update`:
-
-```json
-{
-  "sessionId": "abc-123",
-  "optionId": "budget",
-  "newValue": "10.0"
-}
+[budget]
+max_session_usd = 5.0   # one ACP or chat session
+max_daily_usd = 20.0    # the workspace's recorded spend, per UTC day
 ```
 
 ## Enforcement Points
 
+Both ceilings are roko-learn's `spend_ceilings`: the session's `SpendGuard`
+holds the prompt to its `SessionCeiling` and to the workspace's `DailyCeiling`,
+which reads `.roko/learn/costs.jsonl` again, with its rotated archives, before
+each admission.
+
 ### Pre-Prompt Check
 
-Before dispatching a prompt to the LLM provider, the session checks the
-budget guardrail:
+Before a prompt that is not a slash command dispatches anything, the guard
+checks the session's spend and the day's. If either admits no more, the server
+returns `SESSION_BUDGET_EXCEEDED` without calling a model.
 
-1. Estimate the cost of the upcoming turn (based on model pricing and
-   estimated token count)
-2. Call `guardrail.check(estimated_cost)`
-3. If `BudgetAction::Deny`, return `SESSION_BUDGET_EXCEEDED` error
+### Per-Call Checks
+
+During the prompt the guard is asked again before each model call: roko's tool
+loops ask it as a `TurnBudget`, the plain model-call path asks before its call,
+and a workflow pipeline before each step. A call it refuses ends the prompt with
+the reason, which names the key that stopped it.
 
 ### Post-Prompt Accounting
 
-After a successful prompt dispatch:
+After the prompt:
 
-1. Extract usage from the provider response (input/output tokens)
-2. Compute cost using the model's per-token pricing
-3. Update `SessionBudgetStatus` totals
-4. Persist the session state to disk
+1. `acp_efficiency_event` prices its usage from the pricing table
+2. the cost counts toward the session (or, unpriced, in `unpricedPrompts`)
+3. the prompt's cost row (role `acp`) goes to `.roko/learn/costs.jsonl`, where
+   the daily ceiling reads it
+4. the session state is persisted to disk
 
 Even when a post-dispatch transport or task error occurs, cost is still
 recorded because the provider call may have already been billed.
@@ -115,41 +102,20 @@ helps budget preservation by avoiding wasteful retries on failing providers.
 
 ## Budget Status in Responses
 
-Budget status is included in several ACP responses:
-
-### `session/new` Response
+Budget status is included, flattened, in the `session/new` result and in each
+`session/list` entry while the session has a cap:
 
 ```json
 {
   "sessionId": "abc-123",
-  "budget": {
-    "totalCostUsd": 0.0,
-    "budgetLimitUsd": 5.0,
-    "budgetRemainingUsd": 5.0,
-    "turnsUsed": 0,
-    "inputTokensTotal": 0,
-    "outputTokensTotal": 0
-  }
+  "costBudgetUsd": 5.0,
+  "accumulatedCostUsd": 0.0,
+  "budgetRemainingUsd": 5.0
 }
 ```
 
-### `session/prompt` Response
-
-Each prompt response includes updated budget status so the IDE can display
-remaining budget in the UI.
-
-### Config Options
-
-Budget appears as a configurable option in the session config:
-
-```rust
-ConfigOption {
-    id: "budget",
-    label: "Session Budget (USD)",
-    option_type: ConfigOptionType::Number,
-    current_value: ConfigOptionValue::Number(5.0),
-}
-```
+After each prompt of a capped session the server sends the same fields as a
+`_meta.roko.budget` session update, so the IDE can display the remaining budget.
 
 ## Session Persistence
 
@@ -159,13 +125,9 @@ restarts:
 ```json
 {
   "sessionId": "abc-123",
-  "provider": "anthropic",
-  "totalCostUsd": 2.35,
-  "turnsUsed": 8,
-  "inputTokensTotal": 15000,
-  "outputTokensTotal": 4200,
-  "budgetLimitUsd": 5.0,
-  "history": [...]
+  "costBudgetUsd": 5.0,
+  "accumulatedCostUsd": 2.35,
+  "unpricedPrompts": 0
 }
 ```
 
@@ -189,5 +151,6 @@ which would cause 429 errors and wasted budget on retried requests.
 
 - `crates/roko-acp/src/session.rs` -- Session state and budget tracking
 - `crates/roko-acp/src/runner.rs` -- Pipeline runner with cost accounting
-- `crates/roko-learn/src/budget.rs` -- BudgetGuardrail and BudgetAction
+- `crates/roko-acp/src/bridge_events/prompt.rs`, `dispatch.rs` -- the prompt's guard and per-call checks
+- `crates/roko-learn/src/spend_ceilings.rs` -- DailyCeiling, SessionCeiling, SpendGuard
 - `crates/roko-learn/src/provider_health.rs` -- ProviderHealthRegistry

@@ -514,9 +514,14 @@ pub struct BudgetConfig {
     /// Maximum USD spend per task.
     #[serde(default = "BudgetConfig::default_max_task")]
     pub max_task_usd: f64,
-    /// Maximum USD spend per session (across all plans).
+    /// Maximum USD spend of one ACP or chat session: core's
+    /// `max_session_usd`.
     #[serde(default = "BudgetConfig::default_max_session")]
     pub max_session_usd: f64,
+    /// Maximum USD spend of one UTC day of the workspace: core's
+    /// `max_daily_usd`.
+    #[serde(default = "BudgetConfig::default_max_daily")]
+    pub max_daily_usd: f64,
 }
 
 impl BudgetConfig {
@@ -532,34 +537,49 @@ impl BudgetConfig {
     fn default_max_turn() -> f64 {
         f64::from(roko_core::config::BudgetConfig::default().max_turn_usd)
     }
-    /// `max_session_usd` is the v1 name of core's `max_plan_usd`.
     fn default_max_session() -> f64 {
-        Self::default_max_plan()
+        f64::from(roko_core::config::BudgetConfig::default().max_session_usd)
+    }
+    fn default_max_daily() -> f64 {
+        f64::from(roko_core::config::BudgetConfig::default().max_daily_usd)
     }
 
     /// Take the spend caps from the core `[budget]` section.
     ///
-    /// A cap of `0.0` means no cap in both. Settings the core section lacks
-    /// keep this type's defaults.
+    /// A cap of `0.0` means no cap in both.
     #[must_use]
     pub fn from_core(core: &roko_core::config::BudgetConfig) -> Self {
         Self {
             max_plan_usd: f64::from(core.max_plan_usd),
             max_turn_usd: f64::from(core.max_turn_usd),
             max_task_usd: f64::from(core.max_task_usd),
-            ..Self::default()
+            max_session_usd: f64::from(core.max_session_usd),
+            max_daily_usd: f64::from(core.max_daily_usd),
+        }
+    }
+
+    /// These caps as the core `[budget]` section, which the spend ceilings
+    /// read (`roko_learn::spend_ceilings`); the settings this type lacks
+    /// keep their defaults.
+    #[must_use]
+    pub fn core(&self) -> roko_core::config::BudgetConfig {
+        // The core section stores the caps as `f32`.
+        #[allow(clippy::cast_possible_truncation)]
+        let usd = |value: f64| value as f32;
+        roko_core::config::BudgetConfig {
+            max_plan_usd: usd(self.max_plan_usd),
+            max_turn_usd: usd(self.max_turn_usd),
+            max_task_usd: usd(self.max_task_usd),
+            max_session_usd: usd(self.max_session_usd),
+            max_daily_usd: usd(self.max_daily_usd),
+            ..roko_core::config::BudgetConfig::default()
         }
     }
 }
 
 impl Default for BudgetConfig {
     fn default() -> Self {
-        Self {
-            max_plan_usd: Self::default_max_plan(),
-            max_turn_usd: Self::default_max_turn(),
-            max_task_usd: Self::default_max_task(),
-            max_session_usd: Self::default_max_session(),
-        }
+        Self::from_core(&roko_core::config::BudgetConfig::default())
     }
 }
 

@@ -15,7 +15,7 @@ use roko_core::config::schema::RokoConfig;
 use roko_core::foundation::{
     CachePolicy, ChatMessage, FeedbackEvent, FeedbackSink, GatewayError, MessageRole,
     ModelCallRequest, ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputMessage,
-    TokenBudget, TokenUsage, validate_model_input_messages, with_event_persist_publish_order,
+    TokenUsage, validate_model_input_messages, with_event_persist_publish_order,
 };
 use roko_core::{
     Body, Context, EventConsumer, Kind, Result, RokoError, RuntimeEvent, Signal, ToolCallSummary,
@@ -88,6 +88,12 @@ pub struct CostEstimate {
 /// - Tracks token usage and cost
 /// - Emits RuntimeEvents for observability
 /// - Records feedback for learning when a feedback sink is configured
+///
+/// It holds a call to no spend ceiling of its own beyond a request's
+/// `TokenBudget` limits: a caller that keeps to the day's or a session's
+/// ceiling asks roko-learn's `spend_ceilings` before each call, as chat, ACP,
+/// distillation and serve's one-shot prompts (`run_once`, `roko bench demo`)
+/// do.
 pub struct ModelCallService {
     /// Default model to use when request doesn't specify one.
     default_model: String,
@@ -143,8 +149,6 @@ pub struct ModelCallService {
     local_tool_runtime: Option<Arc<LocalToolRuntime>>,
     /// L1 exact-match response cache.
     cache: CacheCell,
-    /// Service-lifetime cost budget tracker.
-    budget: BudgetCell,
     /// Optional Prometheus-compatible metric registry for emitting LLM call,
     /// error, token, cost, context utilization, and throughput metrics.
     metrics: Option<Arc<roko_core::obs::metrics::MetricRegistry>>,
@@ -195,7 +199,6 @@ impl ModelCallService {
             local_tool_runtime: None,
             metrics: None,
             cache: CacheCell::new(128),
-            budget: BudgetCell::new(None),
             thinking_cap: ThinkingCapCell::new(16_384),
             convergence: ConvergenceDetectionCell::new(5, 0.85, 3),
             run_id: "model-call-service".to_string(),
@@ -373,13 +376,6 @@ impl ModelCallService {
     #[must_use]
     pub fn with_cache_size(mut self, max_entries: usize) -> Self {
         self.cache = CacheCell::new(max_entries);
-        self
-    }
-
-    /// Set a cumulative cost budget for the lifetime of this service.
-    #[must_use]
-    pub fn with_cost_budget(mut self, max_cost_usd: f64) -> Self {
-        self.budget = BudgetCell::new(Some(max_cost_usd));
         self
     }
 
@@ -1716,78 +1712,6 @@ fn message_role_tag(role: &MessageRole) -> u8 {
     }
 }
 
-/// Tracks process-local, best-effort cumulative cost across calls and enforces per-call budgets.
-/// This is not durable, reserved, or cross-run budget accounting.
-struct BudgetCell {
-    /// Cumulative cost in micro-USD (1e-6 USD) for atomic tracking.
-    cumulative_cost_micro_usd: AtomicU64,
-    /// Maximum cumulative cost in micro-USD, if set.
-    max_cumulative_cost_micro_usd: Option<u64>,
-}
-
-impl BudgetCell {
-    fn new(max_cumulative_cost_usd: Option<f64>) -> Self {
-        Self {
-            cumulative_cost_micro_usd: AtomicU64::new(0),
-            max_cumulative_cost_micro_usd: max_cumulative_cost_usd.map(usd_to_micro_usd),
-        }
-    }
-
-    /// Check whether a request's budget allows it to proceed.
-    /// Returns Err(GatewayError::BudgetExceeded) if the cumulative cost has been exceeded
-    /// or if the request's own TokenBudget.max_cost_usd would be exceeded.
-    fn check(&self, budget: &Option<TokenBudget>) -> std::result::Result<(), GatewayError> {
-        let cumulative = self.cumulative_cost_micro_usd.load(Ordering::Relaxed);
-
-        if let Some(limit) = self.max_cumulative_cost_micro_usd
-            && cumulative >= limit
-        {
-            return Err(GatewayError::BudgetExceeded {
-                detail: format!(
-                    "cumulative cost {:.6} USD reached configured limit {:.6} USD",
-                    micro_usd_to_usd(cumulative),
-                    micro_usd_to_usd(limit)
-                ),
-            });
-        }
-
-        if let Some(budget) = budget
-            && let Some(max_cost_usd) = budget.max_cost_usd
-            && max_cost_usd <= 0.0
-        {
-            return Err(GatewayError::BudgetExceeded {
-                detail: format!("per-call max_cost_usd must be positive, got {max_cost_usd:.6}"),
-            });
-        }
-
-        Ok(())
-    }
-
-    /// Record the cost of a completed call. Adds to cumulative total.
-    fn record_cost(&self, cost_usd: f64) {
-        self.cumulative_cost_micro_usd
-            .fetch_add(usd_to_micro_usd(cost_usd), Ordering::Relaxed);
-    }
-
-    /// Current cumulative cost in USD, for the tests that check the record.
-    #[cfg(test)]
-    fn cumulative_cost_usd(&self) -> f64 {
-        micro_usd_to_usd(self.cumulative_cost_micro_usd.load(Ordering::Relaxed))
-    }
-}
-
-fn usd_to_micro_usd(cost_usd: f64) -> u64 {
-    if !cost_usd.is_finite() || cost_usd <= 0.0 {
-        return 0;
-    }
-
-    (cost_usd * 1_000_000.0).round() as u64
-}
-
-fn micro_usd_to_usd(cost_micro_usd: u64) -> f64 {
-    cost_micro_usd as f64 / 1_000_000.0
-}
-
 /// Caps thinking/reasoning tokens for models that support extended thinking.
 struct ThinkingCapCell {
     /// Default maximum thinking tokens when thinking is enabled.
@@ -2361,8 +2285,17 @@ impl ModelCaller for ModelCallService {
             CachePolicy::ForceRefresh => self.cache.evict(cache_key),
         }
 
-        self.budget.check(&req.budget).map_err(RokoError::from)?;
         if let Some(budget) = &req.budget {
+            if let Some(max_cost_usd) = budget.max_cost_usd
+                && max_cost_usd <= 0.0
+            {
+                return Err(GatewayError::BudgetExceeded {
+                    detail: format!(
+                        "per-call max_cost_usd must be positive, got {max_cost_usd:.6}"
+                    ),
+                }
+                .into());
+            }
             let estimate = self.cost_predict(&req);
             if let Some(max_input) = budget.max_input
                 && estimate.estimated_input_tokens > max_input
@@ -2644,7 +2577,6 @@ impl ModelCaller for ModelCallService {
             self.convergence.record(key, output.content.clone());
         }
 
-        self.budget.record_cost(usage.cost_usd);
         self.cache.store(
             cache_key,
             CachedResponse {
@@ -4215,26 +4147,6 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
         assert!(cache.lookup(1).is_none());
         assert_eq!(cache.lookup(2).expect("second entry").content, "two");
         assert_eq!(cache.lookup(3).expect("third entry").content, "three");
-    }
-
-    #[test]
-    fn budget_check_passes_when_no_limit() {
-        let budget = BudgetCell::new(None);
-
-        budget.record_cost(1_000.0);
-
-        assert!(budget.check(&None).is_ok());
-        assert_eq!(budget.cumulative_cost_usd(), 1_000.0);
-    }
-
-    #[test]
-    fn budget_check_fails_when_exceeded() {
-        let budget = BudgetCell::new(Some(1.0));
-
-        budget.record_cost(1.01);
-
-        let err = budget.check(&None).expect_err("budget should be exceeded");
-        assert!(matches!(err, GatewayError::BudgetExceeded { .. }));
     }
 
     #[test]

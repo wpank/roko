@@ -1,22 +1,22 @@
 # Budget Enforcement
 
-> Depth file for [23-PAYMENTS-ECONOMY](../../23-PAYMENTS-ECONOMY.md) -- the six cost ceilings,
-> tier multipliers, and how the runner enforces spend limits.
+> Depth file for [23-PAYMENTS-ECONOMY](../../23-PAYMENTS-ECONOMY.md) -- the cost ceilings,
+> tier multipliers, and how each path enforces spend limits.
 
 ---
 
 ## 1. Overview
 
-Budget enforcement prevents runaway spending by applying six independent cost
+Budget enforcement prevents runaway spending by applying independent cost
 ceilings and tier-based multipliers. Ceilings are configured in `roko.toml`
-under the `[budget]` section. A ceiling of `0.0` means unlimited -- the runner
-will not enforce any cap for that dimension.
+under the `[budget]` section. A ceiling of `0.0` means unlimited -- no cap is
+enforced for that dimension.
 
 **Configuration location:** `crates/roko-core/src/config/budget.rs`
 
 ---
 
-## 2. The Six Ceilings
+## 2. The Ceilings
 
 ```rust
 pub struct BudgetConfig {
@@ -24,7 +24,8 @@ pub struct BudgetConfig {
     pub max_task_usd: f32,           // base per-task ceiling
     pub max_turn_usd: f32,           // per-turn ceiling
     pub max_task_retry_usd: f32,     // cumulative across retries (default: $5)
-    pub max_daily_usd: f32,          // per-calendar-day ceiling
+    pub max_daily_usd: f32,          // per-calendar-day (UTC) ceiling, the workspace's runs and commands
+    pub max_session_usd: f32,        // per ACP or chat session
     pub max_agent_lifetime_usd: f32, // per-agent cumulative lifetime
     pub prompt_token_budget: usize,  // token budget for composition (default: 10,000)
     pub tier_multipliers: TaskBudgetMultipliers,
@@ -35,19 +36,18 @@ pub struct BudgetConfig {
 
 | Ceiling | Scope | Default | Enforcement |
 |---|---|---|---|
-| `max_plan_usd` | Entire plan run | 0.0 (unlimited) | Blocks new dispatches when cumulative plan cost exceeds |
+| `max_plan_usd` | Entire plan run, nothing else | 0.0 (unlimited) | Blocks new dispatches when cumulative plan cost exceeds |
 | `max_task_usd` | Single task attempt | 0.0 (unlimited) | Base ceiling, scaled by tier multiplier |
 | `max_turn_usd` | Single provider turn | 0.0 (unlimited) | Rejects response if turn cost exceeds |
 | `max_task_retry_usd` | All retries for one task | 5.0 | Suppresses retry when cumulative retry cost exceeds |
-| `max_daily_usd` | Calendar day across all runs | 0.0 (unlimited) | Reads costs log to check day total |
+| `max_daily_usd` | Calendar day (UTC), the runs and commands that record to the costs log | 0.0 (unlimited) | Reads the costs log again, rotated archives included, before every model call; refuses on unknown spend (an unpriced call, an unreadable log); distillation is skipped quietly |
+| `max_session_usd` | One ACP or chat session | 0.0 (unlimited) | Checked before each model call of the session; refuses on unknown spend |
 | `max_agent_lifetime_usd` | Agent's entire lifetime | 0.0 (unlimited) | Emits `AgentBudgetExhausted` and drains agent |
 
 ### 2.2 Validation
 
-Pre-flight validation (`validate_budget_ceilings`) rejects:
-- Negative values
-- `NaN` values
-- `Inf` values
+A negative, `NaN` or infinite ceiling is malformed: the session and daily
+ceilings refuse every call under one, and a plan run's dispatch is refused.
 
 Previous defaults of 25.0/3.0 were removed because they silently capped every
 run even when the user never configured a budget.
@@ -98,6 +98,7 @@ max_task_usd = 5.0
 max_turn_usd = 2.0
 max_task_retry_usd = 10.0
 max_daily_usd = 100.0
+max_session_usd = 10.0
 max_agent_lifetime_usd = 500.0
 prompt_token_budget = 10000
 
@@ -195,3 +196,21 @@ roko show costs               # Current cost summary
 
 *New file for v3. Content derived from actual `BudgetConfig` implementation in
 `roko-core`. The six ceilings and tier multipliers are all live and enforced.*
+
+## 5. The day and the session, on each path
+
+`max_daily_usd` and `max_session_usd` are one helper, roko-learn's `spend_ceilings`:
+
+- `DailyCeiling` reads the day's spend from `.roko/learn/costs.jsonl`, where each recorded call's cost lands
+  through `CostsLog`, the log's one locked appender. Each read takes only the rows appended since the last; after
+  the log rotates, the archives rotated that day are read again. One is shared per process and log.
+- `SessionCeiling` keeps one session's spend in memory across its prompts or turns.
+- `SpendGuard` holds one unit of work (a chat turn, an ACP prompt, a planner or research call) to both. It is
+  asked before each model call, as roko's tool loop asks a `TurnBudget`, and adds the unit's own calls, which the
+  log does not hold until the unit's row is written. `SpendLeft` gives the turn, session and day remainders for an
+  agent that keeps its own limit.
+
+Plan runs add what the run spent that its rows do not hold yet (settled calls whose attempt row is written after
+its checks, and the calls of attempts in flight), and check the day at dispatch and before each model call of an
+attempt. Another process's calls count once their rows land, so a day can overshoot its ceiling by the calls
+running when it is reached.

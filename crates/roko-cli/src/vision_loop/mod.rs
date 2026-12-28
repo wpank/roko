@@ -133,7 +133,14 @@ pub enum StopReason {
     MaxIterations,
     RegressionRollback,
     UserCancel,
-    Error { message: String },
+    /// The day's spend reached `[budget] max_daily_usd`, or is unknown, so
+    /// no further iteration's model call starts (bug-219ca7).
+    BudgetExhausted {
+        detail: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 impl std::fmt::Display for StopReason {
@@ -143,6 +150,7 @@ impl std::fmt::Display for StopReason {
             Self::MaxIterations => write!(f, "max iterations reached"),
             Self::RegressionRollback => write!(f, "regression detected, rolled back to best"),
             Self::UserCancel => write!(f, "cancelled by user"),
+            Self::BudgetExhausted { detail } => write!(f, "{detail}"),
             Self::Error { message } => write!(f, "error: {message}"),
         }
     }

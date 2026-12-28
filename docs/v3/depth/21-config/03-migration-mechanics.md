@@ -96,9 +96,11 @@ simply removed. Otherwise the old value is moved to the new name.
 ### 3.2 Budget Field Renames
 
 ```
-budget.max_session_usd -> budget.max_plan_usd
 budget.max_agent_usd   -> budget.max_turn_usd
 ```
+
+`budget.max_session_usd` keeps its name: schema v2 names the ACP and chat session cap so, and a file without
+`schema_version` loads as v1, so renaming it would turn a session cap into a plan cap.
 
 ### 3.3 Legacy Gate Array Migration
 

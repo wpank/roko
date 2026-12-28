@@ -1325,7 +1325,7 @@ async fn cost_budget_exhaustion_rejects_before_provider_dispatch() {
     let tmp = tempfile::tempdir().expect("create tmpdir");
     let mut transport = StdioTransport::from_io(empty(), tokio::io::sink());
     let mut session = test_session("model-a", "none");
-    session.cost_budget_usd = Some(1.0);
+    let config = RokoConfig::from_toml("[budget]\nmax_session_usd = 1.0\n").expect("config");
     session.accumulated_cost_usd = 1.0;
     let session_id = session.session_id.clone();
 
@@ -1340,14 +1340,15 @@ async fn cost_budget_exhaustion_rejects_before_provider_dispatch() {
             include_context: false,
         },
         tmp.path(),
-        &RokoConfig::default(),
+        &config,
     )
     .await
     .expect_err("exhausted budget must reject the turn");
 
     let (code, message) = error.rpc_error().expect("structured budget error");
     assert_eq!(code, SESSION_BUDGET_EXCEEDED);
-    assert!(message.contains("budget exceeded"));
+    assert!(message.contains("session budget exhausted"), "{message}");
+    assert!(message.contains("budget.max_session_usd"), "{message}");
     assert!(session.conversation_history.is_empty());
     assert!(!session.is_busy());
     assert!(!tmp.path().join(".roko/learn/efficiency.jsonl").exists());
@@ -1367,7 +1368,7 @@ fn cost_budget_accumulates_exact_efficiency_event_cost() {
         Some(0.375),
     );
 
-    session.record_efficiency_cost(event.cost_usd);
+    session.record_prompt_cost(event.cost_usd, true);
 
     assert_eq!(event.cost_usd, 0.375);
     assert_eq!(session.accumulated_cost_usd, 0.375);

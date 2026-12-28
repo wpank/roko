@@ -22,9 +22,11 @@ where it starts: the plan runner in `crates/roko-cli/src/graph_execution/plan_ru
 - `checks` (`src/diagnostics/checks.rs`): one function per check id. `credentials_finding` is shared with
   `roko doctor`'s own report.
 - `AuthoredGraphController` (`src/authored_graph.rs`): implements `ControllerLifecycle`. `preflight` checks the
-  graph's declared capabilities against the workspace grant, each cell's capability needs, the graph's structure
-  and the budget; `start` runs the graph on a `GraphEngine` with `default_registry` and returns an
-  `AuthoredGraphReport`. `drive_controller` runs the two in order.
+  graph's declared capabilities against the workspace grant, each cell's capability needs and the graph's
+  structure; `start` runs the graph on a `GraphEngine` with `default_registry` and returns an
+  `AuthoredGraphReport`. `drive_controller` runs the two in order. A graph has no spend cap of its own: each entry
+  cell that reaches a model (`agent.task`, `plan.run`) names its `max_usd`, and its run is held to `[budget]
+  max_daily_usd` before each model call.
 - Callers: `crates/roko-cli/src/doctor.rs` and `crates/roko-cli/src/chat_inline/commands/git.rs`
   (`/doctor`) call `DiagnosticService::run`. `graph_run_preflight` in
   `crates/roko-cli/src/commands/graph.rs` runs the controller's `preflight` for `roko graph run`, which then builds

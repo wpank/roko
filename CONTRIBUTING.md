@@ -337,8 +337,10 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   margin as much as a runner. Don't sleep and then assert that background work happened: wait for a sign of it,
   such as a file it writes.
 - **The clock.** A test that stamps records with the time and code that asks the clock for "today" read two days
-  when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`, the daily
-  budget's `today`). For a file older than its rewrite, date it an hour back with `File::set_modified`
+  when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`,
+  `DailyCeiling::with_today`). Where the path under test reads the clock itself (a chat turn, an ACP prompt), stamp
+  each cost row for today and for tomorrow, so the day it reads holds the spend whichever day that is. For a file
+  older than its rewrite, date it an hour back with `File::set_modified`
   (`crates/roko-gate/tests/compile_real_project.rs`) rather than sleeping: some file systems keep coarse
   timestamps.
 

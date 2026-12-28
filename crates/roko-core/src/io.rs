@@ -265,6 +265,13 @@ pub fn write_jsonl_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
 /// Append `line`, one JSONL row without its newline, to the file at `path`
 /// in one write ([`write_jsonl_line`]). The file and its parent directories
 /// are created if they don't exist.
+///
+/// It takes no lock, so it suits a file that nothing rotates. A file that a
+/// writer rotates (`roko_fs::log_rotation::append_jsonl_line_sync`, which
+/// takes the file's `<file>.lock`) must be appended to under that lock by
+/// every writer: a row appended here while a rotation renames the file lands
+/// in the archive. `.roko/learn/costs.jsonl` has one appender for this
+/// reason, roko-learn's `CostsLog` (bug-cc81ce).
 pub fn append_jsonl_line(path: &Path, line: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

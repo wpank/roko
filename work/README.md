@@ -125,6 +125,8 @@ work/
   history/                  frozen records (old GAPS.md sections, migration summary)
   telemetry/                the development record: events, harvest, metric definitions, rollup and manifests
                             (not for workers; see telemetry/README.md)
+  ci-failures.jsonl         append-only: every CI test failure and failed job, kept after GitHub drops the logs
+                            (tools/ci_failures.py; see rule 8 below)
 .roko/work-local/items/     same format, untracked: private/local items (e.g. application-specific work)
 .roko/work-claims/          untracked: who is working on what right now
 ```
@@ -315,3 +317,7 @@ They stay searchable with grep.
 6. Never hand-edit the generated views: `NOW.md`, `STATUS.md`, `DRIFT.md`, `CLAUDE-OPEN.md`, `DECISIONS.md`,
    `TRIAGE.md`.
 7. Status claims about roko do not go in CLAUDE.md or README — they come from here.
+8. A test that fails in CI and then passes with no change to it gets a `bug-` item the same day, naming the test and
+   citing the run id. After a red CI run, `python3 tools/ci_failures.py` records the failures in
+   `work/ci-failures.jsonl` and lists the flake candidates, marking those that no item tracks yet
+   (`CONTRIBUTING.md`, "CI").

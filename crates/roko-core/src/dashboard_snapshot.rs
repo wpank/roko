@@ -1319,7 +1319,9 @@ pub struct PlanDisplayState {
     /// `cost_usd` and side-call cost ([`SIDE_CALL_USD_METRIC_PREFIX`])
     /// efficiency events that name the plan while it runs. A try counts
     /// here once its cost row arrives; until then it counts in
-    /// `live_tries`. [`Self::spent_usd`] is the plan's SPENT.
+    /// `live_tries`. A try's cost row names it, and the try's cost is its
+    /// latest row (`try_costs`), so a row the hub hears twice counts once
+    /// (bug-6fddf2). [`Self::spent_usd`] is the plan's SPENT.
     #[serde(default)]
     pub cost_usd: f64,
     /// What earlier processes of the plan's run spent, in USD, as the
@@ -1336,6 +1338,10 @@ pub struct PlanDisplayState {
     /// it counts once (bug-80c642). A try a stopped run never settled stays.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub live_tries: BTreeMap<String, LiveTry>,
+    /// The cost each try of the plan's latest run has counted in `cost_usd`,
+    /// keyed as `live_tries`: its latest cost row's. Kept in memory only.
+    #[serde(skip)]
+    pub try_costs: BTreeMap<String, f64>,
     /// The plan's own check on its latest run (gap-6b6ec1): the latest
     /// result of each step that has ended, in step order, from
     /// [`DashboardEvent::PlanCheckFinished`]. A failed step ends the check,
@@ -2989,6 +2995,7 @@ impl DashboardSnapshot {
                     plan.cost_usd = 0.0;
                     plan.carried_usd = 0.0;
                     plan.live_tries.clear();
+                    plan.try_costs.clear();
                     plan.plan_checks.clear();
                 }
                 self.plan_set = Some(PlanSetState {
@@ -3464,17 +3471,32 @@ impl DashboardSnapshot {
                     // A side call's cost is its task's and plan's spend too
                     // (bug-11e54b).
                     name if name == "cost_usd" || side_call_role(name).is_some() => {
+                        // A try's cost row names it, and the try costs what
+                        // its latest row says: a row heard twice adds nothing
+                        // the second time (bug-6fddf2).
+                        let added = if name == "cost_usd"
+                            && let Some(attempt) = attempt
+                            && let Some(plan) =
+                                self.plans.get_mut(plan_id).filter(|plan| plan.active)
+                        {
+                            let earlier = plan
+                                .try_costs
+                                .insert(live_try_key(task_id, *attempt), *value);
+                            value - earlier.unwrap_or(0.0)
+                        } else {
+                            *value
+                        };
                         if let Some(agent) =
                             agent_key.as_deref().and_then(|k| self.agents.get_mut(k))
                         {
-                            agent.cost_usd += value;
+                            agent.cost_usd += added;
                             agent.last_event_at_ms = ts;
                         }
                         // While a plan runs, every cost that names it is its
                         // run's, whatever spent it. Spend outside a run (a
                         // plan revision, say) counts only in the total.
                         if let Some(plan) = self.plans.get_mut(plan_id).filter(|plan| plan.active) {
-                            plan.cost_usd += value;
+                            plan.cost_usd += added;
                             if name == "cost_usd" {
                                 // A try's cost row names it: from here its
                                 // cost counts in place of its calls.
@@ -3492,7 +3514,7 @@ impl DashboardSnapshot {
                                 }
                             }
                         }
-                        self.stats.cost_usd_total += value;
+                        self.stats.cost_usd_total += added;
                     }
                     "model" => {
                         // model name encoded as hash — skip (set via AgentSpawned or direct).
@@ -6044,6 +6066,38 @@ mod tests {
         snap.apply(&plan_set_event(&[("p1", 2)]));
         assert!(snap.plans["p1"].live_tries.is_empty());
         assert_eq!(snap.run_spent_usd(), 0.0);
+    }
+
+    /// bug-6fddf2: a try's cost counts once in SPENT, in its plan's cost, its
+    /// agent's and the total, however many times the hub hears the try's
+    /// cost row. The row names its try, and the try's cost is its latest
+    /// row; another try's row adds its own cost.
+    #[test]
+    fn a_tries_cost_row_heard_twice_counts_once() {
+        let mut snap = running_plan();
+        snap.apply(&DashboardEvent::AgentSpawned {
+            agent_id: "p1/T1".into(),
+            plan_id: "p1".into(),
+            task_id: "T1".into(),
+            attempt: 1,
+            role: "implementer".into(),
+            model: "gpt-5.6-luna".into(),
+            provider: "openai".into(),
+        });
+        snap.apply(&call_cost("T1", 1, 0.25));
+        let row = cost_metric("T1", Some(1), "cost_usd", 0.25);
+        snap.apply(&row);
+        snap.apply(&row);
+        snap.apply(&attempt_settled("T1", 1));
+        assert_eq!(snap.run_spent_usd(), 0.25);
+        assert_eq!(snap.plans["p1"].cost_usd, 0.25);
+        assert_eq!(snap.agents["p1/T1"].cost_usd, 0.25);
+        assert_eq!(snap.stats.cost_usd_total, 0.25);
+
+        snap.apply(&cost_metric("T1", Some(2), "cost_usd", 0.125));
+        assert_eq!(snap.run_spent_usd(), 0.375);
+        assert_eq!(snap.agents["p1/T1"].cost_usd, 0.375);
+        assert_eq!(snap.stats.cost_usd_total, 0.375);
     }
 
     /// gap-ae2586, bug-b7f6a8: a resumed run's SPENT counts what earlier

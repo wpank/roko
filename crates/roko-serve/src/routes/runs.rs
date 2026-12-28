@@ -2478,7 +2478,7 @@ fn summarize_events(events: &[IndexedEvent]) -> Value {
         && runner_attempt_costs.is_empty()
         && cost_usd.abs() < f64::EPSILON;
     let side_call_usd = if graph_spend {
-        cost_usd = efficiency.cost_usd + efficiency.side_call_usd.values().sum::<f64>();
+        cost_usd = efficiency.cost_usd() + efficiency.side_call_usd.values().sum::<f64>();
         std::mem::take(&mut efficiency.side_call_usd)
     } else {
         BTreeMap::new()
@@ -2544,11 +2544,17 @@ fn summarize_events(events: &[IndexedEvent]) -> Value {
 }
 
 /// A Graph run's `efficiency_event` rows, summed: each carries one `metric` and
-/// its `value`.
+/// its `value`. A try's cost row names the try (bug-80c642), and the try costs
+/// what its latest row says, so a row the run's index holds twice counts once
+/// (bug-6fddf2).
 #[derive(Debug, Default)]
 struct Efficiency {
     seen: bool,
-    cost_usd: f64,
+    /// Each try's cost, by plan, task and attempt: its latest `cost_usd` row.
+    try_cost_usd: BTreeMap<(String, String, u64), f64>,
+    /// The `cost_usd` rows that name no try, summed: plan writing's, and a
+    /// Graph run's from before its rows named their try.
+    untried_cost_usd: f64,
     /// What its side calls cost, by role (bug-11e54b): calls its tries made
     /// beside their own dispatches, which `cost_usd` leaves out.
     side_call_usd: BTreeMap<String, f64>,
@@ -2574,6 +2580,11 @@ fn efficiency_metric(value: &Value) -> Option<(&str, f64)> {
 }
 
 impl Efficiency {
+    /// What the run's tries and its other cost rows cost: each try once.
+    fn cost_usd(&self) -> f64 {
+        self.try_cost_usd.values().sum::<f64>() + self.untried_cost_usd
+    }
+
     fn add(&mut self, value: &Value) {
         let Some((metric, amount)) = efficiency_metric(value) else {
             return;
@@ -2583,7 +2594,17 @@ impl Efficiency {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let tokens = amount.round() as u64;
         match metric {
-            "cost_usd" => self.cost_usd += amount,
+            "cost_usd" => match (
+                event_plan_id(value),
+                event_task_id(value),
+                event_attempt(value),
+            ) {
+                (Some(plan_id), Some(task_id), Some(attempt)) => {
+                    self.try_cost_usd
+                        .insert((plan_id.to_string(), task_id.to_string(), attempt), amount);
+                }
+                _ => self.untried_cost_usd += amount,
+            },
             "input_tokens" => self.input_tokens = self.input_tokens.saturating_add(tokens),
             "output_tokens" => self.output_tokens = self.output_tokens.saturating_add(tokens),
             "cache_read_tokens" => {
@@ -3828,6 +3849,59 @@ mod tests {
         rows.push(settled("T2"));
         seen.push(spent(&rows));
         assert!(seen.iter().all(|usd| (usd - 0.05).abs() < 1e-9), "{seen:?}");
+    }
+
+    /// bug-6fddf2: a try's cost counts once, whatever reached the run's index
+    /// twice. Rehearsal run b2372e07's index held one try's cost row twice,
+    /// and the summary charged it twice ($0.0086 for $0.0054 of tries, which a
+    /// host read as $0.0032 of helper calls). A cost row names its try, and
+    /// the try's cost is its latest one: the run's cost is its tries' settled
+    /// costs, with no side calls, at every point of the index.
+    #[test]
+    fn a_graph_runs_summary_counts_each_try_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = index_in(dir.path(), "g1");
+        let cost_row = |task: &str, value: f64| json!({"type":"efficiency_event","run_id":"g1","plan_id":"p1","task_id":task,"attempt":1,"metric":"cost_usd","value":value});
+        let call = |task: &str, so_far: f64| json!({"type":"call_cost","run_id":"g1","plan_id":"p1","task_id":task,"attempt":1,"call":1,"model":"gpt-5.6-luna","input_tokens":7969,"output_tokens":945,"cost_usd":so_far,"attempt_cost_usd":so_far});
+        let settled = |task: &str, cost: f64| json!({"type":"attempt_settled","run_id":"g1","plan_id":"p1","task_id":task,"attempt":1,"verdict":"passed","cost_usd":cost});
+        let summary = |rows: &[Value]| {
+            write_rows(&index, rows);
+            let page = read_index_page(
+                &index,
+                "g1",
+                EventSource::Runner,
+                0,
+                100,
+                MAX_PAGE_SCAN_BYTES,
+                &BTreeSet::new(),
+                &LogScrubber::new(),
+            )
+            .unwrap();
+            summarize_events(&page.events)["metrics"].clone()
+        };
+        let (t1, t2) = (0.003_163_88, 0.002_277_68);
+
+        // T2 settled; T1's cost row reached the index twice, then its
+        // settlement; the run ended.
+        let rows = [
+            call("T2", t2),
+            cost_row("T2", t2),
+            settled("T2", t2),
+            call("T1", t1),
+            cost_row("T1", t1),
+            cost_row("T1", t1),
+            settled("T1", t1),
+            json!({"type":"run_completed","run_id":"g1","outcome":"succeeded","duration_ms":32145}),
+        ];
+        for end in [5, 6, rows.len()] {
+            let metrics = summary(&rows[..end]);
+            let cost = metrics["cost_usd"].as_f64().expect("cost_usd");
+            assert!(
+                (cost - (t1 + t2)).abs() < 1e-12,
+                "after {end} rows: {metrics}"
+            );
+            assert_eq!(metrics["side_call_usd"], json!({}), "{metrics}");
+        }
     }
 
     /// gap-1430ea: a side call's event names the try that made it, and the

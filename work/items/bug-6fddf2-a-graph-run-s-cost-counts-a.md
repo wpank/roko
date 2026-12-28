@@ -9,7 +9,7 @@ goal = "truth"
 size = "M"
 subsystem = ["roko-serve/runs", "roko-cli/graph_task_dispatch", "roko-core/dashboard_snapshot"]
 created = 2026-11-12
-updated = 2026-12-22
+updated = 2026-12-28
 last_verified = 2026-12-22
 last_verified_rev = "0fce7fe60"
 source = "round-v8-run-analyst-v8#dispatch-v2-diagnosis"
@@ -102,3 +102,13 @@ excess helper calls.
   from the rehearsal workspace's records.
 
 2026-12-22 sweep: plan step 1 is done in ad8558c15 (bug-80c642): the try's cost row names its attempt and goes out before attempt_settled (crates/roko-cli/src/graph_task_dispatch/feedback.rs:424-430). What remains: summarize_events still sums every cost_usd efficiency row (Efficiency::add, crates/roko-serve/src/routes/runs.rs:2395-2401; run cost at runs.rs:2293-2299) instead of one per (plan, task, attempt), so a doubled row still doubles the run's cost_usd; DashboardSnapshot::apply (crates/roko-core/src/dashboard_snapshot.rs:3448-3477) still adds each cost_usd row to the agent, plan and stats.cost_usd_total instead of replacing the try's earlier row; the second publish's source is still not found; and the test a_graph_runs_summary_counts_each_try_once does not exist.
+
+2026-12-28 (work/r3-cost-accounting): the second publish's source is found. roko serve runs two bridges between its
+StateHub and its server event bus, and each marked the seq of the event it carried over only after publishing it.
+Bridge B (StateHub -> bus) published T1's cost row on the bus; Bridge A (bus -> StateHub), woken on another worker
+before the mark, did not find it and carried the row back onto the StateHub, which wrote it to `events.jsonl` and,
+through the run's tap, to its index a second time, at the same `ts_millis`. The token rows went through the same
+race and happened to lose it. Each bridge now marks under the lock the other bridge's check takes
+(`BridgeDedup::publish_to_hub`, `publish_to_server`), and the summary and the snapshot count a try's cost row once
+by its plan, task and attempt. `a_bridged_event_is_marked_before_the_other_bridge_reads_it` shows the race on
+main's bridges deterministically, by holding that lock while the row crosses.

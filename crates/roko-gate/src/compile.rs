@@ -115,17 +115,6 @@ impl Verify for CompileGate {
             }
         };
 
-        if !self.build_system.is_available() {
-            let reason = format!(
-                "{} not available: '{}' not found on PATH",
-                self.build_system.name(),
-                self.build_system.program()
-            );
-            tracing::warn!(gate = %self.name, "{reason}");
-            return Verdict::fail(&self.name, format!("build tool not available: {reason}"))
-                .with_duration(started.elapsed().as_millis() as u64);
-        }
-
         let mut cmd = Command::new(self.build_system.program());
         let scoped = self.build_system.scoped_check_args(&payload.target_crates);
         for arg in &scoped {
@@ -158,6 +147,19 @@ impl Verify for CompileGate {
             return Verdict::fail(&self.name, reason)
                 .with_error_digest(render_failure_classification(&classification))
                 .with_duration(elapsed);
+        }
+
+        // The tool is looked up on the PATH the command runs with: the check
+        // environment's, or one the payload sets.
+        if !self.build_system.is_available_to(cmd.as_std()) {
+            let reason = format!(
+                "{} not available: '{}' not found on PATH",
+                self.build_system.name(),
+                self.build_system.program()
+            );
+            tracing::warn!(gate = %self.name, "{reason}");
+            return Verdict::fail(&self.name, format!("build tool not available: {reason}"))
+                .with_duration(started.elapsed().as_millis() as u64);
         }
 
         let output = match timeout(Duration::from_millis(self.timeout_ms), cmd.output()).await {
@@ -276,32 +278,20 @@ mod tests {
         assert_eq!(g.name(), "compile:cargo");
     }
 
+    /// A build tool the gate's command cannot find fails the gate, with a
+    /// reason. The command's own `PATH` is an empty directory: the test
+    /// process's `PATH` stays as it is, as the tests running beside this one
+    /// spawn `sh`, `cargo` and `git` through it.
     #[tokio::test]
-    #[allow(unsafe_code)]
     async fn compile_gate_fails_when_build_tool_not_on_path() {
-        // Temporarily set PATH to empty so no build tool is found.
-        let saved = std::env::var("PATH").unwrap_or_default();
-        // SAFETY: test-only, single-threaded tokio runtime.
-        unsafe { std::env::set_var("PATH", "") };
-
-        let gate = CompileGate::cargo();
-        let payload = crate::payload::GatePayload {
-            working_dir: std::path::PathBuf::from("."),
-            target_dir: None,
-            extra_env: vec![],
-            label: None,
-            target_crates: vec![],
-            cargo_profile: None,
-            env_passthrough: vec![],
-        };
+        let empty = tempfile::tempdir().expect("an empty directory");
+        let payload = GatePayload::in_dir(".").with_env("PATH", empty.path().to_string_lossy());
         let signal = roko_core::Signal::builder(roko_core::Kind::Task)
             .body(roko_core::Body::from_json(&payload).unwrap())
             .build();
-        let ctx = roko_core::Context::now();
-        let verdict = gate.verify(&signal, &ctx).await;
-
-        // Restore PATH before assertions so panics don't leave it broken.
-        unsafe { std::env::set_var("PATH", &saved) };
+        let verdict = CompileGate::cargo()
+            .verify(&signal, &roko_core::Context::now())
+            .await;
 
         assert!(
             !verdict.passed,

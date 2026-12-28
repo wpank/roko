@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use rand::RngCore;
@@ -24,20 +24,11 @@ use roko_core::tool::{
 };
 use roko_learn::model_router::{LinUCBRouter, RoutingContext};
 use tempfile::TempDir;
-use tokio::time::sleep;
 
 const SEED: u64 = 60_060;
 const FAST_SLUG: &str = "claude-haiku-4-5";
 const PREMIUM_SLUG: &str = "claude-opus-4-6";
 const TRAINING_ROUNDS: usize = 20;
-
-fn scaled_test_timeout_ms(ms: u64) -> u64 {
-    if std::env::var("CI").is_ok_and(|value| value == "true") {
-        ms.saturating_mul(10)
-    } else {
-        ms
-    }
-}
 
 #[derive(Clone, Copy)]
 struct MockBackendProfile {
@@ -225,11 +216,17 @@ async fn model_router_routes_by_tier_and_persists_atomically() {
     let path = tmp.path().join("model-router.json");
     std::fs::write(&path, "{\"stale\":true}")
         .unwrap_or_else(|err| panic!("seed stale router file: {err}"));
+    // Dated an hour back, the seed is older than the router's rewrite on any
+    // file system, however coarse its timestamps, with no wait for the clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3600)))
+        .unwrap_or_else(|err| panic!("date the seed file: {err}"));
     let modified_before = std::fs::metadata(&path)
         .unwrap_or_else(|err| panic!("seed metadata: {err}"))
         .modified()
         .unwrap_or_else(|err| panic!("seed modified time: {err}"));
-    sleep(Duration::from_millis(scaled_test_timeout_ms(20))).await;
 
     let harness = DispatchHarness::new([
         MockBackendProfile {

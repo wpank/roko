@@ -242,6 +242,15 @@ impl CostsLog {
     ///
     /// Returns an error if the underlying log cannot be read.
     pub async fn daily_cost(&self, days: usize) -> io::Result<Vec<(String, f64)>> {
+        self.daily_cost_through(Utc::now().date_naive(), days).await
+    }
+
+    /// [`Self::daily_cost`] for the `days` calendar days that end on `today`.
+    async fn daily_cost_through(
+        &self,
+        today: chrono::NaiveDate,
+        days: usize,
+    ) -> io::Result<Vec<(String, f64)>> {
         if days == 0 {
             return Ok(Vec::new());
         }
@@ -254,7 +263,6 @@ impl CostsLog {
             }
         }
 
-        let today = Utc::now().date_naive();
         let mut out = Vec::with_capacity(days);
         for offset in (0..days).rev() {
             let day = today - chrono::Duration::days(offset as i64);
@@ -391,9 +399,22 @@ mod tests {
     use chrono::Duration as ChronoDuration;
     use tempfile::TempDir;
 
+    /// The UTC day these tests' records are stamped on, and the day they
+    /// read, whatever the clock says: a test that stamped records with the
+    /// clock and then asked the clock for "today" would read the day after
+    /// them when it ran across midnight UTC.
+    fn day() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 6, 15).expect("a date")
+    }
+
+    /// Noon (UTC) of [`day`].
+    fn noon() -> DateTime<Utc> {
+        day().and_hms_opt(12, 0, 0).expect("noon").and_utc()
+    }
+
     fn record(task: &str, cost: f64) -> CostRecord {
         CostRecord {
-            timestamp: Utc::now().to_rfc3339(),
+            timestamp: noon().to_rfc3339(),
             model: "claude-opus-4-6".to_string(),
             provider: "anthropic".to_string(),
             role: "Implementer".to_string(),
@@ -436,7 +457,7 @@ mod tests {
             .await
             .unwrap();
 
-        let spend = log.spend_on(Utc::now().date_naive()).await.unwrap();
+        let spend = log.spend_on(day()).await.unwrap();
         assert!((spend.cost_usd - 0.5).abs() < 1e-9, "{spend:?}");
         assert_eq!(spend.unpriced_calls, 1);
         assert_eq!(log.unpriced_calls().await.unwrap(), 1);
@@ -449,14 +470,13 @@ mod tests {
     async fn spend_on_counts_one_day_and_tells_unpriced_calls_apart() {
         let tmp = TempDir::new().unwrap();
         let log = CostsLog::at(tmp.path().join("costs.jsonl"));
-        let today = Utc::now();
         let free = CostRecord {
             input_tokens: 0,
             output_tokens: 0,
             ..record("free", 0.0)
         };
         let yesterday = CostRecord {
-            timestamp: (today - ChronoDuration::days(1)).to_rfc3339(),
+            timestamp: (noon() - ChronoDuration::days(1)).to_rfc3339(),
             ..record("yesterday", 5.0)
         };
         let undated = CostRecord {
@@ -475,15 +495,12 @@ mod tests {
         .await
         .unwrap();
 
-        let spend = log.spend_on(today.date_naive()).await.unwrap();
+        let spend = log.spend_on(day()).await.unwrap();
         assert!((spend.cost_usd - 0.75).abs() < 1e-9, "{spend:?}");
         assert_eq!(spend.unpriced_calls, 2);
 
         let missing = CostsLog::at(tmp.path().join("missing.jsonl"));
-        assert_eq!(
-            missing.spend_on(today.date_naive()).await.unwrap(),
-            DaySpend::default()
-        );
+        assert_eq!(missing.spend_on(day()).await.unwrap(), DaySpend::default());
     }
 
     #[tokio::test]
@@ -565,7 +582,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("costs.jsonl");
         let log = CostsLog::at(&path);
-        let today = Utc::now().date_naive();
+        let today = day();
         let make_record =
             |date: chrono::NaiveDate, hour: u32, model: &str, plan: &str, cost: f64| CostRecord {
                 timestamp: date.and_hms_opt(hour, 0, 0).unwrap().and_utc().to_rfc3339(),
@@ -608,7 +625,7 @@ mod tests {
         assert!((by_plan["plan-a"] - 5.00).abs() < f64::EPSILON);
         assert!((by_plan["plan-b"] - 2.50).abs() < f64::EPSILON);
 
-        let daily = log.daily_cost(3).await.unwrap();
+        let daily = log.daily_cost_through(today, 3).await.unwrap();
         assert_eq!(daily.len(), 3);
         assert_eq!(daily[0].0, two_days_ago.format("%Y-%m-%d").to_string());
         assert_eq!(daily[1].0, yesterday.format("%Y-%m-%d").to_string());

@@ -1,0 +1,85 @@
++++
+id = "gap-6017c5"
+kind = "gap"
+title = "Most git-using tests run git with the developer's global config, so settings like commit.gpgsign or core.hooksPath reach their commits on a developer machine but never on CI"
+status = "open"
+triage = "verified"
+severity = "p3"
+goal = "tooling"
+size = "L"
+subsystem = ["roko-cli", "roko-std", "roko-serve", "roko-acp", "roko-gate"]
+created = 2026-12-28
+updated = 2026-12-28
+last_verified = 2026-12-28
+source = "audit flaky-tests FLK-10 (refactor round 3, 2026-12-22)"
+discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-10"
+anchors = ["crates/roko-cli/tests/common/mod.rs", "crates/roko-cli/src/orchestrator/worktree/git_ops.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs"]
+links = { depends_on = [], blocks = [], related = ["bug-37a893", "bug-346498"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "h=$(mktemp -d) && mkdir \"$h/hooks\" && printf '#!/bin/sh\\nexit 1\\n' > \"$h/hooks/pre-commit\" && chmod +x \"$h/hooks/pre-commit\" && printf '[core]\\n\\thooksPath = %s\\n' \"$h/hooks\" > \"$h/gitconfig\" && GIT_CONFIG_GLOBAL=\"$h/gitconfig\" cargo test -p roko-cli --lib graph_execution"
++++
+
+## Problem
+
+Most tests that build a git repository run `git` with the developer's own configuration. About 50 test files run
+`git init` and commit (37 of them in roko-cli); three set `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM`
+(`worker/cloud.rs`, `orchestrator/worktree/tests.rs` and its `git_ops.rs`). On a developer machine, settings in
+`~/.gitconfig` such as `commit.gpgsign`, `core.hooksPath`, `core.autocrlf`, `user.useConfigOnly` or
+`init.defaultBranch` reach the tests' commits, diffs and branch names. When `cargo test` runs from a git hook, an
+inherited `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` points the tests' git at the outer repository. CI has no
+global config at all (bug-37a893), and `rcargo`'s scratch `HOME` hides it too, so none of this shows there.
+
+Measured on 2026-12-28 (branch `work/r3-flakes-env`, roko-cli's lib test binary, `graph_execution` filter, 291
+tests, `GIT_CONFIG_GLOBAL` pointing at the config): with `core.hooksPath` naming a directory whose `pre-commit`
+hook exits 1 (a global secret scanner is the usual real case), plus `diff.noprefix`, `color.ui = always` and
+`init.defaultBranch = trunk`, 57 tests fail, nearly all on their own setup commit (`git commit -m base` /
+`fixture`: "global pre-commit hook refuses") in `graph_execution::batch`, `delivery` and `plan_runner`. With only
+`commit.gpgsign = true` and `core.hooksPath = /nonexistent` (the audit's suggestion) all 291 pass: many of these
+helpers turn `commit.gpgsign` off per repository, and git ignores a hooks path that does not exist.
+
+## Why it matters
+
+A "passes on CI, fails on my machine" class that is hard to diagnose: the failure reads as a git or roko bug.
+
+## Where
+
+There is no helper most tests go through: about 160 functions named `git*`, `run_git*` or `init_*repo` in some 55
+files each build their own `Command::new("git")`. The biggest clusters are roko-cli's `graph_execution`,
+`orchestrator/worktree`, `worker/cloud.rs`, `runner/merge.rs`, `graph_task_dispatch/diff_snapshot.rs` and
+`tests/common/mod.rs`; then roko-std's `tool/builtin`, roko-serve's routes, roko-acp and roko-gate's
+`tests/compile_real_project.rs`. roko's own managed git already runs with `GIT_CONFIG_NOSYSTEM=1` and
+`GIT_CONFIG_GLOBAL=/dev/null` (`crates/roko-cli/src/orchestrator/worktree/git_ops.rs`, bug-346498), so the
+exposure is the tests' setup commands, not roko's.
+
+## Current state
+
+Open. Round 3 (2026-12-28) looked for a small central fix and found none: no shared test helper, and a cargo
+`[env]` entry in `.cargo/config.toml` would also apply to `cargo run -p roko-cli`, changing the real git behaviour
+of everyone who runs roko through cargo (the self-hosting workflow in CLAUDE.md does).
+
+## Plan
+
+1. One function that builds a test's git command: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, fixed
+   `GIT_AUTHOR_*`/`GIT_COMMITTER_*` names, emails and dates, `GIT_TERMINAL_PROMPT=0`, and `env_remove` of
+   `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY`. Where it lives decides the reach: a
+   `cfg(test)` module per crate is cheap but copied; a small dev-dependency crate is one copy, but it is a new
+   workspace member (README, `docs/README.md` row, Docs Lint).
+2. Route each crate's helpers through it, roko-cli first (`tests/common/mod.rs`, then the `graph_execution` and
+   `orchestrator/worktree` test helpers), then the rest; one commit per crate.
+3. Add a check that fails when a new test runs bare `Command::new("git")`, or accept the residue and say so in
+   CONTRIBUTING.md ("Writing tests").
+
+## Done when
+
+With a hostile global config, the git-using tests still pass: the `[[verify]]` points `GIT_CONFIG_GLOBAL` at a
+config whose `core.hooksPath` holds a `pre-commit` hook that exits 1, and runs roko-cli's `graph_execution` tests
+(57 of 291 fail today). Some of roko's own commits under test (delivery merges, for one) may run unmanaged git
+that reads the same config; if any remains after the test helpers are isolated, whether roko's commits honour a
+person's global hooks is a product question (bug-346498's area), not this item's.
+
+## Notes
+
+Found by the round-3 flakiness audit (FLK-10); filed with this plan instead of fixed, as no small central fix
+exists. Size M to L across crates. Pointing `GIT_CONFIG_GLOBAL` at the hostile file (rather than `HOME`) keeps
+cargo and rustup, which look in `HOME`, working.

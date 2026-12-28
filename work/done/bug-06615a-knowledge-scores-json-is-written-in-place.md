@@ -2,7 +2,7 @@
 id = "bug-06615a"
 kind = "bug"
 title = "knowledge-scores.json is written in place and loads as no scores when it does not parse, so a crash mid-write loses the learned scores for good"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "learning"
@@ -11,6 +11,7 @@ subsystem = ["roko-learn/feedback_service"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e842ee91a"
 source = "audit durability DUR-04 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-04"
 anchors = ["crates/roko-learn/src/feedback_service.rs::save_score_snapshots", "crates/roko-learn/src/feedback_service.rs::load_knowledge_scores"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'atomic_write_json(&self.data_dir.join(KNOWLEDGE_SCORES_FILE)' crates/roko-learn/src/feedback_service.rs && grep -rqw 'fn unreadable_knowledge_scores_are_set_aside_not_saved_over' crates/roko-learn/src/ && cargo test -p roko-learn --lib unreadable_knowledge_scores_are_set_aside_not_saved_over"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:07:58Z"
+commit = "d3d8df0e3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "d3d8df0e3: save_score_snapshots writes knowledge-scores.json through roko_fs::atomic_write_json, and load_knowledge_scores sets a file that cannot be read or does not parse aside as knowledge-scores.json.corrupt-<unix ms> with a warning and starts from no scores (crates/roko-learn/src/feedback_service.rs). Red first: unreadable_knowledge_scores_are_set_aside_not_saved_over found no set-aside copy; now the copy holds the torn bytes and a reload reads the new score. Checks: cargo test on roko-fs, roko-graph, roko-neuro, roko-learn, roko-daimon, roko-dreams, roko-compose, roko-acp and roko-serve: 4122 passed, 0 failed, 6 ignored (lib, integration and doctests); clippy -D warnings on the ten crates and nightly fmt clean."
 +++
 
 ## Problem

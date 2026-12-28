@@ -2,7 +2,7 @@
 id = "bug-4d81e5"
 kind = "bug"
 title = "Ten writers of .roko state bypass roko_core::io's atomic write with weaker copies, and a Hot Graph checkpoint is set aside unjournaled"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-learn", "roko-serve", "roko-graph", "roko-neuro", "roko-daimo
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e842ee91a"
 source = "audit durability DUR-05 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-05"
 anchors = ["crates/roko-graph/src/hot.rs::archive_checkpoint_files", "crates/roko-graph/src/checkpoint_files.rs::CheckpointFiles", "crates/roko-serve/src/endpoint.rs::write_token", "crates/roko-learn/src/guarded_commit.rs", "crates/roko-learn/src/self_model/model.rs::save", "crates/roko-daimon/src/lib.rs::persist", "crates/roko-neuro/src/tier_progression.rs::rewrite_jsonl", "crates/roko-dreams/src/routing_advice.rs::save_dream_routing_advice_at", "crates/roko-cli/src/index.rs::rebuild_master_index"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -nE 'with_extension\\(\"(json|token|snap|jsonl)\\.tmp\"\\)' crates/roko-learn/src/prompt_experiment.rs crates/roko-learn/src/self_model/model.rs crates/roko-daimon/src/lib.rs crates/roko-serve/src/endpoint.rs crates/roko-learn/src/guarded_commit.rs crates/roko-neuro/src/tier_progression.rs && ! grep -q 'PAD_STATE_FILENAME' crates/roko-neuro/src/context.rs && ! grep -q 'pub fn save' crates/roko-learn/src/timeout_tracker.rs && grep -q 'atomic_write_bytes' crates/roko-cli/src/index.rs && grep -q 'atomic_write_bytes' crates/roko-dreams/src/routing_advice.rs && grep -q 'CheckpointFiles' crates/roko-graph/src/hot.rs && grep -q 'roko_graph::checkpoint_files' crates/roko-cli/src/graph_checkpoint/set_aside.rs && grep -rqw 'fn a_hot_set_aside_a_crash_cut_short_is_finished' crates/roko-graph/src/ && cargo test -p roko-graph --lib a_hot_set_aside_a_crash_cut_short_is_finished"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:08:02Z"
+commit = "972e4d41e"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "972e4d41e: the ten writers DUR-05 named replace their files through roko_core::io (prompt overrides, the self-model state, the daimon state, serve.json and registry entries, the serve token through atomic_write_owner_only, guarded-commit snapshots, the heuristics JSONL, dream routing advice, the three indexes); TimeoutTracker::save/load and PadState::persist/load are deleted with their tests; the journaled set-aside moved from roko-cli graph_checkpoint/set_aside.rs into roko_graph::checkpoint_files (the same checkpoint.json.moving record) and Hot Graph checkpoints use it, finishing a move a crash cut short at start. Red first: a_hot_set_aside_a_crash_cut_short_is_finished failed with references missing Activity log; it passes now, as do the plan checkpoint set-aside, put-back and restore tests on the shared code. Checks: cargo test on roko-fs, roko-graph, roko-neuro, roko-learn, roko-daimon, roko-dreams, roko-compose, roko-acp and roko-serve: 4122 passed, 0 failed, 6 ignored (lib, integration and doctests); cargo test -p roko-cli, all 80 test binaries: 4426 passed, 0 failed, 23 ignored (learning_wiring_census 4/4); clippy -D warnings on the ten crates and nightly fmt clean. The other hand-rolled writers are bug-c5c5c5."
 +++
 
 ## Problem

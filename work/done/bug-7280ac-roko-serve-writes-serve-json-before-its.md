@@ -2,7 +2,7 @@
 id = "bug-7280ac"
 kind = "bug"
 title = "roko serve writes serve.json before its launch token, so a client can pair the new address with the previous serve's token"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["roko-serve/endpoint"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e842ee91a"
 source = "audit durability DUR-09 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-09"
 anchors = ["crates/roko-serve/src/endpoint.rs::advertise", "crates/roko-serve/src/lib.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'endpoint::advertise(' crates/roko-serve/src/lib.rs && grep -rqw 'fn a_token_that_cannot_be_written_advertises_nothing' crates/roko-serve/src/ && cargo test -p roko-serve --lib endpoint::tests::"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:08:01Z"
+commit = "b3500e80b"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "b3500e80b: serve advertises itself through endpoint::advertise (crates/roko-serve/src/endpoint.rs), which writes the launch token first and serve.json and the registry entry last, and advertises nothing when the token cannot be written. Red first: a_token_that_cannot_be_written_advertises_nothing found serve.json written; now neither record is until the way is clear, and then all three are. Checks: cargo test on roko-fs, roko-graph, roko-neuro, roko-learn, roko-daimon, roko-dreams, roko-compose, roko-acp and roko-serve: 4122 passed, 0 failed, 6 ignored (lib, integration and doctests); cargo test -p roko-cli, all 80 test binaries: 4426 passed, 0 failed, 23 ignored (learning_wiring_census 4/4) (serve_lifecycle and smoke among them); clippy -D warnings on the ten crates and nightly fmt clean."
 +++
 
 ## Problem

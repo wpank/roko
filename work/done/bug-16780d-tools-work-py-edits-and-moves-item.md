@@ -2,7 +2,7 @@
 id = "bug-16780d"
 kind = "bug"
 title = "tools/work.py edits and moves item files with no lock and writes them in place, so concurrent sessions lose changes and a kill leaves an item in two folders"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/work"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e842ee91a"
 source = "audit durability DUR-08 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-08"
 anchors = ["tools/work.py::move", "tools/work.py::close_item", "tools/work.py::items_lock", "tools/work.py::atomic_write_text"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -n '\\.write_text(' tools/work.py && grep -q 'def items_lock' tools/work.py && python3 -m unittest tools.test_work.TestItemWrites"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:08:09Z"
+commit = "68561afa8"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "68561afa8: every tools/work.py command that changes items or the views holds the checkout item lock .roko/work.lock (fcntl.flock, re-entrant, taken before the claims lock); atomic_write_text replaces every file whole (an O_EXCL staging file, F_FULLFSYNC or fsync, rename, directory sync, mode kept); move rewrites the item in place and then renames it, so it is never in two folders. Red first (TestItemWrites): a close did not wait for the held lock, a kill mid-move left the item in items/ and done/, work.py had eleven .write_text( calls; all pass now. Checks: python3 -m unittest discover -s tools -p test_*.py, 155 tests OK."
 +++
 
 ## Problem

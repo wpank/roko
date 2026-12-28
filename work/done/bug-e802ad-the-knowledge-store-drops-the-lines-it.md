@@ -2,7 +2,7 @@
 id = "bug-e802ad"
 kind = "bug"
 title = "The knowledge store drops the lines it cannot read, and every rewrite deletes them for good, entries a newer binary wrote included"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "learning"
@@ -11,6 +11,7 @@ subsystem = ["roko-neuro/knowledge_store"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e842ee91a"
 source = "audit durability DUR-03 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/durability.md#DUR-03"
 anchors = ["crates/roko-neuro/src/knowledge_store/mod.rs::rewrite_all", "crates/roko-neuro/src/knowledge_store/mod.rs::read_all_impl", "crates/roko-neuro/src/lib.rs::KnowledgeKind", "crates/roko-neuro/src/lib.rs::KnowledgeTier"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'Unknown(&.static str)' crates/roko-neuro/src/lib.rs && grep -rqw 'fn rewrites_keep_the_lines_the_store_cannot_read' crates/roko-neuro/src/ && grep -rqw 'fn rewrites_keep_a_line_that_is_not_utf8' crates/roko-neuro/src/ && grep -rqw 'fn an_unknown_kind_and_tier_survive_a_rewrite' crates/roko-neuro/src/ && cargo test -p roko-neuro --lib rewrites_keep && cargo test -p roko-neuro --lib an_unknown_kind_and_tier_survive_a_rewrite"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:08:00Z"
+commit = "3ed2a576f"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "3ed2a576f: the knowledge store reads its file as bytes, line by line; a line that does not parse or is not UTF-8 is skipped with a warning, and rewrite_all re-reads the file under the write guard and writes those lines back byte for byte after the entries (crates/roko-neuro/src/knowledge_store/mod.rs). KnowledgeKind and KnowledgeTier gain Unknown(name) with hand-written serde that writes any name back unchanged (interned, at most 64 names of 64 bytes; past that the line is carried unread); an unknown tier decays at the base rate and is never promoted or demoted. Red first: rewrites_keep_the_lines_the_store_cannot_read dropped the torn line, rewrites_keep_a_line_that_is_not_utf8 failed at the decay, an_unknown_kind_and_tier_survive_a_rewrite read no entry; all three pass now. Checks: cargo test on roko-fs, roko-graph, roko-neuro, roko-learn, roko-daimon, roko-dreams, roko-compose, roko-acp and roko-serve: 4122 passed, 0 failed, 6 ignored (lib, integration and doctests); cargo test -p roko-cli, all 80 test binaries: 4426 passed, 0 failed, 23 ignored (learning_wiring_census 4/4); clippy -D warnings on the ten crates and nightly fmt clean."
 +++
 
 ## Problem

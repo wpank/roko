@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -123,12 +123,33 @@ fn invalid_data(message: String) -> std::io::Error {
 
 /// Writes Activity node outputs to a JSONL file for later replay.
 ///
-/// Each successful Activity execution is appended as one JSON line.
-/// The file is flushed after every write so partial runs are recoverable.
+/// Each successful Activity execution is appended as one JSON line, written
+/// and synced before [`Self::record`] returns, so partial runs are
+/// recoverable.
+///
+/// A record whose write fails leaves nothing in the log. A write or sync
+/// that fails part way, such as on a full disk, has its bytes cut off again
+/// before the error returns, so the next record lands right after the last
+/// one that was synced. A checkpoint counts and hashes exactly the records
+/// whose writes succeeded (its commit hook, gap-dc1d16), and those must be
+/// what the log holds: bytes a failed record left between two committed
+/// ones would make a resume refuse the whole checkpoint as changed
+/// (bug-95c38a). That is why the log is a plain `File` rather than a
+/// `BufWriter`, which keeps a failed record's unwritten tail and writes it
+/// ahead of the next record. A crash in the middle of a write can still
+/// leave a torn last line; it is past the committed prefix, and a resume
+/// sets it aside ([`set_aside_activities_after`]).
 pub struct ActivityRecorder {
     run_id: String,
     path: PathBuf,
-    writer: BufWriter<File>,
+    /// The log, opened for appending: every write lands at its end, also
+    /// after it is cut back.
+    file: File,
+    /// The log's length after the last record that was written and synced.
+    durable_len: u64,
+    /// A failed record left bytes past `durable_len` that could not be cut
+    /// off yet; the next record cuts them off first.
+    torn: bool,
     /// Commits each record once it is durable (see
     /// [`Self::with_commit_hook`]).
     commit_hook: Option<Box<dyn Fn(&[u8]) -> std::io::Result<()> + Send + Sync>>,
@@ -136,18 +157,15 @@ pub struct ActivityRecorder {
 
 impl ActivityRecorder {
     /// Open (or create) a JSONL file at `path` and prepare it for recording.
+    /// What the file holds already counts as recorded.
     ///
     /// # Errors
     /// Returns an `std::io::Error` if the file cannot be opened or created.
     pub fn create(run_id: impl Into<String>, path: impl AsRef<Path>) -> std::io::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Self {
-            run_id: run_id.into(),
-            path,
-            writer: BufWriter::new(file),
-            commit_hook: None,
-        })
+        let durable_len = file.metadata()?.len();
+        Ok(Self::over(run_id.into(), path, file, durable_len))
     }
 
     /// Create a new JSONL recording, truncating any file already at `path`.
@@ -159,17 +177,20 @@ impl ActivityRecorder {
         path: impl AsRef<Path>,
     ) -> std::io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)?;
-        Ok(Self {
-            run_id: run_id.into(),
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        file.set_len(0)?;
+        Ok(Self::over(run_id.into(), path, file, 0))
+    }
+
+    fn over(run_id: String, path: PathBuf, file: File, durable_len: u64) -> Self {
+        Self {
+            run_id,
             path,
-            writer: BufWriter::new(file),
+            file,
+            durable_len,
+            torn: false,
             commit_hook: None,
-        })
+        }
     }
 
     /// Call `hook` with the bytes of each record once they are written and
@@ -177,7 +198,11 @@ impl ActivityRecorder {
     ///
     /// A checkpoint commits the record there (gap-dc1d16), so a record whose
     /// hook did not return is uncommitted. An error from `hook` fails the
-    /// record, whose bytes stay in the log.
+    /// record, whose bytes stay in the log: they were synced, so the
+    /// recorder never takes them back. A hook must therefore count the
+    /// record before anything that can fail, as a checkpoint's does: its
+    /// next generation then commits the record although this call failed,
+    /// and a resume replays it as done, which it is.
     #[must_use]
     pub fn with_commit_hook(
         mut self,
@@ -201,7 +226,7 @@ impl ActivityRecorder {
 
     /// Append a completed Activity node execution to the JSONL file.
     ///
-    /// The write is followed by an immediate flush so the record is durable
+    /// The write is followed by an immediate sync so the record is durable
     /// even if the process is interrupted mid-run. The process's secrets are
     /// redacted from the record's strings first
     /// ([`roko_core::obs::scrub_secrets_in_jsonl`]), so a replayed output
@@ -209,7 +234,8 @@ impl ActivityRecorder {
     /// recorded.
     ///
     /// # Errors
-    /// Returns an `std::io::Error` if the write or flush fails.
+    /// Returns an `std::io::Error` if the write or sync fails; the record's
+    /// bytes are cut off again first (see the type's docs).
     pub fn record(
         &mut self,
         graph_id: &str,
@@ -224,8 +250,8 @@ impl ActivityRecorder {
     /// ready and when it was dispatched, to the JSONL file.
     ///
     /// # Errors
-    /// Returns an `std::io::Error` if the write or flush fails, or the commit
-    /// hook fails.
+    /// Returns an `std::io::Error` if the write or sync fails, in which case
+    /// the log holds none of the record, or the commit hook fails.
     pub fn record_timed(
         &mut self,
         graph_id: &str,
@@ -247,13 +273,44 @@ impl ActivityRecorder {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let mut record = roko_core::obs::scrub_secrets_in_jsonl(&line).into_owned();
         record.push('\n');
-        self.writer.write_all(record.as_bytes())?;
-        self.writer.flush()?;
-        self.writer.get_ref().sync_data()?;
+        self.append(record.as_bytes())?;
         match &self.commit_hook {
             Some(hook) => hook(record.as_bytes()),
             None => Ok(()),
         }
+    }
+
+    /// Write `record` at the end of the log and sync it. On failure, cut the
+    /// log back to its last synced record before returning the error.
+    fn append(&mut self, record: &[u8]) -> std::io::Result<()> {
+        if self.torn {
+            self.cut_back()?;
+        }
+        if let Err(error) = self
+            .file
+            .write_all(record)
+            .and_then(|()| self.file.sync_data())
+        {
+            self.torn = true;
+            if let Err(cut) = self.cut_back() {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    error = %cut,
+                    "Activity log: could not cut off a failed record; the next record tries again"
+                );
+            }
+            return Err(error);
+        }
+        self.durable_len += record.len() as u64;
+        Ok(())
+    }
+
+    /// Cut the log back to `durable_len`, durably.
+    fn cut_back(&mut self) -> std::io::Result<()> {
+        self.file.set_len(self.durable_len)?;
+        self.file.sync_all()?;
+        self.torn = false;
+        Ok(())
     }
 }
 
@@ -788,6 +845,122 @@ mod tests {
         assert_eq!(error.to_string(), "commit refused");
         let log = std::fs::read(tmp.path()).unwrap();
         assert_eq!(activity_records(&log, "g", "run").count(), 3);
+    }
+
+    /// A file size limit for this process (`RLIMIT_FSIZE`), with `SIGXFSZ`
+    /// ignored: a write past it writes what fits and then fails with
+    /// `EFBIG`, as a write to a full disk does. The old limit comes back on
+    /// drop. Only a child test process sets one, since it holds for the
+    /// whole process.
+    #[cfg(unix)]
+    struct FileSizeLimit {
+        previous: libc::rlimit,
+    }
+
+    #[cfg(unix)]
+    impl FileSizeLimit {
+        fn set(bytes: u64) -> Self {
+            let mut previous = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: signal(2), getrlimit(2) and setrlimit(2) change only
+            // this process's own settings, through pointers to live locals.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut previous), 0);
+                let lowered = libc::rlimit {
+                    rlim_cur: bytes,
+                    rlim_max: previous.rlim_max,
+                };
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &lowered), 0);
+            }
+            Self { previous }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FileSizeLimit {
+        fn drop(&mut self) {
+            // SAFETY: as in `set`.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::setrlimit(libc::RLIMIT_FSIZE, &self.previous);
+            }
+        }
+    }
+
+    /// Set by [`a_failed_record_leaves_no_bytes_behind`] for its child test
+    /// process.
+    #[cfg(unix)]
+    const FAILED_RECORD_CHILD: &str = "ROKO_GRAPH_FAILED_RECORD_CHILD";
+
+    /// bug-95c38a: a record whose write fails part way, as on a full disk,
+    /// leaves no bytes in the log, so the next record lands right after the
+    /// last synced one, and the bytes the commit hook was given are exactly
+    /// the log's. The write fails for real in a child test process, under a
+    /// file size limit.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_record_leaves_no_bytes_behind() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "replay::tests::failed_record_child",
+                "--nocapture",
+            ])
+            .env(FAILED_RECORD_CHILD, "1")
+            .output()
+            .expect("run the child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("1 passed"),
+            "the child test did not run: {stdout}"
+        );
+    }
+
+    /// The child of [`a_failed_record_leaves_no_bytes_behind`]. Outside that
+    /// test it does nothing.
+    #[cfg(unix)]
+    #[test]
+    fn failed_record_child() {
+        if std::env::var_os(FAILED_RECORD_CHILD).is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activities.jsonl");
+        let committed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook_committed = std::sync::Arc::clone(&committed);
+        let mut rec = ActivityRecorder::create_fresh("run", &path)
+            .unwrap()
+            .with_commit_hook(move |record| {
+                hook_committed.lock().unwrap().extend_from_slice(record);
+                Ok(())
+            });
+        rec.record("g", "a", 0, vec![make_signal("first")]).unwrap();
+        let durable = std::fs::metadata(&path).unwrap().len();
+        {
+            let _full = FileSizeLimit::set(durable + 10);
+            rec.record("g", "b", 0, vec![make_signal("second")])
+                .expect_err("the record does not fit");
+        }
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            durable,
+            "the failed record left bytes in the log"
+        );
+        rec.record("g", "c", 0, vec![make_signal("third")]).unwrap();
+        drop(rec);
+        let committed = committed.lock().unwrap().clone();
+        assert_eq!(std::fs::read(&path).unwrap(), committed);
+        let replayer =
+            ActivityReplayer::load_scoped_committed(&path, "g", "run", committed.len() as u64)
+                .unwrap();
+        assert_eq!(replayer.entry_count(), 2);
+        assert!(replayer.lookup("b", 0).is_none());
     }
 
     #[test]

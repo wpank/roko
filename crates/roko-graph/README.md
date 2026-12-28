@@ -57,6 +57,8 @@ injects live work through the `TaskDispatcher` trait and the workspace, delivery
 - An event sink observes a run and never stops it: an event it fails to take is reported as a reliable `Gap`.
 - The Activity log is append-only. Every reader parses it with `activity_records`, and a resume refuses a bad
   record by its line number instead of rewriting the log.
+- A record whose write or sync fails leaves nothing in the Activity log: `ActivityRecorder` cuts it back off before
+  it returns the error, so the records a host commits are exactly the bytes the log holds (bug-95c38a).
 - The crate names no `.roko/` path. It writes where the host points it: the Activity log at
   `.roko/state/graph/<plan>/activities.jsonl` (`crates/roko-cli/src/graph_checkpoint.rs`), hot-graph checkpoints
   under `.roko/state/hot/` (`crates/roko-cli/src/agent_serve.rs`), and a `shell.exec` node's input as a JSON file

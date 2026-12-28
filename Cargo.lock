@@ -5952,6 +5952,7 @@ dependencies = [
  "async-trait",
  "futures",
  "indexmap 2.14.0",
+ "libc",
  "parking_lot",
  "petgraph",
  "roko-core",

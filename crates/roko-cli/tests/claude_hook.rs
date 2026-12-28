@@ -11,7 +11,12 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use roko_agent::claude_cli_agent::build_settings_json_for_binary;
+use roko_agent::claude_cli_agent::mcp_grants::McpToolGrants;
+use roko_agent::claude_cli_agent::{
+    build_settings_json_for_binary, build_settings_json_for_binary_under,
+};
+use roko_agent::mcp::{McpConfig, McpServerConfig, McpToolAnnotations, McpToolDef};
+use roko_agent::safety::contract::AgentContract;
 use serde_json::{Value, json};
 
 /// The settings' two hook commands, running this build's `roko`.
@@ -247,4 +252,58 @@ fn claude_hook_refusals_say_why() {
     let (code, stderr) = run(&hooks.bash, &json!("not an object"), &[]);
     assert_eq!(code, Some(2));
     assert!(stderr.starts_with("BLOCKED: "), "{stderr}");
+}
+
+/// SR2-06: the MCP hook of a run under a contract, run as Claude Code runs it
+/// on the built `roko`, judges a call by the grants file its command names:
+/// an implementer may call a `sandboxed` server's read-only, closed-world
+/// `search`, the same server's annotated write tool is refused by its tier,
+/// and once the file changes every call is refused.
+#[test]
+fn the_mcp_hook_judges_a_call_by_the_run_s_grants() {
+    let config = McpConfig {
+        servers: vec![McpServerConfig {
+            name: "code".to_string(),
+            ..McpServerConfig::default()
+        }],
+    };
+    let tool = |name: &str, read_only: bool| McpToolDef {
+        name: name.to_string(),
+        description: None,
+        input_schema: None,
+        annotations: Some(McpToolAnnotations {
+            read_only_hint: Some(read_only),
+            open_world_hint: Some(false),
+            ..McpToolAnnotations::default()
+        }),
+    };
+    let grants = McpToolGrants::from_listing(
+        &config,
+        &[Some(vec![tool("search", true), tool("write_note", false)])],
+    );
+    let (path, sha256) = grants.write().expect("write the grants");
+    let implementer = AgentContract::load_for_role("implementer").expect("bundled contract");
+    let settings = build_settings_json_for_binary_under(
+        Path::new(env!("CARGO_BIN_EXE_roko")),
+        &implementer,
+        Some((&*path, sha256.as_str())),
+    );
+    let settings: Value = serde_json::from_str(&settings).expect("settings JSON");
+    let mcp = settings
+        .pointer("/hooks/PreToolUse/2/hooks/0/command")
+        .and_then(Value::as_str)
+        .expect("the MCP hook's command");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical tempdir");
+    let call = |tool: &str| json!({ "cwd": cwd, "tool_name": tool, "tool_input": {} });
+
+    let (code, stderr) = run(mcp, &call("mcp__code__search"), &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stderr) = run(mcp, &call("mcp__code__write_note"), &[]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("tier `sandboxed`"), "{stderr}");
+    std::fs::write(&path, b"{}").expect("change the grants");
+    let (code, stderr) = run(mcp, &call("mcp__code__search"), &[]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("changed"), "{stderr}");
 }

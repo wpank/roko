@@ -340,9 +340,15 @@ resolver (`roko-agent/src/mcp/handler.rs`) applies it to every tool of the MCP s
 config file (`.mcp.json` or `[agent] mcp_config`) that roko's own tool loops call: each server at
 its configured `tier`, `Sandboxed` when it sets none, so a call its tier does not permit is
 refused with the tier in the reason (`McpRuntime::resolver`, gap-20e58c). A Claude CLI run gets
-the same servers through `--mcp-config`, but for `untrusted` ones, and calls them itself; the
-other tiers do not reach those calls. Only Trusted and Kernel plugins may read secrets
-(`PluginTier::allows_secrets`).
+the same servers through `--mcp-config`, but for `untrusted` ones, and calls them itself. Under a
+contract roko lists those servers' tools when it spawns the run, once per MCP config in a
+process, and writes what each tool needs by its annotations and each server's tier into a file
+of the run's own that the run's MCP hook reads, its SHA-256 on the hook's command line; the hook
+holds each call to the role's tool policy and then to its server's tier, as roko's loop does, a
+tool nobody listed taking the MCP spec's defaults on a `sandboxed` server unless the file knows
+the server (`claude_cli_agent/mcp_grants.rs`, SR2-06). A server name may not hold `__`, which
+separates server from tool in the CLI's `mcp__<server>__<tool>`: loading a config refuses one.
+Only Trusted and Kernel plugins may read secrets (`PluginTier::allows_secrets`).
 
 ### 3.3 Relation to Recent Research
 

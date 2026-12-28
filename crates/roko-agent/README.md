@@ -22,7 +22,8 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
 - `create_agent_for_model`, `AgentOptions`, `ProviderAdapter`, `adapter_for_kind` (`src/provider/mod.rs`): the one
   constructor. It resolves the model key to a provider profile, picks the static adapter for the provider's
   `ProviderKind` (`crates/roko-core/src/agent.rs`), applies the role's safety layer, timeouts and credential scrub,
-  and wraps the agent in the immune boundary.
+  and wraps the agent in the immune boundary. Async callers use `create_agent_for_model_async`, which builds an
+  agent that discovers its MCP tools on tokio's blocking pool, so discovery never holds a runtime's thread.
 - The adapters come in two families:
   - **Opaque harnesses** run their own tool loop, and roko reads their event stream: `ClaudeCliAgent`
     (`src/claude_cli_agent.rs`), the Codex CLI (`ExecAgent` with `src/provider/codex_cli/`), `CursorCliAgent` and

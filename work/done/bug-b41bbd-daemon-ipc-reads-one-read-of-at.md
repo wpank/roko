@@ -2,14 +2,16 @@
 id = "bug-b41bbd"
 kind = "bug"
 title = "Daemon IPC reads one read() of at most 4 KiB with no timeout per connection: a request split across reads fails as invalid JSON, a longer one is cut, and a client that sends nothing holds its task forever"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/daemon"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "4ffb0e913"
 source = "audit async-concurrency ASYNC-11 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/async-concurrency.md#ASYNC-11"
 anchors = ["crates/roko-cli/src/daemon.rs::handle_ipc_command", "crates/roko-cli/src/daemon.rs::start_ipc_server"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn daemon_ipc_reads_a_request_sent_in_pieces' crates/roko-cli/src && grep -rqw 'fn daemon_ipc_refuses_a_request_too_long' crates/roko-cli/src && grep -rqw 'fn daemon_ipc_drops_a_client_that_sends_nothing' crates/roko-cli/src && cargo test -p roko-cli --lib daemon_ipc_"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T18:08:41Z"
+commit = "4ffb0e913"
+forced = false
+evidence = "4ffb0e913: read_ipc_request reads one request line up to a newline or the client end of its side, however many reads it takes, at most MAX_IPC_REQUEST_BYTES (64 KiB) within IPC_REQUEST_TIMEOUT (5 s); a longer request gets a failure reply that says so and a silent client ends with an error once the time passes; JSON and legacy plain-text commands parse as before; handle_ipc_command takes any AsyncRead + AsyncWrite stream. Red first on the old single 4 KiB read: daemon_ipc_reads_a_request_sent_in_pieces (invalid JSON command, EOF at column 7), daemon_ipc_refuses_a_request_too_long (cut at column 4096) and daemon_ipc_drops_a_client_that_sends_nothing (still waiting after 10 s) failed. Green: all three, plus daemon_status_reads_the_ipc_status_reply and daemon_reload_reads_the_ipc_reload_reply over the real socket; rcargo test -p roko-cli --lib (daemon serve tui state_hub dispatch::provider): 913 passed, 0 failed."
 +++
 
 ## Problem

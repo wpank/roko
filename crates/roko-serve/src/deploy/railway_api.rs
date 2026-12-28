@@ -700,6 +700,7 @@ impl RailwayApiBackend {
                         callback_id: None,
                         callback_token: None,
                         callback_token_hash: None,
+                        task_token: None,
                     });
                 }
                 DeploymentStatus::Failed { reason } => {
@@ -840,6 +841,7 @@ impl DeployBackend for RailwayApiBackend {
             callback_id: None,
             callback_token: None,
             callback_token_hash: None,
+            task_token: None,
         })
     }
 

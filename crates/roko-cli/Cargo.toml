@@ -139,6 +139,7 @@ assert_cmd = { workspace = true }
 insta = "1.43.2"
 predicates = { workspace = true }
 roko-graph = { path = "../roko-graph", features = ["test-support"] }
+tower = { workspace = true, features = ["util"] }
 wat = "1"
 
 [package.metadata.roko]

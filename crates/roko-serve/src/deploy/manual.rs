@@ -81,6 +81,7 @@ impl DeployBackend for ManualBackend {
             callback_id: None,
             callback_token: None,
             callback_token_hash: None,
+            task_token: None,
         })
     }
 

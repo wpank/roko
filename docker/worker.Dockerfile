@@ -5,6 +5,11 @@
 # from the ROKO_TEMPLATE_JSON env var (base64-encoded JSON), starts a thin
 # HTTP server, and executes tasks via the universal loop.
 #
+# The worker listens on 0.0.0.0, so it needs its task token in
+# ROKO_WORKER_TOKEN (a deploy secret, set at deploy time): without one it
+# refuses to start, and with one, POST /task and GET /status need it as a
+# bearer token.
+#
 # Build context is the `roko/` workspace root.
 
 ARG BUILDPLATFORM=linux/amd64

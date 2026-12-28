@@ -281,7 +281,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko daemon start/stop/status/logs/install` | Daemon lifecycle |
 | `roko deploy railway/fly/docker` | Cloud deployment |
 | `roko showcase passphrase new/hash` | Make the public showcase's login passphrase, or hash one read from stdin, and print its Argon2id PHC string (the `ROKO_SHOWCASE_PASSPHRASE_HASH` deploy secret) |
-| `roko worker` | Run as deployed worker |
+| `roko worker` | Run as a deployed worker. `POST /task` and `GET /status` need its `ROKO_WORKER_TOKEN` as a bearer token, and it refuses to listen off loopback (`--bind`, default `0.0.0.0`) without one; a task names no command or path |
 
 ### Graph, feeds, recipes, and triggers
 | Command | What it does |

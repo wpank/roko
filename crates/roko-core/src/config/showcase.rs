@@ -32,8 +32,9 @@ pub struct ShowcaseConfig {
     /// Login requires an exact `Origin` match.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
-    /// The live slices (run console, audit draws). Off: F1 is replay only. Serve refuses to
-    /// start with it on until the live run route that enforces `caps` exists (task 9357).
+    /// The live slices (run console, audit draws). Off: F1 is replay only. Until the live run
+    /// route that enforces `caps` exists (task 9357), serve refuses to start with it on, and a
+    /// session may post no live action whatever it says (gap-62db53).
     pub live_enabled: bool,
     /// Where the verified replay bundles live.
     pub bundle_root: String,

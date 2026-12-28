@@ -4031,6 +4031,71 @@ mod tests {
         }
     }
 
+    /// SR2-09: serve reads its config on every request, and a reload
+    /// (`PUT /api/config`, `POST /api/config/reload`, the file watcher) can
+    /// turn `[showcase] live_enabled` on, which only startup refuses. A
+    /// session still may not post a live action: the showcase has no live run
+    /// route to hold its caps (gap-62db53).
+    #[tokio::test]
+    async fn showcase_session_cannot_post_live_actions_even_with_live_enabled() {
+        let (_workspace, state) = showcase_test_state();
+        let mut reloaded = state.load_roko_config().as_ref().clone();
+        reloaded.showcase.live_enabled = true;
+        state.store_roko_config(reloaded);
+        let config = state.load_roko_config();
+        assert!(config.showcase.live_enabled, "the current config has it on");
+        let grant = crate::state::SessionGrant::showcase(&config.showcase.session, None);
+        let session_id = state.local_access.create_scoped_session(&grant, Utc::now());
+        // Stand-ins for the six live actions (S10 §5.3).
+        let ok = || async { StatusCode::NO_CONTENT };
+        let app = Router::new()
+            .route("/showcase/runs", post(ok))
+            .route("/showcase/runs/{id}/cancel", post(ok))
+            .route("/showcase/m4/audits/draw", post(ok))
+            .route("/showcase/m1/disturbances", post(ok))
+            .route("/showcase/m2/loops/{id}/break", post(ok))
+            .route("/showcase/p1/spec-duel", post(ok))
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                require_api_key,
+            ));
+
+        for uri in [
+            "/showcase/runs",
+            "/showcase/runs/sr-1/cancel",
+            "/showcase/m4/audits/draw",
+            "/showcase/m1/disturbances",
+            "/showcase/m2/loops/L-know/break",
+            "/showcase/p1/spec-duel",
+        ] {
+            let session = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("Cookie", format!("__Host-roko_session={session_id}"))
+                .header("X-Roko-CSRF", "1")
+                .header("Origin", "https://showcase.test")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(session).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], "forbidden_for_session", "{uri}");
+
+            // The admin key is not a session: it still reaches the route.
+            let admin = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("X-Api-Key", SHOWCASE_ADMIN_KEY)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(admin).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{uri}");
+        }
+    }
+
     #[tokio::test]
     async fn showcase_scope_rejects_privy_and_agent_tokens() {
         let (_workspace, state) = showcase_test_state();

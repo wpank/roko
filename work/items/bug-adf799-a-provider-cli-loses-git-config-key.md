@@ -30,8 +30,9 @@ provider CLI and MCP server, while `GIT_CONFIG_COUNT` and `GIT_CONFIG_VALUE_0` s
 its key; its `config.c` reports `missing config key GIT_CONFIG_KEY_0` and the command fails, so every git call an
 agent makes fails for a person whose environment sets these variables.
 
-Not run: the agent harness refused to run git with injected config, so this is read from git's source
-(`git_config_from_env` / `config.c`), not reproduced.
+Reproduced on 2026-12-28 in a test that runs git in a child's environment built by `apply_credential_scrub_from`
+(the agent harness still refuses git with injected config from its own shell, but not from a test): git 2.39.5
+exits 128 with `error: missing config key GIT_CONFIG_KEY_0` and `fatal: unable to parse command-line config`.
 
 ## Why it matters
 
@@ -47,11 +48,28 @@ bug-751680's over-matching guard (`GIT_*` variables must survive).
 `GIT_CONFIG_VALUE_<i>` may itself hold a credential (`http.extraHeader=Authorization: Bearer …`), so keeping only the
 keys is not enough either: the three must stay or go together.
 
+Who uses the triple (checked 2026-12-28): in roko, only the cloud worker, which gives its clone and push one entry
+(its GitHub credential header, `worker/cloud.rs::git_credential_env`), set explicitly on those two commands, which
+the scrub leaves alone. roko gives no agent one. The victims are people (CI containers, devcontainers, wrappers)
+whose own environment sets them: every provider CLI, every MCP server, and roko's own scrubbed git commands (serve's,
+ACP's, the worker's commit and push) inherited a count without its keys.
+
+Fixed on branch `work/r3-worker-followups`, as the lead asked (keep `KEY_n` with its `VALUE_n`, scrub a value only
+when it is a secret's shape):
+
+1. `GIT_CONFIG_KEY_<i>` is no credential's name (`is_secret_env_name`): its `KEY` is git's word.
+2. An entry's key or value is a credential's when it is a URL with credentials (the existing value rule), holds one
+   of roko's credential formats (`obs::scrub::holds_secret_shape`: `ghp_…`, a JWT, a PEM key), or is an HTTP header
+   whose name is a credential's (`AUTHORIZATION: basic …`, `X-Api-Key: …`), as `http.extraHeader` carries one
+   (`CredentialScrub::strips`).
+3. `CredentialScrub::git_config_env` hands a child the config whole: the entries neither of whose variables is
+   stripped, numbered again from 0 with their count; none of it when the count is stripped (a `.env` name) or git
+   could not read it (no number, a counted entry missing); never a variable git would not read. Both
+   `CredentialScrub::apply` and `apply_credential_scrub_from` use it.
+
 ## Plan
 
-Treat git's environment config as one unit: when `GIT_CONFIG_COUNT` is set, keep `GIT_CONFIG_KEY_<i>` whatever its
-name says, and decide `GIT_CONFIG_VALUE_<i>` by its key (a value under `http.extraHeader` or `credential.*` is a
-secret: then drop the count and all its pairs, or the whole unit); test with a child env holding the three.
+Done as above, red first.
 
 ## Done when
 
@@ -61,4 +79,6 @@ A provider CLI's environment never holds `GIT_CONFIG_COUNT` without every `GIT_C
 ## Notes
 
 The gate and check policies do not admit `GIT_*` at all (not allowlisted), so only the provider-CLI and MCP policy is
-affected.
+affected. An entry whose value is a proxy URL with credentials (`http.proxy`) goes too: the proxy exemption is the
+variable's (`HTTPS_PROXY`), not git's. `GIT_CONFIG_PARAMETERS`, which git itself exports to the commands it runs for
+`git -c`, is not covered: its name is no credential's and its value is not judged.

@@ -19,7 +19,9 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
 
 - `KnowledgeEntry`, `KnowledgeKind`, `KnowledgeTier` (`src/lib.rs`): an entry's content, kind (`Insight`,
   `Heuristic`, `AntiKnowledge`, `Warning`, `CausalLink`, `StrategyFragment`), confidence, half-life, balance and
-  tier. Each kind's default half-life is a constant beside them (`INSIGHT_HALF_LIFE_DAYS` and its siblings).
+  tier. Each kind's default half-life is a constant beside them (`INSIGHT_HALF_LIFE_DAYS` and its siblings). A kind
+  or tier name this binary does not know, such as a newer binary's, reads as `Unknown(name)` and is written back
+  unchanged.
 - `NeuroStore` (`src/lib.rs`): the backend trait (`init`, `query`, `ingest`); `KnowledgeStore` implements it.
 - `KnowledgeStore` (`src/knowledge_store/mod.rs`): the file-backed store. `for_workdir` and `for_layout` open it;
   `query` and `query_hits` rank entries (`src/knowledge_store/query.rs`); `ingest`, `add` and `reinforce` write
@@ -46,6 +48,9 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
 - Every store of a file in one process shares that file's write gate (`write_gate_for`), and processes take a lock,
   so read-modify-write cycles never interleave. `decay` and `gc` rewrite the file atomically through a temporary
   sibling.
+- A line of `knowledge.jsonl` that does not parse (a torn line, a newer binary's entry in a shape this one does not
+  know, bytes that are not UTF-8) is skipped by reads, with a warning, and kept byte for byte by every rewrite, after
+  the entries: no rewrite deletes what it did not understand. Imports and exports refuse such a store.
 - A guarded run's entries are invisible to other runs until its batch commits. The batch commits only when the run
   delivered every plan it set out to (`Delivery`); a rollback deletes the entries.
 - A retired entry stays retired whatever writes it back (a restore, an import, a sync, a rollback): every read applies

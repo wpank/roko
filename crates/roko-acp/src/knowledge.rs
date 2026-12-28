@@ -271,6 +271,7 @@ fn tier_label(tier: KnowledgeTier) -> &'static str {
         KnowledgeTier::Consolidated => "C",
         KnowledgeTier::Working => "W",
         KnowledgeTier::Transient => "T",
+        KnowledgeTier::Unknown(_) => "?",
     }
 }
 
@@ -282,6 +283,7 @@ fn kind_label(kind: KnowledgeKind) -> &'static str {
         KnowledgeKind::Warning => "warning",
         KnowledgeKind::CausalLink => "causal",
         KnowledgeKind::StrategyFragment => "strategy",
+        KnowledgeKind::Unknown(name) => name,
     }
 }
 

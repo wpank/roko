@@ -643,12 +643,7 @@ pub(crate) fn truncate_assistant_history(text: &str) -> String {
 
 /// Maps a knowledge tier to its human-readable label.
 pub(crate) fn knowledge_tier_label(tier: KnowledgeTier) -> &'static str {
-    match tier {
-        KnowledgeTier::Transient => "transient",
-        KnowledgeTier::Working => "working",
-        KnowledgeTier::Consolidated => "consolidated",
-        KnowledgeTier::Persistent => "persistent",
-    }
+    tier.as_str()
 }
 
 pub(crate) fn score_to_confidence(score: f64) -> f64 {

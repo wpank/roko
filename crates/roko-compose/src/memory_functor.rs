@@ -293,12 +293,7 @@ fn verdict_label(label: &str) -> Option<bool> {
 }
 
 const fn tier_label(tier: KnowledgeTier) -> &'static str {
-    match tier {
-        KnowledgeTier::Transient => "transient",
-        KnowledgeTier::Working => "working",
-        KnowledgeTier::Consolidated => "consolidated",
-        KnowledgeTier::Persistent => "persistent",
-    }
+    tier.as_str()
 }
 
 fn compose_error(error: impl std::fmt::Display) -> ComposeError {

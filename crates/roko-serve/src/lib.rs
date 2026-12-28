@@ -1658,18 +1658,12 @@ fn scan_knowledge_entries(
             } else {
                 entry.content.clone()
             };
-            let tier_str = match entry.tier {
-                roko_neuro::KnowledgeTier::Transient => "transient",
-                roko_neuro::KnowledgeTier::Working => "working",
-                roko_neuro::KnowledgeTier::Consolidated => "consolidated",
-                roko_neuro::KnowledgeTier::Persistent => "persistent",
-            };
             roko_core::dashboard_snapshot::KnowledgeBrowseEntry {
                 id: entry.id,
                 kind: entry.kind.as_str().to_string(),
                 content_preview: preview,
                 confidence: entry.confidence,
-                tier: tier_str.to_string(),
+                tier: entry.tier.as_str().to_string(),
                 tags: entry.tags,
                 created_at: entry.created_at,
                 frozen: false,

@@ -2,17 +2,19 @@
 #
 # The two crate drawings (components/ArchitectureExplorer.vue and components/CrateGraph3D.vue)
 # import crates.json, which tools/docs_integrity/crate_graph.py writes from this file and from the
-# workspace manifests. This file holds only what no manifest knows: the tiers the drawings group
-# crates into, and for each crate its tier, its docs page and a one-line description. Each crate's
-# layer and dependencies come from its Cargo.toml, so they are not written here.
+# workspace manifests; the tool also writes explorer/architecture.md's static Mermaid diagram and
+# crate tables from the same data. This file holds only what no manifest knows: the tiers the
+# drawings group crates into, and for each crate its tier, its docs page and a one-line
+# description. Each crate's layer and dependencies come from its Cargo.toml, so they are not
+# written here.
 #
 # After editing this file or a crate's dependencies, run
 #
 #     python3 tools/docs_integrity/crate_graph.py
 #
-# and commit crates.json with the change. Docs Lint runs it with --check, which also fails when a
-# workspace member that declares a layer has no entry here, when an entry names a crate that is
-# not a member, or when a docs page below does not exist.
+# and commit crates.json and explorer/architecture.md with the change. Docs Lint runs it with
+# --check, which also fails when a workspace member that declares a layer has no entry here, when
+# an entry names a crate that is not a member, or when a docs page below does not exist.
 #
 # Keep counts out of the descriptions (lines, tests, routes, tools): nothing checks them, so they
 # go stale.

@@ -71,7 +71,7 @@ export function usePrimaryAction(
   const livePlan = planId ? run.plans[planId] : undefined;
   const phase = livePlan?.phase ?? null;
   // A failed or stopped plan resumes only when its last run can be continued; its detail says.
-  const stopped = phase === 'failed' || phase === 'cancelled';
+  const stopped = phase === 'failed' || phase === 'cancelled' || phase === 'interrupted';
   const { data: detail } = usePlanDetail(
     planId ?? '',
     planId ? detailStamp(run, planId) : '',

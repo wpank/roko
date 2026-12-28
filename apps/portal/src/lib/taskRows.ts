@@ -95,7 +95,9 @@ export function buildTaskRows(
   // ── 3. Plan state — needed for the "skipped after plan failure" rule ───────
   const livePlan = run.plans[planId];
   const planTerminated =
-    livePlan?.phase === 'failed' || livePlan?.phase === 'cancelled';
+    livePlan?.phase === 'failed' ||
+    livePlan?.phase === 'cancelled' ||
+    livePlan?.phase === 'interrupted';
 
   // ── 4. Build rows in wave order ────────────────────────────────────────────
   const rows: TaskRowModel[] = [];

@@ -15,6 +15,9 @@ source = "found while fixing bug-96c2df (ASYNC-01, refactor round 3, 2026-12-28)
 discovered_from = "item:bug-96c2df"
 anchors = ["crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::apply", "apps/portal/src/lib/runState/run.ts::runCompleted", "apps/portal/src/lib/runState/state.ts::PlanPhase"]
 links = { depends_on = [], blocks = [], related = ["bug-96c2df"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn an_interrupted_run_leaves_its_running_plans_interrupted' crates/roko-core/src && grep -q \"outcome === 'interrupted') return 'interrupted'\" apps/portal/src/lib/runState/run.ts && grep -q \"'cancelled' | 'interrupted'\" apps/portal/src/lib/runState/state.ts && cargo test -p roko-core --lib an_interrupted_run_leaves_its_running_plans_interrupted"
 +++
 
 ## Problem

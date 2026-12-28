@@ -95,6 +95,12 @@ npm run docs:dev     # a local server that reloads on change
 npm run docs:build   # a static build in docs/v3/.vitepress/dist
 ```
 
+The site's Markdown takes no raw HTML, so an angle bracket in prose (`Vec<Signal>`, `<dir>`) stays text. A page
+mounts one of the site's Vue components (`docs/v3/.vitepress/components/`) with each tag on a line of its own, as
+`explorer/architecture.md` does: `<ClientOnly>`, `<ArchitectureExplorer />`, `</ClientOnly>`, after a `<script setup>`
+block that imports the component unless the theme registers it. An HTML comment on its own lines is let through and
+not shown. `componentBlocks` in `docs/v3/.vitepress/config.ts` is that rule.
+
 ## What CI checks
 
 The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a change touches `README.md`,

@@ -17,7 +17,6 @@
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 /// The Nunchi Privy application ID. This is a project-level constant,
@@ -62,13 +61,11 @@ pub fn credentials_path() -> PathBuf {
 
 /// Persist a credential under the "default" profile.
 ///
-/// Creates `~/.roko/` if it does not exist and writes the file with
-/// restricted permissions (0600 on Unix).
+/// Creates `~/.roko/` if it does not exist and replaces the file atomically
+/// with one only its owner may read (0600 on Unix,
+/// [`roko_core::io::atomic_write_owner_only`]).
 pub fn store_credential(cred: &Credential) -> Result<()> {
     let path = credentials_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
 
     // Load existing store so we don't clobber other profiles.
     let mut store: CredentialStore = if path.exists() {
@@ -82,42 +79,8 @@ pub fn store_credential(cred: &Credential) -> Result<()> {
     store.insert(PROFILE.to_string(), cred.clone());
 
     let json = serde_json::to_string_pretty(&store).context("serialize credentials")?;
-
-    // Write atomically via a temp file so we never leave a partial write.
-    let tmp_path = path.with_extension("json.tmp");
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .with_context(|| format!("create {}", tmp_path.display()))?;
-        file.write_all(json.as_bytes())
-            .with_context(|| format!("write {}", tmp_path.display()))?;
-        file.sync_all()?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .with_context(|| format!("create {}", tmp_path.display()))?;
-        file.write_all(json.as_bytes())
-            .with_context(|| format!("write {}", tmp_path.display()))?;
-        file.sync_all()?;
-    }
-
-    std::fs::rename(&tmp_path, &path)
-        .with_context(|| format!("rename {} -> {}", tmp_path.display(), path.display()))?;
-
-    Ok(())
+    roko_core::io::atomic_write_owner_only(&path, json.as_bytes())
+        .with_context(|| format!("write {}", path.display()))
 }
 
 /// Load the "default" credential, if one exists.

@@ -17,7 +17,7 @@ anchors = ["crates/roko-serve/src/state.rs::RunStatus", "crates/roko-serve/src/o
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn an_operation_running_at_shutdown_reads_ended_after_restart' crates/roko-serve/ && cargo test -p roko-serve --lib -- an_operation_running_at_shutdown_reads_ended_after_restart"
+command = "grep -rqw 'fn an_operation_running_at_shutdown_reads_ended_after_restart' crates/roko-serve/ && grep -rqw 'fn run_status_says_serve_stopped_an_operation' crates/roko-serve/src && cargo test -p roko-serve --lib -- an_operation_running_at_shutdown_reads_ended_after_restart run_status_says_serve_stopped_an_operation"
 +++
 
 Nine handlers register an entry in `AppState.operations` (dream `routes/dream.rs:107`, research `:257`, PRDs `prds.rs:534/709/947`, templates `:207`, plans `:948/:1591`, inference batch `gateway.rs:728`), but only the inference batch ever sets `Completed` (`gateway.rs:708`).

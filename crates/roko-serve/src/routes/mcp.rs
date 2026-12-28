@@ -995,8 +995,10 @@ async fn run_or_operation(state: &Arc<AppState>, id: &str) -> Result<Value, ApiE
 }
 
 /// The state of operation `id` as `run_status` reports a run's: `running`,
-/// then `succeeded` with its result, `failed` with its error, or `cancelled`
-/// (a plan write that was stopped, bug-36ce72). A running
+/// then `succeeded` with its result, `failed` with its error, `cancelled`
+/// (a plan write that was stopped, bug-36ce72), or `interrupted` with why
+/// and when, as an interrupted run's summary says, for one serve's shutdown
+/// stopped (bug-a0f01e). A running
 /// operation says how long it has run, and one that reports progress
 /// carries its latest report, and keeps it once it ends (gap-11d870). A
 /// finished one whose handle is gone is read from the kept record of
@@ -1028,6 +1030,14 @@ async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
             )
         }
     };
+    let interrupted = (run_state == RunState::Interrupted).then(|| {
+        json!({
+            "reason": status.error.as_deref().unwrap_or(
+                crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON
+            ),
+            "at": status.ended_at,
+        })
+    });
     let mut summary = json!({
         "run_id": id,
         "kind": kind,
@@ -1036,6 +1046,9 @@ async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
         "result": status.result.filter(|_| run_state == RunState::Succeeded),
         "error": status.error.filter(|_| run_state == RunState::Failed),
     });
+    if let Some(interrupted) = interrupted {
+        summary["interrupted"] = interrupted;
+    }
     if let Some(elapsed_secs) = elapsed_secs {
         summary["elapsed_secs"] = json!(elapsed_secs);
     }
@@ -3046,6 +3059,46 @@ mod tests {
         assert_eq!(summary["active"], false, "{summary}");
         assert_eq!(summary["result"]["answer"], 42, "{summary}");
         assert!(operation_state(&state, "op-2").await.is_none());
+    }
+
+    /// bug-a0f01e: `run_status` of an operation serve's shutdown stopped
+    /// says it was interrupted and why, before a restart and after it, from
+    /// the kept record.
+    #[tokio::test]
+    async fn run_status_says_serve_stopped_an_operation() {
+        let (dir, state, _router) =
+            state_and_router(Arc::new(crate::runtime::NoOpRuntime), RokoConfig::default());
+        crate::operations::spawn_operation(
+            &state,
+            "op-long".into(),
+            "research".into(),
+            "research",
+            std::future::pending::<crate::operations::OperationOutcome>(),
+        )
+        .await;
+        state.shutdown_within(Duration::from_millis(50)).await;
+        let restarted = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                RokoConfig::default(),
+                Arc::new(crate::deploy::manual::ManualBackend::default()),
+            )
+            .expect("AppState::new"),
+        );
+
+        for state in [&state, &restarted] {
+            let summary = operation_state(state, "op-long")
+                .await
+                .expect("the operation answers");
+            assert_eq!(summary["state"], "interrupted", "{summary}");
+            assert_eq!(summary["active"], false, "{summary}");
+            assert_eq!(
+                summary["interrupted"]["reason"],
+                crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON,
+                "{summary}"
+            );
+        }
     }
 
     /// Append `rows` to run `run_id`'s own index in `state`'s workspace.

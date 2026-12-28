@@ -45,6 +45,15 @@ pub const INTERRUPTED_REASON: &str =
 /// `run_completed` row says so.
 pub const SERVE_STOPPED_REASON: &str = "roko serve stopped while this run was going";
 
+/// What happened to an operation (a plan write, a research job, a dream)
+/// still going when serve stopped (bug-a0f01e).
+///
+/// Operations run on serve's runtime and end with it, so serve ends each
+/// one [`INTERRUPTED`] as it shuts down, with this as its error, and the
+/// kept record of finished operations answers for it after a restart.
+pub const SERVE_STOPPED_OPERATION_REASON: &str =
+    "roko serve stopped while this operation was going";
+
 /// What happened to a run that waited in serve's queue when serve stopped.
 ///
 /// It never started (gap-67db90): its own index ends it [`INTERRUPTED`] with

@@ -2,14 +2,24 @@
 //! scope rule.
 //!
 //! A passphrase is shared and may be forwarded, so its sessions reach only the showcase: GET and
-//! HEAD on `/api/showcase/**` except `/api/showcase/admin/**`, the session endpoint, and the live
-//! actions of S10 §5.3 while `[showcase] live_enabled` is on. Anything else answers
-//! `403 forbidden_for_session`.
+//! HEAD on `/api/showcase/**` except `/api/showcase/admin/**`, and the session endpoint. The live
+//! actions of S10 §5.3 (`LIVE_POSTS`) stay closed to a session, whatever `[showcase]
+//! live_enabled` says, until the live run route holds the caps (`LIVE_POSTS_OPEN`). Anything
+//! else answers `403 forbidden_for_session`.
 
 use axum::http::Method;
 
-/// The live actions a session may post while the live slices are on (S10 §5.3); a `*` segment
-/// matches any one segment.
+/// Whether a session may post the [`LIVE_POSTS`] while `[showcase] live_enabled` is on: not yet.
+///
+/// The showcase has no live run route (backlog task 9357, held) to hold `[showcase.caps]`, so a
+/// visitor's live action would run uncapped (gap-62db53, Will's caps decision on CORE-16). Serve
+/// refuses `live_enabled = true` at startup (`validate_showcase_mode`), but it reads its config
+/// on every request, and a reload can turn the key on (SR2-09): so the refusal is this constant,
+/// not the config. The route 9357 builds enforces the caps and opens the posts.
+const LIVE_POSTS_OPEN: bool = false;
+
+/// The live actions a session may post once they are open ([`LIVE_POSTS_OPEN`]) and the live
+/// slices are on (S10 §5.3); a `*` segment matches any one segment.
 const LIVE_POSTS: [&str; 6] = [
     "/showcase/runs",
     "/showcase/runs/*/cancel",
@@ -44,7 +54,7 @@ pub fn session_may_access(method: &Method, path: &str, live_enabled: bool) -> bo
     if matches!(*method, Method::GET | Method::HEAD) {
         return true;
     }
-    live_enabled && *method == Method::POST && is_live_post(path)
+    LIVE_POSTS_OPEN && live_enabled && *method == Method::POST && is_live_post(path)
 }
 
 /// Whether `path` is one of the live actions.
@@ -92,9 +102,32 @@ mod tests {
         for (method, path) in refused {
             assert!(!session_may_access(&method, path, false), "{method} {path}");
         }
-        let live = |method: Method, path: &str| session_may_access(&method, path, true);
-        assert!(live(Method::POST, "/api/showcase/runs/sr-1/cancel"));
-        assert!(!live(Method::POST, "/showcase/runs/sr-1/cancel/x"));
-        assert!(!live(Method::DELETE, "/showcase/runs"));
+    }
+
+    /// SR2-09: a session may not post a live action whatever `live_enabled`
+    /// says, until the live run route holds the caps (gap-62db53).
+    #[test]
+    fn live_posts_stay_closed_whatever_live_enabled_says() {
+        let concrete = [
+            "/api/showcase/runs",
+            "/showcase/runs/sr-1/cancel",
+            "/showcase/m4/audits/draw",
+            "/showcase/m1/disturbances",
+            "/api/showcase/m2/loops/L-know/break",
+            "/showcase/p1/spec-duel",
+        ];
+        for path in concrete {
+            let path = path.strip_prefix("/api").unwrap_or(path);
+            assert!(is_live_post(path), "{path} is one of LIVE_POSTS");
+            for live_enabled in [false, true] {
+                assert!(
+                    !session_may_access(&Method::POST, path, live_enabled),
+                    "{path}, live_enabled = {live_enabled}"
+                );
+            }
+        }
+        assert!(!is_live_post("/showcase/runs/sr-1/cancel/x"));
+        assert!(!session_may_access(&Method::DELETE, "/showcase/runs", true));
+        assert!(session_may_access(&Method::GET, "/showcase/runs", true));
     }
 }

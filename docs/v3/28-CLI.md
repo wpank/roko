@@ -1632,14 +1632,6 @@ Show per-section prompt pass-rate statistics (worst sections first).
 roko learn sections [--workdir <path>]
 ```
 
-### `roko learn reflections`
-
-Show recent post-gate reflection records.
-
-```
-roko learn reflections [--workdir <path>] [--limit <n>]
-```
-
 ### `roko learn tools`
 
 Show tool usage statistics from the tool audit log.

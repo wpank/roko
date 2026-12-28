@@ -7,24 +7,21 @@
 //! deterministic condition-action rule that was promoted from a past episode.
 //! If a rule matches, the action is executed directly without invoking an LLM.
 //!
-//! # Relationship to PlaybookStore and PostGateReflectionStore
+//! # Relationship to PlaybookStore
 //!
-//! The three learning stores operate at different latencies and abstraction levels:
+//! The two learning stores operate at different latencies and abstraction levels:
 //!
 //! | Store | Latency | Abstraction | Entry type |
 //! |-------|---------|-------------|------------|
 //! | `ReflexStore` | T0 (sub-ms) | Concrete condition-action pair | `ReflexRule` |
 //! | `PlaybookStore` | T2 (prompt injection) | When/then narrative hint | `PlaybookRule` |
-//! | `PostGateReflectionStore` | Async (post-gate) | Lesson candidate awaiting admission | `PostGateReflectionRecord` |
 //!
-//! Rules flow upward through the promotion pipeline:
+//! A rule enters through promotion and leaves through demotion:
 //!
-//! 1. An agent takes an action that leads to a gate pass (`PostGateReflectionStore` records the evidence).
-//! 2. After enough repetitions, `PostGateReflectionStore` marks the lesson `Admissible`.
-//! 3. A promotion step creates a `PromotionCandidate` and calls `ReflexStore::try_promote`.
-//! 4. Once the rule's gate-pass confidence exceeds `PROMOTE_MIN_CONFIDENCE` (0.90) with at
+//! 1. A promotion step creates a `PromotionCandidate` and calls `ReflexStore::try_promote`.
+//! 2. Once the rule's gate-pass confidence exceeds `PROMOTE_MIN_CONFIDENCE` (0.90) with at
 //!    least `PROMOTE_MIN_HITS` (3) observations, it becomes a live `ReflexRule`.
-//! 5. Rules that perform poorly (gate-fail rate too high) are demoted via
+//! 3. Rules that perform poorly (gate-fail rate too high) are demoted via
 //!    `ReflexStore::record_gate_fail_for` and deleted when confidence drops below
 //!    `DEMOTE_DELETE_THRESHOLD` (0.50).
 //!

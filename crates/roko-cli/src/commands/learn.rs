@@ -102,12 +102,6 @@ pub(crate) enum LearnCmd {
         #[arg(long)]
         graduate: bool,
     },
-    /// Show recent post-gate reflection records.
-    Reflections {
-        /// Maximum number of recent reflections to display.
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
-    },
     /// Read-only inspection of a learning subsystem (gates, routing, budget).
     Inspect {
         #[command(subcommand)]
@@ -454,9 +448,6 @@ async fn run_learn(cli: &Cli, cmd: LearnCmd, json: bool) -> Result<i32> {
         LearnCmd::Rungs { runs } => cmd_learn_rungs(&resolve_workdir(cli), runs, json),
         LearnCmd::Probes { cmd } => {
             cmd_learn_probes(&resolve_workdir(cli), cmd.unwrap_or(ProbesCmd::List), json)
-        }
-        LearnCmd::Reflections { limit } => {
-            cmd_learn_reflections(&resolve_workdir(cli), limit).await
         }
         LearnCmd::Tools => cmd_learn_tools(&resolve_workdir(cli), json).await,
         LearnCmd::FeedbackProof => cmd_learn_feedback_proof(&resolve_workdir(cli), json).await,
@@ -2795,10 +2786,6 @@ fn learn_section_outcomes_path(workdir: &std::path::Path) -> std::path::PathBuf 
     learn_root(workdir).join("section-outcomes.jsonl")
 }
 
-fn learn_post_gate_reflections_path(workdir: &std::path::Path) -> std::path::PathBuf {
-    learn_root(workdir).join("post-gate-reflections.json")
-}
-
 // ── P2-11: Playbooks ─────────────────────────────────────────────────
 
 /// `roko learn playbooks` — list all learned playbooks.
@@ -3035,55 +3022,6 @@ async fn cmd_learn_sections(workdir: &std::path::Path) -> Result<i32> {
     }
 
     Ok(EXIT_SUCCESS)
-}
-
-// ── P2-13: Reflections ───────────────────────────────────────────────
-
-/// `roko learn reflections` — show recent post-gate reflections.
-fn cmd_learn_reflections(
-    workdir: &std::path::Path,
-    limit: usize,
-) -> impl std::future::Future<Output = Result<i32>> {
-    let workdir = workdir.to_path_buf();
-    async move {
-        let path = learn_post_gate_reflections_path(&workdir);
-        let store = roko_learn::post_gate_reflection::PostGateReflectionStore::load(&path);
-        let records = &store.records;
-
-        if records.is_empty() {
-            println!("Post-gate reflections: no data at {}", path.display());
-            return Ok(EXIT_SUCCESS);
-        }
-
-        // Show the most recent `limit` records (records are in append order).
-        let display_records: Vec<_> = records.iter().rev().take(limit).collect();
-
-        println!(
-            "Post-gate reflections: {} total, showing {} ({})",
-            records.len(),
-            display_records.len(),
-            path.display()
-        );
-        println!();
-
-        for record in display_records {
-            let ts = record.created_at.format("%Y-%m-%d %H:%M:%S").to_string();
-            let task = record.task_id.as_deref().unwrap_or("-");
-            let verdict = match record.outcome {
-                roko_learn::post_gate_reflection::ReflectionGateOutcome::Passed => "pass",
-                roko_learn::post_gate_reflection::ReflectionGateOutcome::Failed => "fail",
-            };
-            let lesson = truncate_str(&record.proposed_lesson, 120);
-            println!(
-                "  [{}] gate={} verdict={} task={}",
-                ts, record.trigger_gate, verdict, task
-            );
-            println!("    {}", lesson);
-            println!();
-        }
-
-        Ok(EXIT_SUCCESS)
-    }
 }
 
 // ── Tool usage statistics ──────────────────────────────────────────────

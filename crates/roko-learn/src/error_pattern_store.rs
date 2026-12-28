@@ -37,15 +37,6 @@
 //! exact matches but describe the same class of error — useful for prompting
 //! before a new compile gate runs.
 //!
-//! # Relationship to PostGateReflectionStore
-//!
-//! `ErrorPatternStore` tracks **what** went wrong (concrete error signatures).
-//! `PostGateReflectionStore` captures **what to do about it** (lessons and
-//! playbook candidates). They are complementary:
-//!
-//! - `ErrorPatternStore` patterns are injected as factual "known errors" context.
-//! - `PostGateReflectionStore` lessons are injected as actionable "lessons learned" context.
-//!
 //! # Persistence
 //!
 //! The store is a single JSON file at `.roko/learn/error-patterns.json`. Writes

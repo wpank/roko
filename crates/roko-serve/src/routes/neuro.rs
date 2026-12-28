@@ -1,4 +1,4 @@
-//! Neuro knowledge store query endpoint + RAG retrieval stats (RAG-14).
+//! Neuro knowledge store query endpoints (RAG-14).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,8 +20,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/neuro/query", post(neuro_query))
         .route("/knowledge", get(knowledge_query))
-        // RAG-14: retrieval quality stats and search
-        .route("/retrieval/stats", get(retrieval_stats))
+        // RAG-14: knowledge search
         .route("/retrieval/query", get(retrieval_query))
 }
 
@@ -203,92 +202,7 @@ pub(super) async fn query_knowledge(
     }))
 }
 
-// ─── RAG-14: Retrieval stats and query routes ────────────────────────────────
-
-/// `GET /api/retrieval/stats` — aggregate stats from `.roko/learn/retrieval-outcomes.jsonl`.
-///
-/// Returns precision (gate-pass rate), avg latency, miss rate, and a per-strategy breakdown.
-async fn retrieval_stats(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let path = roko_fs::RokoLayout::for_project(&state.workdir).retrieval_outcomes_path();
-
-    let outcomes = roko_learn::retrieval_outcome::RetrievalOutcomeStore::at(&path)
-        .read_all()
-        .await
-        .unwrap_or_default();
-
-    let mut total = 0usize;
-    let mut passed = 0usize;
-    let mut total_latency_ms: u64 = 0;
-    let mut latency_count = 0usize;
-    let mut per_strategy: std::collections::HashMap<String, (usize, usize, u64)> =
-        std::collections::HashMap::new();
-
-    for rec in &outcomes {
-        let Some(gate_ok) = rec.gate_passed else {
-            continue;
-        };
-        total += 1;
-        if gate_ok {
-            passed += 1;
-        }
-        if let Some(lat) = rec.latency_ms {
-            total_latency_ms = total_latency_ms.saturating_add(lat);
-            latency_count += 1;
-        }
-        let entry = per_strategy.entry(rec.strategy.clone()).or_default();
-        entry.0 += 1;
-        if gate_ok {
-            entry.1 += 1;
-        }
-        if let Some(lat) = rec.latency_ms {
-            entry.2 = entry.2.saturating_add(lat);
-        }
-    }
-
-    let precision_pct = if total > 0 {
-        passed as f64 / total as f64 * 100.0
-    } else {
-        0.0
-    };
-    let miss_rate_pct = 100.0 - precision_pct;
-    let avg_latency_ms = if latency_count > 0 {
-        total_latency_ms as f64 / latency_count as f64
-    } else {
-        0.0
-    };
-
-    let strategies: Vec<Value> = per_strategy
-        .iter()
-        .map(|(name, (attempts, passes, lat_total))| {
-            let prec = if *attempts > 0 {
-                *passes as f64 / *attempts as f64 * 100.0
-            } else {
-                0.0
-            };
-            let avg_lat = if *attempts > 0 {
-                *lat_total as f64 / *attempts as f64
-            } else {
-                0.0
-            };
-            json!({
-                "strategy": name,
-                "attempts": attempts,
-                "passed": passes,
-                "precision_pct": prec,
-                "avg_latency_ms": avg_lat,
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "total_settled": total,
-        "passed": passed,
-        "precision_pct": precision_pct,
-        "miss_rate_pct": miss_rate_pct,
-        "avg_latency_ms": avg_latency_ms,
-        "strategies": strategies,
-    })))
-}
+// ─── RAG-14: Retrieval query route ───────────────────────────────────────────
 
 /// Query params for `GET /api/retrieval/query`.
 #[derive(Debug, Deserialize)]

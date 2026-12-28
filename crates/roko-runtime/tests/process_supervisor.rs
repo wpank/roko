@@ -300,6 +300,44 @@ async fn a_childs_output_is_kept_in_bounded_logs() {
     supervisor.shutdown_all().await;
 }
 
+/// ASYNC-06: a child that exits by itself leaves the supervisor at once, and
+/// the session ledger records how it ended. A supervisor that kept it would
+/// go on counting a dead agent as running.
+#[tokio::test(flavor = "current_thread")]
+async fn an_exited_child_leaves_the_supervisor() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ledger_path = tmp.path().join("process-sessions.json");
+    let supervisor = ProcessSupervisor::new(CancelToken::new());
+    supervisor
+        .spawn(SpawnConfig {
+            program: "sh".to_string(),
+            args: vec!["-c".to_string(), "exit 3".to_string()],
+            grace_period: GRACE,
+            session: Some(session_config(ledger_path.clone(), "exits")),
+            label: "exits".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("spawn should succeed");
+
+    timeout(DEADLINE, async {
+        while supervisor.count().await > 0 {
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the exited child leaves the supervisor");
+    assert!(supervisor.list().await.is_empty());
+    assert!(supervisor.snapshots().await.is_empty());
+
+    let ledger = ProcessSessionLedger::load(&ledger_path).expect("load ledger");
+    let record = ledger
+        .latest_for_session("session-exits")
+        .expect("session record");
+    assert_eq!(record.state, ProcessSessionState::Failed, "{record:?}");
+    assert!(record.ended_at_ms.is_some(), "{record:?}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dropping_the_supervisor_kills_live_children() {
     let cancel = CancelToken::new();

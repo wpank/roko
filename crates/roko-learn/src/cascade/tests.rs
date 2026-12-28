@@ -8,17 +8,12 @@ use crate::cfactor::CFactor;
 use crate::model_router::RoutingContext;
 use crate::provider_health::{ErrorClass, ProviderHealthRegistry};
 use crate::routing_log::{RoutingDecisionMeta, RoutingLogger};
-use async_trait::async_trait;
 use chrono::Utc;
-use roko_agent::AgentResult;
 use roko_agent::gemini::{CodeExecutionResultPart, GroundingMetadata};
 use roko_core::agent::{AgentRole, ModelTier};
 use roko_core::task::{TaskCategory, TaskComplexityBand};
-use roko_core::{
-    BehavioralState, Body, DaimonPolicy, Kind, OperatingFrequency, Signal, Temperament,
-};
+use roko_core::{BehavioralState, DaimonPolicy, OperatingFrequency, Temperament};
 use std::collections::HashMap;
-use std::sync::Arc;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
@@ -49,35 +44,6 @@ fn default_ctx() -> RoutingContext {
         plan_context_tokens: None,
         tier_thresholds: None,
         cfactor: None,
-    }
-}
-
-struct StubShadowRunner {
-    result: AgentResult,
-}
-
-#[async_trait]
-impl ShadowModelRunner for StubShadowRunner {
-    async fn run_shadow(&self, _prompt: &str, _model_slug: &str) -> AgentResult {
-        self.result.clone()
-    }
-}
-
-fn agent_result(text: &str, success: bool, model: &str, wall_ms: u64) -> AgentResult {
-    let output = Signal::builder(Kind::AgentOutput)
-        .body(Body::text(text))
-        .tag("model", model)
-        .build();
-
-    let usage = roko_agent::Usage {
-        wall_ms,
-        ..Default::default()
-    };
-
-    if success {
-        AgentResult::ok(output).with_usage(usage)
-    } else {
-        AgentResult::fail(output).with_usage(usage)
     }
 }
 
@@ -1077,147 +1043,6 @@ fn aggressive_temperament_biases_static_routing_toward_cheaper_tiers() {
 
     let result = cascade.route(&ctx);
     assert_eq!(result.primary.slug, "claude-haiku-4-5");
-}
-
-#[tokio::test]
-async fn shadow_evaluate_records_observation_for_passing_free_model() {
-    let primary = agent_result(
-        "```rust\nfn answer() -> u32 { 42 }\n```",
-        true,
-        "gemini-2.5-pro",
-        900,
-    );
-    let shadow = agent_result(
-        "```rust\nfn answer() -> u32 { 42 }\n```",
-        true,
-        "gemini-2.5-flash-lite",
-        120,
-    );
-    let mut cascade = CascadeRouter::new(vec![
-        "gemini-2.5-pro".to_string(),
-        "gemini-2.5-flash-lite".to_string(),
-    ])
-    .with_free_tier_shadow_runner(Arc::new(StubShadowRunner { result: shadow }));
-
-    cascade
-        .shadow_evaluate(
-            "Implement a Rust function that returns 42 and include code.",
-            &primary,
-            "gemini-2.5-flash-lite",
-        )
-        .await;
-
-    let stats = cascade.observation_snapshot();
-    let flash_lite = stats
-        .get("gemini-2.5-flash-lite")
-        .expect("flash-lite stats");
-
-    assert_eq!(flash_lite.trials, 1);
-    assert_eq!(flash_lite.successes, 1);
-    assert_eq!(cascade.total_observations(), 1);
-}
-
-#[tokio::test]
-async fn shadow_evaluate_records_failed_observation_when_shadow_output_is_weaker() {
-    let primary = agent_result(
-        "```rust\nfn answer() -> u32 { 42 }\n```\nAdd a unit test.",
-        true,
-        "gemini-2.5-pro",
-        900,
-    );
-    let weak_shadow = agent_result("done", true, "gemini-2.5-flash-lite", 120);
-    let mut cascade = CascadeRouter::new(vec![
-        "gemini-2.5-pro".to_string(),
-        "gemini-2.5-flash-lite".to_string(),
-    ])
-    .with_free_tier_shadow_runner(Arc::new(StubShadowRunner {
-        result: weak_shadow,
-    }));
-
-    cascade
-        .shadow_evaluate(
-            "Implement a Rust function and add tests for it.",
-            &primary,
-            "gemini-2.5-flash-lite",
-        )
-        .await;
-
-    let stats = cascade.observation_snapshot();
-    let flash_lite = stats
-        .get("gemini-2.5-flash-lite")
-        .expect("flash-lite stats");
-
-    assert_eq!(flash_lite.trials, 1);
-    assert_eq!(flash_lite.successes, 0);
-}
-
-#[tokio::test]
-async fn shadow_evaluate_shifts_router_toward_free_model() {
-    let prompt = "Implement a Rust function that parses a config string into a struct.";
-    let primary = agent_result(
-        "```rust\nstruct Config { enabled: bool }\nfn parse_config(input: &str) -> Config { Config { enabled: input == \"on\" } }\n```",
-        true,
-        "gemini-2.5-pro",
-        900,
-    );
-    let shadow = agent_result(
-        "```rust\nstruct Config { enabled: bool }\nfn parse_config(input: &str) -> Config { Config { enabled: input.trim() == \"on\" } }\n```",
-        true,
-        "gemini-2.5-flash-lite",
-        110,
-    );
-    let ctx = infer_shadow_routing_context(prompt, &primary);
-    let mut route_ctx = ctx.clone();
-    route_ctx.previous_model = None;
-    let mut cascade = CascadeRouter::new(vec![
-        "gemini-2.5-pro".to_string(),
-        "gemini-2.5-flash-lite".to_string(),
-    ])
-    .with_free_tier_shadow_runner(Arc::new(StubShadowRunner { result: shadow }));
-
-    for _ in 0..34 {
-        cascade.record_observation(&ctx, "gemini-2.5-pro", 0.9, true);
-    }
-    for _ in 0..6 {
-        cascade.record_observation(&ctx, "gemini-2.5-pro", 0.0, false);
-    }
-    for _ in 0..5 {
-        cascade.record_observation(&ctx, "gemini-2.5-flash-lite", 0.8, true);
-    }
-    for _ in 0..5 {
-        cascade.record_observation(&ctx, "gemini-2.5-flash-lite", 0.0, false);
-    }
-
-    assert_eq!(cascade.current_stage(), CascadeStage::Confidence);
-    assert_eq!(cascade.route(&route_ctx).primary.slug, "gemini-2.5-pro");
-
-    for _ in 0..40 {
-        cascade
-            .shadow_evaluate(prompt, &primary, "gemini-2.5-flash-lite")
-            .await;
-    }
-
-    let stats = cascade.observation_snapshot();
-    let flash_lite = stats
-        .get("gemini-2.5-flash-lite")
-        .expect("flash-lite stats");
-    assert_eq!(flash_lite.trials, 50);
-    assert_eq!(flash_lite.successes, 45);
-    assert_eq!(
-        cascade.route(&route_ctx).primary.slug,
-        "gemini-2.5-flash-lite"
-    );
-}
-
-#[test]
-fn shadow_routing_context_keeps_affect_bias_neutral() {
-    let prompt = "Refactor a parser and add regression tests.";
-    let primary = agent_result("done", false, "claude-sonnet-4-5", 800);
-    let ctx = infer_shadow_routing_context(prompt, &primary);
-
-    assert_eq!(ctx.daimon_policy.behavioral_state, BehavioralState::Engaged);
-    assert!((ctx.daimon_policy.affect_confidence - 0.5).abs() < f64::EPSILON);
-    assert!(ctx.has_prior_failure);
 }
 
 #[test]

@@ -1,18 +1,9 @@
 //! Structs, enums, and trait definitions used by the cascade router.
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use roko_agent::AgentResult;
 use roko_agent::provider::ProviderError;
 use roko_core::agent::ModelSpec;
 use serde::{Deserialize, Serialize};
-
-/// Async runner used by free-tier Gemini shadow evaluation.
-#[async_trait]
-pub trait ShadowModelRunner: Send + Sync {
-    /// Run `prompt` against `model_slug` and return the resulting agent output.
-    async fn run_shadow(&self, prompt: &str, model_slug: &str) -> AgentResult;
-}
 
 // ─── CascadeStage ───────────────────────────────────────────────────────────
 

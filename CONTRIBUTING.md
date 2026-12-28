@@ -335,7 +335,18 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   out (a timeout under test, a check that something did not happen) stays short, and what it races runs far
   longer (`sleep 10` against a 100 ms timeout). Nothing scales with `CI`: a busy developer machine needs the
   margin as much as a runner. Don't sleep and then assert that background work happened: wait for a sign of it,
-  such as a file it writes.
+  such as a file it writes. To hold work at a point while the test checks something, have it report that it got
+  there and wait to be let go (mirage-rs's `UpstreamRpc::hold_mock_reads`), rather than sleeping and hoping.
+- **Ports.** Never probe for a free port, release it and pass the number on: any socket can take it in between.
+  Bind `127.0.0.1:0` and hand the listener to the server (`roko_serve::run_server_with_state` takes one), or
+  start the server on port 0 and read the port it reports: `roko serve --port 0` records it in `serve.json`,
+  `roko agent serve --bind 127.0.0.1:0` in `agents.json` (`spawn_roko_serve_on_random_port` in roko-cli's test
+  helpers). A URL that must not answer names port 0, where nothing can listen.
+- **Git.** On unix, cargo starts every test binary through `tools/cargo_runner.sh` (the runner in
+  `.cargo/config.toml`). It runs the tests with no global or system git config and none of the repository
+  variables a git hook exports, as on CI, so a person's `core.hooksPath` or `commit.gpgsign` never reaches the
+  tests' commits; `cargo run` is left as it is. A test that needs a global git config names it on its command
+  (`GIT_CONFIG_GLOBAL=<file>`). A test binary started by hand, not through cargo, gets none of this.
 - **The clock.** A test that stamps records with the time and code that asks the clock for "today" read two days
   when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`,
   `DailyCeiling::with_today`). Where the path under test reads the clock itself (a chat turn, an ACP prompt), stamp

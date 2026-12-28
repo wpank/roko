@@ -252,18 +252,6 @@ body {
   color: #c77d8f !important;
 }
 
-.VPNavBarTitle .title::before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #c77d8f;
-  box-shadow: 0 0 8px rgba(199, 125, 143, 0.5);
-  margin-right: 8px;
-  vertical-align: middle;
-}
-
 /* Nav links */
 .VPNavBarMenuLink .VPLink,
 .VPNavBarMenu .VPLink {

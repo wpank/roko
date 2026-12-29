@@ -50,7 +50,7 @@ impl ProviderAdapter for OpenClawProviderAdapter {
         }
         // An ACP session is held to no contract restriction (see the module
         // doc).
-        refuse_unenforced_contract(self, provider, options)?;
+        refuse_unenforced_contract(self, provider, model, options)?;
 
         let timeout_ms = options.effective_timeout_ms(provider.timeout_ms);
         let timeout = Duration::from_millis(timeout_ms);

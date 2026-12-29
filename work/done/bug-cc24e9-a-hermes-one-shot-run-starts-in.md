@@ -2,14 +2,16 @@
 id = "bug-cc24e9"
 kind = "bug"
 title = "A Hermes one-shot run starts in roko's own working directory instead of the attempt's, and Hermes and OpenClaw are not among the agents kept out of the shared checkout"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "S"
 subsystem = ["roko-agent/hermes"]
 created = 2026-12-28
 updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "84875123a"
 source = "refactor round 3 adapter-contracts worker, 2026-12-28"
 discovered_from = "work:bug-1c8d6f"
 anchors = ["crates/roko-agent/src/hermes/oneshot_agent.rs::HermesOneShotAgent", "crates/roko-cli/src/graph_task_dispatch/failover.rs::UNGUARDED_CLI_KINDS"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn hermes_oneshot_runs_in_the_attempts_working_dir' crates/roko-agent/src && cargo test -p roko-agent --lib hermes_oneshot_runs_in_the_attempts_working_dir"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:14:58Z"
+commit = "dc82d21f6"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "dc82d21f6: HermesOneShotConfig has a cwd, as HermesAcpConfig does, and HermesProviderAdapter gives it the run working_dir, so a one-shot Hermes CLI and its terminal and file tools start in the attempt directory (it took std::env::current_dir, roko own directory). UNGUARDED_CLI_KINDS adds Hermes and OpenClaw, and runs_unguarded_tools exempts an OpenClaw infer run, which runs no tool, so Hermes on all three transports and an OpenClaw ACP session are passed over for a shared-checkout attempt unless [runner] allow_unguarded_agents_in_checkout is set. Red first on 72adfe066 production code: roko-agent hermes_oneshot_runs_in_the_attempts_working_dir (a stand-in hermes in a temp dir, never the real one, printed crates/roko-agent instead of the attempt dir) and roko-cli hermes_and_an_openclaw_acp_session_never_run_in_the_shared_checkout (unguarded_in_checkout gave None for a Hermes CLI target); both green after. rcargo test -p roko-agent: lib 2091 passed 0 failed 4 ignored, integration 165 passed 0 failed 15 ignored, doc 4 passed; -p roko-cli --lib dispatch routing 739 passed 0 failed 1 ignored; -p roko-core lib 1918 passed, doc 19 passed; -p roko-learn lib 1190 passed, doc 5 passed; clippy -D warnings on roko-agent, roko-cli, roko-core and roko-learn clean; nightly fmt --check clean."
 +++
 
 ## Problem

@@ -673,8 +673,12 @@ fn target_supports_per_call_local_mcp(target: &ProviderDispatchSpec) -> bool {
 /// tool allowlist (gap-baab0a), and the Cursor CLI, Cursor's ACP fallback,
 /// Hermes and an OpenClaw ACP session cannot honour any restriction, so a
 /// contract that forbids tools, names the only ones a role may call, or
-/// keeps its role off the network is refused for them. Graph failover moves
-/// such a task to a provider that can, and fails it when none is left.
+/// keeps its role off the network is refused for them. A model that searches
+/// the web on its provider's side (every Perplexity model, Sonar elsewhere,
+/// OpenAI's search models, OpenRouter's `:online` ones) cannot be kept off
+/// the network by any provider, so it is refused for every role but the
+/// researcher (gap-1149ce). Graph failover moves such a task to a provider
+/// that can, and fails it when none is left.
 pub(crate) fn validate_contract_support(
     request: &AgentDispatchRequest,
     target: &ProviderDispatchSpec,
@@ -691,7 +695,8 @@ pub(crate) fn validate_contract_support(
         });
     }
     // A target whose provider is not configured is judged as its kind's
-    // adapter would judge a provider with no settings.
+    // adapter would judge a provider with no settings, and one whose model
+    // has no profile by its slug.
     let provider = target
         .provider_config
         .clone()
@@ -699,12 +704,20 @@ pub(crate) fn validate_contract_support(
             kind: target.provider_kind,
             ..ProviderConfig::default()
         });
-    match roko_agent::provider::unenforced_restriction(&provider, contract) {
+    let model = target
+        .model_profile
+        .clone()
+        .unwrap_or_else(|| ModelProfile {
+            provider: target.provider_id.clone(),
+            slug: target.model_slug.clone(),
+            ..ModelProfile::default()
+        });
+    match roko_agent::provider::unenforced_restriction(&provider, &model, contract) {
         None => Ok(()),
-        Some(restriction) => Err(ProviderDispatchError::ContractUnsupported {
+        Some(unenforced) => Err(ProviderDispatchError::ContractUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
-            restriction: restriction.to_string(),
+            unenforced: unenforced.describe(&contract.role),
         }),
     }
 }
@@ -1378,9 +1391,11 @@ pub enum ProviderDispatchError {
     ContractUnsupported {
         provider_id: String,
         kind: ProviderKind,
-        /// What the contract restricts that the provider's agent cannot be
-        /// held to.
-        restriction: String,
+        /// What of the contract the provider's agent cannot be held to:
+        /// "the `<role>` contract's <restriction>", and the model that breaks
+        /// it when it searches the web on the provider's side
+        /// ([`roko_agent::provider::Unenforced::describe`]).
+        unenforced: String,
     },
     OutboundPolicyUnsupported {
         provider_id: String,
@@ -1427,11 +1442,10 @@ impl fmt::Display for ProviderDispatchError {
             Self::ContractUnsupported {
                 provider_id,
                 kind,
-                restriction,
+                unenforced,
             } => write!(
                 f,
-                "provider `{provider_id}` ({kind}) cannot enforce the resolved agent contract's \
-                 {restriction}"
+                "provider `{provider_id}` ({kind}) cannot enforce {unenforced}"
             ),
             Self::OutboundPolicyUnsupported {
                 provider_id,
@@ -1700,8 +1714,15 @@ mod tests {
         let mut cli = kind_target(ProviderKind::OpenAiCompat);
         cli.runtime = ProviderRuntime::Cli(CliProviderConfig::codex("p", "codex"));
         let mut request = fake_claude_request(Path::new("."), 1_000);
+        // The researcher's role, which may reach the network, so that the
+        // outbound policy is all the contract restricts: a Perplexity model
+        // searches the web and takes no other role (gap-1149ce).
+        let researcher = AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        };
         for policy in [OutboundPolicy::Stage, OutboundPolicy::Deny] {
-            request.agent_contract = Some(AgentContract::default().with_outbound_policy(policy));
+            request.agent_contract = Some(researcher.clone().with_outbound_policy(policy));
             for kind in own_tools {
                 let refused = validate_contract_support(&request, &kind_target(kind));
                 assert!(
@@ -1720,10 +1741,7 @@ mod tests {
             }
         }
         // A contract that allows such calls and restricts nothing else.
-        request.agent_contract = Some(AgentContract {
-            role: "researcher".to_string(),
-            ..AgentContract::default()
-        });
+        request.agent_contract = Some(researcher);
         for kind in own_tools {
             assert!(validate_contract_support(&request, &kind_target(kind)).is_ok());
         }
@@ -1800,6 +1818,80 @@ mod tests {
         for config in unguarded.iter().chain([&infer]) {
             let taken = validate_contract_support(&request, &target(config.clone()));
             assert!(taken.is_ok(), "{config:?}: {taken:?}");
+        }
+    }
+
+    /// A model that searches the web on its provider's side, every
+    /// Perplexity model and Sonar on another provider, puts whatever role it
+    /// runs on the network, which is the researcher's alone (gap-1149ce). So
+    /// it is refused for a role kept off the network before any call, naming
+    /// the role, the provider and the model, and failover moves the task on;
+    /// the researcher takes it, and a model that does not search takes any
+    /// role.
+    #[test]
+    fn a_model_that_searches_the_web_cannot_take_a_role_kept_off_the_network() {
+        let target = |provider_id: &str, kind, slug: &str| ProviderDispatchSpec {
+            provider_id: provider_id.to_string(),
+            model_key: slug.to_string(),
+            model_slug: slug.to_string(),
+            model_profile: Some(ModelProfile {
+                provider: provider_id.to_string(),
+                slug: slug.to_string(),
+                supports_tools: true,
+                ..ModelProfile::default()
+            }),
+            provider_config: Some(ProviderConfig {
+                kind,
+                ..ProviderConfig::default()
+            }),
+            ..kind_target(kind)
+        };
+        let searching = [
+            target("perplexity", ProviderKind::PerplexityApi, "sonar-pro"),
+            target(
+                "perplexity",
+                ProviderKind::PerplexityApi,
+                "sonar-deep-research",
+            ),
+            target(
+                "openrouter",
+                ProviderKind::OpenAiCompat,
+                "perplexity/sonar-pro",
+            ),
+        ];
+        let plain = target("openai", ProviderKind::OpenAiCompat, "gpt-5.4-mini");
+        let mut request = fake_claude_request(Path::new("."), 1_000);
+        for role in ["implementer", "strategist", "auto-fixer"] {
+            request.agent_contract =
+                Some(AgentContract::load_for_role(role).expect("bundled contract"));
+            for target in &searching {
+                match validate_contract_support(&request, target) {
+                    Err(error @ ProviderDispatchError::ContractUnsupported { .. }) => {
+                        let message = error.to_string();
+                        for named in [
+                            format!("provider `{}`", target.provider_id),
+                            format!("the `{role}` contract's network ban"),
+                            format!(
+                                "model `{}` breaks by searching the web on the provider's side",
+                                target.model_slug
+                            ),
+                        ] {
+                            assert!(message.contains(&named), "{message}");
+                        }
+                    }
+                    other => panic!("{} ran as {role}: {other:?}", target.model_slug),
+                }
+            }
+            assert!(
+                validate_contract_support(&request, &plain).is_ok(),
+                "{role}"
+            );
+        }
+        request.agent_contract =
+            Some(AgentContract::load_for_role("researcher").expect("bundled contract"));
+        for target in searching.iter().chain([&plain]) {
+            let taken = validate_contract_support(&request, target);
+            assert!(taken.is_ok(), "{}: {taken:?}", target.model_slug);
         }
     }
 

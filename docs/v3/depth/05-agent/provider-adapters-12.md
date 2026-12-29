@@ -139,7 +139,7 @@ pub struct AgentOptions {
 | **Models** | sonar, sonar-pro, sonar-deep-research, sonar-reasoning, sonar-reasoning-pro |
 | **Tool format** | `openai_json` |
 | **Config** | `base_url` (default: `https://api.perplexity.ai`), `api_key_env` (PERPLEXITY_API_KEY), `timeout_ms` |
-| **Quirks** | Per-request fee (`cost_per_request`) in addition to token-based pricing. `search_context_size`: `"low"`, `"medium"`, `"high"`. Citations and search_results returned in response body, captured in `ResponseMetadata::web_search`. Ideal backend for `Researcher` role |
+| **Quirks** | Per-request fee (`cost_per_request`) in addition to token-based pricing. `search_context_size`: `"low"`, `"medium"`, `"high"`. Citations and search_results returned in response body, captured in `ResponseMetadata::web_search`. Every model but an embedding one searches the web on Perplexity's side, so it runs for the `Researcher` role alone: any other is refused before any call (bug-cf376b) |
 | **Tool loop** | Roko's ToolLoop |
 
 ### 3.8 GeminiApi
@@ -151,7 +151,7 @@ pub struct AgentOptions {
 | **Capabilities** | Tool calling, vision, grounding (Google Search), thinking (`thinkingConfig`), safety settings (forwarded from `config.gemini.safety_settings`) |
 | **Models** | gemini-2.5-pro, gemini-2.5-flash, gemini-2.0-flash, etc. |
 | **Config** | `base_url`, `api_key_env` (GEMINI_API_KEY or GOOGLE_API_KEY), `timeout_ms` |
-| **Quirks** | Uses native Gemini format, not OpenAI compat. 1M token context window. Free tier: 15 RPM, 1M TPM, 1500 RPD. Thinking via `thinkingConfig` with `includeThoughts` and `thinkingBudget` (0--32K). Safety settings are per-request configurable. Also available via OpenAI-compat endpoint at `/v1beta/openai/` |
+| **Quirks** | Uses native Gemini format, not OpenAI compat. 1M token context window. Free tier: 15 RPM, 1M TPM, 1500 RPD. Thinking via `thinkingConfig` with `includeThoughts` and `thinkingBudget` (0--32K). Safety settings are per-request configurable. Also available via OpenAI-compat endpoint at `/v1beta/openai/`. Grounding is asked for only for a role that may reach the network, the researcher (bug-cf376b) |
 | **Tool loop** | Roko's ToolLoop |
 
 ### 3.9 GeminiCli

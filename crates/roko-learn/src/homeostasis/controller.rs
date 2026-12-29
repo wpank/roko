@@ -774,19 +774,15 @@ impl Controller {
         (controller, events)
     }
 
-    /// Write the state to `path`, through a temp file renamed into place.
+    /// Write the state to `path`, replacing the file atomically
+    /// ([`roko_core::io::atomic_write_json`]): serve's HOLD release writes
+    /// the same file.
     ///
     /// # Errors
     ///
     /// I/O errors creating the directory or writing the file.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(&self.state).map_err(std::io::Error::other)?;
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, text)?;
-        std::fs::rename(&temp, path)
+        roko_core::io::atomic_write_json(path, &self.state)
     }
 
     /// The state a restart keeps.

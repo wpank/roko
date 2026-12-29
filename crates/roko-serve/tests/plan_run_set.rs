@@ -12,7 +12,8 @@
 //! 4. `GET /api/plans/{member}/status` finds the run through a member plan id;
 //!    `POST /api/plans/{member}/cancel` returns 200 and the stub observed its
 //!    token cancelled; a subsequent status check reports it `cancelled`.
-//! 5. Once a run has finished, executing again does not return 409.
+//! 5. Once a run has finished, executing again starts a new run at once: no
+//!    409, and not queued.
 //! 6. `POST /api/plans/{id}/execute` with `{"resume":true}` passes
 //!    `force_resume`; with no body it passes `fresh`.
 //! 7. `{"max_parallel_plans":3}` reaches the stub and is echoed in the
@@ -323,6 +324,38 @@ async fn body_json(response: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("parse JSON body")
 }
 
+/// How long a test waits for what a run's background task must do. The route
+/// answers 202 before the task it spawned has run, and a loaded machine can
+/// start that task late; the wait ends as soon as the task has done it.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until `done` holds, looking every 10 ms for at most [`WAIT`].
+async fn wait_until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !done().await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what}: still not after {WAIT:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// What `GET /api/plans/{plan}/status` answers.
+async fn plan_status(state: &Arc<AppState>, plan: &str) -> serde_json::Value {
+    let response = build_app(Arc::clone(state))
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/plans/{plan}/status"))
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("send status");
+    body_json(response).await
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -365,9 +398,10 @@ async fn execute_plans_all_returns_202_with_fixture_order() {
         .collect();
     assert_eq!(order, FIXTURE_ORDER, "order must match fixture: {payload}");
 
-    // Give the background task a moment to record its call before inspecting it.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
+    wait_until("the run calls the runtime", async || {
+        !recorded.lock().expect("lock calls").is_empty()
+    })
+    .await;
     let calls = recorded.lock().expect("lock calls");
     assert_eq!(
         calls.len(),
@@ -406,8 +440,10 @@ async fn execute_plans_only_plans_passes_through() {
 
     assert_eq!(resp.status(), StatusCode::ACCEPTED, "must return 202");
 
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
+    wait_until("the run calls the runtime", async || {
+        !recorded.lock().expect("lock calls").is_empty()
+    })
+    .await;
     let calls = recorded.lock().expect("lock calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -446,8 +482,10 @@ async fn execute_plans_target_passes_directory() {
 
     assert_eq!(resp.status(), StatusCode::ACCEPTED, "must return 202");
 
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
+    wait_until("the run calls the runtime", async || {
+        !recorded.lock().expect("lock calls").is_empty()
+    })
+    .await;
     let calls = recorded.lock().expect("lock calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -659,13 +697,11 @@ async fn execute_plans_status_and_cancel_via_member_id() {
     );
 
     // The cancel handler fires the token and waits a grace period for the
-    // stub to observe it.  Give it a little extra time here.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    assert!(
-        cancel_observed.load(Ordering::SeqCst),
-        "stub must have observed the cancel token"
-    );
+    // stub to observe it; the stub's task may still be on its way.
+    wait_until("the stub observes the cancel token", async || {
+        cancel_observed.load(Ordering::SeqCst)
+    })
+    .await;
 
     // After cancel the run is over; status via member id reports how it ended.
     let app_status_after = build_app(Arc::clone(&state));
@@ -689,7 +725,8 @@ async fn execute_plans_status_and_cancel_via_member_id() {
     assert_eq!(status_payload["finished"], true, "{status_payload}");
 }
 
-/// 5. Once a run has finished, executing the same set again does not return 409.
+/// 5. Once a run has finished, executing the same set again starts a new run
+///    at once: it is neither refused with 409 nor queued behind the old one.
 #[tokio::test(flavor = "multi_thread")]
 async fn execute_plans_no_conflict_after_run_finishes() {
     let runtime = Arc::new(StubSetRuntime::new_fast());
@@ -714,10 +751,13 @@ async fn execute_plans_no_conflict_after_run_finishes() {
         "first execute must return 202"
     );
 
-    // Wait for the background task to complete (stub returns after 5 ms).
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The stub returns after 5 ms; the run is over once its status says so.
+    wait_until("the first run finishes", async || {
+        plan_status(&state, "a").await["finished"] == true
+    })
+    .await;
 
-    // Second execute — previous run has finished (handle.is_finished()), so no conflict.
+    // Second execute: the previous run has finished, so it starts at once.
     let app2 = build_app(Arc::clone(&state));
     let r2 = app2
         .oneshot(
@@ -734,6 +774,11 @@ async fn execute_plans_no_conflict_after_run_finishes() {
         r2.status(),
         StatusCode::ACCEPTED,
         "second execute after run finishes must return 202, not 409"
+    );
+    let second = body_json(r2).await;
+    assert_eq!(
+        second["queued"], false,
+        "a finished run holds nothing up: {second}"
     );
 }
 
@@ -769,9 +814,10 @@ async fn execute_plan_resume_and_fresh_options() {
         "no-body execute must return 202"
     );
 
-    // Wait for the run to complete.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
+    wait_until("the run calls the runtime", async || {
+        !recorded.lock().expect("lock calls").is_empty()
+    })
+    .await;
     {
         let calls = recorded.lock().expect("lock calls");
         assert_eq!(calls.len(), 1, "must have one recorded call");
@@ -806,8 +852,11 @@ async fn execute_plan_resume_and_fresh_options() {
         "resume execute must return 202"
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
+    // It starts at once, or once the first run's 5 ms are over (queued).
+    wait_until("the second run calls the runtime", async || {
+        recorded.lock().expect("lock calls").len() >= 2
+    })
+    .await;
     {
         let calls = recorded.lock().expect("lock calls");
         assert_eq!(calls.len(), 2, "must have two recorded calls");
@@ -851,8 +900,10 @@ async fn execute_plans_max_parallel_echoed_in_response_and_stub() {
         "max_parallel_plans must be echoed in the 202 response: {payload}"
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
+    wait_until("the run calls the runtime", async || {
+        !recorded.lock().expect("lock calls").is_empty()
+    })
+    .await;
     let calls = recorded.lock().expect("lock calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(

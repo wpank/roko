@@ -811,7 +811,12 @@ mod tests {
             path,
             roko_fs::RokoLayout::new(dir.path()).self_model_calibration_path()
         );
-        assert!(!path.with_extension("json.tmp").exists());
+        let staging: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read the export's directory")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(staging.is_empty(), "staging files left: {staging:?}");
         let text = std::fs::read_to_string(&path).expect("read the export");
         let json: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(json["schema_version"], CALIBRATION_SCHEMA);

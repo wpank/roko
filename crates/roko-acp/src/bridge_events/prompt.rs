@@ -23,7 +23,7 @@
 //! title and history. The learning records land before the prompt returns
 //! (bug-0e081d).
 
-use std::{path::Path, sync::Arc, time::Instant};
+use std::{path::Path, sync::Arc};
 
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::{DispatchSafetyContext, SafetyViolation, ViolationSeverity};
@@ -40,9 +40,9 @@ use tracing::{debug, error, info, warn};
 use super::launch::{LaunchedDispatch, launch_dispatch};
 use super::routing::AcpCascadeSelection;
 use super::{
-    AcpCascadeRequest, BridgeEventsError, CognitiveEvent, Result, StreamResult, acp_cost_is_priced,
-    acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row, append_acp_episode,
-    build_provenance, calculate_cost_for_model_slug, cascade_select_model,
+    AcpCascadeRequest, BridgeEventsError, CognitiveEvent, DispatchStart, Result, StreamResult,
+    acp_cost_is_priced, acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row,
+    append_acp_episode, build_provenance, calculate_cost_for_model_slug, cascade_select_model,
     embedded_resource_context, emit_acp_efficiency_event, emit_knowledge_card,
     emit_provenance_card, extract_prompt_text, extract_resource_uris, inject_image_parts,
     model_input_blocks_from_prompt, model_input_messages_from_wire, read_file_context,
@@ -338,7 +338,7 @@ struct RanPrompt {
     model_key: String,
     resolved: ResolvedModel,
     /// When the dispatch started, for the learning records' timings.
-    dispatch_started: Instant,
+    dispatch_started: DispatchStart,
 }
 
 /// Runs an admitted prompt: builds its messages, shows the editor where its
@@ -377,7 +377,7 @@ where
     let provenance_card =
         show_context_sources(input, route, &messages, workdir, &event_sender).await;
     let worktree_before = WorktreeChangeSnapshot::capture(workdir);
-    let dispatch_started = Instant::now();
+    let dispatch_started = DispatchStart::now();
     let safety_block = pre_dispatch_block(session, input, workdir, roko_config);
     let launched = launch_dispatch(
         session,
@@ -788,9 +788,16 @@ async fn record_prompt_learning<R, W>(
     let streamed = ran.stream.as_ref().ok();
     let task_error = ran.task_error.as_deref();
     let stream_error = ran.stream_error.as_deref();
-    // No dispatch path reports a measured cost here, so the records use the
-    // pricing-table estimate.
-    let cost_override: Option<f64> = None;
+    // A workflow pipeline's phases counted their cost on the prompt's guard
+    // as each ended, at what its Claude CLI reported (gap-9580c8): that is
+    // the prompt's cost, unknown once a phase's is. One dispatch's records
+    // use the pricing-table estimate of its usage.
+    let pipeline_spend = route
+        .pipeline_template
+        .as_ref()
+        .and(route.spend.as_ref())
+        .map(|spend| spend.unit_spent());
+    let cost_override = pipeline_spend.map(roko_learn::spend_ceilings::Unlogged::usd);
     append_acp_episode(
         roko_config,
         workdir,
@@ -811,7 +818,7 @@ async fn record_prompt_learning<R, W>(
     let efficiency_event = acp_efficiency_event(
         &session.session_id,
         &ran.resolved,
-        ran.dispatch_started,
+        ran.dispatch_started.clock,
         streamed,
         acp_dispatch_succeeded(streamed, task_error, stream_error),
         cost_override,
@@ -819,7 +826,10 @@ async fn record_prompt_learning<R, W>(
     // The prompt's cost counts toward the session, unknown when no pricing
     // row prices it (bug-6e4288), and reaches the costs log, where the daily
     // ceiling reads it (bug-219ca7).
-    let priced = cost_override.is_some() || acp_cost_is_priced(&efficiency_event);
+    let priced = match pipeline_spend {
+        Some(spent) => spent.unpriced_calls == 0,
+        None => acp_cost_is_priced(&efficiency_event),
+    };
     session.record_prompt_cost(efficiency_event.cost_usd, priced);
     append_acp_cost_row(workdir, &session.session_id, &efficiency_event, priced).await;
     let budget_status = session.budget_status();

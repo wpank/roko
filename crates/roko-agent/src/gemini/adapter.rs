@@ -4,7 +4,7 @@
 //! appropriate concrete agent shape based on model capabilities.
 
 use super::embed::GeminiEmbedAgent;
-use super::native::GeminiNativeAgent;
+use super::native::{GeminiNativeAgent, grounding_enabled};
 use crate::agent::Agent;
 use crate::http::ReqwestPoster;
 use crate::provider::openai_compat::{max_tokens_for_model, no_tools, tool_registry_for_options};
@@ -222,9 +222,12 @@ impl ProviderAdapter for GeminiAdapter {
             return Ok(Box::new(agent));
         }
 
-        // Gemini grounding and code execution are surfaced by the native API itself,
-        // not the shared tool dispatcher. Keep these models on the native agent path.
-        let needs_native = model.supports_grounding || model.supports_code_execution;
+        // Gemini grounding and code execution are surfaced by the native API
+        // itself, not the shared tool dispatcher, so a model that uses either
+        // runs on the native agent. A run whose role may not reach the
+        // network gets no grounding (`grounding_enabled`), so a grounding
+        // model runs for it as any Gemini model does, on roko's tool loop.
+        let needs_native = grounding_enabled(model, &options) || model.supports_code_execution;
 
         if needs_native {
             let safety = options.safety_layer_for("gemini-native");
@@ -347,6 +350,40 @@ mod tests {
         let agent = GeminiAdapter
             .create_agent(&gemini_provider(), &model, &named_options(""))
             .expect("create native agent");
+        assert_eq!(agent.name(), "gemini-native:gemini-3-flash-preview");
+    }
+
+    /// A grounding model runs on the native agent for its grounding alone,
+    /// so a run whose contract keeps its role off the network, which gets
+    /// none, runs it as any Gemini model: on roko's tool loop, its tools held
+    /// to the contract. The researcher's keeps the native agent and its
+    /// grounding (gap-1149ce).
+    #[test]
+    fn a_grounding_model_runs_natively_only_for_a_role_that_may_reach_the_network() {
+        use crate::safety::contract::AgentContract;
+
+        let model = ModelProfile {
+            supports_grounding: true,
+            slug: "gemini-3-flash-preview".to_string(),
+            ..base_model()
+        };
+        let options = |role: &str| AgentOptions {
+            agent_contract: Some(AgentContract::load_for_role(role).expect("bundled contract")),
+            ..AgentOptions::default()
+        };
+        for role in ["implementer", "strategist", "auto-fixer"] {
+            let agent = GeminiAdapter
+                .create_agent(&gemini_provider(), &model, &options(role))
+                .expect("create agent");
+            assert_eq!(
+                agent.name(),
+                "gemini-compat:gemini-3-flash-preview",
+                "{role}"
+            );
+        }
+        let agent = GeminiAdapter
+            .create_agent(&gemini_provider(), &model, &options("researcher"))
+            .expect("create agent");
         assert_eq!(agent.name(), "gemini-native:gemini-3-flash-preview");
     }
 

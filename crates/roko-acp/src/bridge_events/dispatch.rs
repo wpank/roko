@@ -87,8 +87,12 @@ impl TurnBudget for PromptSpend {
 }
 
 /// What a tool loop on `slug` asks before each model call, when the prompt
-/// is held to a ceiling.
-fn prompt_turn_budget(spend: Option<&Arc<SpendGuard>>, slug: &str) -> Option<Arc<dyn TurnBudget>> {
+/// is held to a ceiling. A workflow pipeline's phases count their calls on
+/// it too (gap-9580c8), so both price a call by one rule.
+pub(crate) fn prompt_turn_budget(
+    spend: Option<&Arc<SpendGuard>>,
+    slug: &str,
+) -> Option<Arc<dyn TurnBudget>> {
     spend.map(|guard| {
         Arc::new(PromptSpend {
             guard: Arc::clone(guard),

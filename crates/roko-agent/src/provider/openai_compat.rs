@@ -25,6 +25,7 @@ use crate::Agent;
 use crate::dispatcher::HandlerResolver;
 use crate::http::ReqwestPoster;
 use crate::mcp::{DynamicToolRegistry as McpDynamicToolRegistry, McpConfig, discover_mcp_runtime};
+use crate::provider::contract_support::refuse_unenforced_contract;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, tool_limit_for_temperament,
@@ -721,6 +722,10 @@ impl ProviderAdapter for OpenAiCompatAdapter {
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError> {
+        // A model that searches the web on the provider's side (Sonar,
+        // OpenAI's search models, an OpenRouter `:online` one) is held to no
+        // network ban (`contract_support::searches_the_web`).
+        refuse_unenforced_contract(self, provider, model, options)?;
         // A missing key fails before MCP discovery starts any server.
         resolve_api_key(provider)?;
         let timeout = options.effective_timeout_ms(provider.timeout_ms);

@@ -263,9 +263,10 @@ impl GraphTuiBridge {
         }
     }
 
-    /// Emit `PlanCompleted` after a graph plan finishes.
-    pub fn plan_completed(&self, plan_id: &str, success: bool) {
-        self.tui.plan_completed(plan_id, success);
+    /// Emit `PlanCompleted` after a graph plan finishes, ended with
+    /// `outcome` ([`super::tui_bridge::TuiBridge::plan_completed`]).
+    pub fn plan_completed(&self, plan_id: &str, outcome: &str) {
+        self.tui.plan_completed(plan_id, outcome);
         // Drop the plan's tracker so stale estimates don't linger, and show
         // what the plans still running need (none once the last finishes).
         let remaining = self.eta.lock().ok().and_then(|mut guard| {
@@ -545,7 +546,14 @@ pub fn emit_plan_lifecycle(
 ) {
     // PlanStarted was already emitted before execute(); emit results.
     bridge.emit_graph_output(plan_id, output);
-    bridge.plan_completed(plan_id, execution_succeeded);
+    bridge.plan_completed(
+        plan_id,
+        if execution_succeeded {
+            "succeeded"
+        } else {
+            "failed"
+        },
+    );
 }
 
 /// Compute a `NodeStatus`-keyed summary from graph output for efficiency
@@ -640,10 +648,10 @@ mod tests {
         assert_eq!(etas(&mut sub), [("plan-b".to_string(), Some(1))]);
 
         // plan-b still has work left, so finishing plan-a keeps an estimate.
-        bridge.plan_completed("plan-a", true);
+        bridge.plan_completed("plan-a", "succeeded");
         assert_eq!(etas(&mut sub), [("plan-a".to_string(), Some(1))]);
 
-        bridge.plan_completed("plan-b", true);
+        bridge.plan_completed("plan-b", "succeeded");
         assert_eq!(etas(&mut sub), [("plan-b".to_string(), None)]);
     }
 

@@ -32,13 +32,22 @@ pub struct CostRecord {
     pub complexity_band: String, // "mechanical", "standard", "complex", "expert"
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub cached_tokens: u64,      // prompt-cache hits (90% discount)
+    pub cached_tokens: u64,      // prompt-cache reads
     pub cost_usd: f64,           // computed from tokens x price
     pub duration_ms: u64,        // wall-clock request time
     pub success: bool,
     pub session_id: String,      // run grouping
+    pub cost_source: CostSource, // where the usage came from
+    pub priced: Option<bool>,    // false: the call ran and reported no usage, its cost unknown
+    pub api_equiv_usd: Option<f64>,
+    pub price_snapshot_id: Option<String>,
+    pub priced_as: Option<String>, // the model whose rates estimated cost_usd
 }
 ```
+
+A call on a model roko has no rate for is counted at the rates of the priciest model the price snapshot knows,
+so that a spend cap binds on it; `priced_as` names that model, and `cost_usd` is an estimate (bug-8793bc). The
+rule and its exceptions are in [23-PAYMENTS-ECONOMY §1.1](../../23-PAYMENTS-ECONOMY.md).
 
 ---
 

@@ -1893,7 +1893,10 @@ impl AppState {
     ///    blocking thread until its token stops it, and the process cannot
     ///    end while one goes on: tokio's runtime waits for its blocking tasks
     ///    when it drops.
-    /// 3. Save the server's state, stop the processes it supervises, and say
+    /// 3. End each operation still going `interrupted`, with a kept record
+    ///    ([`Self::end_running_operations`]): operations run on the server's
+    ///    runtime and end with it.
+    /// 4. Save the server's state, stop the processes it supervises, and say
     ///    the server shut down.
     ///
     /// The caller holds the workspace until this returns, and decides what
@@ -1928,6 +1931,7 @@ impl AppState {
                 "runs did not stop within the shutdown's grace"
             );
         }
+        self.end_running_operations().await;
         if let Err(err) = self.save_snapshot().await {
             tracing::warn!(error = %err, "failed to save server state on shutdown");
         }
@@ -2022,25 +2026,53 @@ impl AppState {
         queued
     }
 
+    /// End each operation still going `interrupted` (bug-a0f01e), in its
+    /// handle and in the kept record of finished operations, with
+    /// [`SERVE_STOPPED_OPERATION_REASON`](crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON)
+    /// as its error. Operations run on the server's runtime and end with it,
+    /// and nothing else would record one, so a later serve would answer its
+    /// id with 404. An operation whose work still ends before the process
+    /// does records its own end after this, and the kept record answers with
+    /// its newest row. Returns their ids.
+    async fn end_running_operations(&self) -> Vec<String> {
+        let going: Vec<String> = self
+            .runs
+            .read()
+            .await
+            .operations()
+            .filter(|operation| operation.is_live())
+            .map(|operation| operation.id.clone())
+            .collect();
+        for id in &going {
+            let interrupted = RunStatus::ended(
+                RunState::Interrupted,
+                Some(crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON.to_string()),
+            );
+            crate::operations::finish_operation(self, id, interrupted).await;
+        }
+        if !going.is_empty() {
+            tracing::info!(
+                operations = going.len(),
+                "operations still going ended interrupted"
+            );
+        }
+        going
+    }
+
     fn snapshot_path(&self) -> PathBuf {
         roko_fs::RokoLayout::for_project(&self.workdir).server_state_path()
     }
 
-    /// Persist the discovered agents to disk (atomic write).
+    /// Persist the discovered agents to disk, replacing the snapshot file
+    /// atomically ([`roko_core::io::atomic_write_bytes_async`]).
     pub async fn save_snapshot(&self) -> anyhow::Result<()> {
         let agents: HashMap<String, DiscoveredAgent> = self.discovered_agents.read().await.clone();
         let snapshot = ServerStateSnapshot {
             discovered_agents: agents,
         };
-        let json = serde_json::to_string_pretty(&snapshot)?;
+        let json = serde_json::to_vec_pretty(&snapshot)?;
         let target = self.snapshot_path();
-        let parent = target
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("invalid snapshot path"))?;
-        tokio::fs::create_dir_all(parent).await?;
-        let tmp = target.with_extension("json.tmp");
-        tokio::fs::write(&tmp, json).await?;
-        tokio::fs::rename(&tmp, &target).await?;
+        roko_core::io::atomic_write_bytes_async(&target, &json).await?;
         tracing::debug!(path = %target.display(), "server state snapshot saved");
         Ok(())
     }

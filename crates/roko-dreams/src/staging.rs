@@ -1,16 +1,23 @@
 //! Confidence-ladder staging buffer for dream outputs.
 //!
-//! Dream-generated insights pass through a staging buffer before entering the
-//! main [`KnowledgeStore`]. Each entry starts at `Raw` and progresses through
-//! validation stages. Entries that do not promote within 7 days are garbage
-//! collected, preventing dream hallucinations from corrupting durable knowledge.
+//! The hypotheses a dream generates (hypnagogia, imagination, threats) wait
+//! here, on the ladder `docs/v3/10-DREAMS.md` §4 describes: each starts at
+//! `Raw` and moves up as it is replayed and found not redundant, and one that
+//! stays `Raw` for 7 days is garbage collected.
+//!
+//! Nothing promotes a hypothesis into the knowledge store. The spec promotes
+//! one on waking validation, runs whose evidence supports it, and the buffer
+//! sees none: a replay of its source episode and an HDC redundancy check are
+//! no such evidence. Promoted on them, templates filled with episode ids and
+//! model names became knowledge that outranked real lessons in prompts
+//! (bug-7e0556).
 
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use chrono::{DateTime, Duration, Utc};
-use roko_neuro::{KnowledgeEntry, KnowledgeStore, KnowledgeTier};
+use roko_neuro::KnowledgeEntry;
 use roko_primitives::hdc::HdcVector;
 use serde::{Deserialize, Serialize};
 
@@ -182,35 +189,6 @@ impl StagingBuffer {
         self.entries.is_empty()
     }
 
-    /// Promote all `Validated` entries to the knowledge store at `Transient` tier.
-    ///
-    /// Returns the promoted entries.
-    pub fn promote_validated(
-        &mut self,
-        store: &KnowledgeStore,
-    ) -> anyhow::Result<Vec<KnowledgeEntry>> {
-        let now = Utc::now();
-        let mut promoted = Vec::new();
-
-        for entry in &mut self.entries {
-            if entry.stage != ConfidenceStage::Validated {
-                continue;
-            }
-            // Final promotion: advance to Promoted and write to store.
-            entry.stage = ConfidenceStage::Promoted;
-            entry.confidence = CONFIDENCE_PROMOTED;
-            entry.promoted_at = Some(now);
-            entry.last_advanced_at = now;
-
-            let mut knowledge = entry.entry.clone();
-            knowledge.tier = KnowledgeTier::Transient;
-            store.add(knowledge.clone())?;
-            promoted.push(knowledge);
-        }
-
-        Ok(promoted)
-    }
-
     /// Try to advance entries from `Raw` to `Replayed`.
     ///
     /// An entry can be replayed if it survived one dream cycle without
@@ -300,7 +278,7 @@ fn hdc_from_entry(entry: &KnowledgeEntry) -> Option<HdcVector> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roko_neuro::{KnowledgeEntry, KnowledgeKind};
+    use roko_neuro::{KnowledgeEntry, KnowledgeKind, KnowledgeTier};
 
     fn test_entry(id: &str, content: &str) -> KnowledgeEntry {
         KnowledgeEntry {

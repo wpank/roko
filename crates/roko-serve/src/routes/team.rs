@@ -569,23 +569,14 @@ where
     }
 }
 
+/// Replace the team file at `path` with `value`, atomically
+/// ([`roko_core::io::atomic_write_json`]).
 fn save_json<T>(path: &Path, value: &T, label: &str) -> Result<(), ApiError>
 where
     T: Serialize + ?Sized,
 {
-    let parent = path
-        .parent()
-        .ok_or_else(|| ApiError::internal(format!("invalid {label} path")))?;
-    std::fs::create_dir_all(parent)
-        .map_err(|error| ApiError::internal(format!("create team dir: {error}")))?;
-    let data = serde_json::to_vec_pretty(value)
-        .map_err(|error| ApiError::internal(format!("serialize {label}: {error}")))?;
-    let temp_path = path.with_extension("json.tmp");
-    std::fs::write(&temp_path, data)
-        .map_err(|error| ApiError::internal(format!("write {label}: {error}")))?;
-    std::fs::rename(&temp_path, path)
-        .map_err(|error| ApiError::internal(format!("commit {label}: {error}")))?;
-    Ok(())
+    roko_core::io::atomic_write_json(path, value)
+        .map_err(|error| ApiError::internal(format!("write {label}: {error}")))
 }
 
 fn invitation_expiry(

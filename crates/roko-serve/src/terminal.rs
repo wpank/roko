@@ -1071,6 +1071,17 @@ impl SessionManager {
         self.command_event_emitter.events_for(id)
     }
 
+    /// Whether the session's process has exited and can be waited for: what
+    /// destroying the session then records is `Exited`, not `Cancelled`. The
+    /// status a wait reaps is kept, so the destroy sees it too.
+    #[cfg(test)]
+    fn child_exited(&self, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .get_mut(id)
+            .is_some_and(|session| matches!(session.child.try_wait(), Ok(Some(_))))
+    }
+
     #[cfg(test)]
     fn all_command_events(&self) -> Vec<CommandEvent> {
         self.command_event_emitter.all_events()
@@ -1479,10 +1490,17 @@ mod tests {
             "PTY output should contain command output, got {output:?}"
         );
 
-        // Give the background exit-event recorder a moment to register the
-        // Exited event after the PTY closes.  On macOS, the waitpid() polling
-        // thread may not run immediately after the reader gets EOF.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The reader gets EOF as the shell closes its side of the PTY, which
+        // can come before the shell can be waited for; destroying the session
+        // records `Exited` only once it can.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !manager.child_exited(&id) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell did not exit within 30 s of its PTY closing"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
 
         manager.destroy_session_if_sess_generation(&id, sess_gen);
         let events = manager.command_events(&id);

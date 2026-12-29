@@ -51,7 +51,7 @@ impl ProviderAdapter for CursorAcpAdapter {
         }
         // The remote loop is held to no contract restriction (see the
         // module doc).
-        refuse_unenforced_contract(self, provider, options)?;
+        refuse_unenforced_contract(self, provider, model, options)?;
 
         let api_key = provider.resolve_api_key().ok_or_else(|| {
             AgentCreationError::MissingApiKey(provider.api_key_env.clone().unwrap_or_default())

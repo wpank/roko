@@ -10,6 +10,14 @@
 # Uncomment if linking is the bottleneck (check with `cargo build --timings`):
 # rustflags = ["-C", "link-arg=-fuse-ld=/opt/homebrew/bin/lld"]
 
+# Every unix target binary cargo runs (`cargo test`, `cargo bench`, `cargo
+# run`) starts through this script. It runs a test or bench binary with git
+# kept off the machine's global and system config and a git hook's
+# repository variables, as on CI, and every other binary as it is
+# (gap-6017c5).
+[target.'cfg(unix)']
+runner = "tools/cargo_runner.sh"
+
 [registries.crates-io]
 protocol = "sparse"
 

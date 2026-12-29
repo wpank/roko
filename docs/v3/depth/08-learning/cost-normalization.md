@@ -42,12 +42,22 @@ pub struct CostRecord {
     pub complexity_band: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cached_tokens: u64,
     pub cost_usd: f64,
     pub duration_ms: u64,
     pub success: bool,
     pub session_id: String,
+    pub cost_source: CostSource,
+    pub priced: Option<bool>,
+    pub api_equiv_usd: Option<f64>,
+    pub price_snapshot_id: Option<String>,
+    pub priced_as: Option<String>,
 }
 ```
+
+`priced_as` names the model whose rates estimated `cost_usd` when the call's own model has no rate: the priciest
+model of the price snapshot (bug-8793bc). Such a row's `api_equiv_usd` stays null, so cost-per-success queries
+that read only `api_equiv_usd` leave it out.
 
 ### 2.1 CostSummary
 

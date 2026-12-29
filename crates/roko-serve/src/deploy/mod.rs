@@ -1,7 +1,7 @@
 //! Pluggable deploy backends for creating worker instances.
 //!
 //! The [`DeployBackend`] trait abstracts over different deployment targets
-//! (Railway API, Railway CLI, manual Dockerfile bundles). The [`create_backend`]
+//! (Railway's GraphQL API, manual Dockerfile bundles). The [`create_backend`]
 //! factory reads config to pick the right implementation.
 //!
 //! A worker (`roko worker`) and whatever deploys or calls it share two secrets,
@@ -20,7 +20,6 @@
 
 pub mod manual;
 pub mod railway_api;
-pub mod railway_cli;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -231,12 +230,10 @@ pub fn create_backend(
                 environment_id.map(str::to_owned),
             )))
         }
-        "railway-cli" => Ok(Box::new(railway_cli::RailwayCliBackend::new(
-            project_id.map(String::from),
-            environment_id.map(String::from),
-        ))),
         "manual" | "" => Ok(Box::new(manual::ManualBackend::default())),
-        other => anyhow::bail!("unknown deploy backend: {other}"),
+        other => anyhow::bail!(
+            "unknown deploy backend: {other} (the backends are railway-api and manual)"
+        ),
     }
 }
 
@@ -275,6 +272,24 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    /// bug-3e387f: serve offers the backends that can deploy a worker. The
+    /// Railway CLI backend ran `railway service create` and `railway up
+    /// --image`, which the Railway CLI does not have, and the Railway API
+    /// backend makes the same deploys, so it is gone; asking for it says
+    /// which backends there are.
+    #[test]
+    fn the_railway_cli_backend_is_not_offered() {
+        let refused = create_backend("railway-cli", None, None, None)
+            .err()
+            .expect("the railway-cli backend is refused");
+        assert_eq!(
+            refused.to_string(),
+            "unknown deploy backend: railway-cli (the backends are railway-api and manual)"
+        );
+        assert!(create_backend("manual", None, None, None).is_ok());
+        assert!(create_backend("railway-api", Some("token"), Some("p"), Some("e")).is_ok());
     }
 
     #[test]

@@ -734,6 +734,7 @@ export default withMermaid(
               { text: 'Architecture Explorer', link: '/explorer/architecture' },
               { text: 'Data Flow Animator', link: '/explorer/data-flow' },
               { text: 'Crate Map', link: '/explorer/crate-map' },
+              { text: 'Citation Explorer', link: '/explorer/citations' },
             ],
           },
           {

@@ -228,7 +228,7 @@ impl Registry {
             owner_start: self.owner.start,
             children,
         };
-        if let Err(error) = write_record(&path, &record) {
+        if let Err(error) = roko_core::io::atomic_write_json(&path, &record) {
             tracing::warn!(path = %path.display(), %error, "failed to persist agent PID record");
         }
     }
@@ -625,16 +625,6 @@ fn canonical_root(workdir: &Path) -> PathBuf {
         .unwrap_or_else(|_| workdir.to_path_buf())
 }
 
-fn write_record(path: &Path, record: &OwnerRecord) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let json = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)
-}
-
 fn remove_record(path: &Path) {
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != std::io::ErrorKind::NotFound
@@ -1009,7 +999,7 @@ mod tests {
                 owner_start: owner.start,
                 children,
             };
-            write_record(&path, &record).expect("write owner record");
+            roko_core::io::atomic_write_json(&path, &record).expect("write owner record");
             path
         }
 

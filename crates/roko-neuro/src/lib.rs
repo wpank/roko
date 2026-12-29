@@ -664,6 +664,20 @@ impl Default for KnowledgeEntry {
 }
 
 impl KnowledgeEntry {
+    /// Whether a dream wrote this entry: its source is the dream channel
+    /// ([`SourceChannel::DreamConsolidation`]), a dream's own claim
+    /// (`dream`) or its merge of entries (`dream-consolidation`).
+    ///
+    /// A dream's content is speculative (the channel's trust is half a
+    /// user's), so it counts as no confirmation of another entry, and
+    /// prompts keep such an entry out until a run's repeat of it confirms
+    /// it, as L-dream's default policy says (`loops.toml`; bug-7e0556).
+    #[must_use]
+    pub fn is_dream_sourced(&self) -> bool {
+        self.source.as_deref().map(SourceChannel::from_source_label)
+            == Some(SourceChannel::DreamConsolidation)
+    }
+
     /// Return the warning text for an AntiKnowledge entry, if available.
     #[must_use]
     pub fn refutation_warning(&self) -> Option<String> {

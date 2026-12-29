@@ -763,7 +763,8 @@ stateDiagram-v2
     NearExhaustion --> Available : Node is essential (always runs)
     SkipExpensive --> Available : Continue with remaining nodes
 
-    Exceeded --> [*] : GraphError::BudgetExceeded\nskip remaining nodes
+    %% #58; draws a colon: a transition's label cannot hold "::"
+    Exceeded --> [*] : GraphError#58;#58;BudgetExceeded\nskip remaining nodes
 
     note right of NearExhaustion
         Hot Graph graceful degradation:

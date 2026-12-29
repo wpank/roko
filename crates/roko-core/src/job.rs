@@ -991,20 +991,18 @@ impl FileJobStore {
         self.root.join(format!("{id}.json.lock"))
     }
 
-    /// Persist a job with atomic write (tmp + rename).
+    /// Persist a job, replacing its file atomically
+    /// ([`crate::io::atomic_write_bytes_async`]).
     ///
     /// The legacy `state` key is folded into `status` first, so the file never
     /// carries two status keys that disagree (roko-serve reads either key).
     pub async fn save(&self, job: &MarketplaceJob) -> Result<(), JobError> {
-        tokio::fs::create_dir_all(&self.root).await?;
         let path = self.job_path(&job.id);
-        let tmp = path.with_extension("json.tmp");
         let mut job = job.clone();
         job.status = job.effective_status().to_string();
         job.state.clear();
-        let json = serde_json::to_string_pretty(&job)?;
-        tokio::fs::write(&tmp, json).await?;
-        tokio::fs::rename(&tmp, &path).await?;
+        let json = serde_json::to_vec_pretty(&job)?;
+        crate::io::atomic_write_bytes_async(&path, &json).await?;
         Ok(())
     }
 

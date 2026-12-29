@@ -1429,7 +1429,7 @@ impl Default for ServerConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeployConfig {
-    /// Which deploy backend to use: `"railway-api"`, `"railway-cli"`, `"manual"`.
+    /// Which deploy backend to use: `"railway-api"` or `"manual"`.
     #[serde(default = "default_deploy_backend")]
     pub backend: String,
 

@@ -180,7 +180,7 @@ impl ProviderAdapter for CodexCliAdapter {
         // A contract with a tool allowlist is refused before the binary is
         // looked for ([`Self::contract_enforcement`]), so that failover
         // picks a provider that can honour it (gap-baab0a).
-        refuse_unenforced_contract(self, provider, options)?;
+        refuse_unenforced_contract(self, provider, model, options)?;
 
         let command = provider
             .command

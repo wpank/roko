@@ -7,9 +7,9 @@
 //! future prompts.
 //!
 //! The [`SkillLibrary`] is an in-memory, JSON-file-backed registry. Writes
-//! to the in-memory map are guarded by a [`parking_lot::RwLock`]; persistence
-//! uses [`tokio::fs`] with a tempfile+rename to keep the on-disk store
-//! consistent under concurrent writers.
+//! to the in-memory map are guarded by a [`parking_lot::RwLock`]; each
+//! persist replaces the file atomically ([`roko_core::io::atomic_write_bytes_async`]),
+//! so a reader never sees half a store.
 //!
 //! # Example
 //!
@@ -1747,22 +1747,16 @@ impl SkillLibrary {
         pruned
     }
 
-    /// Serialize the in-memory map to the on-disk file atomically.
+    /// Serialize the in-memory map to the on-disk file, replacing it
+    /// atomically ([`roko_core::io::atomic_write_bytes_async`]).
     ///
-    /// Writes are serialized via an async mutex so that the tempfile+rename
-    /// dance never races against itself under concurrent writers.
+    /// Writes are serialized through an async mutex, so each snapshot is
+    /// taken and written before the next one is taken.
     async fn persist(&self) -> Result<(), SkillLibraryError> {
         let _guard = self.write_lock.lock().await;
         let snapshot: Vec<Skill> = self.skills.read().values().cloned().collect();
         let bytes = serde_json::to_vec_pretty(&snapshot)?;
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        tokio::fs::write(&tmp, &bytes).await?;
-        tokio::fs::rename(&tmp, &self.path).await?;
+        roko_core::io::atomic_write_bytes_async(&self.path, &bytes).await?;
         Ok(())
     }
 

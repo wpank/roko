@@ -321,8 +321,8 @@ pub struct ProviderConfig {
     /// A plan run builds one limiter of every provider's `rpm` and `tpm`, and
     /// its concurrent tasks share it: each call roko's own tool loop makes to
     /// the provider (an OpenAI-wire kind or the Anthropic API) first waits for
-    /// one of its `rpm`, and the tokens an OpenAI-wire call reports, or an
-    /// Anthropic API call that does not stream (gap-49a306), count toward
+    /// one of its `rpm`, said on the attempt's live output as queued, and the
+    /// tokens the call reports, answered whole or streamed, count toward
     /// `tpm`. Each run keeps its own count, as an ACP session and the model
     /// calls of `roko serve` keep theirs. Unset, a run gives the provider
     /// `DEFAULT_PROVIDER_RPM` requests a minute and no token limit, as the

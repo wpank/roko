@@ -52,12 +52,32 @@ pub struct PipelineConfig {
     /// Sandbox level inherited from the authoritative workspace config.
     pub sandbox_level: RunnerSandboxLevel,
     /// What the prompt's model calls are held to: the session's cap and the
-    /// day's ceiling, asked before each step (bug-219ca7). `None` holds it
-    /// to nothing.
+    /// day's ceiling, asked before each step (bug-219ca7). Each phase's cost
+    /// counts on it as the phase ends (gap-9580c8), so the prompt's cost row
+    /// and the session count the pipeline's spend. `None` holds it to
+    /// nothing and counts nothing.
     pub spend: Option<std::sync::Arc<roko_learn::spend_ceilings::SpendGuard>>,
+    /// The Claude CLI each phase runs ([`pipeline_claude_command`]).
+    pub claude_command: String,
 }
 
-const CLAUDE_CLI_BIN: &str = "claude";
+pub(crate) const CLAUDE_CLI_BIN: &str = "claude";
+
+/// The Claude CLI a pipeline's phases run for a prompt on `resolved`.
+///
+/// It is the provider's `command` when that provider is a Claude CLI that
+/// names one, as one agent dispatch on the model runs it, else `claude` from
+/// `PATH`.
+#[must_use]
+pub fn pipeline_claude_command(resolved: &roko_core::agent::ResolvedModel) -> String {
+    resolved
+        .provider_config
+        .as_ref()
+        .filter(|provider| provider.kind == ProviderKind::ClaudeCli)
+        .and_then(|provider| provider.command.clone())
+        .filter(|command| !command.trim().is_empty())
+        .unwrap_or_else(|| CLAUDE_CLI_BIN.to_string())
+}
 const NO_CHANGES_TO_COMMIT_MESSAGE: &str = "(no changes to commit)";
 
 /// Exact git-visible worktree state used to identify files changed by one
@@ -661,9 +681,8 @@ pub async fn run_workflow_pipeline(
                     "Strategist",
                     &full_prompt,
                     workdir,
-                    &config.model_slug,
-                    config.mcp_config.as_deref(),
-                    config.sandbox_level,
+                    &config,
+                    &mut run,
                     &cancel_token,
                     &event_sender,
                 )
@@ -697,9 +716,8 @@ pub async fn run_workflow_pipeline(
                     "Implementer",
                     &full_prompt,
                     workdir,
-                    &config.model_slug,
-                    config.mcp_config.as_deref(),
-                    config.sandbox_level,
+                    &config,
+                    &mut run,
                     &cancel_token,
                     &event_sender,
                 )
@@ -726,9 +744,8 @@ pub async fn run_workflow_pipeline(
                     "AutoFixer",
                     &fix_prompt,
                     workdir,
-                    &config.model_slug,
-                    config.mcp_config.as_deref(),
-                    config.sandbox_level,
+                    &config,
+                    &mut run,
                     &cancel_token,
                     &event_sender,
                 )
@@ -970,7 +987,7 @@ pub async fn run_workflow_pipeline(
                 let _ = event_sender
                     .send(CognitiveEvent::Complete {
                         stop_reason: StopReason::EndTurn,
-                        usage: None,
+                        usage: phases_usage(&run),
                     })
                     .await;
                 return Ok(());
@@ -986,13 +1003,19 @@ pub async fn run_workflow_pipeline(
                 let _ = event_sender
                     .send(CognitiveEvent::Complete {
                         stop_reason: StopReason::EndTurn,
-                        usage: None,
+                        usage: phases_usage(&run),
                     })
                     .await;
                 return Ok(());
             }
         }
     }
+}
+
+/// What a run's phases used, as its `Complete` reports it; `None` when they
+/// used nothing.
+fn phases_usage(run: &WorkflowRun) -> Option<crate::types::UsageInfo> {
+    crate::bridge_events::dispatch::usage_info_from_tool_loop_usage(&run.usage)
 }
 
 /// Sync the shared workflow run handle so slash commands can read live state.
@@ -1289,9 +1312,8 @@ async fn run_single_review(
         "Reviewer",
         &review_prompt,
         workdir,
-        &config.model_slug,
-        config.mcp_config.as_deref(),
-        config.sandbox_level,
+        config,
+        run,
         cancel_token,
         event_sender,
     )
@@ -1365,9 +1387,8 @@ async fn run_multi_role_review(
         "Architect",
         &architect_prompt,
         workdir,
-        &config.model_slug,
-        config.mcp_config.as_deref(),
-        config.sandbox_level,
+        config,
+        run,
         cancel_token,
         event_sender,
     )
@@ -1394,9 +1415,8 @@ async fn run_multi_role_review(
         "Auditor",
         &auditor_prompt,
         workdir,
-        &config.model_slug,
-        config.mcp_config.as_deref(),
-        config.sandbox_level,
+        config,
+        run,
         cancel_token,
         event_sender,
     )
@@ -1428,20 +1448,22 @@ async fn run_multi_role_review(
 }
 
 /// Run a single agent phase under its role's contract (the phase's
-/// [`SafetyLayer`]) and stream output.
+/// [`SafetyLayer`]) and stream output. What the phase's Claude CLI reported
+/// using counts as it ends, whether the phase passed or failed: on the
+/// prompt's spend guard, priced as a prompt's model calls are, and in the
+/// run's totals (gap-9580c8).
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_phase(
     session_id: &str,
     role: &str,
     prompt: &str,
     workdir: &Path,
-    model_slug: &str,
-    mcp_config: Option<&Path>,
-    sandbox_level: RunnerSandboxLevel,
+    config: &PipelineConfig,
+    run: &mut WorkflowRun,
     cancel_token: &CancelToken,
     event_sender: &mpsc::Sender<CognitiveEvent>,
 ) -> anyhow::Result<String> {
-    let safety = safety_layer_for_pipeline_role_with_sandbox(role, sandbox_level);
+    let safety = safety_layer_for_pipeline_role_with_sandbox(role, config.sandbox_level);
     safety
         .pre_dispatch_check_with_context(
             session_id,
@@ -1465,16 +1487,19 @@ async fn run_agent_phase(
         .await;
 
     // Run through the shared Claude CLI agent adapter.
-    let output = run_claude_cli_via_agent(
-        CLAUDE_CLI_BIN,
+    let (output, usage) = run_claude_cli_via_agent(
+        &config.claude_command,
         &safety.contract,
         prompt,
         workdir,
-        model_slug,
-        mcp_config,
+        &config.model_slug,
+        config.mcp_config.as_deref(),
         cancel_token,
     )
     .await;
+    if let Some(usage) = usage {
+        record_phase_spend(config, run, &usage);
+    }
 
     let output = match output {
         Ok(text) => {
@@ -1530,6 +1555,27 @@ async fn run_agent_phase(
     }
 
     output
+}
+
+/// Count a phase's `usage` on the prompt's spend guard, priced as the
+/// prompt's tool-loop calls are, and in `run`'s totals, whose cost is what
+/// the guard has counted of the prompt so far (unknown once a phase's cost
+/// is).
+fn record_phase_spend(config: &PipelineConfig, run: &mut WorkflowRun, usage: &roko_agent::Usage) {
+    let spent = config.spend.as_ref().map(|guard| {
+        if let Some(budget) =
+            crate::bridge_events::dispatch::prompt_turn_budget(Some(guard), &config.model_slug)
+        {
+            budget.record_turn(usage);
+        }
+        guard.unit_spent()
+    });
+    run.record_phase(
+        usage,
+        spent
+            .filter(|spent| spent.unpriced_calls == 0)
+            .map(roko_learn::spend_ceilings::Unlogged::usd),
+    );
 }
 
 /// Build a Signal with a GatePayload body pointing at `workdir`. Its gates get
@@ -1878,6 +1924,10 @@ async fn run_verify_gate(
 /// config passes. A phase otherwise runs as it always has: in bare mode
 /// (Claude Code's built-in prompt replaced by the phase's prompt alone),
 /// with the adapter's default timeout and credential scrub.
+///
+/// Returns the phase's output beside what its CLI reported using, which a
+/// phase that ran has whether it passed or failed; one cancelled before its
+/// CLI answered, or whose agent could not be built, has none.
 async fn run_claude_cli_via_agent(
     command: &str,
     contract: &AgentContract,
@@ -1886,9 +1936,9 @@ async fn run_claude_cli_via_agent(
     model_slug: &str,
     mcp_config: Option<&Path>,
     cancel_token: &CancelToken,
-) -> anyhow::Result<String> {
+) -> (anyhow::Result<String>, Option<roko_agent::Usage>) {
     if cancel_token.is_cancelled() {
-        return Err(anyhow::anyhow!("cancelled"));
+        return (Err(anyhow::anyhow!("cancelled")), None);
     }
 
     let provider = ProviderConfig {
@@ -1911,22 +1961,23 @@ async fn run_claude_cli_via_agent(
             .is_ok_and(|config| config.runner.dangerously_skip_permissions),
         ..AgentOptions::default()
     };
-    let agent = ClaudeCliAdapter
-        .create_agent(&provider, &model, &options)
-        .map_err(|error| anyhow::anyhow!("agent failed: {error}"))?;
+    let agent = match ClaudeCliAdapter.create_agent(&provider, &model, &options) {
+        Ok(agent) => agent,
+        Err(error) => return (Err(anyhow::anyhow!("agent failed: {error}")), None),
+    };
     let input = Signal::builder(Kind::Task).body(Body::text(prompt)).build();
     let ctx = Context::now();
 
     let result = tokio::select! {
         biased;
         _ = cancel_token.cancelled() => {
-            return Err(anyhow::anyhow!("cancelled"));
+            return (Err(anyhow::anyhow!("cancelled")), None);
         }
         result = agent.run(&input, &ctx) => result,
     };
 
     let text = result.output.body.as_text().unwrap_or("").to_string();
-    if result.success {
+    let output = if result.success {
         Ok(text)
     } else {
         let error_text = if text.is_empty() {
@@ -1935,7 +1986,8 @@ async fn run_claude_cli_via_agent(
             text
         };
         Err(anyhow::anyhow!("agent failed: {error_text}"))
-    }
+    };
+    (output, Some(result.usage))
 }
 
 /// The commit message for the pipeline's work: the prompt, cut to 69 bytes
@@ -2413,7 +2465,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
             .expect("make it executable");
 
         let strategist = safety_layer_for_pipeline_role("Strategist").contract;
-        let output = run_claude_cli_via_agent(
+        let (output, _usage) = run_claude_cli_via_agent(
             &claude.display().to_string(),
             &strategist,
             "Plan the change.",
@@ -2422,8 +2474,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
             None,
             &CancelToken::new(),
         )
-        .await
-        .expect("the phase runs");
+        .await;
+        let output = output.expect("the phase runs");
         assert_eq!(output, "brief");
 
         let args: Vec<String> = std::fs::read_to_string(&args_file)

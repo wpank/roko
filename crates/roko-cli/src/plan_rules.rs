@@ -828,6 +828,7 @@ read_files = [{ path = "docs/missing.md" }]
                 &workspace.path().join("unsaved"),
                 PlanExecutionPolicy::fast(),
                 &PlanOutputs::new(),
+                &PlanOutputs::new(),
             )
             .into_iter()
             .map(|violation| violation.rule.id.to_string()),

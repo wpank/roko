@@ -23,6 +23,7 @@ use roko_neuro::KnowledgeStore;
 pub mod auth;
 pub mod features;
 pub mod registration;
+pub mod spend;
 pub mod state;
 
 pub use auth::bearer::BearerAuth;
@@ -30,6 +31,7 @@ pub use features::relay_client::RelayClientConfig;
 pub use registration::{
     AgentCard, AgentCardEndpoints, AgentCardPublisher, AgentRegistration, RegistrationOutcome,
 };
+pub use spend::{SIDECAR_ROLE, SidecarSpend};
 pub use state::{
     AgentMetrics, AgentPrediction, AgentPredictionResidual, AgentRuntimeStats, AgentSidecarState,
     AgentState, AgentStateStore, CreateTaskRequest, CreateTaskResult, DispatchLike,
@@ -188,6 +190,7 @@ pub struct AgentServerBuilder {
     llm_backend: Option<Arc<dyn LlmBackend>>,
     knowledge_store: Option<Arc<KnowledgeStore>>,
     message_dispatcher: Option<Arc<dyn DispatchLike>>,
+    spend: Option<SidecarSpend>,
     dispatch_profile: Option<DispatchProfile>,
     features: FeatureFlags,
     on_start: Option<StartHook>,
@@ -273,6 +276,14 @@ impl AgentServerBuilder {
     #[must_use]
     pub fn dispatch_profile(mut self, profile: DispatchProfile) -> Self {
         self.dispatch_profile = Some(profile);
+        self
+    }
+
+    /// Hold the message dispatcher's turns to `spend`'s daily ceiling and
+    /// count their cost (gap-48fca4, [`SidecarSpend`]).
+    #[must_use]
+    pub fn spend(mut self, spend: SidecarSpend) -> Self {
+        self.spend = Some(spend);
         self
     }
 
@@ -386,6 +397,9 @@ impl AgentServerBuilder {
         }
         if let Some(dispatcher) = self.message_dispatcher {
             state = state.with_message_dispatcher(dispatcher);
+        }
+        if let Some(spend) = self.spend {
+            state = state.with_spend(spend);
         }
         if let Some(profile) = self.dispatch_profile {
             state = state.with_dispatch_profile(profile);

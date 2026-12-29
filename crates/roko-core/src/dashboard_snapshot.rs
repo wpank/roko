@@ -83,7 +83,19 @@ pub enum DashboardEvent {
         tasks_total: usize,
     },
     /// A plan execution completed.
-    PlanCompleted { plan_id: String, success: bool },
+    PlanCompleted {
+        plan_id: String,
+        success: bool,
+        /// How the plan ended, in [`Self::RunCompleted`]'s words
+        /// (`succeeded`, `failed`, `unverified`, `blocked`, `cancelled`,
+        /// `interrupted`), when its publisher says. A plan a stop cut off
+        /// closes before its run ends and says how: it reads `cancelled` or
+        /// `interrupted`, as a stopped run's running plans do, never failed
+        /// (bug-8f1297). Events from before the field, and publishers that
+        /// know no more than `success`, carry none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+    },
     /// A runner selected its complete plan set, listed in execution order.
     ///
     /// Published once per invocation before any plan starts, so dashboards
@@ -1319,7 +1331,9 @@ pub struct PlanDisplayState {
     /// `cost_usd` and side-call cost ([`SIDE_CALL_USD_METRIC_PREFIX`])
     /// efficiency events that name the plan while it runs. A try counts
     /// here once its cost row arrives; until then it counts in
-    /// `live_tries`. [`Self::spent_usd`] is the plan's SPENT.
+    /// `live_tries`. A try's cost row names it, and the try's cost is its
+    /// latest row (`try_costs`), so a row the hub hears twice counts once
+    /// (bug-6fddf2). [`Self::spent_usd`] is the plan's SPENT.
     #[serde(default)]
     pub cost_usd: f64,
     /// What earlier processes of the plan's run spent, in USD, as the
@@ -1336,6 +1350,10 @@ pub struct PlanDisplayState {
     /// it counts once (bug-80c642). A try a stopped run never settled stays.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub live_tries: BTreeMap<String, LiveTry>,
+    /// The cost each try of the plan's latest run has counted in `cost_usd`,
+    /// keyed as `live_tries`: its latest cost row's. Kept in memory only.
+    #[serde(skip)]
+    pub try_costs: BTreeMap<String, f64>,
     /// The plan's own check on its latest run (gap-6b6ec1): the latest
     /// result of each step that has ended, in step order, from
     /// [`DashboardEvent::PlanCheckFinished`]. A failed step ends the check,
@@ -1844,6 +1862,19 @@ impl PlanSetState {
                         || plan.phase == PLAN_PHASE_INTERRUPTED)
             })
         })
+    }
+}
+
+/// The phase a plan ends in when it, or the run it ran in, ended with
+/// `outcome`. A stop is no failure: a cancelled one ends `cancelled`, and one
+/// whose roko process stopped (a crash, or `roko serve` stopping it)
+/// `interrupted` (bug-a4b5bd, bug-8f1297).
+fn plan_phase_for_outcome(outcome: &str) -> &'static str {
+    match outcome {
+        "succeeded" => "completed",
+        "cancelled" => "cancelled",
+        PLAN_PHASE_INTERRUPTED => PLAN_PHASE_INTERRUPTED,
+        _ => "failed",
     }
 }
 
@@ -2989,6 +3020,7 @@ impl DashboardSnapshot {
                     plan.cost_usd = 0.0;
                     plan.carried_usd = 0.0;
                     plan.live_tries.clear();
+                    plan.try_costs.clear();
                     plan.plan_checks.clear();
                 }
                 self.plan_set = Some(PlanSetState {
@@ -2997,7 +3029,21 @@ impl DashboardSnapshot {
                     loaded_at_ms: ts,
                 });
             }
-            DashboardEvent::PlanCompleted { plan_id, success } => {
+            DashboardEvent::PlanCompleted {
+                plan_id,
+                success,
+                outcome,
+            } => {
+                // A plan a stop cut off ends as a stopped run's running plans
+                // do, and counts as neither completed nor failed (bug-8f1297).
+                let stop = outcome
+                    .as_deref()
+                    .filter(|outcome| matches!(*outcome, "cancelled" | PLAN_PHASE_INTERRUPTED));
+                let phase = match stop {
+                    Some(stop) => plan_phase_for_outcome(stop),
+                    None if *success => "completed",
+                    None => "failed",
+                };
                 let mut was_active = false;
                 let mut newly_terminal = false;
                 if let Some(plan) = self.plans.get_mut(plan_id) {
@@ -3011,16 +3057,12 @@ impl DashboardSnapshot {
                         plan.finished_at_ms = Some(ts);
                     }
                     plan.active = false;
-                    plan.phase = if *success {
-                        "completed".into()
-                    } else {
-                        "failed".into()
-                    };
+                    plan.phase = phase.into();
                 }
                 if was_active {
                     self.stats.plans_active = self.stats.plans_active.saturating_sub(1);
                 }
-                if newly_terminal {
+                if newly_terminal && stop.is_none() {
                     if *success {
                         self.stats.plans_completed += 1;
                     } else {
@@ -3045,19 +3087,10 @@ impl DashboardSnapshot {
                 }
                 self.run_cleanup_degraded = *cleanup_degraded;
                 self.surviving_agent_pids.clone_from(surviving_agent_pids);
-                // A stop is no failure: a cancelled run's plans end
-                // `cancelled`, and one whose roko process stopped (a crash,
-                // or `roko serve` stopping it) `interrupted` (bug-a4b5bd).
                 for plan in self.plans.values_mut().filter(|plan| plan.active) {
                     plan.active = false;
                     plan.finished_at_ms = Some(ts);
-                    plan.phase = match outcome.as_str() {
-                        "succeeded" => "completed",
-                        "cancelled" => "cancelled",
-                        PLAN_PHASE_INTERRUPTED => PLAN_PHASE_INTERRUPTED,
-                        _ => "failed",
-                    }
-                    .into();
+                    plan.phase = plan_phase_for_outcome(outcome).into();
                 }
                 // A task still running when the run ends did not finish: it
                 // ends with the run, cancelled or interrupted, never passed
@@ -3464,17 +3497,32 @@ impl DashboardSnapshot {
                     // A side call's cost is its task's and plan's spend too
                     // (bug-11e54b).
                     name if name == "cost_usd" || side_call_role(name).is_some() => {
+                        // A try's cost row names it, and the try costs what
+                        // its latest row says: a row heard twice adds nothing
+                        // the second time (bug-6fddf2).
+                        let added = if name == "cost_usd"
+                            && let Some(attempt) = attempt
+                            && let Some(plan) =
+                                self.plans.get_mut(plan_id).filter(|plan| plan.active)
+                        {
+                            let earlier = plan
+                                .try_costs
+                                .insert(live_try_key(task_id, *attempt), *value);
+                            value - earlier.unwrap_or(0.0)
+                        } else {
+                            *value
+                        };
                         if let Some(agent) =
                             agent_key.as_deref().and_then(|k| self.agents.get_mut(k))
                         {
-                            agent.cost_usd += value;
+                            agent.cost_usd += added;
                             agent.last_event_at_ms = ts;
                         }
                         // While a plan runs, every cost that names it is its
                         // run's, whatever spent it. Spend outside a run (a
                         // plan revision, say) counts only in the total.
                         if let Some(plan) = self.plans.get_mut(plan_id).filter(|plan| plan.active) {
-                            plan.cost_usd += value;
+                            plan.cost_usd += added;
                             if name == "cost_usd" {
                                 // A try's cost row names it: from here its
                                 // cost counts in place of its calls.
@@ -3492,7 +3540,7 @@ impl DashboardSnapshot {
                                 }
                             }
                         }
-                        self.stats.cost_usd_total += value;
+                        self.stats.cost_usd_total += added;
                     }
                     "model" => {
                         // model name encoded as hash — skip (set via AgentSpawned or direct).
@@ -5297,6 +5345,7 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "p1".into(),
             success: true,
+            outcome: None,
         });
         assert_eq!(snap.stats.plans_active, 0);
         assert_eq!(snap.stats.plans_completed, 1);
@@ -5402,6 +5451,7 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "01-a".into(),
             success: false,
+            outcome: None,
         });
         // Between plans nothing is active, but the set is not done.
         assert_eq!(snap.stats.plans_active, 0);
@@ -5414,6 +5464,7 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "02-b".into(),
             success: true,
+            outcome: None,
         });
         assert!(!snap.plan_set_complete());
 
@@ -5422,10 +5473,12 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "03-c".into(),
             success: false,
+            outcome: None,
         });
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "03-c".into(),
             success: false,
+            outcome: None,
         });
         assert!(snap.plan_set_complete());
         assert_eq!(snap.stats.plans_active, 0);
@@ -5500,6 +5553,7 @@ mod tests {
             &DashboardEvent::PlanCompleted {
                 plan_id: "p1".into(),
                 success: true,
+                outcome: None,
             },
             4_000,
         );
@@ -5508,6 +5562,7 @@ mod tests {
             &DashboardEvent::PlanCompleted {
                 plan_id: "p1".into(),
                 success: true,
+                outcome: None,
             },
             9_000,
         );
@@ -5563,6 +5618,7 @@ mod tests {
         let completed = |success: bool| DashboardEvent::PlanCompleted {
             plan_id: "p1".into(),
             success,
+            outcome: None,
         };
         let result = |step: u32, passed: bool| PlanCheckResult {
             step,
@@ -5774,6 +5830,7 @@ mod tests {
             &DashboardEvent::PlanCompleted {
                 plan_id: "done".into(),
                 success: true,
+                outcome: None,
             },
             1_500,
         );
@@ -5795,6 +5852,65 @@ mod tests {
         assert_eq!(snap.plans["going"].finished_at_ms, Some(2_000));
         assert_eq!(snap.plans["done"].phase, "completed");
         assert!(snap.plan_set_complete());
+    }
+
+    /// bug-8f1297: a plan a stop cut off closes, before its run's end, with
+    /// a `plan_completed` that says how it ended. It reads `cancelled` or
+    /// `interrupted`, not `failed`, counts as neither completed nor failed,
+    /// and the run's end leaves it as it closed. A plan that closed
+    /// unverified still reads failed, as before.
+    #[test]
+    fn a_plan_a_stop_cut_off_reads_as_stopped() {
+        let closed = |outcome: &str| -> DashboardEvent {
+            serde_json::from_value(serde_json::json!({
+                "type": "plan_completed",
+                "plan_id": "cut",
+                "success": false,
+                "outcome": outcome,
+            }))
+            .expect("a plan_completed with an outcome")
+        };
+        for (outcome, phase) in [
+            ("cancelled", "cancelled"),
+            ("interrupted", PLAN_PHASE_INTERRUPTED),
+            ("unverified", "failed"),
+        ] {
+            let mut snap = DashboardSnapshot::default();
+            snap.apply_with_ts(&plan_set_event(&[("cut", 2)]), 500);
+            snap.apply_with_ts(
+                &DashboardEvent::PlanStarted {
+                    plan_id: "cut".into(),
+                    tasks_total: 2,
+                },
+                1_000,
+            );
+            snap.apply_with_ts(&closed(outcome), 1_500);
+            assert_eq!(snap.plans["cut"].phase, phase, "{outcome}");
+            assert!(!snap.plans["cut"].active, "{outcome}");
+            let failed = usize::from(phase == "failed");
+            assert_eq!(
+                (snap.stats.plans_completed, snap.stats.plans_failed),
+                (0, failed),
+                "{outcome}"
+            );
+
+            let run_outcome = if phase == "failed" { "failed" } else { outcome };
+            snap.apply_with_ts(
+                &DashboardEvent::RunCompleted {
+                    run_id: Some("run-1".into()),
+                    outcome: run_outcome.into(),
+                    duration_ms: 2_000,
+                    cleanup_degraded: false,
+                    surviving_agent_ids: Vec::new(),
+                    surviving_agent_pids: Vec::new(),
+                    reason: None,
+                },
+                2_000,
+            );
+            assert_eq!(snap.plans["cut"].phase, phase, "{outcome}");
+            assert_eq!(snap.plans["cut"].finished_at_ms, Some(1_500), "{outcome}");
+            assert!(snap.plan_set_complete(), "{outcome}");
+        }
     }
 
     /// bug-60ccba: a run that ends while tasks still run ends them too, at its
@@ -5888,6 +6004,7 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "p1".into(),
             success: true,
+            outcome: None,
         });
         // Revising it afterwards.
         snap.apply(&spend("revise", 1.0));
@@ -6039,11 +6156,44 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "p1".into(),
             success: false,
+            outcome: None,
         });
         assert_eq!(snap.run_spent_usd(), 1.25);
         snap.apply(&plan_set_event(&[("p1", 2)]));
         assert!(snap.plans["p1"].live_tries.is_empty());
         assert_eq!(snap.run_spent_usd(), 0.0);
+    }
+
+    /// bug-6fddf2: a try's cost counts once in SPENT, in its plan's cost, its
+    /// agent's and the total, however many times the hub hears the try's
+    /// cost row. The row names its try, and the try's cost is its latest
+    /// row; another try's row adds its own cost.
+    #[test]
+    fn a_tries_cost_row_heard_twice_counts_once() {
+        let mut snap = running_plan();
+        snap.apply(&DashboardEvent::AgentSpawned {
+            agent_id: "p1/T1".into(),
+            plan_id: "p1".into(),
+            task_id: "T1".into(),
+            attempt: 1,
+            role: "implementer".into(),
+            model: "gpt-5.6-luna".into(),
+            provider: "openai".into(),
+        });
+        snap.apply(&call_cost("T1", 1, 0.25));
+        let row = cost_metric("T1", Some(1), "cost_usd", 0.25);
+        snap.apply(&row);
+        snap.apply(&row);
+        snap.apply(&attempt_settled("T1", 1));
+        assert_eq!(snap.run_spent_usd(), 0.25);
+        assert_eq!(snap.plans["p1"].cost_usd, 0.25);
+        assert_eq!(snap.agents["p1/T1"].cost_usd, 0.25);
+        assert_eq!(snap.stats.cost_usd_total, 0.25);
+
+        snap.apply(&cost_metric("T1", Some(2), "cost_usd", 0.125));
+        assert_eq!(snap.run_spent_usd(), 0.375);
+        assert_eq!(snap.agents["p1/T1"].cost_usd, 0.375);
+        assert_eq!(snap.stats.cost_usd_total, 0.375);
     }
 
     /// gap-ae2586, bug-b7f6a8: a resumed run's SPENT counts what earlier
@@ -6075,6 +6225,7 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "p1".into(),
             success: true,
+            outcome: None,
         });
         snap.apply(&plan_set_event(&[("p1", 2)]));
         assert_eq!(snap.plans["p1"].carried_usd, 0.0);
@@ -6129,6 +6280,7 @@ mod tests {
         snap.apply(&DashboardEvent::PlanCompleted {
             plan_id: "earlier".into(),
             success: true,
+            outcome: None,
         });
         assert_eq!(snap.run_spent_usd(), 4.0, "no plan set: every plan");
 

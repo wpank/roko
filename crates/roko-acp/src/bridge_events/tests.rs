@@ -617,6 +617,124 @@ async fn a_returned_prompt_has_written_its_learning_records() {
     );
 }
 
+/// gap-9580c8: a prompt that runs as a workflow pipeline counts what its
+/// phases' Claude CLI reported spending, $0.06 a call here: the session's
+/// spend rises by the phases' total, and the prompt's cost row in
+/// `costs.jsonl`, which the day's ceiling reads, holds that total, priced,
+/// with the phases' tokens. The phases run the session model's Claude CLI,
+/// a stand-in that logs each call.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pipeline_prompt_counts_its_phases_spend() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    let learn = dir.join(".roko").join("learn");
+    std::fs::create_dir_all(&learn).expect("create .roko/learn");
+    let calls = dir.join("claude.calls");
+    let script = dir.join("claude");
+    let assistant = json!({
+        "type": "assistant",
+        "message": {"content": [{"type": "text", "text": "done"}]},
+    });
+    let result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": "done",
+        "model": "claude-sonnet-4-6",
+        "total_cost_usd": 0.06,
+        "usage": {"input_tokens": 10_000, "output_tokens": 2_000},
+    });
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\necho call >> '{}'\ncat <<'JSON'\n{assistant}\n{result}\n\
+             JSON\n",
+            calls.display()
+        ),
+    )
+    .expect("write the stand-in claude");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make it executable");
+    let mut config = RokoConfig::default();
+    config.providers.clear();
+    config.models.clear();
+    config.providers.insert(
+        "work-cli".to_string(),
+        roko_core::config::schema::ProviderConfig {
+            kind: ProviderKind::ClaudeCli,
+            command: Some(script.display().to_string()),
+            ..roko_core::config::schema::ProviderConfig::default()
+        },
+    );
+    config.models.insert(
+        "work".to_string(),
+        ModelProfile {
+            provider: "work-cli".to_string(),
+            slug: "claude-sonnet-4-6".to_string(),
+            context_window: 200_000,
+            ..ModelProfile::default()
+        },
+    );
+    config.agent.default_model = "work".to_string();
+    config.routing.disabled_providers = vec!["anthropic".to_string()];
+
+    // An editor that stays connected, whose updates are read as they come.
+    let (editor_input, server_reader) = duplex(64 * 1024);
+    let (server_writer, mut editor_output) = duplex(64 * 1024);
+    let editor = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut editor_output, &mut tokio::io::sink()).await;
+    });
+    let mut transport = StdioTransport::from_io(server_reader, server_writer);
+    let mut session = test_session("work", "full");
+    let params = SessionPromptParams {
+        session_id: session.session_id.clone(),
+        prompt: vec![ContentBlock::Text {
+            text: "Add a greeting".to_owned(),
+        }],
+        include_context: false,
+    };
+    let answered = handle_session_prompt(&mut transport, &mut session, params, dir, &config).await;
+    drop(transport);
+    drop(editor_input);
+    let _ = editor.await;
+
+    let phases = std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert!(
+        phases >= 2,
+        "the full pipeline runs its strategist and implementer: {phases} call(s); the prompt \
+         answered {answered:?}"
+    );
+    let total = 0.06 * phases as f64;
+    assert!(
+        (session.accumulated_cost_usd - total).abs() < 1e-6,
+        "the session spent ${} for {phases} phases",
+        session.accumulated_cost_usd
+    );
+    assert_eq!(session.unpriced_prompts, 0);
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(learn.join("costs.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a cost row"))
+        .collect();
+    let prompt_rows: Vec<&serde_json::Value> =
+        rows.iter().filter(|row| row["role"] == "acp").collect();
+    assert_eq!(prompt_rows.len(), 1, "{rows:?}");
+    let row = prompt_rows[0];
+    assert!(
+        (row["cost_usd"].as_f64().expect("cost_usd") - total).abs() < 1e-6,
+        "{row}"
+    );
+    assert_eq!(row["priced"], true, "{row}");
+    assert_eq!(row["input_tokens"], 10_000 * phases, "{row}");
+    assert_eq!(row["session_id"], session.session_id.as_str(), "{row}");
+}
+
 #[test]
 fn anthropic_model_call_config_routes_legacy_claude_to_anthropic_provider() {
     let mut roko_config = RokoConfig::default();
@@ -1615,7 +1733,7 @@ async fn append_acp_episode_records_single_dispatch_episode() {
             cached_write_tokens: Some(1),
         }),
     };
-    let dispatch_started = Instant::now();
+    let dispatch_started = DispatchStart::now();
     let cascade_selection = AcpCascadeSelection {
         model_key: "claude-sonnet-4-6".to_owned(),
         stage: "confidence".to_owned(),
@@ -1689,7 +1807,7 @@ async fn append_acp_episode_records_pipeline_kind() {
         assistant_text: "pipeline complete".to_string(),
         usage: None,
     };
-    let dispatch_started = Instant::now();
+    let dispatch_started = DispatchStart::now();
 
     tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 
@@ -1720,6 +1838,57 @@ async fn append_acp_episode_records_pipeline_kind() {
     assert_eq!(episode.kind, "acp-pipeline-express");
     assert_eq!(episode.extra.get("workflow"), Some(&json!("express")));
     assert!(episode.success);
+}
+
+/// bug-232a67: an ACP dispatch's episode starts at the wall clock read as
+/// its dispatch began and completes its duration later, not at one instant.
+#[tokio::test]
+async fn acp_episode_starts_before_it_completes() {
+    let tmp = tempfile::tempdir().expect("create tmpdir");
+    let workdir = tmp.path();
+    let session = test_session("claude-sonnet-4-6", "none");
+    let roko_config = RokoConfig::default();
+    let stream_result = StreamResult {
+        prompt_result: SessionPromptResult {
+            stop_reason: StopReason::EndTurn,
+        },
+        assistant_text: "trimmed".to_string(),
+        usage: None,
+    };
+    let dispatch_started = DispatchStart::now();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    append_acp_episode(
+        &roko_config,
+        workdir,
+        &session,
+        &session.config_state.model,
+        "trim a file",
+        &session.config_state.workflow,
+        false,
+        dispatch_started,
+        Some(&stream_result),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    let episodes = EpisodeLogger::read_all(&workdir.join(".roko").join("episodes.jsonl"))
+        .await
+        .expect("read episodes");
+    let episode = &episodes[0];
+    assert!(episode.duration_secs >= 0.025, "{}", episode.duration_secs);
+    let lasted_ms = (episode.completed_at - episode.started_at).num_milliseconds();
+    assert_eq!(
+        lasted_ms,
+        (episode.duration_secs * 1000.0).round() as i64,
+        "started {} completed {}",
+        episode.started_at,
+        episode.completed_at
+    );
+    assert_eq!(episode.started_at, dispatch_started.at);
 }
 
 #[test]

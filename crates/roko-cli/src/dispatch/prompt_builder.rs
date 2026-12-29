@@ -1188,8 +1188,9 @@ pub struct PromptItemDiagnostic {
     /// Why it did not, when it did not: `token_budget` when its section was
     /// dropped or its hard cap cut the item off, `role_filter` when the
     /// role's budget gives its section no room, `withheld_arm` when the
-    /// attempt's arm withholds its source, and `bandit_excluded` when the
-    /// section bandit left its section out.
+    /// attempt's arm withholds its source, `bandit_excluded` when the
+    /// section bandit left its section out, and `screened` for a dream's
+    /// knowledge entry no run has confirmed (bug-7e0556).
     pub excluded_reason: Option<ExcludedReason>,
 }
 
@@ -1398,6 +1399,11 @@ struct PromptItem {
     score: Option<f64>,
     /// The text the source rendered for the entry.
     rendered: String,
+    /// Why the source kept the entry out of its section, for one it
+    /// retrieved and did not render: `screened` for a dream's entry that no
+    /// run has confirmed ([`awaits_confirmation`]). `None` for a rendered
+    /// entry, which reaches the prompt when its section does.
+    held: Option<ExcludedReason>,
 }
 
 impl PromptItem {
@@ -1416,7 +1422,15 @@ impl PromptItem {
             rank: u32::try_from(index + 1).unwrap_or(u32::MAX),
             score,
             rendered: rendered.to_string(),
+            held: None,
         })
+    }
+
+    /// The item, kept out of its section for `reason` whatever becomes of
+    /// the section.
+    fn held_for(mut self, reason: ExcludedReason) -> Self {
+        self.held = Some(reason);
+        self
     }
 }
 
@@ -1655,12 +1669,14 @@ fn error_pattern_items(selection: &ErrorPatternSelection) -> Vec<PromptItem> {
 }
 
 /// The diagnostic of `item`, rendered into the section `carrier`: kept out of
-/// the prompt for `excluded_reason`, or in it when that is `None`.
+/// the prompt for `excluded_reason`, or in it when that is `None`. An item its
+/// source held back keeps its own reason.
 fn item_diagnostic(
     item: &PromptItem,
     carrier: &str,
     excluded_reason: Option<ExcludedReason>,
 ) -> PromptItemDiagnostic {
+    let excluded_reason = item.held.or(excluded_reason);
     PromptItemDiagnostic {
         kind: item.kind,
         id: item.id.clone(),
@@ -2070,7 +2086,7 @@ impl PromptAssembler {
                 {
                     continue;
                 }
-                for item in &section.items {
+                for item in section.items.iter().filter(|item| item.held.is_none()) {
                     match item.kind {
                         ExposureItemKind::Knowledge => carried.knowledge += 1,
                         ExposureItemKind::Playbook => carried.playbooks += 1,
@@ -2694,29 +2710,48 @@ fn collect_neuro_knowledge_cached(
         point: ContentDecisionPoint::Knowledge,
         available: entries.len(),
         loaded: knowledge_loaded(entries.len(), fault),
-        opportunity: !scored_knowledge(entries, &terms, false).is_empty(),
+        // L-know's opportunity is an entry it may show; a dream's unconfirmed
+        // entry is L-dream's.
+        opportunity: scored_knowledge(entries, &terms, false)
+            .iter()
+            .any(|(_, entry)| !awaits_confirmation(entry)),
     };
     let degenerate = fault == Some(FaultKind::Degenerate);
-    let mut scored = scored_knowledge(&entries[..read.loaded], &terms, degenerate);
-    scored.sort_by(|a, b| {
+    let mut ranked = scored_knowledge(&entries[..read.loaded], &terms, degenerate);
+    ranked.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| b.1.confidence.total_cmp(&a.1.confidence))
     });
-    // The uncached path's cap.
-    scored.truncate(3);
+    // The section shows the best KNOWLEDGE_SLOTS entries, less a dream's
+    // that no run has confirmed: L-dream's default policy (`loops.toml`)
+    // withholds dream-sourced artifacts (bug-7e0556). Each one that would
+    // have taken a slot is logged as screened, at its place in the ranking.
+    let mut shown = Vec::new();
+    let mut screened = Vec::new();
+    for (index, (score, entry)) in ranked.into_iter().enumerate() {
+        if awaits_confirmation(entry) {
+            if index < KNOWLEDGE_SLOTS {
+                screened.push((index, score, entry));
+            }
+        } else if shown.len() < KNOWLEDGE_SLOTS {
+            shown.push((index, score, entry));
+        }
+    }
 
-    if scored.is_empty() {
+    if shown.is_empty() && screened.is_empty() {
         return PromptSection::unread("knowledge", read);
     }
 
-    let ids = scored
+    let ids = shown
         .iter()
-        .map(|(_, entry)| entry.id.clone())
+        .map(|(_, _, entry)| entry.id.clone())
         .filter(|id| !id.is_empty())
         .collect::<Vec<_>>();
-    let mut body = String::from("# Neuro knowledge\nRelevant durable knowledge from prior runs:\n");
+    let mut body = String::new();
     let mut items = Vec::new();
-    for (index, (score, entry)) in scored.iter().enumerate() {
+    // An item's score is the task's topic terms its entry holds.
+    let kind = ExposureItemKind::Knowledge;
+    for (index, score, entry) in &shown {
         let source = entry.source.as_deref().unwrap_or("neuro");
         let line = format!(
             "- [{}] {} (confidence {:.2}, source: {})\n",
@@ -2725,13 +2760,39 @@ fn collect_neuro_knowledge_cached(
             entry.confidence,
             source
         );
-        // The score is the task's topic terms the entry holds.
-        let (kind, score) = (ExposureItemKind::Knowledge, Some(*score as f64));
-        items.extend(PromptItem::ranked(kind, &entry.id, index, score, &line));
+        let score = Some(*score as f64);
+        items.extend(PromptItem::ranked(kind, &entry.id, *index, score, &line));
         body.push_str(&line);
+    }
+    if !body.is_empty() {
+        body.insert_str(
+            0,
+            "# Neuro knowledge\nRelevant durable knowledge from prior runs:\n",
+        );
+    }
+    for (index, score, entry) in &screened {
+        let rendered = format!("- [{}] {}\n", entry.id, truncate_chars(&entry.content, 420));
+        let score = Some(*score as f64);
+        items.extend(
+            PromptItem::ranked(kind, &entry.id, *index, score, &rendered)
+                .map(|item| item.held_for(ExcludedReason::Screened)),
+        );
     }
     let section = PromptSection::new("knowledge", body, 7).with_knowledge_ids(ids);
     Some(section.with_items(items).with_read(read))
+}
+
+/// How many entries the knowledge section shows (the uncached path's cap).
+const KNOWLEDGE_SLOTS: usize = 3;
+
+/// Whether `entry` is a dream's that no run has confirmed, which prompts
+/// withhold: L-dream's default policy is to withhold dream-sourced artifacts
+/// (`loops.toml`), and a dream's content is speculative until a run's lesson
+/// repeats it (bug-7e0556). A dream's entry counts as no confirmation of
+/// another (`roko_neuro::KnowledgeEntry::is_dream_sourced`), so a
+/// confirmation of it is a run's.
+fn awaits_confirmation(entry: &roko_neuro::KnowledgeEntry) -> bool {
+    entry.is_dream_sourced() && entry.confirmation_count == 0
 }
 
 /// The entries of `entries` the knowledge reader may show for a task whose
@@ -2739,7 +2800,9 @@ fn collect_neuro_knowledge_cached(
 /// substring test also finds them inside longer words ("log" in "catalog").
 /// An entry needs `MIN_TOPIC_OVERLAP` of them and
 /// `MIN_KNOWLEDGE_CONFIDENCE`, and a runtime success note holds no lesson
-/// (backlog 4211). A `degenerate` reader scores every entry alike.
+/// (backlog 4211). A `degenerate` reader scores every entry alike. A dream's
+/// entry no run confirmed clears these floors and is screened out after
+/// ([`awaits_confirmation`]), so that its exposure is logged.
 fn scored_knowledge<'a>(
     entries: &'a [roko_neuro::KnowledgeEntry],
     terms: &HashSet<String>,
@@ -4155,6 +4218,90 @@ mod tests {
             "{}",
             prompt.system_prompt
         );
+    }
+
+    /// bug-7e0556: L-dream's default policy (`loops.toml`) withholds what a
+    /// dream wrote. Three dream entries share more of the task's terms than
+    /// the real lesson does, and used to take every knowledge slot; the
+    /// prompt carries the lesson, and logs each dream entry as retrieved and
+    /// screened out. A dream entry a run's lesson has confirmed gets in.
+    #[test]
+    fn dream_sourced_knowledge_is_withheld_by_default() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let entry = |id: &str, content: &str, source: &str, confirmations: u32| {
+            serde_json::json!({
+                "id": id,
+                "content": content,
+                "confidence": 0.9,
+                "source": source,
+                "confirmation_count": confirmations,
+                "created_at": Utc::now(),
+            })
+        };
+        write_knowledge_json(
+            temp.path(),
+            &[
+                entry(
+                    "k-dream-1",
+                    "Dream: explain the wiring so the wire table compiles",
+                    "dream",
+                    0,
+                ),
+                entry(
+                    "k-dream-2",
+                    "What if the wiring compiles once the wire is explained",
+                    "dream",
+                    0,
+                ),
+                entry(
+                    "k-dream-3",
+                    "Merged: explain wiring, wire it, it compiles",
+                    "dream-consolidation",
+                    0,
+                ),
+                entry(
+                    "k-lesson",
+                    "Explain the wiring before editing the dispatcher",
+                    "runtime:gate_verdict",
+                    0,
+                ),
+                entry(
+                    "k-dream-confirmed",
+                    "Explain the wiring and wire the table first",
+                    "dream",
+                    1,
+                ),
+            ],
+        );
+
+        let prompt = assemble_cached(&task(), temp.path());
+
+        let credited = &prompt.diagnostics.knowledge_ids;
+        assert!(credited.contains(&"k-lesson".to_string()), "{credited:?}");
+        assert!(
+            credited.contains(&"k-dream-confirmed".to_string()),
+            "{credited:?}"
+        );
+        let system = &prompt.system_prompt;
+        assert!(
+            system.contains("Explain the wiring before editing the dispatcher"),
+            "{system}"
+        );
+        for id in ["k-dream-1", "k-dream-2", "k-dream-3"] {
+            assert!(!credited.contains(&id.to_string()), "{id}: {credited:?}");
+            assert!(!system.contains(&format!("[{id}]")), "{id}: {system}");
+            let item = prompt
+                .diagnostics
+                .items
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap_or_else(|| panic!("{id} is logged as retrieved"));
+            assert_eq!(
+                (item.included, item.excluded_reason),
+                (false, Some(ExcludedReason::Screened)),
+                "{id}"
+            );
+        }
     }
 
     /// backlog 4212: a playbook reaches a prompt only when it shares two topic

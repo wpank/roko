@@ -309,9 +309,9 @@ failures never climb: failover handles them. A pinned model never moves. When a 
 logs it, and nothing splits the task automatically.
 
 **Failover** (`failover.rs`). Within one try, a refused provider hands the call to the next candidate. A 429 with
-nowhere to go waits and calls again, so a rate limit never costs a try (bug-4b6844). The Codex, Cursor and Gemini CLIs
-never run in the person's shared checkout, because roko cannot check their commands before they run. Failover passes
-them over there (decision 1214, `[runner] allow_unguarded_agents_in_checkout`).
+nowhere to go waits and calls again, so a rate limit never costs a try (bug-4b6844). The Codex, Cursor and Gemini CLIs,
+Hermes and an OpenClaw ACP session never run in the person's shared checkout, because roko cannot check their commands
+before they run. Failover passes them over there (decision 1214, `[runner] allow_unguarded_agents_in_checkout`).
 
 ### 2.4 Agent dispatch and providers
 
@@ -550,7 +550,8 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Off or held:**
   - affect (`[daimon] enabled`), held by Will under dec-e70592;
   - dreams (offline consolidation), which run only when asked (`roko knowledge dream run`); nothing starts one when a
-    plan completes;
+    plan completes. A dream writes only what its review model distilled, and prompts keep a dream's knowledge out
+    until a run's lesson confirms it (L-dream's default policy, bug-7e0556);
   - the conductor's `Nudge` and `ForceAdvance` interventions (gap-ebd656, held).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
@@ -621,6 +622,11 @@ before it, a Python hook and a substring denylist each refused what the other le
 - An MCP or plugin tool on a known role runs only with the capabilities the role's profile grants, so a role that
   may not edit files may not edit them through an MCP server either (`EffectiveToolPolicy`; the table test
   `effective_tool_policy_table` pins what each role may run).
+- The network is the researcher's alone on every provider (`role_network`): roko's tool loop grants it to no other
+  role, the CLI adapters switch their CLI's web tools off for the rest, a model that searches the web on its
+  provider's side (Perplexity's, Sonar elsewhere, OpenAI's search models) is refused for them, and the Gemini API
+  grounds in Google Search for the researcher alone (`crates/roko-agent/src/provider/contract_support.rs`,
+  bug-1c8d6f, bug-cf376b).
 - An MCP tool that does not describe itself counts as an outbound effect (`safety/effects.rs`).
 - In the engine and checkpoints: a graph registry without a dispatcher refuses to report work. A checkpoint whose
   committed bytes changed refuses to resume. An unknown checkpoint schema fails closed. A task with verify steps is

@@ -1,9 +1,21 @@
 //! Offline dream-cycle orchestration.
 //!
 //! The dream cycle batches completed episodes, clusters them by plan/task
-//! shape, distills the resulting groups into durable knowledge, promotes the
-//! most reliable success clusters into playbooks, and writes a JSON report
-//! for later inspection.
+//! shape, asks its review model to distill each cluster, promotes the most
+//! reliable success clusters into playbooks, and writes a JSON report for
+//! later inspection.
+//!
+//! Only what the review model distilled reaches the knowledge store, at the
+//! Transient tier every newly distilled entry starts at (`docs/v3/09-MEMORY.md`,
+//! the four tiers) and at the dream channel's discounted confidence
+//! ([`SourceChannel::DreamConsolidation`]). Everything else a cycle derives is
+//! a template filled with its episodes' ids, models and check output: the
+//! review insights, regressions, mistakes and cross-domain strategies, and
+//! the hypnagogia, imagination and threat hypotheses. Written as knowledge,
+//! such entries outranked real lessons in prompts and held no lesson
+//! themselves (bug-7e0556). The regressions and strategies stay in the
+//! report, and the hypotheses in the staging buffer, which promotes nothing
+//! into the store ([`crate::staging`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -27,7 +39,7 @@ use roko_learn::{
     playbook::{Playbook, PlaybookStep, PlaybookStore},
 };
 use roko_neuro::{
-    KnowledgeEntry, KnowledgeKind, KnowledgeStore, KnowledgeTier,
+    KnowledgeEntry, KnowledgeKind, KnowledgeStore, KnowledgeTier, SourceChannel,
     tier_progression::{TierProgression, TierProgressionReport},
 };
 use roko_primitives::hdc::{HdcVector, text_fingerprint};
@@ -98,9 +110,12 @@ pub struct DreamCycleReport {
     pub knowledge_entries_written: usize,
     /// Number of playbooks written to the durable store.
     pub playbooks_created: usize,
-    /// Failure-oriented knowledge entries created during the pass.
+    /// Failure-oriented entries derived during the pass, for a person to
+    /// read here: they are templates of the failures' check output, and the
+    /// knowledge store gets none of them.
     pub regressions_detected: Vec<KnowledgeEntry>,
-    /// Cross-domain strategy hypotheses synthesized from structurally similar clusters.
+    /// Cross-domain strategy hypotheses synthesized from structurally similar
+    /// clusters, kept here and not in the knowledge store.
     pub strategy_hypotheses: Vec<KnowledgeEntry>,
     /// High-level learning notes for the next cycle.
     #[serde(default)]
@@ -127,7 +142,8 @@ pub struct StagingBufferStats {
     pub replayed_count: usize,
     /// Entries at `Validated` stage.
     pub validated_count: usize,
-    /// Entries promoted to knowledge store this cycle.
+    /// Entries promoted to the knowledge store this cycle: none, since the
+    /// buffer has no waking validation to promote on ([`crate::staging`]).
     pub promoted_this_cycle: usize,
     /// Entries demoted during this cycle. The current staging pipeline has no
     /// demotion phase, so this remains zero while making that fact explicit.
@@ -574,13 +590,6 @@ impl DreamCycle {
         let mut budget_exhausted = false;
         let mut processed_cluster_count = 0usize;
 
-        for entry in &review_entries {
-            if written_knowledge_ids.insert(entry.id.clone()) {
-                self.knowledge_store.add(entry.clone())?;
-                knowledge_entries_written += 1;
-            }
-        }
-
         for cluster in &mut clusters {
             if budget.as_ref().is_some_and(|budget| budget.exhausted()) {
                 budget_exhausted = true;
@@ -620,12 +629,6 @@ impl DreamCycle {
         }
 
         let strategy_hypotheses = generate_cross_domain_strategy_hypotheses(&clusters, started_at);
-        for hypothesis in &strategy_hypotheses {
-            if written_knowledge_ids.insert(hypothesis.id.clone()) {
-                self.knowledge_store.add(hypothesis.clone())?;
-                knowledge_entries_written += 1;
-            }
-        }
 
         // ── P1-32: Dream-time evolutionary fitness evaluation ────────────
         // After distillation, evaluate heuristic fitness against the recently
@@ -753,22 +756,10 @@ impl DreamCycle {
             self.staging_buffer.add_candidate(entry.clone(), source_id);
         }
 
-        // Promote Validated entries to knowledge store at Transient tier.
-        let promoted = self
-            .staging_buffer
-            .promote_validated(&self.knowledge_store)?;
-        let promoted_count = promoted.len();
-        for entry in &promoted {
-            if written_knowledge_ids.insert(entry.id.clone()) {
-                knowledge_entries_written += 1;
-            }
-        }
-
         // GC stale Raw entries older than 7 days.
         let gc_before = self.staging_buffer.len();
         self.staging_buffer.gc();
         let gc_removed = gc_before.saturating_sub(self.staging_buffer.len());
-        self.staging_buffer.remove_promoted();
 
         // Persist staging buffer state for cross-cycle continuity.
         if let Some(staging_path) = &self.staging_path {
@@ -789,25 +780,10 @@ impl DreamCycle {
                 .staging_buffer
                 .candidates_at_stage(&ConfidenceStage::Validated)
                 .len(),
-            promoted_this_cycle: promoted_count,
+            promoted_this_cycle: 0,
             demoted_this_cycle: 0,
             gc_removed,
         });
-
-        // Also write review entries + liminal entries directly for this cycle
-        // (staging handles promotion for subsequent cycles).
-        for entry in liminal_entries {
-            if written_knowledge_ids.insert(entry.id.clone()) {
-                self.knowledge_store.add(entry.clone())?;
-                knowledge_entries_written += 1;
-            }
-        }
-        for entry in hypnagogia_entries {
-            if written_knowledge_ids.insert(entry.id.clone()) {
-                self.knowledge_store.add(entry.clone())?;
-                knowledge_entries_written += 1;
-            }
-        }
 
         let report = DreamCycleReport {
             started_at,
@@ -1256,31 +1232,16 @@ async fn process_cluster(
             .save(&playbook)
             .await
             .context("save dream playbook")?;
-        let playbook_entry = playbook_knowledge_entry(
-            &playbook,
-            &cluster.episode_ids,
-            Some(cluster.key.model.as_str()),
-            started_at,
-        );
-        knowledge_store.add(playbook_entry.clone())?;
-        outcome.knowledge_entries_written += 1;
         outcome.playbook_created = true;
         outcome.playbook = Some(playbook);
-        outcome.knowledge_entries.push(playbook_entry);
     }
 
-    if cluster.failure_count > 0 {
-        let mistake = build_mistake_insight_entry(cluster, started_at);
-        knowledge_store.add(mistake.clone())?;
-        outcome.knowledge_entries_written += 1;
-        outcome.knowledge_entries.push(mistake);
-    }
-
+    // A template of the failures' check output: the report shows it, and
+    // the knowledge store gets none (bug-7e0556).
     if cluster.failure_count > 2 {
-        let regression = build_regression_entry(cluster, started_at);
-        knowledge_store.add(regression.clone())?;
-        outcome.knowledge_entries_written += 1;
-        outcome.regression_entries.push(regression);
+        outcome
+            .regression_entries
+            .push(build_regression_entry(cluster, started_at));
     }
 
     if response.success {
@@ -1708,7 +1669,10 @@ impl DreamDistillationCandidate {
         self.tags.sort();
         self.tags.dedup();
 
-        let confidence = self.confidence.clamp(0.0, 1.0);
+        // The model's own confidence, discounted by the dream channel's
+        // trust (`SourceChannel::DreamConsolidation`): a dream's content is
+        // speculative until a run confirms it.
+        let confidence = SourceChannel::DreamConsolidation.apply(self.confidence.clamp(0.0, 1.0));
         let half_life_days = self
             .half_life_days
             .filter(|value| value.is_finite() && *value > 0.0)
@@ -1731,7 +1695,9 @@ impl DreamDistillationCandidate {
             model_generality: 1.0,
             created_at: Utc::now(),
             half_life_days,
-            tier: KnowledgeTier::Working,
+            // Every newly distilled entry starts Transient; only the
+            // promotion rule moves it up (find-d03fcd).
+            tier: KnowledgeTier::Transient,
             emotional_tag: None,
             emotional_provenance: None,
             hdc_vector: None,
@@ -1854,73 +1820,6 @@ fn build_playbook(cluster: &DreamCluster, started_at: DateTime<Utc>) -> Playbook
     ];
     playbook.created_at_ms = started_at.timestamp_millis();
     playbook
-}
-
-fn playbook_knowledge_entry(
-    playbook: &Playbook,
-    source_episodes: &[String],
-    source_model: Option<&str>,
-    created_at: DateTime<Utc>,
-) -> KnowledgeEntry {
-    let content = render_playbook_content(playbook);
-    let source_model = source_model
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(ToOwned::to_owned);
-    KnowledgeEntry {
-        id: derive_knowledge_id(
-            KnowledgeKind::StrategyFragment,
-            &content,
-            source_episodes,
-            &[
-                "strategy_fragment".to_string(),
-                "playbook".to_string(),
-                "dream".to_string(),
-            ],
-        ),
-        kind: KnowledgeKind::StrategyFragment,
-        source: Some("dream".to_string()),
-        origin_taint: Default::default(),
-        classification: Default::default(),
-        content,
-        confidence: if playbook.steps.is_empty() { 0.0 } else { 1.0 },
-        confidence_weight: if playbook.steps.is_empty() { 0.0 } else { 1.0 },
-        refuted_insight_id: None,
-        refutation_evidence: None,
-        source_episodes: source_episodes.to_vec(),
-        tags: vec![
-            "dream".to_string(),
-            "strategy_fragment".to_string(),
-            "playbook".to_string(),
-            "task-reusable".to_string(),
-        ],
-        source_model,
-        model_generality: 0.0,
-        created_at,
-        half_life_days: KnowledgeKind::StrategyFragment.default_half_life_days(),
-        tier: KnowledgeTier::Persistent,
-        emotional_tag: None,
-        emotional_provenance: None,
-        hdc_vector: None,
-
-        confirmation_count: 0,
-
-        distinct_contexts: Vec::new(),
-
-        deprecated: false,
-        balance: 1.0,
-        frozen: false,
-        balance_depleted_at: None,
-        frozen_at: None,
-        falsifier: None,
-        catalytic_score: 0,
-        hdc_encoder_version: 0,
-        access_count: 0,
-        last_accessed: None,
-        contradiction_count: 0,
-        activation_conditions: Vec::new(),
-        commit_batch: None,
-    }
 }
 
 fn build_regression_entry(cluster: &DreamCluster, created_at: DateTime<Utc>) -> KnowledgeEntry {
@@ -2392,84 +2291,6 @@ fn cluster_structure_vector(cluster: &DreamCluster) -> HdcVector {
     ])
 }
 
-fn build_mistake_insight_entry(
-    cluster: &DreamCluster,
-    created_at: DateTime<Utc>,
-) -> KnowledgeEntry {
-    let reason = summarize_failure_reason(cluster);
-    let failing_gates = summarize_failure_gates(cluster);
-    let mut content = format!(
-        "Failed episodes for plan {} and task type {} show a specific mistake: {}.",
-        cluster.key.plan_id, cluster.key.task_type, reason
-    );
-    if !failing_gates.is_empty() {
-        content.push_str(&format!(" The failing gates were {}.", failing_gates));
-    }
-
-    KnowledgeEntry {
-        id: derive_knowledge_id(
-            KnowledgeKind::Insight,
-            &content,
-            &cluster.episode_ids,
-            &[
-                knowledge_kind_tag(KnowledgeKind::Insight).to_string(),
-                "dream".to_string(),
-                "mistake".to_string(),
-                "failure".to_string(),
-                format!("plan:{}", cluster.key.plan_id),
-                format!("task_type:{}", cluster.key.task_type),
-                format!("model:{}", cluster.key.model),
-            ],
-        ),
-        kind: KnowledgeKind::Insight,
-        source: Some("dream".to_string()),
-        origin_taint: Default::default(),
-        classification: Default::default(),
-        content,
-        confidence: if cluster.failure_count > 0 { 0.85 } else { 0.0 },
-        confidence_weight: if cluster.failure_count > 0 { 0.85 } else { 0.0 },
-        refuted_insight_id: None,
-        refutation_evidence: None,
-        source_episodes: cluster.episode_ids.clone(),
-        tags: vec![
-            knowledge_kind_tag(KnowledgeKind::Insight).to_string(),
-            "dream".to_string(),
-            "mistake".to_string(),
-            "failure".to_string(),
-            "root-cause".to_string(),
-            format!("plan:{}", cluster.key.plan_id),
-            format!("task_type:{}", cluster.key.task_type),
-            format!("model:{}", cluster.key.model),
-        ],
-        source_model: None,
-        model_generality: 1.0,
-        created_at,
-        half_life_days: KnowledgeKind::Insight.default_half_life_days(),
-        tier: KnowledgeTier::Working,
-        emotional_tag: None,
-        emotional_provenance: None,
-        hdc_vector: None,
-
-        confirmation_count: 0,
-
-        distinct_contexts: Vec::new(),
-
-        deprecated: false,
-        balance: 1.0,
-        frozen: false,
-        balance_depleted_at: None,
-        frozen_at: None,
-        falsifier: None,
-        catalytic_score: 0,
-        hdc_encoder_version: 0,
-        access_count: 0,
-        last_accessed: None,
-        contradiction_count: 0,
-        activation_conditions: Vec::new(),
-        commit_batch: None,
-    }
-}
-
 fn review_insights_from_heuristics(
     analysis: &TierProgressionReport,
     created_at: DateTime<Utc>,
@@ -2649,27 +2470,6 @@ fn summarize_failure_gates(cluster: &DreamCluster) -> String {
         .map(|(gate, count)| format!("{gate} ({count})"))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn render_playbook_content(playbook: &Playbook) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("# {}\n\n", playbook.name));
-    out.push_str(&format!("Goal: {}\n\n", playbook.goal));
-    for step in &playbook.steps {
-        out.push_str(&format!(
-            "{}. {} [{}]\n",
-            step.index + 1,
-            step.description,
-            step.action_kind
-        ));
-        if !step.expected_signals.is_empty() {
-            out.push_str(&format!(
-                "   expected: {}\n",
-                step.expected_signals.join(", ")
-            ));
-        }
-    }
-    out
 }
 
 fn build_cross_episode_report(episodes: &[Episode]) -> Option<CrossEpisodeConsolidationReport> {
@@ -3025,21 +2825,95 @@ mod tests {
                 .any(|playbook| playbook.goal.contains("task type"))
         );
 
+        // The store holds what the review model distilled, at the Transient
+        // tier and the dream channel's trust in the 0.8 it stated
+        // (bug-7e0556); the strategies and regressions stay in the report.
         let store = KnowledgeStore::new(&knowledge_path);
         let knowledge_entries = store.query("dream", 10).expect("query");
         assert!(!knowledge_entries.is_empty());
         let all_entries = store.read_all().expect("read knowledge");
-        assert!(all_entries.iter().any(|entry| {
-            entry.kind == KnowledgeKind::Heuristic
-                && entry.tags.iter().any(|tag| tag == "novel-strategy")
-                && entry.tags.iter().any(|tag| tag == "cross-domain")
-                && entry.content.contains("Cross-domain strategy hypothesis")
-        }));
-        assert!(all_entries.iter().any(|entry| {
-            entry.kind == KnowledgeKind::Insight
-                && entry.tags.iter().any(|tag| tag == "mistake")
-                && entry.content.contains("missing rollback")
-        }));
+        let written: Vec<(&str, KnowledgeTier, f64)> = all_entries
+            .iter()
+            .map(|entry| (entry.content.as_str(), entry.tier, entry.confidence))
+            .collect();
+        assert_eq!(
+            written,
+            [(
+                "clustered episodes prefer the same compile-first approach",
+                KnowledgeTier::Transient,
+                0.4
+            )]
+        );
+        assert_eq!(report.knowledge_entries_written, 1);
+    }
+
+    /// bug-7e0556: a dream whose review model says nothing of use ("OK.", or
+    /// nothing at all) writes no knowledge entry. Everything else a cycle
+    /// derives is a template filled with the episodes' ids, models and check
+    /// output: the strategies and regressions stay in its report and the
+    /// hypotheses in its staging buffer, and none reaches the knowledge
+    /// store, in this cycle or the next.
+    #[tokio::test]
+    async fn dream_writes_no_templated_entries_without_model_content() {
+        for answer in ["OK.", ""] {
+            let tmp = TempDir::new().expect("tempdir");
+            let roko = tmp.path().join(".roko");
+            let logger = EpisodeLogger::new(roko.join("episodes.jsonl"));
+            let knowledge_path = roko.join("neuro").join("knowledge.jsonl");
+            let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
+            let playbook_store = Arc::new(PlaybookStore::new(roko.join("playbooks")));
+            let dispatcher = Arc::new(MockDispatcher {
+                response: answer.to_string(),
+            });
+            for idx in 0..4 {
+                let pass = episode(
+                    &format!("pass-{idx}"),
+                    "plan-a",
+                    "implementation",
+                    "claude-haiku-4-5",
+                    true,
+                    None,
+                );
+                write_episode(&logger, &pass).await;
+            }
+            for idx in 0..4 {
+                let fail = episode(
+                    &format!("fail-{idx}"),
+                    "plan-b",
+                    "docs",
+                    "claude-haiku-4-5",
+                    false,
+                    Some("test tests::rollback failed at crates/a/src/lib.rs:12"),
+                );
+                write_episode(&logger, &fail).await;
+            }
+            let mut cycle = DreamCycle::new(
+                Arc::new(logger),
+                knowledge_store.clone(),
+                playbook_store,
+                dispatcher,
+            );
+
+            let report = cycle.run().await.expect("first dream");
+            // A second dream over the same episodes replays the first one's
+            // staged hypotheses.
+            cycle.set_last_dream_at(None);
+            let again = cycle.run().await.expect("second dream");
+
+            assert!(!report.strategy_hypotheses.is_empty(), "{answer:?}");
+            assert!(!report.regressions_detected.is_empty(), "{answer:?}");
+            assert_eq!(report.knowledge_entries_written, 0, "{answer:?}");
+            assert_eq!(again.knowledge_entries_written, 0, "{answer:?}");
+            let written = knowledge_store.read_all().unwrap_or_default();
+            assert!(
+                written.is_empty(),
+                "{answer:?}: {:?}",
+                written
+                    .iter()
+                    .map(|entry| &entry.content)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[tokio::test]

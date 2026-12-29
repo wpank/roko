@@ -5657,6 +5657,7 @@ dependencies = [
  "roko-chain",
  "roko-core",
  "roko-fs",
+ "roko-learn",
  "roko-neuro",
  "serde",
  "serde_json",

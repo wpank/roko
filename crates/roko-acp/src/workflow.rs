@@ -21,15 +21,20 @@ pub struct WorkflowRun {
     pub started_at: DateTime<Utc>,
     /// When the run completed (if terminal).
     pub completed_at: Option<DateTime<Utc>>,
-    /// Accumulated cost in USD. `None` means the provider did not report
-    /// usable pricing for this run yet.
+    /// What the run's phases have cost so far, in USD. `None` before a phase
+    /// ends, and once a phase's cost is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
-    /// Total tokens consumed. `None` means usage was not reported yet.
+    /// The tokens the run's phases have used so far. `None` before a phase
+    /// ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
     /// Number of agents spawned during this run.
     pub agents_spawned: u32,
+    /// What the run's phases used, summed: the usage the prompt reports when
+    /// the pipeline ends.
+    #[serde(skip)]
+    pub usage: roko_core::Usage,
 }
 
 impl WorkflowRun {
@@ -43,7 +48,16 @@ impl WorkflowRun {
             total_cost_usd: None,
             total_tokens: None,
             agents_spawned: 0,
+            usage: roko_core::Usage::default(),
         }
+    }
+
+    /// Count a phase that used `usage`: its tokens, and the run's cost so
+    /// far, `total_cost_usd`, as the prompt's spend guard counted it (gap-9580c8).
+    pub fn record_phase(&mut self, usage: &roko_core::Usage, total_cost_usd: Option<f64>) {
+        self.usage.add(usage);
+        self.total_tokens = Some(u64::from(self.usage.total_tokens()));
+        self.total_cost_usd = total_cost_usd;
     }
 
     /// Returns whether this run is in a terminal state.

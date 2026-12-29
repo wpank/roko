@@ -950,6 +950,7 @@ fn model_call_cost_record(event: &FeedbackEvent) -> Option<CostRecord> {
         priced: None,
         api_equiv_usd: None,
         price_snapshot_id: None,
+        priced_as: None,
     })
 }
 

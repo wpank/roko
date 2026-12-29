@@ -633,6 +633,7 @@ mod tests {
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         }
     }
 
@@ -913,6 +914,7 @@ mod tests {
                 priced: None,
                 api_equiv_usd: None,
                 price_snapshot_id: None,
+                priced_as: None,
             };
 
         let two_days_ago = today - ChronoDuration::days(2);

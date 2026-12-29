@@ -1034,10 +1034,11 @@ impl GraphTaskDispatcher {
     /// roko's own tool loop is (bug-4fabd0), so what its call streamed since
     /// the last look, `counted`, is priced as `InterruptedCall::into_dispatch`
     /// prices it and told to `allowance` as one model call, and the agent
-    /// stops once the plan cannot pay for one more like it, or the try has
-    /// spent its rung's allowance (gap-3e770b). `None` for an agent roko's
-    /// tool loop runs, and while what it streamed has no price: the cost it
-    /// reports is counted when it ends.
+    /// stops once the plan, the day or its task cannot pay for one more like
+    /// it, or the try has spent its rung's allowance (gap-3e770b). A model
+    /// with no price is counted at the fallback rate (SL-02). `None` for an
+    /// agent roko's tool loop runs, and while what it streamed holds no token
+    /// to price: the cost it reports is counted when it ends.
     fn streamed_spend_refusal(
         &self,
         allowance: &TryAllowance,

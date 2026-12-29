@@ -1032,7 +1032,8 @@ impl roko_agent::tool_loop::TurnBudget for PricedCalls {
     fn record_call(&self, usage: &roko_core::Usage, facts: roko_agent::tool_loop::CallFacts<'_>) {
         let mut usage = *usage;
         let pricing = price_target_usage(&mut usage, &self.target, self.snapshot.as_deref());
-        // A call that used no tokens cost nothing, priced or not.
+        // A model with no price is counted at the fallback rate (SL-02), and
+        // a call that used no token cost nothing.
         let priced = pricing != CallPricing::Unpriced || usage.has_known_cost();
         self.allowance
             .record_finished_call(&self.target.model_slug, &usage, priced, facts);

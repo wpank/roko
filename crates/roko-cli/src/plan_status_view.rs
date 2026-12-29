@@ -883,6 +883,8 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
                     cost_usd: 0.22,
                     ..roko_core::Usage::default()
                 },
+                priced: true,
+                priced_as: None,
                 api_equiv_usd: None,
                 price_snapshot_id: None,
                 model: "gpt-5.4-mini".to_string(),

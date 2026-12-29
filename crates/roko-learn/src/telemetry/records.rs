@@ -709,8 +709,9 @@ pub struct HelperCallsUsage {
     pub tokens_cache_read: u64,
     /// Priced cost of the calls, in USD.
     pub cost_usd: f64,
-    /// Calls that used tokens but have no price, so `cost_usd` leaves them
-    /// out.
+    /// Calls whose cost is unknown, which `cost_usd` leaves out: they ran and
+    /// reported no usage (bug-c67afc). A call on a model with no price is
+    /// counted at the fallback rate instead (SL-02).
     pub unpriced_calls: u32,
 }
 
@@ -2749,6 +2750,7 @@ mod tests {
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         };
         let keyed = AttemptKeyed {
             attempt_key: AttemptKey::new(RUN, PLAN, "T2", 2).attempt_key(),

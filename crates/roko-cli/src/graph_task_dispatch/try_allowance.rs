@@ -9,8 +9,9 @@
 //! up is judged by the task's checks on the work it left, as a finished try
 //! is (gap-2c9412): it passes when they pass, and otherwise fails on its
 //! check, blamed on the agent, so two such tries climb the ladder as two
-//! failed checks do. The plan's budget still bounds every try and is asked
-//! first, and a stop for it stays the harness's. The task's checks judge the
+//! failed checks do. The run's spend caps (the plan's budget, the day's and
+//! the task's ceiling) still bound every try and are asked first, and a stop
+//! for one stays the harness's. The task's checks judge the
 //! work such a try left too, with no model call (bug-3e04a6): it passes when
 //! they pass, and otherwise ends budget-exhausted, never the agent's failure.
 //! A pass that skipped the task's checks that call a model is unverified, its
@@ -82,8 +83,9 @@ pub(super) enum TryBound {
     /// It ran its rung's time, `secs` seconds, for this reason (bug-f0007b):
     /// the agent's failure on the rung.
     RungTime { secs: u64, reason: String },
-    /// The plan's budget cannot pay for its next model call, for this
-    /// reason (bug-4fabd0): the harness's stop, which no retry can pay for
+    /// The run's spend caps cannot pay for its next model call, for this
+    /// reason (bug-4fabd0): the plan's budget, the day's or the task's
+    /// ceiling (SL-02). The harness's stop, which no retry can pay for
     /// either, and whose checks run with no model call (bug-3e04a6).
     PlanBudget(String),
 }
@@ -105,7 +107,7 @@ impl TryBound {
             Self::Turns(stop) => format!("its {}-turn bound", stop.cap),
             Self::RungSpend(_) => "its spend allowance".to_string(),
             Self::RungTime { secs, .. } => format!("its {secs} s time bound"),
-            Self::PlanBudget(_) => "the plan's budget".to_string(),
+            Self::PlanBudget(_) => "its spend cap".to_string(),
         }
     }
 

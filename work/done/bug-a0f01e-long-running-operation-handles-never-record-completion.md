@@ -2,22 +2,30 @@
 id = "bug-a0f01e"
 kind = "bug"
 title = "Long-running operation handles never record completion"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "visibility"
 subsystem = ["roko-serve/operations"]
 created = 2026-09-28
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "1fa201da0"
 source = "local-audit-2026-09-26"
 discovered_from = "audit:local-defect-review-2026-09-26 (untracked design notes)"
 anchors = ["crates/roko-serve/src/state.rs::RunStatus", "crates/roko-serve/src/operations.rs::spawn_operation", "crates/roko-serve/src/operations.rs::finish_operation", "crates/roko-serve/src/state.rs::AppState::shutdown"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn an_operation_running_at_shutdown_reads_ended_after_restart' crates/roko-serve/ && cargo test -p roko-serve --lib -- an_operation_running_at_shutdown_reads_ended_after_restart"
+command = "grep -rqw 'fn an_operation_running_at_shutdown_reads_ended_after_restart' crates/roko-serve/ && grep -rqw 'fn run_status_says_serve_stopped_an_operation' crates/roko-serve/src && cargo test -p roko-serve --lib -- an_operation_running_at_shutdown_reads_ended_after_restart run_status_says_serve_stopped_an_operation"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:11:59Z"
+commit = "8dde7bd2d"
+executor = "claude-agent"
+forced = false
+evidence = "8dde7bd2d and 156bd804d: AppState::shutdown_within ends each operation still going as interrupted through finish_operation, so its kept row (failed with the shutdown as its error and interrupted true, which older binaries read as failed) answers after a restart, and run_status says interrupted with its reason. Red first: an_operation_running_at_shutdown_reads_ended_after_restart failed (Running after the shutdown, 404 after a restart) and passes, with run_status_says_serve_stopped_an_operation and an_interrupted_row_reads_as_failed_in_the_older_shape. The [[verify]] passes as written. rcargo test -p roko-serve lib 967, integration 202, doc 1; roko-cli serve_lifecycle 2; clippy clean."
 +++
 
 Nine handlers register an entry in `AppState.operations` (dream `routes/dream.rs:107`, research `:257`, PRDs `prds.rs:534/709/947`, templates `:207`, plans `:948/:1591`, inference batch `gateway.rs:728`), but only the inference batch ever sets `Completed` (`gateway.rs:708`).
@@ -58,3 +66,5 @@ Re-verified 2026-09-29 at d9e79e9d8. Beyond the plan-generation producer, plan 0
 Checked 2026-10-27: 2026-10-26: both [[verify]] commands likely pass today (the tests they name exist), so this item is close to eligible for done, but the title's problem ('handles never record completion') is not 100% gone: a cancelled operation or one in flight at shutdown still gets no terminal record. Frontmatter is stale -- last_verified/last_verified_rev (2026-10-01/ebdc0f5d5) predate the 2026-10-16 note already in the body. Suggest either closing this as done and filing a fresh p3 item for the Cancelled/shutdown-survival gap, or updating [[verify]] to also cover it, e.g. a test that stops the server mid-operation and asserts GET /api/operations/{id} still answers a terminal (not running) status after restart.
 
 2026-12-22 sweep at 0fce7fe60: part (2) is fixed: a cancelled plan write ends as cancelled in its handle and the kept record (0ba44e29e, routes/plans/authoring.rs::end_cancelled_write). b12f0e94e (2026-12-17) replaced OperationStatus with RunStatus/RunState (crates/roko-serve/src/state.rs:370, :438); operations.jsonl keeps its row format. What remains: an operation still running when the server stops keeps no record (AppState::shutdown, state.rs:1856, writes none), so after a restart GET /api/operations/{id} answers 404 for it. Both [[verify]] tests already exist and pass on the fixed parts, so they do not check what remains; close this as done and file the shutdown case as its own p3, or add a verify for it.
+
+2026-12-28 (round 3, work/r3-partials, 8dde7bd2d): the remaining part is fixed. AppState::shutdown_within ends each operation still going `interrupted` through finish_operation, so its kept row answers after a restart: a `failed` row with the shutdown as its error and `"interrupted": true`, which older binaries read as failed and this one as interrupted. GET /api/operations/{id} says `failed` with "roko serve stopped while this operation was going", and run_status says `interrupted` with `interrupted.reason` and `at`. The [[verify]] also runs run_status_says_serve_stopped_an_operation.

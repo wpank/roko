@@ -17,7 +17,12 @@
 > the end-to-end cycle from `roko plan run` and `roko knowledge dream run`.
 > Schema distillation (target design) is specified but not yet
 > implemented -- three independent 2025-2026 papers converge on CLS-based
-> parametric consolidation as the next step.
+> parametric consolidation as the next step. A dream writes only what its
+> review model distilled into the knowledge store, at the Transient tier and
+> the dream channel's trust; its template-built hypotheses stay in its report
+> and staging buffer, which promotes nothing until waking validation exists,
+> and prompts withhold a dream's knowledge until a run confirms it
+> (bug-7e0556, 2026-12).
 
 ### Implementation sources
 

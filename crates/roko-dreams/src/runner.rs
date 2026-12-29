@@ -19,6 +19,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -1012,15 +1013,16 @@ impl DreamRunner {
         self.heartbeat_report()
     }
 
-    /// Run a full dream consolidation cycle against the workspace.
+    /// Run a full dream consolidation cycle against the workspace, which
+    /// `trigger` started: its journal entry records it.
     ///
     /// # Errors
     ///
     /// Returns an error if the underlying dream cycle fails while reading the
     /// episode log, synthesizing insights, writing knowledge, or producing the
-    /// consolidated report.
-    pub fn consolidate_now(&mut self) -> Result<DreamReport> {
-        block_on(self.consolidate_async())
+    /// consolidated report, or if its journal entry cannot be written.
+    pub fn consolidate_now(&mut self, trigger: DreamTrigger) -> Result<DreamReport> {
+        block_on(self.consolidate_async(trigger))
     }
 
     /// Compress overlapping durable knowledge without invoking a model.
@@ -1187,7 +1189,8 @@ impl DreamRunner {
         )
     }
 
-    /// Run a full dream consolidation cycle asynchronously.
+    /// Run a full dream consolidation cycle asynchronously, which `trigger`
+    /// started: its journal entry records it (bug-7257cb).
     ///
     /// This is the async entry point used by the CLI runner to avoid deadlocking
     /// when called from within a tokio runtime (i.e. via `tokio::spawn` rather than
@@ -1195,9 +1198,9 @@ impl DreamRunner {
     ///
     /// # Errors
     ///
-    /// [`DreamSkipped`] when the day's spend ceiling admits no review call:
-    /// the cycle did not run.
-    pub async fn consolidate_async(&mut self) -> Result<DreamReport> {
+    /// As [`Self::consolidate_now`], and [`DreamSkipped`] when the day's spend
+    /// ceiling admits no review call: the cycle did not run.
+    pub async fn consolidate_async(&mut self, trigger: DreamTrigger) -> Result<DreamReport> {
         let budget = roko_core::config::loader::load_config_unified(&self.workdir)
             .unwrap_or_default()
             .budget;
@@ -1215,11 +1218,15 @@ impl DreamRunner {
         let playbooks_root =
             roko_core::layout::RokoLayout::for_project(&self.workdir).playbooks_dir();
         let playbooks = Arc::new(PlaybookStore::new(playbooks_root));
-        let dispatcher = build_dream_review_dispatcher_with_model_caller(
-            &self.workdir,
-            &self.config.agent,
-            self.model_caller.clone(),
-        )?;
+        let review_tokens = Arc::new(AtomicU64::new(0));
+        let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(TokenCountingDispatcher {
+            inner: build_dream_review_dispatcher_with_model_caller(
+                &self.workdir,
+                &self.config.agent,
+                self.model_caller.clone(),
+            )?,
+            tokens: Arc::clone(&review_tokens),
+        });
 
         // ── DREAM-06: Check episode backlog for intensive mode ──────
         let all_episodes = EpisodeLogger::read_all_lossy(&episodes_path)
@@ -1288,26 +1295,47 @@ impl DreamRunner {
         }
 
         // ── DREAM-14: Persist dream cycle report as journal entry ────
-        self.persist_journal_entry(&report);
+        let spent = review_tokens.load(Ordering::Relaxed);
+        self.persist_journal_entry(&report, trigger, &consolidation, spent)
+            .context("record the dream in its journal")?;
 
         Ok(report)
     }
 
-    /// Append a journal entry for the completed dream cycle (DREAM-14).
-    fn persist_journal_entry(&self, report: &DreamReport) {
+    /// Append the journal entry of the dream cycle `report` (DREAM-14), which
+    /// `trigger` started, whose review calls spent `review_tokens` tokens and
+    /// whose knowledge compression `consolidation` reports.
+    ///
+    /// It records what the cycle measured (bug-7257cb). The cycle does not
+    /// time its REM pass apart from its replay, whose review calls take its
+    /// time (the REM templates run in well under a second), so
+    /// `nrem_duration_secs` is the whole cycle's and `rem_duration_secs` 0;
+    /// and a cycle refutes no hypothesis and detects no nightmare, so those
+    /// counts are 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the journal's append.
+    fn persist_journal_entry(
+        &self,
+        report: &DreamReport,
+        trigger: DreamTrigger,
+        consolidation: &ConsolidationReport,
+        review_tokens: u64,
+    ) -> std::io::Result<()> {
         let mut journal = DreamJournal::standard(&self.workdir);
         let entry = DreamJournalEntry {
             cycle_id: format!("dream-{}", report.started_at.timestamp_millis()),
             agent_id: self.config.agent.command.clone(),
             cycle_start: report.started_at,
             cycle_end: report.completed_at,
-            trigger: DreamTrigger::Manual,
+            trigger,
             nrem_duration_secs: {
                 let diff = report.completed_at - report.started_at;
                 diff.num_seconds().max(0) as u64
             },
             rem_duration_secs: 0,
-            consolidation_duration_secs: 0,
+            consolidation_duration_secs: consolidation.elapsed.as_secs(),
             hypotheses_generated: report.strategy_hypotheses.len(),
             hypotheses_staged: report
                 .staging_buffer_stats
@@ -1322,8 +1350,8 @@ impl DreamRunner {
             hypotheses_refuted: 0,
             nightmares_detected: 0,
             human_review_required: false,
-            hypothesis_diversity: 0.0,
-            total_tokens: 0,
+            hypothesis_diversity: hypothesis_diversity(&report.strategy_hypotheses),
+            total_tokens: review_tokens,
             early_termination: report
                 .performance_notes
                 .iter()
@@ -1334,7 +1362,46 @@ impl DreamRunner {
                 .find(|n| n.contains("budget exhausted"))
                 .cloned(),
         };
-        let _ = journal.append(&entry);
+        journal.append(&entry)
+    }
+}
+
+/// The review agent a dream's cycle asks, counting the tokens its calls
+/// spend (input and output, as their providers report them), which the
+/// dream's journal entry records (bug-7257cb).
+struct TokenCountingDispatcher {
+    inner: Arc<dyn AgentDispatcher>,
+    tokens: Arc<AtomicU64>,
+}
+
+#[async_trait]
+impl AgentDispatcher for TokenCountingDispatcher {
+    async fn dispatch(&self, input: &Signal, ctx: &RokoContext) -> AgentResult {
+        let result = self.inner.dispatch(input, ctx).await;
+        let spent = u64::from(result.usage.input_tokens) + u64::from(result.usage.output_tokens);
+        self.tokens.fetch_add(spent, Ordering::Relaxed);
+        result
+    }
+}
+
+/// The mean pairwise diversity of `hypotheses`: one less the similarity of
+/// their texts' HDC fingerprints, over every pair; 0 for fewer than two.
+fn hypothesis_diversity(hypotheses: &[KnowledgeEntry]) -> f64 {
+    let fingerprints: Vec<_> = hypotheses
+        .iter()
+        .map(|hypothesis| roko_primitives::hdc::text_fingerprint(&hypothesis.content))
+        .collect();
+    let (mut total, mut pairs) = (0.0_f64, 0_u32);
+    for (index, left) in fingerprints.iter().enumerate() {
+        for right in &fingerprints[index + 1..] {
+            total += 1.0 - f64::from(left.similarity(right));
+            pairs += 1;
+        }
+    }
+    if pairs == 0 {
+        0.0
+    } else {
+        total / f64::from(pairs)
     }
 }
 
@@ -1370,12 +1437,13 @@ pub trait DreamEngine {
     ///
     /// Returns the same errors as [`DreamRunner::replay_insights`].
     fn replay(&mut self, episodes: &[Episode]) -> Result<Vec<Insight>>;
-    /// Consolidate the workspace into a persisted dream report.
+    /// Consolidate the workspace into a persisted dream report, for a dream
+    /// `trigger` started.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`DreamRunner::consolidate_now`].
-    fn consolidate(&mut self) -> Result<DreamReport>;
+    fn consolidate(&mut self, trigger: DreamTrigger) -> Result<DreamReport>;
     /// Schedule the next dream fire time.
     fn schedule(&self) -> Option<Duration>;
 }
@@ -1385,8 +1453,8 @@ impl DreamEngine for DreamRunner {
         self.replay_insights(episodes)
     }
 
-    fn consolidate(&mut self) -> Result<DreamReport> {
-        self.consolidate_now()
+    fn consolidate(&mut self, trigger: DreamTrigger) -> Result<DreamReport> {
+        self.consolidate_now(trigger)
     }
 
     fn schedule(&self) -> Option<Duration> {
@@ -2043,7 +2111,7 @@ mod tests {
             .with_model_caller(Arc::clone(&reviewer) as Arc<dyn ModelCaller>);
 
         let error = runner
-            .consolidate_async()
+            .consolidate_async(DreamTrigger::Manual)
             .await
             .expect_err("a spent day skips the cycle");
         let skipped = error
@@ -2451,6 +2519,104 @@ mod tests {
         let entries = journal.read_all().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].cycle_id, "test-cycle");
+    }
+
+    /// A review model that answers every call with `answer`, at 100 tokens a
+    /// call, and counts its calls.
+    struct ScriptedReview {
+        answer: &'static str,
+        calls: std::sync::atomic::AtomicU64,
+    }
+
+    impl ScriptedReview {
+        fn new(answer: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                answer,
+                calls: std::sync::atomic::AtomicU64::new(0),
+            })
+        }
+
+        fn calls(&self) -> u64 {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl ModelCaller for ScriptedReview {
+        async fn call(
+            &self,
+            request: ModelCallRequest,
+        ) -> roko_core::Result<roko_core::foundation::ModelCallResponse> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(roko_core::foundation::ModelCallResponse {
+                content: self.answer.to_string(),
+                model: request.model,
+                usage: roko_core::foundation::TokenUsage {
+                    input_tokens: 90,
+                    output_tokens: 10,
+                    total_tokens: 100,
+                    cost_usd: 0.001,
+                },
+                stop_reason: None,
+                request_id: None,
+            })
+        }
+    }
+
+    /// Two passes and a failure of one plan, in two clusters, in `workdir`'s
+    /// episode log.
+    async fn write_dream_episodes(workdir: &Path) {
+        let logger =
+            EpisodeLogger::new(roko_core::layout::RokoLayout::for_project(workdir).episodes_path());
+        for (id, success) in [("pass-1", true), ("pass-2", true), ("fail-1", false)] {
+            let mut episode = Episode::new("implementer", id);
+            episode.id = id.to_string();
+            episode.episode_id = id.to_string();
+            episode.model = "claude-haiku-4-5".to_string();
+            episode.success = success;
+            episode.failure_reason = (!success).then(|| "the check failed".to_string());
+            episode
+                .extra
+                .insert("plan_id".to_string(), serde_json::json!("plan-a"));
+            logger.append(&episode).await.expect("append episode");
+        }
+    }
+
+    /// bug-7257cb: a dream's journal entry says what started the dream and
+    /// what its review calls spent, and a journal that cannot be written
+    /// fails the dream instead of passing unseen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dream_journal_entry_records_its_trigger_and_spend() {
+        let tmp = TempDir::new().expect("tempdir");
+        write_dream_episodes(tmp.path()).await;
+        let review = ScriptedReview::new("OK.");
+        let mut config = test_loop_config();
+        config.agent.model = Some("dream-review-model".to_string());
+        let mut runner = DreamRunner::new(tmp.path(), config).with_model_caller(review.clone());
+
+        runner
+            .consolidate_async(DreamTrigger::EpisodeCount)
+            .await
+            .expect("dream");
+
+        let journal = DreamJournal::standard(tmp.path());
+        let entry = journal
+            .read_all()
+            .expect("read the journal")
+            .pop()
+            .expect("a journal entry");
+        assert!(review.calls() > 0, "the dream asked its review model");
+        assert_eq!(entry.total_tokens, review.calls() * 100);
+        assert_eq!(entry.trigger, DreamTrigger::EpisodeCount);
+
+        // A journal that cannot be appended to fails the dream.
+        std::fs::remove_file(&journal.journal_path).expect("remove the journal");
+        std::fs::create_dir_all(&journal.journal_path).expect("a directory in its place");
+        let error = runner
+            .consolidate_async(DreamTrigger::Manual)
+            .await
+            .expect_err("an unwritable journal fails the dream");
+        assert!(format!("{error:#}").contains("journal"), "{error:#}");
     }
 
     #[test]

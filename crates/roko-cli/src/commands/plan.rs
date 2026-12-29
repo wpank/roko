@@ -269,7 +269,8 @@ rejected: in the dashboard (y or n), with `roko plan review`, or with the portal
     ///
     /// Without a plan directory, it prints the latest run's progress from
     /// `.roko/state/status.json`: its id, phase, plans done, agents running,
-    /// time and last event.
+    /// time and last event. When the roko process that wrote the file is
+    /// gone, the run reads `interrupted`.
     #[command(after_help = "\
 Examples:
   roko plan status plans/demos/demo-hello   A plan's last run: readings, tasks, plan check, next step
@@ -1388,56 +1389,94 @@ async fn plan_status(cli: &Cli, plan_dir: Option<PathBuf>) -> Result<i32> {
         }
         return Ok(EXIT_FAILURE);
     }
-    let raw = std::fs::read_to_string(&status_path)
-        .with_context(|| format!("read {}", status_path.display()))?;
+    let value = latest_run_status(&status_path)?;
     if cli.json {
-        // Pass through as-is; the file is already JSON.
-        println!("{raw}");
+        println!("{value}");
     } else {
-        let value: serde_json::Value = serde_json::from_str(&raw)
-            .with_context(|| format!("parse {}", status_path.display()))?;
-        println!(
-            "run_id:          {}",
-            value.get("run_id").and_then(|v| v.as_str()).unwrap_or("?")
-        );
-        println!(
-            "phase:           {}",
-            value.get("phase").and_then(|v| v.as_str()).unwrap_or("?")
-        );
-        println!(
-            "plans:           {}/{} completed",
-            value
-                .get("completed_plans")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
-            value
-                .get("total_plans")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-        );
-        println!(
-            "active agents:   {}",
-            value
-                .get("active_agents")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-        );
-        println!(
-            "elapsed:         {}s",
-            value
-                .get("elapsed_secs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-        );
-        println!(
-            "last event:      {}",
-            value
-                .get("last_event")
-                .and_then(|v| v.as_str())
-                .unwrap_or("none")
-        );
+        print!("{}", latest_run_status_text(&value));
     }
     Ok(EXIT_SUCCESS)
+}
+
+/// The latest run's progress, from its status file at `status_path`
+/// (`.roko/state/status.json`).
+///
+/// A run whose roko process died left the phase and agents it had then in
+/// the file (bug-df0e79). When the file's writer is gone
+/// (`RunnerStatusRead::Stale`), the progress says the run is `interrupted`,
+/// with no agent or task running, and keeps the process and the phase it
+/// stopped in under `interrupted`.
+fn latest_run_status(status_path: &std::path::Path) -> Result<serde_json::Value> {
+    use roko_cli::runner::status_file::{RunnerStatusRead, read_runner_status};
+
+    let state_dir = status_path.parent().unwrap_or(std::path::Path::new("."));
+    let read = read_runner_status(state_dir);
+    let status = read
+        .status()
+        .with_context(|| format!("read {}", status_path.display()))?;
+    let mut value = serde_json::to_value(status)?;
+    if let (RunnerStatusRead::Stale(status), Some(fields)) = (&read, value.as_object_mut()) {
+        fields.insert(
+            "interrupted".to_string(),
+            serde_json::json!({
+                "pid": status.pid,
+                "phase": status.phase,
+                "reason": roko_serve::interrupted_runs::INTERRUPTED_REASON,
+            }),
+        );
+        for phase in ["phase", "current_phase"] {
+            fields.insert(phase.to_string(), "interrupted".into());
+        }
+        for running in ["active_agents", "active_plans", "running_tasks"] {
+            fields.insert(running.to_string(), 0.into());
+        }
+    }
+    Ok(value)
+}
+
+/// `roko plan status`'s lines for the latest run's progress, `value`.
+fn latest_run_status_text(value: &serde_json::Value) -> String {
+    let text = |key: &str, missing: &'static str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(missing)
+            .to_string()
+    };
+    let count = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    let phase = match value.get("interrupted") {
+        Some(interrupted) => {
+            let stopped_in = interrupted
+                .get("phase")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?");
+            match interrupted.get("pid").and_then(serde_json::Value::as_u64) {
+                Some(pid) if pid > 0 => {
+                    format!("interrupted (its process {pid} is gone; it stopped in {stopped_in})")
+                }
+                _ => format!(
+                    "interrupted (no process has written it for over a minute; it stopped in \
+                     {stopped_in})"
+                ),
+            }
+        }
+        None => text("phase", "?"),
+    };
+    format!(
+        "run_id:          {}\nphase:           {phase}\nplans:           {}/{} completed\n\
+         active agents:   {}\nelapsed:         {}s\nlast event:      {}\n",
+        text("run_id", "?"),
+        count("completed_plans"),
+        count("total_plans"),
+        count("active_agents"),
+        count("elapsed_secs"),
+        text("last_event", "none"),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3195,6 +3234,61 @@ mod tests {
         assert_eq!(status_now(), "interrupted");
         run_by(std::process::id(), chrono::Utc::now().to_rfc3339());
         assert_eq!(status_now(), "running");
+    }
+
+    /// bug-df0e79: without a plan, `roko plan status` reads the latest run's
+    /// `status.json` as interrupted when the roko process that wrote it is
+    /// gone: the phase and agents in it froze when that process died.
+    #[test]
+    fn global_plan_status_reads_a_dead_runners_status_as_interrupted() {
+        let dir = tempdir().expect("tempdir");
+        let state_dir = dir.path().join(".roko/state");
+        std::fs::create_dir_all(&state_dir).expect("state dir");
+        let status_path = state_dir.join("status.json");
+        let write_status = |pid: u32| {
+            let status = serde_json::json!({
+                "run_id": "graph-run-a",
+                "phase": "dispatch",
+                "active_plans": 1,
+                "completed_plans": 0,
+                "total_plans": 1,
+                "active_agents": 1,
+                "elapsed_secs": 12,
+                "last_event": "agent_spawned",
+                "pid": pid,
+                "updated_at_ms": chrono::Utc::now().timestamp_millis(),
+            });
+            std::fs::write(&status_path, status.to_string()).expect("write status.json");
+        };
+        let mut gone = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn true");
+        let dead_pid = gone.id();
+        gone.wait().expect("reap true");
+
+        write_status(dead_pid);
+        let dead = latest_run_status(&status_path).expect("read status.json");
+        assert_eq!(dead["phase"], "interrupted", "{dead}");
+        assert_eq!(dead["current_phase"], "interrupted", "{dead}");
+        assert_eq!(dead["active_agents"], 0, "{dead}");
+        assert_eq!(dead["interrupted"]["pid"], dead_pid, "{dead}");
+        assert_eq!(dead["interrupted"]["phase"], "dispatch", "{dead}");
+        let text = latest_run_status_text(&dead);
+        assert!(
+            text.contains(&format!(
+                "phase:           interrupted (its process {dead_pid} is gone; it stopped in \
+                 dispatch)"
+            )),
+            "{text}"
+        );
+        assert!(text.contains("active agents:   0"), "{text}");
+
+        // A live writer's status reads as it was written.
+        write_status(std::process::id());
+        let live = latest_run_status(&status_path).expect("read status.json");
+        assert_eq!(live["phase"], "dispatch", "{live}");
+        assert_eq!(live["active_agents"], 1, "{live}");
+        assert!(live.get("interrupted").is_none(), "{live}");
     }
 
     #[test]

@@ -1119,7 +1119,7 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
     prepare_runtime_hooks(&workdir, cli.quiet);
 
     let mut runner = build_dream_runner(cli, &workdir)?;
-    let report = match runner.consolidate_now() {
+    let report = match runner.consolidate_now(roko_dreams::DreamTrigger::Manual) {
         Ok(report) => report,
         // The day's spend ceiling skipped the cycle (gap-48fca4): nothing
         // failed, and its episodes wait for the next cycle.

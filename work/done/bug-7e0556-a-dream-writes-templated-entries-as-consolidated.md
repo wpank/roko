@@ -2,16 +2,16 @@
 id = "bug-7e0556"
 kind = "bug"
 title = "A dream writes templated entries as consolidated knowledge at confidence up to 1.0, and prompts inject them ahead of real lessons, so the next task costs more"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "learning"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-16
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "1fa201da0"
 source = "round-v6-learning-research#3.6"
 discovered_from = "agent:learning-research (round v6, 2026-10-16)"
 anchors = ["crates/roko-cli/src/dispatch/prompt_builder.rs::scored_knowledge", "crates/roko-dreams/src/imagination.rs::synthesize_hypotheses", "crates/roko-dreams/src/hypnagogia.rs::dali_insight", "crates/roko-dreams/src/runner.rs::consolidate_now", "crates/roko-learn/src/loop_audit/loops.toml"]
@@ -19,10 +19,21 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-7257cb", "bug-dee062", "gap-01fb50", "bug-8c5d32"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn dream_sourced_knowledge_is_withheld_by_default' crates/roko-cli/ && cargo test -p roko-cli dream_sourced_knowledge_is_withheld_by_default"
+command = "grep -rqw 'fn dream_sourced_knowledge_is_withheld_by_default' crates/roko-cli/ && cargo test -p roko-cli --lib dream_sourced_knowledge_is_withheld_by_default"
 
 [[verify]]
 command = "grep -rqw 'fn dream_writes_no_templated_entries_without_model_content' crates/roko-dreams/ && cargo test -p roko-dreams dream_writes_no_templated_entries_without_model_content"
+
+[[verify]]
+command = "grep -rqw 'fn a_dream_entry_confirms_no_entry' crates/roko-neuro/src && cargo test -p roko-neuro --lib a_dream_entry_confirms_no_entry"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:11:58Z"
+commit = "59584ade7"
+executor = "claude-agent"
+forced = false
+evidence = "59584ade7 (0fd188a79 for the loop registry): prompts screen out a dream entry no run has confirmed and log it as screened, a dream entry confirms no other, and a dream writes only what its review model distilled, Transient at the dream channel 0.5 discount, with its templated regressions and strategies kept in the report and its hypotheses in the staging buffer, whose promote_validated is deleted. Red first: dream_writes_no_templated_entries_without_model_content (8 entries written from OK answers) and dream_sourced_knowledge_is_withheld_by_default (three dream entries took every slot and left the lesson out) failed and pass, with a_dream_entry_confirms_no_entry. All three [[verify]] commands pass as written. roko-neuro lib 259 and integration 15, roko-dreams 74 and 3, roko-learn lib 1190 with the new L-dream finding, roko-cli lib 3655, bin 424, learning_wiring_census 4, loop_audit_census_run, prompt_relevance_canary, phase0_wiring, learn_paths; clippy clean. Follow-up filed: bug-d97983 (the dream playbook)."
 +++
 
 ## Problem
@@ -107,3 +118,5 @@ working tier" holds at ingest now; the confidence the writers hard-code and step
 item's verify checks) are unchanged.
 
 2026-12-22 sweep (main 0fce7fe60): unchanged since the 2026-12-11 note. Still open: (1) prompt-side withhold: scored_knowledge (prompt_builder.rs:2743) has no source/provenance filter, and no exposure is logged as withheld; (2) dream writers still write template-only entries (imagination.rs synthesize_hypotheses and hypothetical_entry with confidence 0.78 at :479; hypnagogia.rs dali_insight); (3) neither dream_sourced_knowledge_is_withheld_by_default nor dream_writes_no_templated_entries_without_model_content exists. No roko-dreams commit since 2026-12-11.
+
+2026-12-28 (round 3, work/r3-partials, 59584ade7): fixed. The prompt side: collect_neuro_knowledge_cached screens out a dream's entry (KnowledgeEntry::is_dream_sourced: source `dream` or `dream-consolidation`) whose confirmation_count is 0, and logs each one that would have taken one of the three slots as retrieved and not included, excluded_reason `screened` (S01 §5.4's word for a screen; ExcludedReason::Screened had no producer), at its place in the ranking; decision rows count a screened item as no L-know candidate and no opportunity (`items_screened`). roko-neuro's detect_confirmations counts no dream entry as a confirmation, so "confirmed" means a run's repeat. The dream side: a cycle writes only what its review model distilled, Transient (the spec's starting tier, find-d03fcd) at SourceChannel::DreamConsolidation's 0.5 of the model's stated confidence; the review insights, playbook copies, mistakes, regressions, cross-domain strategies and hypnagogia, imagination and threat hypotheses stay out of the store (the regressions and strategies in the report, the hypotheses in the staging buffer, whose promote_validated is deleted). Left elsewhere: the dream still saves its templated playbook to the playbook store (bug-d97983, filed); the merge's tier lift and concatenation are bug-dee062 (held). Not rerun: round v6's live repro; the two unit tests reproduce its two halves at $0.

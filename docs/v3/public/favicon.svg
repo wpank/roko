@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- roko's mark, the ◆ of "◆ roko", in the live signal colour (apps/portal/src/styles/roko-tokens.css): day blue on a light tab bar, night blue on a dark one. -->
+  <style>path { fill: #2252e8 } @media (prefers-color-scheme: dark) { path { fill: #6b95ff } }</style>
+  <path d="M8 .5 15.5 8 8 15.5 .5 8Z"/>
+</svg>

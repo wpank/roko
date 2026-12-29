@@ -512,6 +512,7 @@ pub(crate) async fn append_acp_cost_row(
         priced: Some(priced),
         api_equiv_usd: None,
         price_snapshot_id: None,
+        priced_as: None,
     };
     let costs = roko_learn::costs_log::CostsLog::at(
         roko_core::layout::RokoLayout::for_project(workdir).costs_path(),

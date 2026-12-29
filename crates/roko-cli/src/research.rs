@@ -492,12 +492,24 @@ pub async fn record_run_spend(
         profile.as_ref(),
         model,
     );
+    // A model with no price is counted at the fallback rate (SL-02); what
+    // the agent reported before roko priced the run stands.
+    let cost = crate::dispatch::pricing::CallCost::of(
+        result,
+        &usage,
+        Some(f64::from(result.usage.cost_usd)),
+        snapshot.as_deref(),
+        profile.as_ref(),
+        model,
+    );
     let (api_equiv_usd, price_snapshot_id) =
         crate::dispatch::pricing::api_equiv(result, snapshot.as_deref(), model).unzip();
     let call = AgentCapture {
         exit_code: i32::from(!result.success),
         output: String::new(),
         usage,
+        priced: cost.priced,
+        priced_as: cost.priced_as,
         api_equiv_usd,
         price_snapshot_id,
         model: model.to_string(),
@@ -528,7 +540,9 @@ pub async fn record_search_spend(
         exit_code: 0,
         output: String::new(),
         usage,
-        // A search request has no tokens to price.
+        // A search request has no tokens to price: its flat fee is its cost.
+        priced: true,
+        priced_as: None,
         api_equiv_usd: None,
         price_snapshot_id: None,
         model: SEARCH_API_MODEL.to_string(),

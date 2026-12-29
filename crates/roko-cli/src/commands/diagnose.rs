@@ -2807,6 +2807,7 @@ mod tests {
             priced: Some(true),
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         })
         .expect("ledger row")
     }
@@ -3082,6 +3083,7 @@ title = "Tidy the changelog"
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         }
     }
 

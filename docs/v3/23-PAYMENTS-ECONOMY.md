@@ -61,17 +61,35 @@ pub struct CostRecord {
     pub complexity_band: String,   // complexity band
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub cached_tokens: u64,        // 90% discount applied
+    pub cached_tokens: u64,        // prompt-cache reads
     pub cost_usd: f64,             // computed from tokens x price
     pub duration_ms: u64,
     pub success: bool,
     pub session_id: String,
+    pub cost_source: CostSource,   // where the usage came from: provider_usage, cli_usage, estimated, unknown
+    pub priced: Option<bool>,      // false: an unknown cost written as 0
+    pub api_equiv_usd: Option<f64>, // the tokens at the price snapshot's rates
+    pub price_snapshot_id: Option<String>,
+    pub priced_as: Option<String>, // the model whose rates estimated cost_usd (SL-02)
 }
 ```
 
 Each record captures the full attribution chain: which model, which provider, which
 agent role, which plan, which task, and which complexity band. This enables
 multi-dimensional cost analysis after the fact.
+
+**Unknown cost: one rule.** A call is priced at the provider's or CLI's own figure, else
+at the price snapshot's row for its model, else at its `[models.*]` rates, else at
+roko's built-in rates. A call on a model none of them prices is counted at the rates of
+the priciest model the snapshot knows (Fable's in the dated snapshots), so that every
+spend cap binds on it: `cost_usd` is then an estimate, `priced_as` names the model whose
+rates gave it, and `api_equiv_usd` stays null. A call that ran and reported no usage at
+all has nothing to price: `priced = false`, and every reader counts its cost as
+unknown, which refuses the next call under a plan, daily or session cap. One that failed
+before it reported any usage is counted as nothing spent (bug-8793bc, bug-c67afc). The
+plan-run, plan-writing and research paths follow it; chat's API turns, ACP and
+distillation, which price through `ModelCallService`, count an unpriced model as unknown
+(gap-b8291a).
 
 ### 1.2 In-Memory Costs Database
 
@@ -169,9 +187,9 @@ flowchart TD
 | **Plan** | `max_plan_usd` | 0.0 (unlimited) | One plan execution, nothing else | Runner blocks dispatch when cumulative plan cost exceeds ceiling |
 | **Task** | `max_task_usd` | 0.0 (unlimited) | One task attempt | Multiplied by tier multiplier for effective limit |
 | **Turn** | `max_turn_usd` | 0.0 (unlimited) | One agent turn | Runner aborts turn if single-call cost exceeds ceiling |
-| **Task retry** | `max_task_retry_usd` | 5.0 | All attempts for one task | Suppresses retry, marks task failed with "cumulative cost cap exceeded" |
-| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC), the workspace's runs and commands | Reads the costs log again, rotated archives included, before every model call of plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools and the per-agent sidecar; dream cycles and distillation are skipped quietly. An unpriced call or an unreadable log refuses (unknown spend) |
-| **Session** | `max_session_usd` | 0.0 (unlimited) | One ACP or chat session | Checked before each model call of the session; an unpriced call leaves its spend unknown, which refuses |
+| **Task retry** | `max_task_retry_usd` | 5.0 | All attempts for one task, and inside each | No attempt starts once the task's spend reaches it; roko's tool loop makes no further model call once that spend, or it and one more call like the attempt's last, would pass it, and the attempt ends budget-exhausted, not retried. A Claude CLI attempt gets the smallest of the task's, the plan's and the day's remainders as its `--max-budget-usd` |
+| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC), the workspace's runs and commands | Reads the costs log again, rotated archives included, before every model call of plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools and the per-agent sidecar; dream cycles and distillation are skipped quietly. A row of unknown cost (`priced = false`) or an unreadable log refuses (unknown spend) |
+| **Session** | `max_session_usd` | 0.0 (unlimited) | One ACP or chat session | Checked before each model call of the session; a call of unknown cost leaves its spend unknown, which refuses. A Claude CLI chat turn gets the smallest of the turn's, the session's and the day's remainders as its `--max-budget-usd` |
 | **Agent lifetime** | `max_agent_lifetime_usd` | 0.0 (unlimited) | Agent's cumulative history | Emits `AgentBudgetExhausted` event, drains agent |
 
 ### 2.3 Tier Multipliers

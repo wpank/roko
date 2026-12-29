@@ -819,6 +819,7 @@ mod tests {
             priced: Some(priced),
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         }
     }
 

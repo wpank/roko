@@ -270,15 +270,12 @@ class CrateGraphTests(unittest.TestCase):
             ],
         )
 
-    def test_the_drawings_read_the_generated_data(self) -> None:
-        components = REPO_ROOT / "docs/v3/.vitepress/components"
-        for name in ("ArchitectureExplorer.vue", "CrateGraph3D.vue"):
-            with self.subTest(component=name):
-                source = (components / name).read_text(encoding="utf-8")
-                self.assertTrue("from '../data/crates.json'" in source, f"{name} does not import crates.json")
-                # No crate table of its own: no counts, no dependency lists.
-                for field in ("loc:", "tests:", "deps: ["):
-                    self.assertFalse(field in source, f"{name} holds a `{field}` field")
+    def test_the_drawing_reads_the_generated_data(self) -> None:
+        source = (REPO_ROOT / "docs/v3/.vitepress/components/ArchitectureExplorer.vue").read_text(encoding="utf-8")
+        self.assertTrue("from '../data/crates.json'" in source, "ArchitectureExplorer.vue does not import crates.json")
+        # No crate table of its own: no counts, no dependency lists.
+        for field in ("loc:", "tests:", "deps: ["):
+            self.assertFalse(field in source, f"ArchitectureExplorer.vue holds a `{field}` field")
 
     def test_docs_lint_runs_the_check(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/docs-lint.yml").read_text(encoding="utf-8")

@@ -6,8 +6,12 @@
 //! - [`HermesFlavor::ChatQuiet`] -- `hermes chat --query-file - -Q --source roko`, the
 //!   prompt on stdin
 //! - [`HermesFlavor::Z`] -- `hermes -z "<prompt>"` (minimal, no extra flags)
+//!
+//! Hermes runs its own terminal and file tools wherever the CLI starts, so
+//! the CLI starts in the run's directory ([`HermesOneShotConfig::cwd`]), the
+//! attempt's worktree, never roko's own (bug-cc24e9).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -47,6 +51,9 @@ pub enum HermesFlavor {
 pub struct HermesOneShotConfig {
     /// Path or name of the Hermes binary.
     pub binary: String,
+    /// The directory the CLI runs in, and with it Hermes' terminal and file
+    /// tools: the run's working directory.
+    pub cwd: PathBuf,
     /// Which CLI invocation flavor to use.
     pub flavor: HermesFlavor,
     /// Extra CLI arguments appended after the prompt (ChatQuiet only).
@@ -71,6 +78,7 @@ impl Default for HermesOneShotConfig {
     fn default() -> Self {
         Self {
             binary: "hermes".to_string(),
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             flavor: HermesFlavor::ChatQuiet,
             extra_args: vec![
                 "--source".to_string(),
@@ -186,11 +194,11 @@ pub struct HermesOneShotAgent {
 }
 
 impl HermesOneShotAgent {
-    /// Create a new Hermes one-shot agent from config.
+    /// Create a new Hermes one-shot agent from config, whose CLI runs in
+    /// `config.cwd`.
     #[must_use]
     pub fn new(config: HermesOneShotConfig) -> Self {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let mut runner = ChildProcessRunner::new(&config.binary, &cwd)
+        let mut runner = ChildProcessRunner::new(&config.binary, &config.cwd)
             .with_timeout(config.timeout)
             .with_name("hermes-oneshot")
             .with_credential_scrub(config.credential_scrub.clone());

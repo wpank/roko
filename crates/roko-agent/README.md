@@ -86,7 +86,10 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   its agent to (`ProviderAdapter::contract_enforcement`, `src/provider/contract_support.rs`), and a contract with a
   restriction it cannot enforce is refused before the agent exists, by the agent factory and by the adapter itself:
   Codex takes no allowlist, and the Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session take no
-  contract that restricts anything. The default is none for an adapter whose agent runs its own tools.
+  contract that restricts anything. The default is none for an adapter whose agent runs its own tools. A model that
+  searches the web on its provider's side (`searches_the_web`: Perplexity's, Sonar elsewhere, OpenAI's search models,
+  OpenRouter's `:online` ones) is held to no network ban whatever its adapter says, so it runs for the researcher
+  alone, and the Gemini API asks for Google Search grounding only for that role (`src/gemini/native.rs`).
 - Every agent process carries `ROKO_AGENT_ID` and runs in its own process group. `roko safety release` refuses to run
   under that variable.
 - Files, all under the workspace root the caller passes:

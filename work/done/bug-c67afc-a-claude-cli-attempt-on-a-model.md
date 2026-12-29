@@ -2,16 +2,16 @@
 id = "bug-c67afc"
 kind = "bug"
 title = "A Claude CLI attempt on a model the price snapshot lacks is labelled cost_source unknown while its cost row says priced = true, and a call that reported no usage counts as a known $0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-cli/dispatch_v2"]
 created = 2026-10-15
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "598045fd3"
 source = "status-quo-2026-10-15#finding-23"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-cli/src/dispatch/pricing.rs::usage_is_priced", "crates/roko-core/src/chat_types.rs::has_known_cost", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-learn/src/costs_log.rs::is_unpriced"]
 lane = "rust-hot"
@@ -22,6 +22,15 @@ command = "grep -rqw 'fn cli_attempt_on_an_unlisted_model_keeps_its_cost_source'
 
 [[verify]]
 command = "grep -rqw 'fn call_without_reported_usage_is_not_priced' crates/roko-cli/ && cargo test -p roko-cli call_without_reported_usage_is_not_priced"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:35:32Z"
+commit = "598045fd3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "598045fd3: price_at_snapshot no longer overwrites the verdict cost source when the CLI priced its session at a snapshot that lacks its model, so the verdict and the cost row say cli_usage and the row is priced at the CLI figure. call_is_priced (dispatch/pricing.rs) makes a call that ran and reported no usage unpriced on attempt, helper and refused-call rows and in the ceilings alike; a call that failed before reporting any stays counted as nothing spent (the 2026-12-28 note says why). cli_attempt_on_an_unlisted_model_keeps_its_cost_source and call_without_reported_usage_is_not_priced were red on 72adfe066 and pass; cost_rows_mark_unpriced_calls checks a helper row end to end. Audit check rows, which carry no usage source, are filed as bug-b8d3cf."
 +++
 
 ## Problem
@@ -92,3 +101,19 @@ Don't edit `config/prices/2026-09-28.toml` (snapshots are immutable). The cost-r
 `billing` setting is dec-55532d's follow-through, and the new snapshot rows are gap-ceffb3's.
 
 2026-12-22 sweep at 0fce7fe60: still open. dispatch_v2.rs became dispatch/{provider,cli_provider,pricing}.rs in ca111eb0c; usage_is_priced is now dispatch/pricing.rs:159, called from graph_task_dispatch/feedback.rs:585 and helper_calls.rs:131,168; the Unknown overwrite is attempt.rs:1626.
+
+2026-12-28 (work/r3-spend-pricing): done with one refinement of "Done when". Symptom 1: `price_at_snapshot` no
+longer overwrites the verdict's source, so the row says `cli_usage`. Symptom 2: `call_is_priced`
+(dispatch/pricing.rs) makes a call that ran (succeeded, or made a turn) and reported no usage unpriced, for attempt,
+helper and refused-call rows and for the ceilings alike. A call that failed before it reported any usage keeps
+`priced = true` at $0: in the undertow workspace's costs.jsonl (281 rows, 2026-12-28) every no-usage row, 36 of
+them, is a failed call (helpers, failover refusals, implementer attempts), and marking them unknown would stop
+every plan under a cap and every day under `max_daily_usd` at the first provider error. Audit check rows still
+say `cost_source = unknown`, because `CheckCall` does not carry its usage's source: bug-b8d3cf. Under SL-02 a call
+on a model with no rate is counted at the fallback rate (bug-8793bc) rather than left unknown.
+Where it bites: roko's tool loop estimates the usage of a call that streamed and reported none (bug-72d775), and the
+Claude CLI agent counts its `result` event as reported usage, so a run's own attempt call is practically never
+unknown; a helper call answered in one piece without a usage block is (the e2e4 kimi-k2.5 rows). The tests:
+`call_without_reported_usage_is_not_priced` (SideCall) and `cost_rows_mark_unpriced_calls` (a helper call's row
+end to end, moved from attempt.rs to helper_calls.rs; the old test's "a model with no price writes priced: false"
+became `cost_rows_count_a_model_with_no_price_at_the_fallback_rate` under SL-02).

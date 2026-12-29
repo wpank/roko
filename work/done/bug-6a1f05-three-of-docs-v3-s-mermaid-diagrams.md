@@ -2,7 +2,7 @@
 id = "bug-6a1f05"
 kind = "bug"
 title = "Three of docs/v3's Mermaid diagrams do not parse and show as empty boxes: two state-diagram labels hold ::, and a flowchart names a node graph"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
-last_verified_rev = "6cc95ee07"
+last_verified_rev = "f71f3aa26"
 source = "refactor round 3 worker r3-docs-site, checking bug-acba66 in headless Chromium, 2026-12-28"
 discovered_from = "bug-acba66"
 anchors = ["docs/v3/01-SIGNAL.md:333", "docs/v3/03-GRAPH.md:765", "docs/v3/35-ARCHITECTURE.md:616"]
@@ -20,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["bug-acba66"], supersedes = [
 
 [[verify]]
 command = "! grep -qF 'Transient : Signal::builder().build()' docs/v3/01-SIGNAL.md && ! grep -qF ': GraphError::BudgetExceeded' docs/v3/03-GRAPH.md && ! grep -qE '^ +graph\\[\"roko-graph\"\\]' docs/v3/35-ARCHITECTURE.md"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T20:54:18Z"
+commit = "f71f3aa26"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "f71f3aa26: the three fences that did not parse are fixed: the two state-diagram transition labels write each colon of \"::\" as the entity #58; (01-SIGNAL.md Signal Lifecycle, 03-GRAPH.md budget states; Mermaid draws \":\", a %% comment says why), and 35-ARCHITECTURE.md names the roko-graph node graph_e. New check tools/docs_integrity/check_mermaid.py collects the Mermaid fences of the link check inputs (docs/v3 included) as markdown-it reads them and parses each with the Mermaid docs/v3 lock file installs, via mermaid_parse.mjs run on node with DOMPurify given pass-through stand-ins; test_check_mermaid.py (10 tests); Docs Lint runs setup-node 22, npm ci --prefix docs/v3 --ignore-scripts, the tests and the check. Red first: on main the check exits 1 naming 01-SIGNAL.md:331, 03-GRAPH.md:745 and 35-ARCHITECTURE.md:566; now it prints Every diagram parses: 135 Mermaid diagrams in 40 files, parsed with mermaid 11.17.2. Headless Chromium on the built site (npm ci, npm run docs:build, vitepress preview): 133 of 133 diagrams on 38 pages draw an SVG, the labels read Signal::builder().build() and GraphError::BudgetExceeded, no page logs a parse error."
 +++
 
 ## Problem

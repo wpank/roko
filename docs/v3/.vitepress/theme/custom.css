@@ -252,18 +252,6 @@ body {
   color: #c77d8f !important;
 }
 
-.VPNavBarTitle .title::before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #c77d8f;
-  box-shadow: 0 0 8px rgba(199, 125, 143, 0.5);
-  margin-right: 8px;
-  vertical-align: middle;
-}
-
 /* Nav links */
 .VPNavBarMenuLink .VPLink,
 .VPNavBarMenu .VPLink {
@@ -902,183 +890,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   23. INTERACTIVE DIAGRAM WRAPPER
-   ================================================================ */
-.interactive-diagram {
-  position: relative;
-  border: 1px solid rgba(139, 94, 107, 0.20);
-  border-radius: 8px;
-  overflow: hidden;
-  margin: 1.5rem 0;
-  background: rgba(18, 16, 26, 0.60);
-}
-
-.interactive-diagram__toolbar {
-  display: flex;
-  gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  background: rgba(14, 13, 20, 0.80);
-  border-bottom: 1px solid rgba(139, 94, 107, 0.15);
-}
-
-.interactive-diagram__toolbar button {
-  padding: 0.25rem 0.5rem;
-  border: 1px solid rgba(139, 94, 107, 0.25);
-  border-radius: 4px;
-  background: rgba(26, 23, 38, 0.60);
-  color: #9ca3af;
-  cursor: pointer;
-  font-size: 0.8rem;
-  font-family: var(--vp-font-family-mono);
-  transition: all 0.2s var(--rd-easing);
-}
-
-.interactive-diagram__toolbar button:hover {
-  background: rgba(199, 125, 143, 0.12);
-  color: #e8a0b2;
-  border-color: rgba(199, 125, 143, 0.40);
-  box-shadow: 0 0 6px rgba(199, 125, 143, 0.15);
-}
-
-.interactive-diagram__viewport {
-  overflow: auto;
-  padding: 1rem;
-  min-height: 200px;
-  cursor: grab;
-}
-
-.interactive-diagram__viewport:active {
-  cursor: grabbing;
-}
-
-/* ================================================================
-   24. CITATION REFERENCES -- VIOLET ACCENT
-   ================================================================ */
-.citation-ref {
-  position: relative;
-  display: inline;
-}
-
-.citation-ref__link {
-  color: #a78bfa;
-  text-decoration: none;
-  cursor: pointer;
-  border-bottom: 1px dotted #a78bfa;
-  font-size: 0.85em;
-  vertical-align: super;
-  line-height: 0;
-  padding: 0 1px;
-  transition: color 0.2s var(--rd-easing), border-color 0.2s var(--rd-easing);
-}
-
-.citation-ref__link:hover {
-  color: #c4b5fd;
-  border-bottom-color: #c4b5fd;
-  text-shadow: 0 0 6px rgba(167, 139, 250, 0.3);
-}
-
-.citation-ref__preview {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%) translateY(4px);
-  z-index: 100;
-  width: 340px;
-  max-width: 90vw;
-  padding: 0.75rem 1rem;
-  background: var(--rd-glass-bg);
-  backdrop-filter: var(--rd-glass-blur);
-  -webkit-backdrop-filter: var(--rd-glass-blur);
-  border: 1px solid rgba(167, 139, 250, 0.25);
-  border-radius: 8px;
-  box-shadow: var(--vp-shadow-3), var(--rd-glow-violet);
-  font-size: 0.85rem;
-  line-height: 1.5;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.2s var(--rd-easing), transform 0.3s var(--rd-easing);
-}
-
-.citation-ref:hover .citation-ref__preview {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(-50%) translateY(0);
-}
-
-.citation-ref__preview-title {
-  font-weight: 600;
-  color: #e5e7eb;
-  margin-bottom: 0.25rem;
-}
-
-.citation-ref__preview-authors {
-  color: #9ca3af;
-  font-size: 0.8rem;
-}
-
-.citation-ref__preview-venue {
-  color: #6b7280;
-  font-size: 0.75rem;
-  margin-top: 0.25rem;
-}
-
-/* ================================================================
-   25. CRATE LINKS -- SAPPHIRE ACCENT
-   ================================================================ */
-.crate-link {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.crate-link__anchor {
-  font-family: var(--vp-font-family-mono);
-  font-size: 0.9em;
-  color: #60a5fa;
-  text-decoration: none;
-  padding: 0.1rem 0.4rem;
-  border-radius: 4px;
-  background: rgba(96, 165, 250, 0.10);
-  border: 1px solid rgba(96, 165, 250, 0.15);
-  transition: background 0.2s var(--rd-easing),
-    border-color 0.2s var(--rd-easing),
-    box-shadow 0.2s var(--rd-easing);
-}
-
-.crate-link__anchor:hover {
-  background: rgba(96, 165, 250, 0.18);
-  border-color: rgba(96, 165, 250, 0.35);
-  box-shadow: 0 0 8px rgba(96, 165, 250, 0.15);
-}
-
-.crate-link__tooltip {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 100;
-  white-space: nowrap;
-  padding: 0.35rem 0.6rem;
-  background: var(--rd-glass-bg);
-  backdrop-filter: var(--rd-glass-blur);
-  -webkit-backdrop-filter: var(--rd-glass-blur);
-  border: 1px solid rgba(96, 165, 250, 0.25);
-  border-radius: 6px;
-  box-shadow: var(--vp-shadow-2);
-  font-size: 0.8rem;
-  color: #9ca3af;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.2s var(--rd-easing);
-}
-
-.crate-link:hover .crate-link__tooltip {
-  opacity: 1;
-}
-
-/* ================================================================
-   26. LISTS -- ROSE BULLETS
+   23. LISTS -- ROSE BULLETS
    ================================================================ */
 .vp-doc ul {
   list-style: none;
@@ -1100,7 +912,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   27. BADGES / TAGS
+   24. BADGES / TAGS
    ================================================================ */
 .VPBadge {
   font-family: var(--vp-font-family-mono);
@@ -1135,7 +947,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   28. EDIT LINK & LAST UPDATED
+   25. EDIT LINK & LAST UPDATED
    ================================================================ */
 .VPDocFooter .edit-link-button {
   color: #6b7280 !important;
@@ -1156,7 +968,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   29. PREV / NEXT PAGE LINKS
+   26. PREV / NEXT PAGE LINKS
    ================================================================ */
 .pager-link {
   border: 1px solid rgba(139, 94, 107, 0.20) !important;
@@ -1186,7 +998,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   30. MOBILE HAMBURGER MENU
+   27. MOBILE HAMBURGER MENU
    ================================================================ */
 .VPNavBarHamburger .container span {
   background-color: #9ca3af !important;
@@ -1198,7 +1010,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   31. VITEPRESS OVERRIDES
+   28. VITEPRESS OVERRIDES
    ================================================================ */
 
 /* Hide appearance toggle -- dark-only mode */
@@ -1229,7 +1041,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   32. IMAGES
+   29. IMAGES
    ================================================================ */
 .vp-doc img {
   border-radius: 8px;
@@ -1243,7 +1055,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   33. KBD ELEMENTS
+   30. KBD ELEMENTS
    ================================================================ */
 .vp-doc kbd {
   background: rgba(18, 16, 26, 0.80);
@@ -1258,7 +1070,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   34. DROPDOWN / FLYOUT MENUS -- GLASS
+   31. DROPDOWN / FLYOUT MENUS -- GLASS
    ================================================================ */
 .VPMenu {
   background: var(--rd-glass-bg) !important;
@@ -1296,7 +1108,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   35. PAGE TRANSITION ANIMATION
+   32. PAGE TRANSITION ANIMATION
    ================================================================ */
 .VPContent .vp-doc {
   animation: rd-fade-in 0.35s var(--rd-easing);
@@ -1321,19 +1133,9 @@ details[open] summary {
 }
 
 /* ================================================================
-   36. RESPONSIVE TWEAKS
+   33. RESPONSIVE TWEAKS
    ================================================================ */
 @media (max-width: 768px) {
-  .citation-ref__preview {
-    left: 0;
-    transform: none;
-    width: calc(100vw - 2rem);
-  }
-
-  .interactive-diagram__viewport {
-    min-height: 150px;
-  }
-
   .VPHero::before {
     display: none;
   }
@@ -1350,17 +1152,9 @@ details[open] summary {
 }
 
 /* ================================================================
-   37. PRINT STYLES
+   34. PRINT STYLES
    ================================================================ */
 @media print {
-  .interactive-diagram__toolbar {
-    display: none;
-  }
-
-  .citation-ref__preview {
-    display: none;
-  }
-
   .VPNav,
   .VPSidebar,
   .VPDocAsideOutline,
@@ -1384,7 +1178,7 @@ details[open] summary {
 }
 
 /* ================================================================
-   38. UTILITY CLASSES
+   35. UTILITY CLASSES
    ================================================================ */
 .rd-glow-text {
   color: #ffc0d0;

@@ -2,21 +2,31 @@
 id = "bug-f3cbe1"
 kind = "bug"
 title = "roko-serve's invalid-config start test compares workdir snapshots while the state hub's log writer threads can still be creating their lock files, so it fails about one run in seventy"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-serve"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "f4a2ae2fd"
 source = "found while verifying flaky-tests FLK-04 and FLK-05 (refactor round 3, 2026-12-28)"
 anchors = ["crates/roko-serve/src/lib.rs::run_server_with_state_rejects_invalid_config_before_side_effects"]
 links = { depends_on = [], blocks = [], related = ["bug-90043a"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -q 'is_none_or(|ext| ext != \"lock\")' crates/roko-serve/src/lib.rs && cargo test -p roko-serve --lib run_server_with_state_rejects_invalid_config_before_side_effects"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:25:00Z"
+commit = "f4a2ae2fd"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "f4a2ae2fd: snapshot_tree in run_server_with_state_rejects_invalid_config_before_side_effects (crates/roko-serve/src/lib.rs) leaves out .lock files, which the state hub log writer threads build_app_state started create when they start; every other file and its bytes are still compared. Red first: main lib test binary (72adfe066) failed the test 3 times in 200 runs of the trigger_runtime, terminal and run_server_with_state tests at 4 threads through the cargo runner (events.jsonl.lock or projection-history.jsonl.lock only in the second snapshot). With the change the same 200 runs pass 200 of 200. The verify static part passes."
 +++
 
 ## Problem

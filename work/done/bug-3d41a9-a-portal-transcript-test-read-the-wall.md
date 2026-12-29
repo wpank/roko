@@ -2,7 +2,7 @@
 id = "bug-3d41a9"
 kind = "bug"
 title = "A portal transcript test read the wall clock twice and expected one exact second, so a second ending between the two reads failed it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "c5b21688c"
 source = "audit flaky-tests FLK-09 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-09"
 anchors = ["apps/portal/src/components/stream/streamDesign.test.tsx", "apps/portal/src/components/stream/Transcript.tsx::Transcript"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-ffb037"], supersedes = [
 
 [[verify]]
 command = "grep -qF \"vi.useFakeTimers({ toFake: ['Date'] })\" apps/portal/src/components/stream/streamDesign.test.tsx && cd apps/portal && npx vitest run src/components/stream/streamDesign.test.tsx"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T21:24:52Z"
+commit = "c5b21688c"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "c5b21688c: the transcript working-time test in apps/portal/src/components/stream/streamDesign.test.tsx fakes only Date (vi.useFakeTimers with toFake Date) at one system time, so the test and the Transcript component read the same instant, and the file afterEach restores real timers. Red first: with a 1.5 s Atomics.wait stall between the test clock read and the render, the original test fails with agent working 2m 15s and the new one passes (stall never committed). With nvm node 22.22.2: the file passed 10 of 10 runs, the portal suite 86 files and 784 tests pass, tsc --noEmit is clean. The verify static part passes."
 +++
 
 ## Problem

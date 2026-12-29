@@ -2,7 +2,7 @@
 id = "bug-9659b7"
 kind = "bug"
 title = "roko-serve tests slept 50 to 100 ms and then asserted that a run's, a trigger's or a terminal session's background work had already happened"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-serve/plans", "roko-serve/triggers", "roko-serve/terminal"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "e74c61c67"
 source = "audit flaky-tests FLK-05 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-05"
 anchors = ["crates/roko-serve/tests/plan_run_set.rs", "crates/roko-serve/src/trigger_runtime.rs::startup_arms_and_manual_submit_executes_with_durable_evidence", "crates/roko-serve/src/trigger_runtime.rs::debounce_keeps_only_last_event_and_rate_drop_suppresses_excess", "crates/roko-serve/src/terminal.rs::terminal_command_event_lifecycle_records_started_output_and_exited"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-5eb605", "bug-7a89a9"], 
 
 [[verify]]
 command = "! grep -nE 'sleep\\(std::time::Duration::from_millis\\((50|100)\\)\\)' crates/roko-serve/tests/plan_run_set.rs && grep -q 'fn holds_within_wait' crates/roko-serve/src/trigger_runtime.rs && grep -q 'fn child_exited' crates/roko-serve/src/terminal.rs && cargo test -p roko-serve --test plan_run_set -- --test-threads 16 && cargo test -p roko-serve --lib -- --test-threads 16 trigger_runtime::tests::startup_arms_and_manual_submit_executes_with_durable_evidence trigger_runtime::tests::debounce_keeps_only_last_event_and_rate_drop_suppresses_excess terminal::tests::terminal_command_event_lifecycle_records_started_output_and_exited"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T22:17:35Z"
+commit = "e74c61c67"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "e74c61c67: every sleep-then-assert in crates/roko-serve/tests/plan_run_set.rs, the trigger_runtime tests and the PTY test is a wait for its condition, every 10 ms under a 30 s deadline: the recorded call or the second one, the stub seeing its cancel token, GET /api/plans/a/status saying finished (the no-conflict test now also requires the second run not to be queued, which it never checked), the three evidence files, the excess event rate_limited lifecycle line, reorg_invalidated lines (chain-gated), and the shell being waitable (SessionManager::child_exited, test-only); wait_for_calls gives 30 s. Red first: with the stub starting 200 ms late, 5 of the original 12 plan_run_set tests fail and all 12 new ones pass (delay never committed). The PTY race does not show on macOS (EOF comes with the session end; a pty.fork probe), so no red was seen for that test. Repeats through the cargo runner: plan_run_set 10 of 10 at 4 and at 16 threads; the trigger_runtime, terminal, jwks and run_server_with_state lib tests 10 of 10 at 4 threads bar one run_server_with_state failure (bug-f3cbe1, pre-existing: main fails it 3 in 200) and, at 16 threads, 6 jwks proactive-refresh failures (bug-904a1c, a test not changed here); with --features chain the 14 trigger_runtime tests 10 of 10 at 16 threads."
 +++
 
 ## Problem

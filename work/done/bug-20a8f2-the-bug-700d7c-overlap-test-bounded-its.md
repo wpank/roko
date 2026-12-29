@@ -2,15 +2,16 @@
 id = "bug-20a8f2"
 kind = "bug"
 title = "The bug-700d7c overlap test bounded its plans' shell waits by an iteration count and read a check that ran out as gamma never starting"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "912276a63"
 source = "audit flaky-tests FLK-08 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-08"
 anchors = ["crates/roko-cli/src/graph_execution/plan_runner.rs::a_plan_started_during_a_failing_check_does_not_build_on_its_merge"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-700d7c"], supersedes = [
 
 [[verify]]
 command = "grep -q 'const GIVE_UP_SECS: u64 = 300;' crates/roko-cli/src/graph_execution/plan_runner.rs && grep -q 'alpha-gave-up' crates/roko-cli/src/graph_execution/plan_runner.rs && cargo test -p roko-cli --lib a_plan_started_during_a_failing_check_does_not_build_on_its_merge"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:15:47Z"
+commit = "912276a63"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "912276a63: in plan_runner.rs a_plan_started_during_a_failing_check_does_not_build_on_its_merge, alpha whole-plan check and beta task check wait for each other by wall time (GIVE_UP_SECS, 300 s, via date +%s) and stop as soon as what they wait for exists; a loop that runs out touches alpha-gave-up or beta-gave-up, and the test asserts on those markers first with their own messages. Red first: with GIVE_UP_SECS at 0 the test fails with: beta check gave up after 0 s waiting for alpha whole-plan check to start (variant never committed). Green: passed through rcargo and 5 of 5 more runs of the lib test binary at 16 threads through the cargo runner, about 125 s each; main build of the test takes as long (144 s, run beside them). The verify static part passes."
 +++
 
 ## Problem

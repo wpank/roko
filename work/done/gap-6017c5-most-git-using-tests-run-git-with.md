@@ -2,15 +2,16 @@
 id = "gap-6017c5"
 kind = "gap"
 title = "Most git-using tests run git with the developer's global config, so settings like commit.gpgsign or core.hooksPath reach their commits on a developer machine but never on CI"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "L"
 subsystem = ["roko-cli", "roko-std", "roko-serve", "roko-acp", "roko-gate"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "b3e14bf0d"
 source = "audit flaky-tests FLK-10 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-10"
 anchors = ["crates/roko-cli/tests/common/mod.rs", "crates/roko-cli/src/orchestrator/worktree/git_ops.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-37a893", "bug-346498"], 
 
 [[verify]]
 command = "h=$(mktemp -d) && mkdir \"$h/hooks\" && printf '#!/bin/sh\\nexit 1\\n' > \"$h/hooks/pre-commit\" && chmod +x \"$h/hooks/pre-commit\" && printf '[core]\\n\\thooksPath = %s\\n' \"$h/hooks\" > \"$h/gitconfig\" && GIT_CONFIG_GLOBAL=\"$h/gitconfig\" cargo test -p roko-cli --lib graph_execution"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:16:03Z"
+commit = "b3e14bf0d"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "b3e14bf0d: .cargo/config.toml sets [target.cfg(unix)] runner = tools/cargo_runner.sh; for a binary under <target-dir>/<profile>/deps/ (every unit, integration and bench test binary) the script exports GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1 and GIT_TERMINAL_PROMPT=0 and unsets the git rev-parse --local-env-vars list, and it runs every other binary (cargo run target/<profile>/roko) as it is. acceptance_honours_the_operators_excludes_file names its .gitconfig with GIT_CONFIG_GLOBAL. Red first, the verify under rcargo with --config env.GIT_CONFIG_GLOBAL pointing at a config whose core.hooksPath holds a pre-commit that exits 1: with the runner bypassed (--config target.aarch64-apple-darwin.runner=env) 57 of 291 roko-cli graph_execution tests fail (global pre-commit hook refuses on their setup commits); through the runner all 291 pass, also with commit.gpgsign, diff.noprefix, color.ui always and init.defaultBranch trunk added. A throwaway crate showed cargo hands the runner the absolute path, test binaries sit in deps/ and cargo run binaries do not."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "bug-c0b995"
 kind = "bug"
 title = "mirage-rs's lock tests slept 20 ms hoping a transaction was mid-execution, then required a lock within 75 ms by the wall clock, so a descheduled test thread failed them and a slow start made them check nothing"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["apps/mirage-rs"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "78158f6eb"
 source = "audit flaky-tests FLK-06 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-06"
 anchors = ["apps/mirage-rs/src/provider.rs::hold_mock_reads", "apps/mirage-rs/src/scenario.rs::scenario_runner_releases_writer_gate_during_execution", "apps/mirage-rs/src/rpc.rs::commit_transaction_request_releases_writer_gate_during_blocking_execution"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rn 'from_millis(75)' apps/mirage-rs && grep -q 'fn hold_mock_reads' apps/mirage-rs/src/provider.rs && cargo test --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs --all-features"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T21:26:07Z"
+commit = "78158f6eb"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "78158f6eb: UpstreamRpc::hold_mock_reads (apps/mirage-rs/src/provider.rs, test-only) parks each mock read until the test opens or drops the hold, and signals the test when one arrives; the five lock and writer-gate tests in scenario.rs and rpc.rs wait for that signal (the operation is inside its blocking execution) and check state.try_read() or with_state_write(..).now_or_never() without waiting, with no mock delay and a 60 s scenario timeout; no from_millis(75) is left in mirage-rs. Red first: the original tests with an 80 ms stall inside each measured window all failed on started.elapsed() < 75 ms; with commit_transaction_request keeping the writer gate through its execution the new gate test fails at once with its message (variants never committed). The five tests passed 10 of 10 runs at 1 and at 16 threads; rcargo test --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs passes with default features (248, 8, 42, 13) and with --all-features (315, 8, 42, 13, 4 doctests); no compiler warnings."
 +++
 
 ## Problem

@@ -2,16 +2,16 @@
 id = "bug-a0d05b"
 kind = "bug"
 title = "roko-core's resolve_api_key child tests run no test: --exact with a bare test name matches nothing, and the parent checks only the exit status"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-10-16
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-28
+last_verified = 2026-12-28
+last_verified_rev = "47a5a478a"
 source = "tmp/hermes-roko-v5/findings/roko-credfix.md (roko-credfix, 2026-10-16)"
 discovered_from = "bug-3c4600: roko-core lib test output showed two 'running 0 tests' child runs"
 anchors = ["crates/roko-core/src/config/schema.rs::run_resolve_api_key_child", "crates/roko-core/src/config/schema.rs::resolve_api_key_returns_env_value", "crates/roko-core/src/config/schema.rs::resolve_api_key_returns_none_when_env_missing"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "sed -n '/^fn run_resolve_api_key_child/,/^}/p' crates/roko-core/src/config/schema.rs | grep -qF '1 passed' && cargo test -p roko-core --lib resolve_api_key_returns"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T21:25:43Z"
+commit = "47a5a478a"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "47a5a478a (filed again as bug-d62cf8 on 2026-12-28, fixed and closed with it): run_resolve_api_key_child in crates/roko-core/src/config/schema.rs runs the child test by its full path (config::schema::tests::resolve_api_key_child_present and _missing) with --exact and requires its output to say test result: ok. 1 passed; besides a successful exit. Breaking resolve_api_key to return None now fails resolve_api_key_returns_env_value, and to return Some fails both parents, where on main both passed with their children running 0 tests. The verify static part (1 passed in the helper) passes; the four resolve_api_key tests passed 10 of 10 runs at 16 threads."
 +++
 
 ## Problem

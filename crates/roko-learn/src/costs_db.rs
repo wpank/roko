@@ -126,6 +126,7 @@ impl CostRecord {
             priced: Some(usage.has_known_cost()),
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         }
     }
 }

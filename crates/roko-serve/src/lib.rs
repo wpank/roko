@@ -1181,10 +1181,12 @@ pub fn validate_bind_safety(addr: &str, serve: &ServeConfig) -> Result<()> {
 }
 
 /// Run the HTTP server against an already constructed [`AppState`], on a
-/// listener the caller bound. A caller that wants a free port binds
-/// `127.0.0.1:0` and reads the port from the listener before handing it
-/// over, so nothing else can take the port in between, as it can when a
-/// port is probed, released and bound again.
+/// listener the caller bound.
+///
+/// A caller that wants a free port binds `127.0.0.1:0` and reads the port
+/// from the listener before handing it over, so nothing else can take the
+/// port in between, as it can when a port is probed, released and bound
+/// again.
 ///
 /// # Errors
 ///

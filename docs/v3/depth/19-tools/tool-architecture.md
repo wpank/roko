@@ -81,7 +81,7 @@ has the category and flags of every tool roko ships, MCP, plugin and chain tools
 ```rust
 pub enum ToolSource {
     Builtin,                                                    // compiled into roko (the default)
-    Std,                                                        // one of roko-std's own sixteen
+    Std,                                                        // one of roko-std's own fifteen
     Mcp { server: String },                                     // discovered from an MCP server
     WebSearch { provider: String, config: serde_json::Value },  // a provider's native web search
     Retrieval { knowledge_id: String },                         // a provider's native retrieval
@@ -90,7 +90,7 @@ pub enum ToolSource {
 ```
 
 MCP-sourced tools are dispatched through an external MCP client and are exempt
-from local handler checks in `validate_tool_catalog()`. roko-std marks its own sixteen `Std`;
+from local handler checks in `validate_tool_catalog()`. roko-std marks its own fifteen `Std`;
 the tool policy treats a tool as roko-std's by that mark, never by its name.
 
 ---

@@ -42,7 +42,7 @@ design and is not implemented as a closed loop.
 | Plan generator (prompt to `tasks.toml`) | `crates/roko-cli/src/plan_generate/` |
 | Plan-to-graph conversion | `crates/roko-graph/src/convert.rs`, `crates/roko-graph/src/topology.rs` |
 | Graph engine | `crates/roko-graph/src/engine.rs` |
-| Gate-failure replan controller | `crates/roko-execution/src/replan_controller.rs` |
+| Gate-failure replan controller | none: `crates/roko-execution/src/replan_controller.rs` had no caller and was deleted (`192d14d20`) |
 | Plan mutation contract | `crates/roko-core/src/plan_mutation.rs` |
 | C-Factor metrics | `crates/roko-learn/src/cfactor.rs` |
 | Autocatalytic metrics | `crates/roko-learn/src/cfactor.rs`, `crates/roko-learn/src/aggregate.rs` |
@@ -313,12 +313,11 @@ that are inappropriate for a system modifying production codebases.
 
 ## 3. Gate-Failure Replan Loop
 
-> **Status (2026-09-29, at `7c556bc0a`): BUILT-UNWIRED.** `ReplanController`
-> (`crates/roko-execution/src/replan_controller.rs`) is built and tested, but nothing
-> outside that file uses it, and the gate-failure plan revision that Runner-v2 performed
-> was deleted with it on 2026-09-06 (`6b5da8616`). On Graph runs a failed task is retried
-> with its gate feedback up to `max_retries` and then fails; none of the strategies
-> below runs.
+> **Status: not built.** `ReplanController` (`crates/roko-execution/src/replan_controller.rs`)
+> had no caller and was deleted (`192d14d20`); the gate-failure plan revision that Runner-v2
+> performed went with Runner-v2 on 2026-09-06 (`6b5da8616`). On Graph runs a failed task is
+> retried with its gate feedback up to `max_retries` and then fails; none of the strategies
+> below runs. The section describes the design.
 
 In the design, when a task fails its gate pipeline and ordinary retry is exhausted,
 the system does not simply give up: the `ReplanController` in `roko-execution`
@@ -369,7 +368,7 @@ evidence fingerprint, before/after plan fingerprint, ordinal, and mutation ID.
 On resume, prior receipts are loaded from the checkpoint extension to prevent
 duplicate attempts.
 
-**Source:** `crates/roko-execution/src/replan_controller.rs`
+**Source:** none; the controller was `crates/roko-execution/src/replan_controller.rs` until `192d14d20`.
 
 ---
 

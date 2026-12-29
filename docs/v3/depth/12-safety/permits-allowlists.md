@@ -20,7 +20,7 @@ not on the task's deny list AND (if an allow list exists) the tool is on the all
 
 One type puts the three together for each call: `EffectiveToolPolicy`
 (`crates/roko-agent/src/safety/tool_policy.rs`), which the dispatcher asks once, before
-any hook or handler. A tool that is not one of roko-std's sixteen (an MCP server's, a
+any hook or handler. A tool that is not one of roko-std's fifteen (an MCP server's, a
 plugin's) needs what the role's own profile grants as well as what the tool loop grants,
 unless the contract's own allow list or `[agent.roles.<role>] tools` names it exactly: a
 role grants a capability when it may run every roko-std tool that needs it. A glob, and the

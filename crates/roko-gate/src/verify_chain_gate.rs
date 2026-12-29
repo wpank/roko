@@ -525,10 +525,36 @@ fn truncate_tail(s: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roko_core::{Body, Kind};
+    use roko_core::{Body, Kind, ProtocolId};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
+
+    /// A fallback gate that passes every signal, so a test can tell from the
+    /// verdict's gate name whether the fallback ran.
+    struct PassGate;
+
+    impl roko_core::Cell for PassGate {
+        fn cell_id(&self) -> &str {
+            "pass-gate"
+        }
+        fn cell_name(&self) -> &str {
+            "PassGate"
+        }
+        fn protocols(&self) -> Vec<ProtocolId> {
+            vec![ProtocolId::Verify]
+        }
+    }
+
+    #[async_trait]
+    impl Verify for PassGate {
+        async fn verify(&self, _signal: &Signal, _ctx: &Context) -> Verdict {
+            Verdict::pass("pass_gate")
+        }
+        fn name(&self) -> &str {
+            "pass_gate"
+        }
+    }
 
     fn signal_with_script(dir: &std::path::Path, script: &str) -> Signal {
         let payload = GatePayload::in_dir(dir);
@@ -634,18 +660,16 @@ mod tests {
 
     #[tokio::test]
     async fn missing_script_with_fallback_delegates() {
-        use roko_std::noop::NoOpGate;
         let tmp = TempDir::new().expect("tmpdir");
         let sig = signal_without_tag(tmp.path());
-        let gate = VerifyChainGate::with_fallback(Arc::new(NoOpGate));
+        let gate = VerifyChainGate::with_fallback(Arc::new(PassGate));
         let v = gate.verify(&sig, &Context::at(0)).await;
         assert!(v.passed);
-        assert_eq!(v.gate, "noop_gate");
+        assert_eq!(v.gate, "pass_gate");
     }
 
     #[tokio::test]
     async fn existing_script_does_not_delegate_to_fallback() {
-        use roko_std::noop::NoOpGate;
         let tmp = TempDir::new().expect("tmpdir");
         write_script(
             tmp.path(),
@@ -653,7 +677,7 @@ mod tests {
             "#!/usr/bin/env bash\necho '[FAIL] x'\nexit 1\n",
         );
         let sig = signal_with_script(tmp.path(), "verify.sh");
-        let gate = VerifyChainGate::with_fallback(Arc::new(NoOpGate)).with_retry(false);
+        let gate = VerifyChainGate::with_fallback(Arc::new(PassGate)).with_retry(false);
         let v = gate.verify(&sig, &Context::at(0)).await;
         // The real script ran and failed; fallback (which would pass) was not used.
         assert!(!v.passed);

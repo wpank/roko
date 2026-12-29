@@ -353,7 +353,7 @@ The c-factor computation infrastructure exists in `roko-learn`:
 
 | Component | Status | Source |
 |-----------|--------|--------|
-| CFactorSummary struct | Wired | `roko-learn/src/quality_judge.rs` |
+| `CFactor` (composite score, components, per-agent contributions) | Wired | `roko-learn/src/cfactor.rs`; `runtime_feedback/cfactor_snapshot.rs` computes it from the episode log |
 | Per-dispatch c-factor computation | Wired | Runner dispatch path |
 | CohortWeightsLearner | Specified | Target design |
 | WisdomGate | Specified | Target design |

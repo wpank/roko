@@ -108,14 +108,14 @@ mcp_config = ".mcp.json"
 
 ## 4. Tool Definitions
 
-Roko ships 35 tool definitions by default:
+Roko ships 34 tool definitions by default, 51 with the parked `chain` feature:
 
 | Category | Count | Source |
 |----------|-------|--------|
-| Executable local tools | 16 | `roko-std` built-in handlers |
+| Executable local tools | 15 | `roko-std` built-in handlers |
 | GitHub MCP tools | 19 | GitHub MCP server definitions |
-| Typed optional-chain placeholders | 17 | Typed but not yet executable |
-| **Total** | **52** | Including placeholders |
+| Typed optional-chain placeholders | 17 | With `chain`: typed but not yet executable |
+| **Total** | **51** | Including placeholders |
 
 The `roko-std` crate (`crates/roko-std/`) provides canonical built-in handlers.
 The dispatcher resolves handlers through a `HandlerResolver` trait, keeping

@@ -5,7 +5,7 @@
 //! (`EffectiveToolPolicy`), not the registry's. Concrete implementations:
 //!
 //! - `StaticToolRegistry` in `roko-std` (§36.9) — compile-time baked
-//!   registry of the 16 built-in tools (§36.b).
+//!   registry of the 15 built-in tools (§36.b).
 //! - [`VecToolRegistry`] (this file) — a trivial `Vec`-backed registry
 //!   used in tests and as a fallback for ad-hoc dispatcher setup.
 

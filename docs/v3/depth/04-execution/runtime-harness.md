@@ -12,11 +12,15 @@ It owns the stateful resources -- provider dispatch, prompt cache, learning
 stores, process supervisor, worktree manager, and merge queue -- and
 injects them into the engine through `CellContext` and `CellResources`.
 
-In the current architecture, `drive_controller()` in `roko-cli` serves as
-the runtime harness for plan execution, replacing the v1 `PlanRunner`.
+For a plan, `run_graph_plan` in roko-cli's Graph plan execution is the
+runtime harness, replacing the v1 `PlanRunner`; for an authored graph,
+`drive_controller()` in roko-execution is.
 
-**Source:** `crates/roko-cli/src/commands/plan.rs`,
-`crates/roko-execution/src/builder.rs`
+**Source:** `crates/roko-cli/src/graph_execution/plan_runner.rs`,
+`crates/roko-execution/src/authored_graph.rs`. roko-execution's
+`RuntimeServices` builder (`src/builder.rs`), which once assembled these
+services for every surface, had no production caller and was deleted
+(`fcce1cf84`): each surface builds its own.
 
 ---
 

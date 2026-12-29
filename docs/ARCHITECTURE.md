@@ -877,10 +877,10 @@ feature to bring it back. Each feature's comment in its crate's `Cargo.toml` say
 | `groups` | roko-cli, roko-serve | Agent groups and their routes (9219) |
 | `relay` | roko-cli, roko-serve | The relay client and bridge (9220) |
 | `cognitive-clock` | roko-cli, roko-runtime | The heartbeat clock, the theta and delta consumers, the attention auction (9221, 9222) |
-| `cross-cut-functors` | roko-compose | The cross-cut functors and `CrossCutArbitrator` (9223) |
+| `cross-cut-functors` | roko-compose (and forwarded to roko-daimon) | The cross-cut functors, `CrossCutArbitrator` with its arbitration (`auction.rs`), `ComposeError`, and roko-daimon's somatic TA (9223) |
 | `spc` | roko-gate | CUSUM, EWMA and BOCPD detectors, PELT, Hotelling's T-squared (9224) |
 | `active-inference` | roko-learn | The expected-free-energy tier selector (9225) |
-| `knowledge-decay` | roko-cli, roko-serve | serve's knowledge-demurrage timer (9231, gap-8752ce; Will's decision 12) |
+| `knowledge-decay` | roko-cli, roko-serve (and forwarded to roko-runtime) | serve's knowledge-demurrage timer and roko-runtime's `DemurrageConsumer` that drives it (9231, gap-8752ce; Will's decision 12) |
 | `channels` | roko-core, roko-runtime | The `ChatBridge` contract, the platform registry and stub adapters, and their config types (decision 12, gap-7ebc4f) |
 
 Parked code still has to compile. CI's "Lean CLI + Alloy opt-in" job (`.github/workflows/ci.yml`) checks that the

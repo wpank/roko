@@ -1,8 +1,15 @@
 # VCG Attention Auction
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
-> Source: `crates/roko-compose/src/auction.rs` -- VCG allocation and `LearningBidder`
 > v1 source: `docs/archive/v1/03-composition/10-vcg-attention-auction.md`
+
+> **Status:** no code implements this page. The VCG section allocation, the learning
+> bidders and the auction diagnostics were retired (4218, `5ff47ffde`): no run ever
+> registered a bidder, so every composition strategy, `Vcg` included, runs
+> density-greedy (`crates/roko-compose/src/strategy.rs`). `crates/roko-compose/src/auction.rs`
+> now holds only the cross-cut arbitration, parked behind `cross-cut-functors`
+> ([33-CROSS-CUTS](../../33-CROSS-CUTS.md)). The `/// Source:` lines below name where the
+> code was.
 
 ---
 
@@ -918,14 +925,14 @@ and max-min fairness criteria.
 
 | Aspect | Status |
 |--------|--------|
-| VCG allocation (greedy knapsack) | **Implemented** (`vcg_allocate` in auction.rs) |
-| VCG payment computation | **Implemented** (diagnostic payments) |
-| LearningBidder (Thompson sampling) | **Implemented** (per-subsystem Beta distributions) |
-| FairnessConfig (alpha-fairness) | **Implemented** (configurable alpha + safety floor) |
-| AuctionDiagnostics | **Implemented** (welfare, payments, Pareto, utilization) |
-| Collusion detection | **Implemented** (Pearson correlation threshold) |
+| VCG allocation (greedy knapsack) | **Retired** (4218; was `vcg_allocate` in auction.rs) |
+| VCG payment computation | **Retired** (4218) |
+| LearningBidder (Thompson sampling) | **Retired** (4218) |
+| FairnessConfig (alpha-fairness) | **Retired** (4218) |
+| AuctionDiagnostics | **Retired** (4218) |
+| Collusion detection | **Retired** (4218) |
 | 9 AttentionBidder variants | **Implemented** (per-subsystem modulation) |
-| Auto-selection (VCG vs. static fallback) | **Implemented** (observation count threshold) |
+| Auto-selection (VCG vs. static fallback) | **Retired** (4218): every strategy runs density-greedy |
 | Full VCG payment diagnostics dashboard | **Designed** -- route/TUI integration pending |
 | Active inference + VCG integration proof | **Not yet** -- equivalence demonstration |
 

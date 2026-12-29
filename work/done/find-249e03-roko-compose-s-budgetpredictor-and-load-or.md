@@ -2,15 +2,16 @@
 id = "find-249e03"
 kind = "finding"
 title = "roko-compose's BudgetPredictor and load_or_calibrate have no caller since roko run's budget admission was deleted"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-compose/budget_predictor"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "a70df3268"
 source = "spend-ceilings worker, refactor round 3 (2026-12-28), found with audit SL-01"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-01"
 anchors = ["crates/roko-compose/src/budget_predictor.rs::load_or_calibrate"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-58ec32"], supersedes = [
 
 [[verify]]
 command = "! grep -rn 'budget_predictor' crates/roko-compose/src/lib.rs"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:01:35Z"
+commit = "f9b1ab6ec"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "f9b1ab6ec deleted roko-compose src/budget_predictor.rs (BudgetPredictor, TaskFeatures, SectionInfluence, load_or_calibrate), its lib.rs module line and re-export, and the README lines about it: +3/-1,064 lines. Re-checked at 72adfe066 with rg -w over crates, apps and tests: only the lib.rs re-export named it; roko-learn self_model TaskFeatures is another type. distributed-context-engineering.md no longer points at a SectionInfluence struct. The verify passes (lib.rs names no budget_predictor). Checks on the branch: rcargo check --workspace --all-targets 0 warnings; cargo test --workspace: roko-compose lib 144 passed (161 with cross-cut-functors), no failure in roko-compose; clippy --workspace -D warnings clean."
 +++
 
 ## Problem

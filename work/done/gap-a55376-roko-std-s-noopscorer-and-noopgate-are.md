@@ -2,14 +2,16 @@
 id = "gap-a55376"
 kind = "gap"
 title = "roko-std's NoOpScorer and NoOpGate are compiled into production builds and used only by other crates' tests"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-std"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "a70df3268"
 source = "what ORPH-09 left (refactor round 3, 2026-12-28)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-09"
 anchors = ["crates/roko-std/src/noop.rs::NoOpScorer", "crates/roko-std/src/noop.rs::NoOpGate", "crates/roko-compose/src/prompt.rs", "crates/roko-gate/src/verify_chain_gate.rs"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["find-7c1f19"], supersedes = 
 
 [[verify]]
 command = "( test ! -e crates/roko-std/src/noop.rs || grep -B1 -E '^pub mod noop;' crates/roko-std/src/lib.rs | grep -q 'cfg(any(test' ) && cargo test -p roko-compose --lib prompt && cargo test -p roko-gate --lib verify_chain_gate"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:01:41Z"
+commit = "6d8ae0b90"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "6d8ae0b90 deleted roko-std src/noop.rs (NoOpScorer, NoOpGate) and its lib.rs lines; each test that used one defines its own double: a NeutralScorer in roko-compose prompt.rs tests and tests/tests/end_to_end.rs, a PassGate in roko-gate verify_chain_gate.rs tests (the fallback tests assert gate pass_gate). roko-compose drops its roko-std dev-dependency (Cargo.lock). Inlining needs no feature: +138/-128 lines. Re-checked at 72adfe066 with rg -w: no other user. Verify: noop.rs is gone, and cargo test -p roko-compose --lib prompt and -p roko-gate --lib verify_chain_gate pass (workspace run: roko-compose lib 144, roko-gate lib 579, roko-tests end_to_end 4, tool_equivalence 8 passed). check --workspace --all-targets 0 warnings; clippy clean."
 +++
 
 ## Problem

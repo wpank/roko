@@ -495,20 +495,20 @@ mod catalog_validation {
 
     #[test]
     fn catalog_count_matches_expected_default() {
-        // Without chain feature: 16 std + 19 GitHub MCP = 35
+        // Without chain feature: 15 std + 19 GitHub MCP = 34
         #[cfg(not(feature = "chain"))]
         {
             assert_eq!(
-                TOOL_COUNT, 35,
-                "default catalog should have 35 tools (16 std + 19 GitHub MCP)"
+                TOOL_COUNT, 34,
+                "default catalog should have 34 tools (15 std + 19 GitHub MCP)"
             );
         }
-        // With chain feature: 16 std + 17 chain + 19 GitHub MCP = 52
+        // With chain feature: 15 std + 17 chain + 19 GitHub MCP = 51
         #[cfg(feature = "chain")]
         {
             assert_eq!(
-                TOOL_COUNT, 52,
-                "chain catalog should have 52 tools (16 std + 17 chain + 19 GitHub MCP)"
+                TOOL_COUNT, 51,
+                "chain catalog should have 51 tools (15 std + 17 chain + 19 GitHub MCP)"
             );
         }
     }
@@ -533,7 +533,6 @@ mod catalog_validation {
             "web_search",
             "notebook_edit",
             "todo_write",
-            "task",
             "exit_plan_mode",
             "apply_patch",
             "run_tests",
@@ -545,7 +544,7 @@ mod catalog_validation {
                 "standard tool '{name}' missing from catalog"
             );
         }
-        assert_eq!(expected_std_tools.len(), 16);
+        assert_eq!(expected_std_tools.len(), 15);
     }
 
     #[test]

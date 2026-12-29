@@ -30,7 +30,7 @@ implementations, and the active inference state space remain target design.
 | Efficiency events | `crates/roko-learn/src/efficiency.rs` |
 | HDC primitives | `crates/roko-primitives/src/hdc.rs` |
 | Bayesian confidence | `crates/roko-learn/src/bayesian_confidence.rs` |
-| Quality judge | `crates/roko-learn/src/quality_judge.rs` |
+| LLM judge (the quality score a model gives an output) | `crates/roko-gate/src/agent_judge.rs`, `crates/roko-gate/src/llm_judge_gate.rs` |
 | Error enrichment | `crates/roko-learn/src/error_enrichment.rs` |
 
 ---

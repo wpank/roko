@@ -2350,7 +2350,6 @@ mod tests {
             hypnagogia_entries_count: 0,
             staging_buffer_stats: None,
             intensive_mode_active: false,
-            phase_budget_summary: None,
         };
         std::fs::write(
             report_dir.join("dream-1.json"),

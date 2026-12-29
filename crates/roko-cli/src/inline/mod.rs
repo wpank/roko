@@ -6,7 +6,7 @@
 //!
 //! # Modules
 //!
-//! - [`primitives`] — 11 reusable data+rendering blocks
+//! - [`primitives`] — the reusable data+rendering blocks of the chat and a one-task run
 //! - [`styled`] — Low-level styled line builders
 //! - [`symbols`] — Clack-style glyphs
 //! - [`terminal`] — InlineTerminal wrapper
@@ -22,9 +22,7 @@ pub mod terminal;
 
 pub use plaintext::{lines_to_plain, print_plain};
 pub use primitives::{
-    CostMeter, CostWaterfallData, DiffBlockData, DiffEntry, ErrorBlockData, ErrorSeverity,
-    GateBlockData, GateRung, GateStatus, KnowledgeInfo, ProgressTreeData, ReplanBlockData,
-    RetryInfo, RunBlockData, SessionSummaryData, StreamingState, TaskProgress, ToolCallBlock,
-    ToolCallInfo, TreeTask, TreeWave, WaterfallEntry,
+    CostMeter, GateBlockData, GateRung, GateStatus, KnowledgeInfo, RunBlockData, StreamingState,
+    ToolCallInfo,
 };
 pub use terminal::{InlineTerminal, RawModeGuard, should_use_inline};

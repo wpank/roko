@@ -5,7 +5,7 @@
 //!
 //! | Backend | Convention | Examples |
 //! |---|---|---|
-//! | Claude CLI | `PascalCase` | `Read`, `Edit`, `Bash`, `Agent` |
+//! | Claude CLI | `PascalCase` | `Read`, `Edit`, `Bash` |
 //! | Codex (MCP)| `snake_case` | `mori_read_file` (prefixed) |
 //! | Cursor ACP | `snake_case` | `read_file` |
 //! | Ollama     | canonical  | whatever `ToolDef.name` is |
@@ -29,12 +29,16 @@ pub struct ToolAlias {
     pub claude: Option<&'static str>,
 }
 
-/// Every built-in tool's alias entry. Mirrors the 16 tools listed in §36.b.
+/// Every built-in tool's alias entry: roko-std's 15 tools.
 ///
-/// Order follows §36.b: `read_file` → `write_file` → `edit_file` →
-/// `multi_edit` → `glob` → `grep` → `bash` → `ls` → `web_fetch` →
-/// `web_search` → `notebook_edit` → `todo_write` → `task` →
+/// Order follows roko-std's catalog: `read_file` → `write_file` →
+/// `edit_file` → `multi_edit` → `glob` → `grep` → `bash` → `ls` →
+/// `web_fetch` → `web_search` → `notebook_edit` → `todo_write` →
 /// `exit_plan_mode` → `apply_patch` → `run_tests`.
+///
+/// Claude Code's own tools with no roko counterpart (its `Agent`
+/// sub-agent tool among them) have no entry: their names pass through
+/// untranslated, like an MCP tool's.
 pub const ALIASES: &[ToolAlias] = &[
     ToolAlias {
         canonical: "read_file",
@@ -83,10 +87,6 @@ pub const ALIASES: &[ToolAlias] = &[
     ToolAlias {
         canonical: "todo_write",
         claude: Some("TodoWrite"),
-    },
-    ToolAlias {
-        canonical: "task",
-        claude: Some("Agent"),
     },
     ToolAlias {
         canonical: "exit_plan_mode",
@@ -142,8 +142,8 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn aliases_match_parity_checklist_sixteen_entries() {
-        assert_eq!(ALIASES.len(), 16);
+    fn aliases_cover_the_fifteen_std_tools() {
+        assert_eq!(ALIASES.len(), 15);
     }
 
     #[test]
@@ -194,7 +194,8 @@ mod tests {
         assert_eq!(canonical_of_claude("Read"), Some("read_file"));
         assert_eq!(canonical_of_claude("Bash"), Some("bash"));
         assert_eq!(canonical_of_claude("MultiEdit"), Some("multi_edit"));
-        assert_eq!(canonical_of_claude("Agent"), Some("task"));
+        // Claude Code's sub-agent tool is not a roko tool.
+        assert_eq!(canonical_of_claude("Agent"), None);
         assert_eq!(canonical_of_claude("ExitPlanMode"), Some("exit_plan_mode"));
         assert_eq!(canonical_of_claude("Nonesuch"), None);
     }
@@ -203,7 +204,6 @@ mod tests {
     fn claude_of_canonical_round_trips() {
         assert_eq!(claude_of_canonical("read_file"), Some("Read"));
         assert_eq!(claude_of_canonical("bash"), Some("Bash"));
-        assert_eq!(claude_of_canonical("task"), Some("Agent"));
         // Roko-only tools return None.
         assert_eq!(claude_of_canonical("ls"), None);
         assert_eq!(claude_of_canonical("apply_patch"), None);
@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn canonical_names_iterator_is_full() {
         let names: Vec<&str> = canonical_names().collect();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 15);
         assert!(names.contains(&"read_file"));
         assert!(names.contains(&"apply_patch"));
     }
@@ -223,8 +223,8 @@ mod tests {
     #[test]
     fn claude_names_iterator_skips_none() {
         let names: Vec<&str> = claude_names().collect();
-        // 16 entries, 3 without claude names (ls, apply_patch, run_tests) = 13.
-        assert_eq!(names.len(), 13);
+        // 15 entries, 3 without claude names (ls, apply_patch, run_tests) = 12.
+        assert_eq!(names.len(), 12);
         assert!(!names.contains(&"")); // no empties
     }
 }

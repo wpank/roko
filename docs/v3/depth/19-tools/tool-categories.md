@@ -54,7 +54,7 @@ No tool roko ships is in `Git`.
 `ToolPermission::satisfied_by` checks a tool's flags against a grant (`ToolPermissions`); a flag
 the tool does not set is not checked, so a tool with no flags runs under any grant. The tool
 policy checks every call against the tool loop's grant and, for a tool that is not one of
-roko-std's sixteen, against the role's ([Tool Profiles, section 4](tool-profiles.md#4-the-tool-policy)).
+roko-std's fifteen, against the role's ([Tool Profiles, section 4](tool-profiles.md#4-the-tool-policy)).
 
 ---
 
@@ -74,7 +74,7 @@ roko-std's sixteen, against the role's ([Tool Profiles, section 4](tool-profiles
 | A plugin's declarative tools | `Exec` | `exec` alone |
 | The 17 `chain.*` tools (`--features chain`) | `Network` | `networked()` |
 
-The sixteen local tools are in `crates/roko-std/src/tool/builtin/` and the `github.*`
+The fifteen local tools are in `crates/roko-std/src/tool/builtin/` and the `github.*`
 definitions in its `github.rs`. An MCP server's tools become definitions in
 `crates/roko-agent/src/mcp/to_tool_def.rs`, a plugin's declarative tools in
 `declarative_to_tool_def` (`crates/roko-cli/src/runner/extension_loader.rs`), and the chain

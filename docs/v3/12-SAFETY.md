@@ -888,7 +888,7 @@ refuses a tool when:
    apply to every tool (they give the network to the researcher alone, and
    the CLI providers, which run their own tools, read the same answer,
    `role_network`, to switch their own web tools off). A tool
-   that is not one of roko-std's sixteen, such as an MCP server's or a
+   that is not one of roko-std's fifteen, such as an MCP server's or a
    plugin's, also needs the role's own grant, unless the contract's own
    `allowed_tools` or the role's `[agent.roles.<role>] tools` names it
    exactly. A glob never lifts the grant, and neither does the task's

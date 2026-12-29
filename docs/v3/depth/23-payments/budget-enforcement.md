@@ -202,7 +202,7 @@ roko show costs               # Current cost summary
 | Component | Path |
 |---|---|
 | BudgetConfig | `crates/roko-core/src/config/budget.rs` |
-| Cost enforcement guards | `crates/roko-execution/src/guards.rs` |
+| Daily and session spend ceilings, asked before each paid call | `crates/roko-learn/src/spend_ceilings.rs` (roko-execution's `guards.rs` had no caller and was deleted, `fcce1cf84`) |
 | Runner budget checks | `crates/roko-cli/src/runner/` |
 | Graph cost state | `crates/roko-graph/src/` |
 | ACP budget enforcement | `crates/roko-acp/src/runner.rs` |

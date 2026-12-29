@@ -1,15 +1,15 @@
 # Built-in Tools
 
-> Depth file for [19-TOOLS-PLUGINS](../../19-TOOLS-PLUGINS.md) -- the 16 local
+> Depth file for [19-TOOLS-PLUGINS](../../19-TOOLS-PLUGINS.md) -- the 15 local
 > tools and 19 GitHub MCP tools shipped with `roko-std`.
 
 ---
 
 ## 1. Overview
 
-Roko ships 35 builtin tool definitions by default: 16 local executables and
+Roko ships 34 builtin tool definitions by default: 15 local executables and
 19 GitHub MCP catalog entries. With the `chain` cargo feature, 17 chain-domain
-placeholder tools bring the total to 52. The 17 chain tools are feature-gated
+placeholder tools bring the total to 51. The 17 chain tools are feature-gated
 and typed placeholders -- the chain domain is a separate plugin, not part of
 the core framework.
 
@@ -19,7 +19,7 @@ feature flag. The core tool catalog is domain-agnostic.
 
 ---
 
-## 2. The 16 Local Tools
+## 2. The 15 Local Tools
 
 Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 `roko_core::tool::aliases::ALIASES`.
@@ -38,13 +38,16 @@ Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 | 10 | `web_search` | `Network` | `read`, `network` | Query a configured web search provider |
 | 11 | `notebook_edit` | `Notebook` | `read`, `write` | Edit, insert or delete a Jupyter notebook cell |
 | 12 | `todo_write` | `Meta` | none | Manage the agent's todo list |
-| 13 | `task` | `Meta` | `read`, `write` | Launch a sub-agent for a focused task and return its result |
-| 14 | `exit_plan_mode` | `Meta` | none | Leave plan mode and submit the drafted plan for approval |
-| 15 | `apply_patch` | `Write` | `read`, `write` | Apply a unified diff (or a `*** Begin Patch` envelope) to one existing file |
-| 16 | `run_tests` | `Exec` | `read`, `exec` | Run the project's tests, or with `"build": "checks"` the task's own verify steps |
+| 13 | `exit_plan_mode` | `Meta` | none | Leave plan mode and submit the drafted plan for approval |
+| 14 | `apply_patch` | `Write` | `read`, `write` | Apply a unified diff (or a `*** Begin Patch` envelope) to one existing file |
+| 15 | `run_tests` | `Exec` | `read`, `exec` | Run the project's tests, or with `"build": "checks"` the task's own verify steps |
 
 The category says what a tool touches; the permission flags are what the tool policy checks
 ([Tool Categories](tool-categories.md)).
+
+roko has no sub-agent tool. Its `task` tool never had a sub-agent dispatcher, so every
+call failed, and it was deleted (ORPH-60): a plan fans work out as its tasks. Claude
+Code's own `Agent` tool belongs to Claude Code, which roko leaves alone.
 
 Each module (`crates/roko-std/src/tool/builtin/<name>.rs`) exports:
 
@@ -115,12 +118,9 @@ denies both network tools.
 **`web_search`** -- web search via configured provider. Returns titles,
 snippets, and URLs.
 
-### Meta (3 tools)
+### Meta (2 tools)
 
 **`todo_write`** -- creates and manages todo items within a session.
-
-**`task`** -- spawns a sub-agent with a specific prompt and returns the
-result. Used for task delegation in multi-agent orchestration.
 
 **`exit_plan_mode`** -- signals plan completion and requests user approval.
 
@@ -179,15 +179,15 @@ Tools are registered via `LazyLock` in `builtin/mod.rs`:
 
 ```rust
 pub static ROKO_BUILTIN_TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
-    // 16 local tools + 19 GitHub MCP tools
+    // 15 local tools + 19 GitHub MCP tools
     // (+ 17 chain tools when feature = "chain")
 });
 
 #[cfg(not(feature = "chain"))]
-pub const TOOL_COUNT: usize = 35;
+pub const TOOL_COUNT: usize = 34;
 
 #[cfg(feature = "chain")]
-pub const TOOL_COUNT: usize = 52;
+pub const TOOL_COUNT: usize = 51;
 ```
 
 ---
@@ -199,7 +199,7 @@ crates/roko-std/src/tool/
   mod.rs              -- module structure, re-exports
   builtin/
     mod.rs            -- tool definitions + LazyLock registration
-    <tool>.rs         -- one module per local tool (task's is task_agent.rs)
+    <tool>.rs         -- one module per local tool
     github.rs         -- 19 GitHub MCP tool definitions
     sandbox.rs        -- path sandboxing for the file tools; check_shell_command
     sandbox/shell.rs  -- the shell-command policy check_shell_command applies
@@ -208,7 +208,6 @@ crates/roko-std/src/tool/
   registry.rs         -- StaticToolRegistry, DynamicToolRegistry, validate_tool_catalog
   handlers.rs         -- handler dispatch
   sandbox_config.rs   -- SandboxConfig per tier
-  expand_pointer.rs   -- the expand_pointer meta-tool for stored large results
 ```
 
 ---

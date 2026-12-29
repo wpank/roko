@@ -1401,61 +1401,27 @@ impl TuiDashboardModel {
     pub(super) fn render_dreams_page(&self, page: &PageScaffold) -> Option<String> {
         let layout = roko_fs::RokoLayout::for_project(&self.root);
         let journal_path = layout.dream_journal_path();
-        let archive_path = layout.dream_archive_path();
-        let journal_exists = journal_path.exists();
-        let archive_exists = archive_path.exists();
-
-        if !journal_exists && !archive_exists {
+        if !journal_path.exists() {
             return None;
         }
 
         let mut out = page_header(page);
 
         // Journal entries (most recent).
-        if journal_exists {
-            let _ = writeln!(out, "journal: {}", journal_path.display());
-            if let Ok(content) = std::fs::read_to_string(&journal_path) {
-                let lines: Vec<&str> = content.lines().collect();
-                let total = lines.len();
-                let _ = writeln!(out, "  entries: {total}");
-                let _ = writeln!(out, "  recent:");
-                for line in lines.iter().rev().take(5) {
-                    if let Ok(val) = serde_json::from_str::<Value>(line) {
-                        let cycle_id = val.get("cycle_id").and_then(|v| v.as_str()).unwrap_or("?");
-                        let phase = val.get("phase").and_then(|v| v.as_str()).unwrap_or("?");
-                        let summary = val.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                        let _ = writeln!(out, "    [{cycle_id}] {phase}: {summary}");
-                    }
+        let _ = writeln!(out, "journal: {}", journal_path.display());
+        if let Ok(content) = std::fs::read_to_string(&journal_path) {
+            let lines: Vec<&str> = content.lines().collect();
+            let total = lines.len();
+            let _ = writeln!(out, "  entries: {total}");
+            let _ = writeln!(out, "  recent:");
+            for line in lines.iter().rev().take(5) {
+                if let Ok(val) = serde_json::from_str::<Value>(line) {
+                    let cycle_id = val.get("cycle_id").and_then(|v| v.as_str()).unwrap_or("?");
+                    let phase = val.get("phase").and_then(|v| v.as_str()).unwrap_or("?");
+                    let summary = val.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let _ = writeln!(out, "    [{cycle_id}] {phase}: {summary}");
                 }
             }
-        } else {
-            let _ = writeln!(out, "journal: (no entries yet)");
-        }
-
-        let _ = writeln!(out);
-
-        // Archive entries.
-        if archive_exists {
-            let _ = writeln!(out, "archive: {}", archive_path.display());
-            if let Ok(content) = std::fs::read_to_string(&archive_path) {
-                let lines: Vec<&str> = content.lines().collect();
-                let total = lines.len();
-                let _ = writeln!(out, "  entries: {total}");
-                let _ = writeln!(out, "  recent:");
-                for line in lines.iter().rev().take(5) {
-                    if let Ok(val) = serde_json::from_str::<Value>(line) {
-                        let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
-                        let quality = val
-                            .get("quality_score")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0);
-                        let summary = val.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                        let _ = writeln!(out, "    [{kind}] q={quality:.2}: {summary}");
-                    }
-                }
-            }
-        } else {
-            let _ = writeln!(out, "archive: (no entries yet)");
         }
 
         Some(out)

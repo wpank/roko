@@ -635,8 +635,8 @@ Inspect and safely prune workspace-local build/evidence caches.
 roko cache status [--workdir <path>]
 roko cache prune [--apply] [--workdir <path>]
                  [--target-budget-gb <n>] [--evidence-budget-mb <n>]
-                 [--context-budget-mb <n>] [--min-age-hours <n>]
-                 [--max-evidence-age-days <n>] [--keep-runs <n>]
+                 [--min-age-hours <n>] [--max-evidence-age-days <n>]
+                 [--keep-runs <n>]
 ```
 
 | Subcommand | Description |
@@ -649,7 +649,6 @@ roko cache prune [--apply] [--workdir <path>]
 | `--apply` | false | Perform deletion. |
 | `--target-budget-gb` | 96 | Combined target budget across linked worktrees. |
 | `--evidence-budget-mb` | 2048 | Terminal run-evidence budget. |
-| `--context-budget-mb` | 1024 | Context-pack cache budget. |
 | `--min-age-hours` | 6 | Minimum age of incremental partitions selected under pressure. |
 | `--max-evidence-age-days` | 14 | Maximum age of terminal evidence and immutable log generations. |
 | `--keep-runs` | 10 | Number of newest terminal evidence runs always retained. |
@@ -1475,7 +1474,6 @@ roko knowledge dream run [--workdir <path>]
 roko knowledge dream report [--workdir <path>]
 roko knowledge dream schedule [--workdir <path>]
 roko knowledge dream journal [--limit <n>] [--workdir <path>]
-roko knowledge dream archive [--limit <n>] [--workdir <path>]
 ```
 
 | Subcommand | Description |
@@ -1484,7 +1482,6 @@ roko knowledge dream archive [--limit <n>] [--workdir <path>]
 | `report` | Show the latest dream report without running a new cycle. Supports `--json`. |
 | `schedule` | Show when the next dream should fire. Supports `--json`. |
 | `journal` | Display recent dream journal entries. `--limit` defaults to 10. |
-| `archive` | Display recent dream archive entries. `--limit` defaults to 10. |
 
 ### `roko knowledge custody`
 

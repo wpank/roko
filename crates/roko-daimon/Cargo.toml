@@ -12,6 +12,13 @@ description = "Daimon subsystem for affect and motivation modeling."
 [lints]
 workspace = true
 
+[features]
+# Somatic TA (somatic_ta.rs): somatic retrieval, the oracle confidence bias,
+# IIT Phi and synergy detection. Only roko-compose's daimon functor uses it,
+# so it is parked with the cross-cut functors behind roko-compose's
+# `cross-cut-functors`, which turns this on (9201, 9223).
+cross-cut-functors = []
+
 [dependencies]
 roko-core = { path = "../roko-core" }
 async-trait = { workspace = true }

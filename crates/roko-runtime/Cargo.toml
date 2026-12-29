@@ -25,6 +25,10 @@ cognitive-clock = []
 # the CLI uses them, so they are parked out of the default build (decision 12,
 # gap-7ebc4f).
 channels = ["dep:futures", "roko-core/channels"]
+# The demurrage consumer (demurrage_consumer.rs): the tick loop of roko
+# serve's knowledge-demurrage timer, which only roko-serve's parked
+# `knowledge-decay` feature starts, so it turns this on (9231, gap-8752ce).
+knowledge-decay = []
 
 [dependencies]
 async-trait = { workspace = true }

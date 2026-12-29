@@ -15,7 +15,7 @@
 //!     {run_id}/
 //!   state/          # Graph checkpoints, run status
 //!   config/         # made at startup; roko writes nothing in it
-//!   cache/          # context-pack-cache
+//!   cache/          # the red-on-base check's cached results (red-on-base/)
 //! ```
 //!
 //! [`RokoLayout`] names every path under `.roko/` that more than one place
@@ -273,7 +273,8 @@ impl RokoLayout {
         self.root.join("config")
     }
 
-    /// `.roko/cache/` — the context-pack cache.
+    /// `.roko/cache/` — cached results, such as the red-on-base check's
+    /// (`red-on-base/`).
     #[must_use]
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
@@ -596,13 +597,6 @@ impl RokoLayout {
         self.dreams_dir().join("journal.jsonl")
     }
 
-    /// `.roko/dreams/archive.jsonl` — the dream archive roko-dreams appends,
-    /// which `roko knowledge dream archive` reads.
-    #[must_use]
-    pub fn dream_archive_path(&self) -> PathBuf {
-        self.dreams_dir().join("archive.jsonl")
-    }
-
     /// `.roko/mesh/` — the knowledge mesh's peer state (roko-neuro's
     /// `MeshLayout`), which `roko knowledge sync` writes and reads.
     #[must_use]
@@ -615,13 +609,6 @@ impl RokoLayout {
     #[must_use]
     pub fn legacy_version_vectors_path(&self) -> PathBuf {
         self.neuro_dir().join("version-vectors.json")
-    }
-
-    /// `.roko/learn/context-tuning.jsonl` — how affect tuned each context
-    /// budget, which roko-neuro's context assembly appends.
-    #[must_use]
-    pub fn context_tuning_path(&self) -> PathBuf {
-        self.learn_dir().join("context-tuning.jsonl")
     }
 
     // ── per-entity paths ─────────────────────────────────────────────────
@@ -802,12 +789,6 @@ impl RokoLayout {
         self.root.join("witness.jsonl")
     }
 
-    /// `.roko/cache/context-pack-cache/` — cached context packs.
-    #[must_use]
-    pub fn context_pack_cache_dir(&self) -> PathBuf {
-        self.cache_dir().join("context-pack-cache")
-    }
-
     /// `.roko/runtime/roko.lock` — the advisory lock file.
     #[must_use]
     pub fn lock_file(&self) -> PathBuf {
@@ -903,13 +884,6 @@ impl RokoLayout {
     #[must_use]
     pub fn demo_cache_dir(&self) -> PathBuf {
         self.root.join("demo-cache")
-    }
-
-    /// `.roko/learn/gateway.jsonl` — the inference gateway's events (routing,
-    /// fallback, cache, cost), which roko-agent's `gateway_events` appends.
-    #[must_use]
-    pub fn gateway_events_path(&self) -> PathBuf {
-        self.learn_dir().join("gateway.jsonl")
     }
 
     /// `.roko/learn/error-patterns.json` — the error-pattern store a plan run
@@ -1050,14 +1024,6 @@ impl RokoLayout {
     #[must_use]
     pub fn section_outcomes_path(&self) -> PathBuf {
         self.learn_dir().join("section-outcomes.jsonl")
-    }
-
-    /// `.roko/learn/retrieval-outcomes.jsonl` — how each knowledge retrieval
-    /// fared (roko-learn's retrieval outcomes), which the dashboard's
-    /// learning view and serve's retrieval stats read.
-    #[must_use]
-    pub fn retrieval_outcomes_path(&self) -> PathBuf {
-        self.learn_dir().join("retrieval-outcomes.jsonl")
     }
 
     /// `.roko/learn/self-model/calibration.json` — the self-model's
@@ -1635,15 +1601,6 @@ mod tests {
         assert_eq!(
             layout.episodes_path(),
             PathBuf::from("/x/.roko/episodes.jsonl")
-        );
-    }
-
-    #[test]
-    fn config_and_cache_paths() {
-        let layout = RokoLayout::new("/c/.roko");
-        assert_eq!(
-            layout.context_pack_cache_dir(),
-            PathBuf::from("/c/.roko/cache/context-pack-cache")
         );
     }
 

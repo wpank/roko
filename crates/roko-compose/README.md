@@ -42,15 +42,12 @@ roko-daimon and roko-dreams serve the parked cross-cut functors.
 - `dynamic_placement` (`src/attention.rs`): orders sections for the model's attention curve.
 - `MultiPatchForager`, `SourceForagingProfile` (`src/foraging.rs`): the predictive-foraging helpers the plan path's
   context retrieval uses.
-- `BudgetPredictor` (`src/budget_predictor.rs`): predicts a task's token budget from its features and efficiency
-  history. Nothing outside the crate calls it.
 - `detect_conventions`, `ProjectConventions` (`src/conventions.rs`) and `TokenCounter` (`src/token_counter.rs`):
   project conventions and model-aware token counts, which roko's chat uses.
 
 ```rust
-use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority};
+use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority, SectionScorer};
 use roko_core::{Budget, Compose, Context};
-use roko_std::NoOpScorer;
 
 let role = PromptSection::new("role", "You are a Rust engineer.")
     .with_priority(SectionPriority::Critical)
@@ -60,7 +57,7 @@ let task = PromptSection::new("task", user_request)
     .with_priority(SectionPriority::Critical)
     .with_placement(Placement::End)
     .into_signal()?;
-let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000), &NoOpScorer, &Context::now())?;
+let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000), &SectionScorer::new(), &Context::now())?;
 ```
 
 ## Invariants and files
@@ -72,17 +69,17 @@ let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000),
   role.
 - Under budget pressure sections drop lowest priority first. A `Critical` section is never dropped: if one alone
   exceeds the budget, `PromptComposer` returns an error.
-- Files: `budget_predictor::load_or_calibrate` reads `budget-predictor.json` in the learn directory it is given, or
-  calibrates from that directory's `efficiency.jsonl`; no caller passes it one. The crate reads and writes no other
-  `.roko/` file.
+- Files: the crate reads and writes no `.roko/` file.
 
 ## Cargo features
 
 - `hdc` (default): turns on roko-neuro's `hdc` feature, and compiles `PromptComposer::with_hdc_dedup`, an opt-in
   filter of duplicate sections that no caller in the workspace turns on.
 - `cross-cut-functors` (off by default; parked, decision 9201): the cross-cut functors (`cross_cut`,
-  `memory_functor`, `daimon_functor`, `dreams_functor`, `safety_functor`, `natural_transforms`) and
-  `CrossCutArbitrator`. Nothing outside the crate calls them (decision 9223).
+  `memory_functor`, `daimon_functor`, `dreams_functor`, `safety_functor`, `natural_transforms`),
+  `CrossCutArbitrator` with the arbitration it runs (`auction`), and `ComposeError` (`error`), which only the
+  functors return. Nothing outside the crate calls them (decision 9223). It turns on roko-daimon's own
+  `cross-cut-functors` feature, for the somatic TA the daimon functor reads.
 
 ## Testing
 

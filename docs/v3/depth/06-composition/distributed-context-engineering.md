@@ -256,9 +256,8 @@ Three evaluation dimensions per section:
 - **Generator-aware utility:** Does the specific model benefit from this section?
 
 This framework enables targeted pruning -- removing sections that are redundant
-or harmful rather than globally reducing context. It maps directly to Roko's
-`SectionInfluence` struct in the budget learning system (see
-`token-budget-management.md`).
+or harmful rather than globally reducing context. It is the leave-one-out section
+influence that `token-budget-management.md` designs; no roko code computes it.
 
 ---
 

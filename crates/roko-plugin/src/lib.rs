@@ -5,7 +5,7 @@
     clippy::explicit_into_iter_loop,
     clippy::unnecessary_literal_bound
 )]
-//! Plugin SDK for Roko event sources and feedback collectors.
+//! Plugin SDK for Roko event sources.
 
 pub mod manifest;
 pub mod registry;
@@ -38,37 +38,6 @@ pub type SignalSender = Sender<Signal>;
 /// the payload. Dropping all senders causes the event source's `start` loop to
 /// exit cleanly.
 pub type GitHubEventSender = mpsc::Sender<Signal>;
-
-/// Outcome reported by a feedback collector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum FeedbackOutcome {
-    /// The original work was accepted.
-    Approved,
-    /// The original work was rejected.
-    Rejected,
-    /// The original work received comments but no final verdict.
-    Commented,
-    /// The collector did not produce a meaningful signal.
-    Ignored,
-    /// The original work was merged.
-    Merged,
-}
-
-/// Feedback emitted by collectors when they observe the outcome of past work.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FeedbackSignal {
-    /// Identifier of the original episode being reported on.
-    pub original_episode_id: String,
-    /// External service the feedback was collected from.
-    pub service: String,
-    /// Collector outcome for the original episode.
-    pub outcome: FeedbackOutcome,
-    /// Arbitrary structured metadata supplied by the service.
-    pub metadata: Value,
-    /// Time the feedback was observed.
-    pub timestamp: DateTime<Utc>,
-}
 
 /// Kinds of event sources supported by the plugin SDK.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -700,26 +669,7 @@ async fn flush_pending_file_watch_signals(
     Ok(())
 }
 
-/// Periodically collects outcomes for previously emitted work.
-///
-/// Collectors poll external systems like GitHub, Slack, or CI at a fixed
-/// cadence and return typed feedback for any results found since the last run.
-#[async_trait]
-pub trait FeedbackCollector: Send + Sync + 'static {
-    /// Human-readable collector name.
-    fn name(&self) -> &str;
-
-    /// Services this collector talks to, such as `["github", "slack"]`.
-    fn services(&self) -> Vec<String>;
-
-    /// Poll interval for this collector.
-    fn interval(&self) -> std::time::Duration;
-
-    /// Collect feedback observed since the given timestamp.
-    async fn collect(&self, since: DateTime<Utc>) -> Result<Vec<FeedbackSignal>>;
-}
-
-/// Top-level plugin metadata plus the event sources and feedback collectors it exposes.
+/// Top-level plugin metadata plus the event sources it exposes.
 pub struct PluginManifest {
     /// Human-readable plugin name.
     pub name: String,
@@ -727,8 +677,6 @@ pub struct PluginManifest {
     pub version: String,
     /// Event sources exposed by the plugin.
     pub event_sources: Vec<Box<dyn EventSource>>,
-    /// Feedback collectors exposed by the plugin.
-    pub feedback_collectors: Vec<Box<dyn FeedbackCollector>>,
 }
 
 /// Fluent builder for [`PluginManifest`].
@@ -736,7 +684,6 @@ pub struct PluginBuilder {
     name: String,
     version: String,
     event_sources: Vec<Box<dyn EventSource>>,
-    feedback_collectors: Vec<Box<dyn FeedbackCollector>>,
 }
 
 impl PluginBuilder {
@@ -746,7 +693,6 @@ impl PluginBuilder {
             name: name.into(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             event_sources: Vec::new(),
-            feedback_collectors: Vec::new(),
         }
     }
 
@@ -759,22 +705,12 @@ impl PluginBuilder {
         self
     }
 
-    /// Add a feedback collector to the plugin.
-    pub fn feedback_collector<T>(mut self, collector: T) -> Self
-    where
-        T: FeedbackCollector,
-    {
-        self.feedback_collectors.push(Box::new(collector));
-        self
-    }
-
     /// Build the final plugin manifest.
     pub fn build(self) -> PluginManifest {
         PluginManifest {
             name: self.name,
             version: self.version,
             event_sources: self.event_sources,
-            feedback_collectors: self.feedback_collectors,
         }
     }
 }
@@ -791,7 +727,6 @@ mod tests {
     use tokio::time::{sleep, timeout};
 
     struct DummyEventSource;
-    struct DummyFeedbackCollector;
 
     #[test]
     fn file_watch_classifies_rename_distinctly() {
@@ -818,31 +753,6 @@ mod tests {
             sender.send(signal).await.expect("signal should be sent");
             cancel.cancelled().await;
             Ok(())
-        }
-    }
-
-    #[async_trait]
-    impl FeedbackCollector for DummyFeedbackCollector {
-        fn name(&self) -> &str {
-            "dummy-feedback"
-        }
-
-        fn services(&self) -> Vec<String> {
-            vec!["github".to_string(), "slack".to_string()]
-        }
-
-        fn interval(&self) -> Duration {
-            Duration::from_secs(60)
-        }
-
-        async fn collect(&self, _since: DateTime<Utc>) -> Result<Vec<FeedbackSignal>> {
-            Ok(vec![FeedbackSignal {
-                original_episode_id: "episode-123".to_string(),
-                service: "github".to_string(),
-                outcome: FeedbackOutcome::Approved,
-                metadata: json!({ "reviewer": "alice" }),
-                timestamp: DateTime::<Utc>::UNIX_EPOCH,
-            }])
         }
     }
 
@@ -1114,25 +1024,6 @@ mod tests {
             .expect("filtering loop should exit cleanly");
     }
 
-    #[tokio::test]
-    async fn feedback_collector_is_object_safe() {
-        let collector: Box<dyn FeedbackCollector> = Box::new(DummyFeedbackCollector);
-        assert_eq!(collector.name(), "dummy-feedback");
-        assert_eq!(collector.services(), vec!["github", "slack"]);
-        assert_eq!(collector.interval(), Duration::from_secs(60));
-
-        let feedback = collector
-            .collect(DateTime::<Utc>::UNIX_EPOCH)
-            .await
-            .expect("collector should succeed");
-        assert_eq!(feedback.len(), 1);
-        assert_eq!(feedback[0].original_episode_id, "episode-123");
-        assert_eq!(feedback[0].service, "github");
-        assert_eq!(feedback[0].outcome, FeedbackOutcome::Approved);
-        assert_eq!(feedback[0].metadata, json!({ "reviewer": "alice" }));
-        assert_eq!(feedback[0].timestamp, DateTime::<Utc>::UNIX_EPOCH);
-    }
-
     async fn wait_for_watch_event(
         receiver: &mut tokio::sync::mpsc::Receiver<Signal>,
         expected_path: &str,
@@ -1179,14 +1070,11 @@ mod tests {
     fn plugin_builder_supports_fluent_api() {
         let manifest = PluginBuilder::new("my-plugin")
             .event_source(DummyEventSource)
-            .feedback_collector(DummyFeedbackCollector)
             .build();
 
         assert_eq!(manifest.name, "my-plugin");
         assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(manifest.event_sources.len(), 1);
-        assert_eq!(manifest.feedback_collectors.len(), 1);
         assert_eq!(manifest.event_sources[0].name(), "dummy");
-        assert_eq!(manifest.feedback_collectors[0].name(), "dummy-feedback");
     }
 }

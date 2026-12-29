@@ -22,10 +22,33 @@ use roko_core::{
 };
 use roko_fs::FileSubstrate;
 use roko_gate::{BuildSystem, CompileGate, GatePayload};
-use roko_std::NoOpScorer;
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::fs;
+
+/// A scorer that rates every prompt section neutral, so the composer keeps
+/// sections by priority and placement alone.
+struct NeutralScorer;
+
+impl roko_core::Cell for NeutralScorer {
+    fn cell_id(&self) -> &str {
+        "neutral-scorer"
+    }
+
+    fn cell_name(&self) -> &str {
+        "NeutralScorer"
+    }
+
+    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
+        vec![roko_core::ProtocolId::Score]
+    }
+}
+
+impl roko_core::traits::Score for NeutralScorer {
+    fn score(&self, _signal: &Signal, _ctx: &Context) -> roko_core::Score {
+        roko_core::Score::NEUTRAL
+    }
+}
 
 /// An episode policy: every gate verdict gets logged as an Episode signal
 /// whose body records {task_id, verdict, timestamp}.
@@ -144,7 +167,7 @@ async fn coding_agent_full_loop() {
         .compose(
             &sections,
             &Budget::tokens(10_000),
-            &NoOpScorer,
+            &NeutralScorer,
             &Context::now(),
         )
         .unwrap();
@@ -336,7 +359,12 @@ async fn exec_agent_integrates_with_composer() {
     let sec_id = sec.id;
 
     let prompt = composer
-        .compose(&[sec], &Budget::unlimited(), &NoOpScorer, &Context::at(0))
+        .compose(
+            &[sec],
+            &Budget::unlimited(),
+            &NeutralScorer,
+            &Context::at(0),
+        )
         .unwrap();
 
     // ExecAgent with `cat` echoes the prompt back.

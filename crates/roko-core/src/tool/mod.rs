@@ -17,7 +17,7 @@
 //!   as the `tools[]` field of their API request and run the full
 //!   tool-call loop locally.
 //!
-//! The same 16 canonical tools (§36.b) are built in `roko-std`; their
+//! The same 15 canonical tools (§36.b) are built in `roko-std`; their
 //! [`ToolDef`]s register into a `StaticToolRegistry` (§36.9) that both
 //! backend families consult.
 //!

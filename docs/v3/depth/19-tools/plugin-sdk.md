@@ -25,7 +25,7 @@ resolves plugins, and runs nothing itself:
 - `src/registry.rs` -- the signed extension package contract: `build_signed_package`,
   `validate_signed_package`, `validate_resolved_registry_graph` and the WASM ABI check
 - `src/lib.rs` -- the `EventSource` trait with `CronEventSource`, `FileWatchEventSource` and
-  `GitHubEventSource`, the `FeedbackCollector` trait, and `PluginBuilder`
+  `GitHubEventSource`, and `PluginBuilder`
 
 `PluginTier` and `PluginCapability` are defined in `crates/roko-core/src/plugin.rs` and
 re-exported. The crate has no tool registry, trigger protocol or dependency module of its own:
@@ -176,9 +176,8 @@ pub trait EventSource: Send + Sync + 'static {
 
 `CronEventSource` (from `[scheduler]`) and `FileWatchEventSource` (from `[watcher]`, or a list
 of paths) are what `roko serve`'s scheduler, file watcher and trigger runtime run.
-`GitHubEventSource`, the `FeedbackCollector` trait and `PluginBuilder` have no caller outside
-the crate's tests. A plugin manifest cannot declare an event source
-([section 12](../../19-TOOLS-PLUGINS.md#12-event-sources-and-feedback-collectors)).
+`GitHubEventSource` and `PluginBuilder` have no caller outside the crate's tests. A plugin manifest cannot declare an event source
+([section 12](../../19-TOOLS-PLUGINS.md#12-event-sources)).
 
 ---
 
@@ -200,7 +199,7 @@ roko config plugins publish <dir> --publisher <id> # sign a WASM extension and p
 |---|---|
 | Plugin manifest and resolution | `crates/roko-plugin/src/manifest.rs` |
 | Signed registry contract | `crates/roko-plugin/src/registry.rs` |
-| Event sources and feedback collectors | `crates/roko-plugin/src/lib.rs` |
+| Event sources and `PluginBuilder` | `crates/roko-plugin/src/lib.rs` |
 | Tier and capability types | `crates/roko-core/src/plugin.rs` |
 | Plugin loader and declarative tool handlers | `crates/roko-cli/src/runner/extension_loader.rs` |
 | Registry install and publish | `crates/roko-cli/src/runner/extension_registry.rs` |

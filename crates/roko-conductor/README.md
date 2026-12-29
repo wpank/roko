@@ -47,8 +47,7 @@ that names the watcher. `[conductor] supervise = false` turns supervision off.
 - `Nudge` and `ForceAdvance` are not carried out on a Graph run.
 - With a metric registry attached (`attach_metrics`), each evaluation is counted on `/metrics` as well as in
   tracing.
-- It reads and writes no `.roko/` file. The threshold learner lives as long as its conductor:
-  `ThresholdLearner::load_or_new` and `save` exist, but nothing calls them.
+- It reads and writes no `.roko/` file. The threshold learner lives as long as its conductor.
 
 ## Cargo features
 

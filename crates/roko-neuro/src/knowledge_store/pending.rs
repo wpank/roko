@@ -9,8 +9,8 @@
 //! (`[learning] guarded_commit = "off"`) confirms at once, as before.
 
 use std::collections::{BTreeSet, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -113,21 +113,12 @@ impl KnowledgeStore {
             return Ok(());
         }
         let path = self.pending_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-        }
         let mut text = String::new();
         for row in rows {
             text.push_str(&serde_json::to_string(row).context("serialize a held confirmation")?);
             text.push('\n');
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .with_context(|| format!("open {}", path.display()))?;
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
+        super::append_rows(&path, text.as_bytes())
             .with_context(|| format!("append to {}", path.display()))
     }
 

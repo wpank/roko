@@ -588,6 +588,7 @@ fn full_lifecycle_replay() {
         &DashboardEvent::PlanCompleted {
             plan_id: "lc".into(),
             success: true,
+            outcome: None,
         },
         1000,
     );

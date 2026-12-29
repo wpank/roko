@@ -8,8 +8,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
-use std::path::Path;
 
 /// EMA smoothing factor. 0.1 means recent observations weigh more heavily.
 const DEFAULT_ALPHA: f64 = 0.1;
@@ -134,35 +132,6 @@ impl ThresholdLearner {
             default_restart: DEFAULT_RESTART_THRESHOLD,
             default_fail: DEFAULT_FAIL_THRESHOLD,
         }
-    }
-
-    /// Load from a JSON file, or create new if missing/corrupt.
-    pub fn load_or_new(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
-    }
-
-    /// Save to a JSON file (atomic write).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the snapshot cannot be serialized or the file
-    /// system operations fail.
-    pub fn save(&self, path: &Path) -> Result<(), std::io::Error> {
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(json.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
     }
 
     /// Record an intervention outcome and update the corresponding threshold.
@@ -364,31 +333,6 @@ mod tests {
 
         let rate = learner.effectiveness_rate("test").unwrap();
         assert!((rate - 0.7).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn persistence_round_trip() {
-        let dir = tempfile::tempdir().expect("create tempdir");
-        let path = dir.path().join("conductor-thresholds.json");
-
-        let mut learner = ThresholdLearner::new();
-        for i in 0..15 {
-            learner.record_outcome(InterventionOutcome {
-                watcher_name: "ghost-turn".to_string(),
-                severity_at_fire: 0.7,
-                decision_label: "restart".to_string(),
-                task_improved: true,
-                recorded_at_ms: i * 1000,
-            });
-        }
-        learner.save(&path).expect("save");
-
-        let loaded = ThresholdLearner::load_or_new(&path);
-        assert_eq!(loaded.total_observations(), 15);
-        assert_eq!(
-            loaded.effectiveness_rate("ghost-turn"),
-            learner.effectiveness_rate("ghost-turn")
-        );
     }
 
     #[test]

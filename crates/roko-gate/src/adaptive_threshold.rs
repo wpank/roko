@@ -12,7 +12,7 @@ use roko_core::config::AgentThresholds;
 use roko_core::config::GatesConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 /// Default EMA decay factor. 0.1 means recent observations weigh more heavily.
@@ -401,26 +401,15 @@ impl AdaptiveThresholds {
         Self::load(path).unwrap_or_default()
     }
 
-    /// Save to a JSON file (atomic write).
+    /// Save to a JSON file, replacing it atomically
+    /// ([`roko_core::io::atomic_write_json`]).
     ///
     /// # Errors
     ///
-    /// Returns an error if the snapshot cannot be serialized, the parent
-    /// directory cannot be created, or the temporary/output files cannot be
-    /// written and renamed atomically.
+    /// Returns an error if the snapshot cannot be serialized, or the file
+    /// cannot be written and published.
     pub fn save(&self, path: &Path) -> Result<(), std::io::Error> {
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        let mut tmp_file = std::fs::File::create(&tmp)?;
-        tmp_file.write_all(json.as_bytes())?;
-        tmp_file.sync_all()?;
-        drop(tmp_file);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        roko_core::io::atomic_write_json(path, self)
     }
 
     /// Return the current threshold for a rung.

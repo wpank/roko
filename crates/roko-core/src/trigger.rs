@@ -610,7 +610,8 @@ impl TriggerBinding {
 
     // ── TOML persistence ─────────────────────────────────────────────────
 
-    /// Serialize this binding to TOML and write it to `path`.
+    /// Serialize this binding to TOML and replace the file at `path` with
+    /// it, atomically ([`crate::io::atomic_write_bytes`]).
     ///
     /// Creates parent directories if they do not exist.
     ///
@@ -619,15 +620,10 @@ impl TriggerBinding {
     /// Returns an I/O error if serialization or writing fails.
     pub fn save_to_file(&self, path: &Path) -> io::Result<()> {
         self.validate()?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let toml_str = toml::to_string_pretty(self).map_err(|e| {
             io::Error::new(io::ErrorKind::InvalidData, format!("TOML serialize: {e}"))
         })?;
-        let temporary = path.with_extension("toml.tmp");
-        fs::write(&temporary, toml_str)?;
-        fs::rename(temporary, path)
+        crate::io::atomic_write_bytes(path, toml_str.as_bytes())
     }
 
     /// Deserialize a `TriggerBinding` from a TOML file at `path`.
@@ -1043,6 +1039,31 @@ mod tests {
         assert_eq!(loaded.name, "my-trigger");
         assert_eq!(loaded.graph, "plans/cron-job.toml");
         assert!(loaded.enabled);
+    }
+
+    /// bug-c5c5c5: a binding is replaced through `roko_core::io`'s atomic
+    /// write, which stages each write in a file of its own: a staging file
+    /// that another writer of the same binding is still writing is neither
+    /// overwritten nor renamed into place.
+    #[test]
+    fn saving_a_binding_leaves_another_writers_staging_file_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("deploy.toml");
+        let theirs = dir.path().join("deploy.toml.tmp");
+        std::fs::write(&theirs, "name = \"half a bind").expect("another writer's staging file");
+
+        TriggerBinding::new("deploy", TriggerKind::Manual, "g")
+            .save_to_file(&path)
+            .expect("save");
+
+        assert_eq!(
+            std::fs::read_to_string(&theirs).expect("their staging file is still there"),
+            "name = \"half a bind"
+        );
+        assert_eq!(
+            TriggerBinding::load_from_file(&path).expect("load").name,
+            "deploy"
+        );
     }
 
     #[test]

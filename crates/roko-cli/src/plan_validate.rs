@@ -463,8 +463,9 @@ impl<'a> PlanChecks<'a> {
             } else {
                 &alone
             };
+            let beside = outputs_beside(tasks_path, content, workdir, plan_outputs);
             if let Ok(ref_diagnostics) =
-                file_reference_diagnostics(tasks_path, content, workdir, plan_outputs)
+                file_reference_diagnostics(tasks_path, content, workdir, plan_outputs, &beside)
             {
                 plan.diagnostics.extend(ref_diagnostics);
             }
@@ -477,6 +478,7 @@ impl<'a> PlanChecks<'a> {
                     plan_dir,
                     roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
                     plan_outputs,
+                    &beside,
                 ) {
                     // `content` is the plan's tasks.toml, read from
                     // `tasks_path` or about to be saved there, so whether that
@@ -2864,6 +2866,46 @@ pub fn collect_plan_output_paths(tasks_files: &[PathBuf]) -> PlanOutputs {
     outputs
 }
 
+/// What the plans beside the one whose tasks.toml is `content`, at
+/// `tasks_path`, write, in its own set (the directory above its own), for
+/// the plans its tasks depend on (`depends_on_plan`) that `plan_outputs`,
+/// what this check counts, leaves out: `plan run plans/b` checks `b` alone.
+/// A read one of them writes is refused all the same, since such a run does
+/// not run that plan first, but the refusal names it and how to run the set
+/// (gap-d3a273). The set is read only when a task depends on such a plan,
+/// and never when it is `workdir` itself or outside it.
+fn outputs_beside(
+    tasks_path: &Path,
+    content: &str,
+    workdir: &Path,
+    plan_outputs: &PlanOutputs,
+) -> PlanOutputs {
+    let Ok(parsed) = toml::from_str::<Value>(content) else {
+        return PlanOutputs::new();
+    };
+    let left_out: BTreeSet<String> = collect_task_path_references(&parsed)
+        .into_iter()
+        .flat_map(|task| task.depends_on_plan)
+        .filter(|plan| !plan_outputs.contains_key(plan))
+        .collect();
+    if left_out.is_empty() {
+        return PlanOutputs::new();
+    }
+    let set = tasks_path.parent().and_then(Path::parent);
+    let (Some(set), Ok(root)) = (set, workdir.canonicalize()) else {
+        return PlanOutputs::new();
+    };
+    let in_workspace = set
+        .canonicalize()
+        .is_ok_and(|set| set != root && set.starts_with(&root));
+    if !in_workspace {
+        return PlanOutputs::new();
+    }
+    let mut outputs = collect_plan_output_paths(&collect_tasks_files(set).unwrap_or_default());
+    outputs.retain(|plan, _| left_out.contains(plan));
+    outputs
+}
+
 /// [`collect_plan_output_paths`] of the plans under `dir`, as `plan
 /// validate` and `plan run` find them ([`collect_tasks_files`]), with
 /// `content` read as the tasks.toml at `tasks_path`, one of them or about to
@@ -2921,10 +2963,17 @@ fn dependency_created_paths(
     created
 }
 
+/// The lint's finding for `file_path`, a read prerequisite of task `task_id`
+/// of plan `plan_id` that is not there and that nothing the check counts
+/// writes: PLAN_030 when it lies in a crate or package the workspace does not
+/// have, else PLAN_031. `written_beside` names the plan beside it that writes
+/// the file and the command that runs the set, when a plan the task depends
+/// on that the check leaves out writes it (gap-d3a273).
 fn missing_prerequisite_diagnostic(
     plan_id: &str,
     task_id: &str,
     file_path: &str,
+    written_beside: Option<(&str, String)>,
     existing_crates: &HashSet<String>,
     existing_packages: &HashSet<String>,
 ) -> Diagnostic {
@@ -2938,7 +2987,22 @@ fn missing_prerequisite_diagnostic(
         _ => None,
     };
 
-    let diagnostic = if let Some((kind, name, root)) = missing_workspace_root {
+    let diagnostic = if let Some((writer, run_the_set)) = written_beside {
+        Diagnostic::new(
+            if missing_workspace_root.is_some() {
+                &rules::PLAN_030
+            } else {
+                &rules::PLAN_031
+            },
+            Some(plan_id.to_string()),
+            Some(task_id.to_string()),
+            format!(
+                "task '{task_id}' requires prerequisite '{file_path}', which plan '{writer}' \
+                 writes, and this check does not include plan '{writer}'; run '{writer}' \
+                 first, or run the set: `{run_the_set}`"
+            ),
+        )
+    } else if let Some((kind, name, root)) = missing_workspace_root {
         Diagnostic::new(
             &rules::PLAN_030,
             Some(plan_id.to_string()),
@@ -2973,6 +3037,7 @@ fn file_reference_diagnostics(
     content: &str,
     workdir: &Path,
     plan_output_paths: &PlanOutputs,
+    beside: &PlanOutputs,
 ) -> Result<Vec<Diagnostic>> {
     let parsed: Value =
         toml::from_str(content).with_context(|| format!("parse TOML {}", tasks_path.display()))?;
@@ -2996,10 +3061,23 @@ fn file_reference_diagnostics(
                 continue;
             }
 
+            let written_beside = roko_cli::plan_policy::plan_beside_that_writes(
+                &task.depends_on_plan,
+                prerequisite,
+                beside,
+            )
+            .map(|writer| {
+                let plan_dir = tasks_path.parent().unwrap_or_else(|| Path::new("."));
+                (
+                    writer,
+                    roko_cli::plan_policy::run_the_set(workdir, plan_dir),
+                )
+            });
             diagnostics.push(missing_prerequisite_diagnostic(
                 &plan_id,
                 &task.task_id,
                 prerequisite,
+                written_beside,
                 &existing_crates,
                 &existing_packages,
             ));
@@ -3038,7 +3116,13 @@ fn collect_workspace_package_names(workdir: &Path, root_dir_name: &str) -> HashS
 pub fn validate_file_references(tasks_path: &Path, workdir: &Path) -> Result<Vec<Diagnostic>> {
     let content = std::fs::read_to_string(tasks_path)
         .with_context(|| format!("read {}", tasks_path.display()))?;
-    file_reference_diagnostics(tasks_path, &content, workdir, &HashMap::new())
+    file_reference_diagnostics(
+        tasks_path,
+        &content,
+        workdir,
+        &HashMap::new(),
+        &HashMap::new(),
+    )
 }
 
 /// Phrases that indicate ungrounded generation in an existing workspace.
@@ -4813,5 +4897,65 @@ depends_on = ["T1"]
   ✗ 2 errors  fix them in plans/reads/tasks.toml, then run it again
   Nothing ran; your checkout is unchanged."
         );
+    }
+
+    /// gap-d3a273: plan `b` reads `b-input.md`, which plan `a`, beside it in
+    /// `plans/`, writes, and `b` depends on `a`. Checked alone, as `plan run
+    /// plans/b` and serve's run of `b` check it, `b` is still refused: the
+    /// run would not run `a` first. The refusal, and the lint's warning for
+    /// the same file, say the file comes from plan `a`, which this run or
+    /// check leaves out, and how to run the set. The set checks clean.
+    #[test]
+    fn a_plan_run_alone_names_the_plan_that_writes_its_read() {
+        let temp = TempDir::new().unwrap();
+        let plans = temp.path().join("plans");
+        for (plan, tasks) in [
+            (
+                "a",
+                "[meta]\nplan = \"a\"\n\n[[task]]\nid = \"T1\"\ntitle = \"Write the input\"\n\
+                 role = \"implementer\"\nfiles = [\"b-input.md\"]\n\
+                 verify = [{ phase = \"usage\", command = \"test -f b-input.md\" }]\n",
+            ),
+            (
+                "b",
+                "[meta]\nplan = \"b\"\n\n[[task]]\nid = \"T1\"\ntitle = \"Summarize the input\"\n\
+                 role = \"implementer\"\nfiles = [\"b-summary.md\"]\ndepends_on_plan = [\"a\"]\n\
+                 verify = [{ phase = \"usage\", command = \"test -f b-summary.md\" }]\n\n\
+                 [task.context]\nread_files = [{ path = \"b-input.md\", why = \"plan a writes it\" }]\n",
+            ),
+        ] {
+            fs::create_dir_all(plans.join(plan)).unwrap();
+            fs::write(plans.join(plan).join("tasks.toml"), tasks).unwrap();
+        }
+        let findings = |report: &ValidationReport| -> Vec<String> {
+            report
+                .plans
+                .iter()
+                .flat_map(|plan| &plan.diagnostics)
+                .map(|diagnostic| format!("{:?} {diagnostic}", diagnostic.severity))
+                .collect()
+        };
+
+        let alone =
+            validate_plans_dir_with_workdir(&plans.join("b"), None, Some(temp.path())).unwrap();
+        assert_eq!(
+            findings(&alone),
+            [
+                "Warning PLAN_031 [T1]: task 'T1' requires prerequisite 'b-input.md', which plan \
+                 'a' writes, and this check does not include plan 'a'; run 'a' first, or run the \
+                 set: `roko plan run plans`"
+            ]
+        );
+        assert_eq!(
+            findings(&alone.as_refusal()),
+            [
+                "Error PLAN_CONTEXT_MISSING [T1]: declared context file `b-input.md` does not \
+                 exist yet: plan `a`, which this task depends on, writes it, and this run does \
+                 not include `a`; run `a` first, or run the set: `roko plan run plans`"
+            ]
+        );
+
+        let set = validate_plans_dir_with_workdir(&plans, None, Some(temp.path())).unwrap();
+        assert_eq!(findings(&set), Vec::<String>::new());
     }
 }

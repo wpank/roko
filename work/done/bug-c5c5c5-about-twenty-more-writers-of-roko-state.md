@@ -2,15 +2,16 @@
 id = "bug-c5c5c5"
 kind = "bug"
 title = "About twenty more writers of roko state hand-roll a fixed-name temp file and rename instead of roko_core::io's atomic write"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-serve", "roko-learn", "roko-core", "roko-runtime", "roko-cli", "roko-gate", "roko-conductor", "roko-agent"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "89cd14415"
 source = "found while fixing bug-4d81e5 (refactor round 3, 2026-12-28)"
 discovered_from = "item:bug-4d81e5"
 anchors = ["crates/roko-serve/src/state.rs", "crates/roko-serve/src/trigger_runtime.rs", "crates/roko-runtime/src/event_log.rs", "crates/roko-runtime/src/process.rs", "crates/roko-cli/src/credentials.rs", "crates/roko-learn/src/skill_library.rs", "crates/roko-gate/src/adaptive_threshold.rs", "crates/roko-agent/src/process/registry.rs"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-4d81e5"], supersedes = [
 
 [[verify]]
 command = "! grep -rnE 'with_extension\\(\"(json|token|snap|jsonl|toml)\\.tmp\"\\)' crates/ --include='*.rs'"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:09:39Z"
+commit = "89cd14415"
+forced = false
+evidence = "0e6bc030a to 89cd14415, one commit per crate (roko-agent, roko-cli, roko-conductor, roko-core, roko-gate, roko-learn, roko-runtime, roko-serve): the 17 hand-rolled fixed-staging-name writers the grep listed go through roko_core::io (atomic_write_json, atomic_write_bytes and its async form, atomic_write_owner_only for credentials.json), formats, paths and permissions unchanged; ThresholdLearner::save and load_or_new, which only their own test called, are deleted with it; AdaptiveThresholds::save stays (tests of roko-cli and roko-serve seed fixtures with it) and writes through the helper; the two tests that checked the old staging name look for any staging file. None was skipped: no file format or path an older binary depends on changed, since every scanner of these directories reads only .json or .toml files and nothing looks for the old staging names. Red first: the verify grep found 19 lines on main and finds none now; saving_a_binding_leaves_another_writers_staging_file_alone found another writer staging file consumed and passes now. rcargo test: roko-agent 2254, roko-cli 4448 (80 binaries, learning_wiring_census 4/4), roko-conductor 226, roko-core 2039, roko-gate 617, roko-learn 1219, roko-runtime 211, roko-serve 1167, roko-fs 161 passed, 0 failed; workspace clippy -D warnings and nightly fmt clean. Writers outside the grep are bug-8c6119; the dead SkillLibrary and PlaybookRules stores are find-2630b0."
 +++
 
 ## Problem

@@ -931,7 +931,11 @@ impl EventConsumer for DashboardEventBridge {
                         task_id: workflow_task_id(run_id),
                         outcome: workflow_outcome_label(outcome),
                     },
-                    DashboardEvent::PlanCompleted { plan_id, success },
+                    DashboardEvent::PlanCompleted {
+                        plan_id,
+                        success,
+                        outcome: None,
+                    },
                 ]
             }
             _ => Vec::new(),
@@ -1131,8 +1135,9 @@ pub fn validate_showcase_mode(config: &RokoConfig, passphrase_hash: Option<&str>
 /// auth off no JWT is checked, so the app id plays no part there.
 ///
 /// Every serve start checks this before it listens: [`ServerBuilder`] (behind
-/// `roko serve`, which `roko serve --detach` starts as a child),
-/// [`run_server_with_state`] and `roko daemon`.
+/// `roko serve`, which `roko serve --detach` starts as a child) and `roko
+/// daemon`, and [`run_server_with_state`] before it serves on the listener it
+/// is given.
 ///
 /// # Errors
 ///
@@ -1179,15 +1184,27 @@ pub fn validate_bind_safety(addr: &str, serve: &ServeConfig) -> Result<()> {
     );
 }
 
-/// Run the HTTP server against an already constructed [`AppState`].
+/// Run the HTTP server against an already constructed [`AppState`], on a
+/// listener the caller bound.
+///
+/// A caller that wants a free port binds `127.0.0.1:0` and reads the port
+/// from the listener before handing it over, so nothing else can take the
+/// port in between, as it can when a port is probed, released and bound
+/// again.
 ///
 /// # Errors
 ///
-/// Returns an error if the listener cannot bind to `bind:port` or if the
-/// Axum server exits with an error.
-pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) -> Result<()> {
+/// Returns an error if the state's config or the listener's address is
+/// refused, or if the Axum server exits with an error.
+pub async fn run_server_with_state(state: Arc<AppState>, listener: TcpListener) -> Result<()> {
+    let local_addr = listener
+        .local_addr()
+        .context("read the address the listener is bound to")?;
+    let bind = local_addr.ip().to_string();
+    let bind = bind.as_str();
     // Validation is the first operation: an invalid caller-constructed state
-    // must not restore snapshots, start workers/watchers, or touch a listener.
+    // must not restore snapshots, start workers/watchers, or serve on the
+    // listener.
     let mut roko_config = state.load_roko_config().as_ref().clone();
     normalize_serve_dispatch_config(&mut roko_config)?;
     roko_config.server.bind = bind.to_string();
@@ -1198,7 +1215,7 @@ pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) 
         ..state.config_overrides().as_ref().clone()
     });
 
-    let addr = format!("{bind}:{port}");
+    let addr = local_addr.to_string();
     validate_bind_safety(&addr, &roko_config.serve)?;
     let passphrase_hash = std::env::var(PASSPHRASE_HASH_ENV).ok();
     validate_showcase_mode(&roko_config, passphrase_hash.as_deref())?;
@@ -1238,14 +1255,9 @@ pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) 
         roko_config.serve.auth.clone(),
     );
     let trigger_tls = trigger_tls::load(state.as_ref()).await?;
-    let listener = TcpListener::bind(&addr)
-        .await
-        .with_context(|| format!("bind to {addr}"))?;
-    if let Ok(local_addr) = listener.local_addr() {
-        state
-            .terminal_sessions
-            .configure_server_env_from_addr(local_addr, &roko_config);
-    }
+    state
+        .terminal_sessions
+        .configure_server_env_from_addr(local_addr, &roko_config);
     let telemetry_observer = telemetry_observer::start_periodic_telemetry_observer(state.as_ref());
 
     let scheme = if trigger_tls.is_some() {
@@ -1680,6 +1692,14 @@ fn scan_knowledge_entries(
 /// `BridgeDedup` breaks the cycle by tracking which sequence numbers on each
 /// bus were produced by a bridge. The other bridge skips those seqs.
 ///
+/// A bridge marks the seq its event takes while it publishes, under the lock
+/// the other bridge's check takes ([`Self::publish_to_hub`],
+/// [`Self::publish_to_server`]), so the check, which can only see the event
+/// once it is published, waits until the mark is in. Marked after the
+/// publish, an event the other bridge read first went back as a second copy:
+/// a Graph run's try had its cost row twice in `events.jsonl` and the run's
+/// index, and serve's run summary charged the try twice (bug-6fddf2).
+///
 /// The sets are bounded: once an entry is consumed (checked + removed) or the
 /// set exceeds `MAX_TRACKED`, the oldest entries are drained.
 #[derive(Clone)]
@@ -1703,12 +1723,18 @@ impl BridgeDedup {
         }
     }
 
-    /// Record a StateHub seq as bridge-produced. Called by Bridge A.
-    fn mark_dashboard_seq(&self, seq: u64) {
+    /// Publish `event` on the StateHub as Bridge A, its seq marked as
+    /// bridge-produced before Bridge B can check it.
+    fn publish_to_hub(&self, sender: &StateHubSender, event: DashboardEvent) {
         let mut set = self
             .dashboard_seqs
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        Self::track(&mut set, sender.publish(event));
+    }
+
+    /// Record `seq` in a bridge's `set`, which is drained when full.
+    fn track(set: &mut HashSet<u64>, seq: u64) {
         if set.len() >= Self::MAX_TRACKED {
             set.clear();
         }
@@ -1725,13 +1751,11 @@ impl BridgeDedup {
         set.remove(&seq)
     }
 
-    /// Record an EventBus seq as bridge-produced. Called by Bridge B.
-    fn mark_server_seq(&self, seq: u64) {
+    /// Publish `event` on the EventBus as Bridge B, its seq marked as
+    /// bridge-produced before Bridge A can check it.
+    fn publish_to_server(&self, bus: &crate::event_bus::EventBus<ServerEvent>, event: ServerEvent) {
         let mut set = self.server_seqs.lock().unwrap_or_else(|e| e.into_inner());
-        if set.len() >= Self::MAX_TRACKED {
-            set.clear();
-        }
-        set.insert(seq);
+        Self::track(&mut set, bus.publish(event));
     }
 
     /// Check if an EventBus seq was bridge-produced. Called by Bridge A.
@@ -1843,8 +1867,7 @@ fn start_state_hub_bridge(state: Arc<AppState>, dedup: BridgeDedup) -> JoinHandl
                         continue;
                     }
                     if let Some(event) = server_event_to_dashboard(&envelope.payload) {
-                        let dashboard_seq = sender.publish(event);
-                        dedup.mark_dashboard_seq(dashboard_seq);
+                        dedup.publish_to_hub(&sender, event);
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -1867,9 +1890,14 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
         ServerEvent::PlanSetLoaded { plans } => Some(DashboardEvent::PlanSetLoaded {
             plans: plans.clone(),
         }),
-        ServerEvent::PlanCompleted { plan_id, success } => Some(DashboardEvent::PlanCompleted {
+        ServerEvent::PlanCompleted {
+            plan_id,
+            success,
+            outcome,
+        } => Some(DashboardEvent::PlanCompleted {
             plan_id: plan_id.clone(),
             success: *success,
+            outcome: outcome.clone(),
         }),
         ServerEvent::AgentSpawned {
             agent_id,
@@ -2013,11 +2041,15 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
             plan_id: run_plan_id(run_id),
             tasks_total: 0,
         }),
+        // Its plan ends as the run did: a stop is no failure (bug-8f1297).
         ServerEvent::RunCompleted {
-            run_id, success, ..
+            run_id,
+            success,
+            verdict,
         } => Some(DashboardEvent::PlanCompleted {
             plan_id: run_plan_id(run_id),
             success: *success,
+            outcome: verdict.map(|verdict| verdict.as_str().to_string()),
         }),
         // Map agent lifecycle events from the supervisor.
         ServerEvent::AgentStarted { agent_id, .. } => Some(DashboardEvent::AgentSpawned {
@@ -2238,8 +2270,7 @@ fn start_orchestrator_event_bridge_dedup(
                         continue;
                     }
                     if let Some(server_event) = dashboard_event_to_server(&envelope.payload) {
-                        let server_seq = bus.publish(server_event);
-                        dedup.mark_server_seq(server_seq);
+                        dedup.publish_to_server(&bus, server_event);
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -2259,9 +2290,14 @@ fn dashboard_event_to_server(event: &roko_core::DashboardEvent) -> Option<Server
         DashboardEvent::PlanStarted { plan_id, .. } => Some(ServerEvent::PlanStarted {
             plan_id: plan_id.clone(),
         }),
-        DashboardEvent::PlanCompleted { plan_id, success } => Some(ServerEvent::PlanCompleted {
+        DashboardEvent::PlanCompleted {
+            plan_id,
+            success,
+            outcome,
+        } => Some(ServerEvent::PlanCompleted {
             plan_id: plan_id.clone(),
             success: *success,
+            outcome: outcome.clone(),
         }),
         DashboardEvent::PlanSetLoaded { plans } => Some(ServerEvent::PlanSetLoaded {
             plans: plans.clone(),
@@ -3721,6 +3757,7 @@ mod plan_set_event_mapping_tests {
             Some(roko_core::DashboardEvent::PlanCompleted {
                 plan_id: run_plan_id(run_id),
                 success: true,
+                outcome: Some("succeeded".into()),
             })
         );
         assert_eq!(run_plan_id("r1"), "run-r1");
@@ -4564,6 +4601,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn run_server_with_state_rejects_invalid_config_before_side_effects() {
+        /// The workdir's files and their bytes, but for the advisory `.lock`
+        /// files: the state hub's log writers (`events.jsonl`,
+        /// `projection-history.jsonl`) create theirs when their threads
+        /// start, which `build_app_state` spawned before any snapshot, so
+        /// one can appear between two snapshots without the server start
+        /// doing anything.
         fn snapshot_tree(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
             fn visit(
                 root: &std::path::Path,
@@ -4579,7 +4622,7 @@ mod tests {
                     let entry_path = entry.path();
                     if entry_path.is_dir() {
                         visit(root, &entry_path, snapshot);
-                    } else {
+                    } else if entry_path.extension().is_none_or(|ext| ext != "lock") {
                         snapshot.push((
                             entry_path
                                 .strip_prefix(root)
@@ -4621,13 +4664,11 @@ mod tests {
             .expect("build app state"),
         );
         let before = snapshot_tree(dir.path());
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("reserve probe port");
-        let port = probe.local_addr().expect("probe address").port();
-        drop(probe);
+            .expect("bind a loopback port");
 
-        let error = run_server_with_state(Arc::clone(&state), "127.0.0.1", port)
+        let error = run_server_with_state(Arc::clone(&state), listener)
             .await
             .expect_err("invalid state must not start");
         assert!(
@@ -4642,10 +4683,6 @@ mod tests {
         );
         assert_eq!(state.supervisor.count().await, 0, "a process was started");
         assert_eq!(snapshot_tree(dir.path()), before, "workdir was mutated");
-        let rebound = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .expect("validation must happen before listener bind");
-        drop(rebound);
     }
 
     /// backlog 2124: the serve lifecycle runs its periodic telemetry
@@ -4664,19 +4701,20 @@ mod tests {
             )
             .expect("build app state"),
         );
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("reserve probe port");
-        let port = probe.local_addr().expect("probe address").port();
-        drop(probe);
+            .expect("bind a loopback port");
+        let url = format!(
+            "http://{}/health",
+            listener.local_addr().expect("listener address")
+        );
 
         let server_state = Arc::clone(&state);
-        let server = tokio::spawn(run_server_with_state(server_state, "127.0.0.1", port));
-        let listening = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_err()
-            {
+        let server = tokio::spawn(run_server_with_state(server_state, listener));
+        // A connection to a bound listener succeeds before anything accepts
+        // it: the server serves once it answers a request, whatever status.
+        let listening = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while reqwest::get(&url).await.is_err() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
@@ -5109,5 +5147,123 @@ mod tests {
         let (eff, msg) = live_agent_output_for_bind(LiveAgentOutput::ToolSteps, "0.0.0.0");
         assert_eq!(eff, LiveAgentOutput::ToolSteps);
         assert_eq!(msg, "live agent output: tool_steps");
+    }
+}
+
+#[cfg(test)]
+mod bridge_echo_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// How long the test waits for the bridges to carry an event across.
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    /// The hub's cost rows and the server bus's, counted from their replays.
+    fn cost_rows(state: &AppState) -> (usize, usize) {
+        let hub = state
+            .state_hub
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, DashboardEvent::EfficiencyEvent { .. }))
+            .count();
+        let bus = state
+            .event_bus
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, ServerEvent::EfficiencyEvent { .. }))
+            .count();
+        (hub, bus)
+    }
+
+    /// A route's errors on the hub and on the server bus.
+    fn route_errors(state: &AppState) -> (usize, usize) {
+        let hub = state
+            .state_hub
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, DashboardEvent::Error { .. }))
+            .count();
+        let bus = state
+            .event_bus
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, ServerEvent::Error { .. }))
+            .count();
+        (hub, bus)
+    }
+
+    /// bug-6fddf2: a bridge marks the seq its event takes on the other bus
+    /// before the other bridge can read the event there, so the other
+    /// bridge never sends it back. Marked after the publish, an event the
+    /// other bridge read first went back as a second copy: rehearsal run
+    /// b2372e07's try had its cost row twice in `events.jsonl` and the run's
+    /// index, and serve's run summary charged the try twice.
+    ///
+    /// The test holds the lock a bridge's check takes, as the other bridge
+    /// does while it checks, and publishes a try's cost row where a run
+    /// publishes it, on the StateHub: whatever the server bus delivers while
+    /// the lock is held must carry its mark already. Once the lock is free
+    /// and the bridges settle, each bus holds the row once. The same holds
+    /// the other way, for a route's event Bridge A carries onto the hub.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bridged_event_is_marked_before_the_other_bridge_reads_it() {
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let hub = roko_runtime::SharedStateHub::new_in_process();
+        let state = Arc::new(
+            build_app_state(
+                workdir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                RokoConfig::default(),
+                Some(hub.clone()),
+                None,
+                None,
+            )
+            .expect("build state"),
+        );
+        let dedup = BridgeDedup::new();
+        let bridges = [
+            start_state_hub_bridge(Arc::clone(&state), dedup.clone()),
+            start_orchestrator_event_bridge_dedup(Arc::clone(&state), dedup.clone()),
+        ];
+
+        // A run's cost row crosses to the server bus (Bridge B).
+        let mut bus = state.event_bus.subscribe();
+        let held = dedup.server_seqs.lock().expect("server seqs");
+        hub.sender().publish(DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".into(),
+            task_id: "T1".into(),
+            attempt: Some(1),
+            metric: "cost_usd".into(),
+            value: 0.003_163_88,
+        });
+        if let Ok(Ok(envelope)) = tokio::time::timeout(SETTLE, bus.recv()).await {
+            assert!(
+                held.contains(&envelope.seq),
+                "the bus delivered the row before its mark: Bridge A would send it back"
+            );
+        }
+        drop(held);
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(cost_rows(&state), (1, 1), "the row crossed once");
+
+        // A route's event crosses to the StateHub (Bridge A).
+        let mut events = hub.subscribe_events();
+        let held = dedup.dashboard_seqs.lock().expect("dashboard seqs");
+        state.event_bus.publish(ServerEvent::Error {
+            message: "a route's event".into(),
+        });
+        if let Ok(Ok(envelope)) = tokio::time::timeout(SETTLE, events.recv()).await {
+            assert!(
+                held.contains(&envelope.seq),
+                "the hub delivered the event before its mark: Bridge B would send it back"
+            );
+        }
+        drop(held);
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(route_errors(&state), (1, 1), "the event crossed once");
+
+        for bridge in bridges {
+            bridge.abort();
+        }
     }
 }

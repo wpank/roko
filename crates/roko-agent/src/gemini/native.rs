@@ -1,4 +1,9 @@
 //! Gemini native `generateContent` agent.
+//!
+//! Its tools are the ones Gemini runs itself: Google Search grounding and
+//! code execution. Grounding searches the web on Google's side, where roko's
+//! tool loop never sees it, so it is asked for only by a run whose role may
+//! reach the network ([`grounding_enabled`]).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,7 +14,7 @@ use crate::http::HttpPostError;
 use crate::http::{HttpPoster, ReqwestPoster};
 use crate::multimodal::contains_images;
 use crate::provider::AgentOptions;
-use crate::safety::SafetyLayer;
+use crate::safety::{SafetyLayer, role_network};
 use crate::translate::{ChatResponse, FinishReason, ResponseMetadata, normalize_finish_reason};
 use crate::usage::{UsageObservation, UsageSource};
 use crate::{Agent, AgentResult};
@@ -31,6 +36,16 @@ use super::wire::{
     generate_content_endpoint, generate_content_headers, send_generate_content_request,
     serialize_generate_content_request,
 };
+
+/// Whether a run of `model` under `options` grounds its answers in Google
+/// Search: the model supports grounding, and the run's role may reach the
+/// network ([`role_network`]: the researcher alone, gap-1149ce). A run whose
+/// contract keeps its role off the network never asks for it. A run without
+/// a contract grounds as its model says, as a CLI run without one keeps the
+/// CLI's own web tools.
+pub(crate) fn grounding_enabled(model: &ModelProfile, options: &AgentOptions) -> bool {
+    model.supports_grounding && options.agent_contract.as_ref().is_none_or(role_network)
+}
 
 pub(crate) fn system_instruction_from_segments(segments: Vec<String>) -> Option<Content> {
     let segments: Vec<String> = segments
@@ -147,7 +162,7 @@ impl GeminiNativeAgent {
                 .clone()
                 .or_else(|| model.thinking_level.clone()),
             cached_content: options.cached_content.clone(),
-            enable_grounding: model.supports_grounding,
+            enable_grounding: grounding_enabled(&model, options),
             enable_code_execution: model.supports_code_execution,
             safety_settings: options.gemini_safety_settings.clone(),
             safety,
@@ -1052,6 +1067,54 @@ mod tests {
                 .iter()
                 .any(|tool| tool.get("code_execution").is_some())
         );
+    }
+
+    /// Google Search grounding searches on Google's side, where roko's tool
+    /// loop never sees it, so a run whose contract keeps its role off the
+    /// network sends no `google_search` tool, and the researcher's does
+    /// (gap-1149ce). Code execution runs in Google's sandbox, not on the
+    /// web, and stays for every role; a run without a contract grounds as
+    /// its model says.
+    #[tokio::test]
+    async fn only_a_researchers_gemini_run_grounds_in_google_search() {
+        use crate::safety::contract::AgentContract;
+
+        let request_tools = |contract: Option<AgentContract>| async move {
+            let captured = Arc::new(Mutex::new(Captured::default()));
+            let poster = Arc::new(MockPoster::ok(
+                Arc::clone(&captured),
+                json!({
+                    "candidates": [{
+                        "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                        "finishReason": "STOP"
+                    }]
+                }),
+            ));
+            let agent = GeminiNativeAgent::new(
+                "test-key".to_string(),
+                "https://generativelanguage.googleapis.com".to_string(),
+                base_model(),
+                &AgentOptions {
+                    agent_contract: contract,
+                    ..Default::default()
+                },
+                SafetyLayer::with_defaults(),
+            )
+            .with_http_poster(poster);
+            let result = agent.run(&prompt("look it up"), &Context::now()).await;
+            assert!(result.success, "{:?}", result.output.body.as_text());
+            let body: Value = serde_json::from_slice(&captured.lock().expect("capture lock").body)
+                .expect("request body json");
+            let tools = body["tools"].as_array().cloned().unwrap_or_default();
+            let has = |name: &str| tools.iter().any(|tool| tool.get(name).is_some());
+            (has("google_search"), has("code_execution"))
+        };
+        let contract = |role: &str| Some(AgentContract::load_for_role(role).expect("contract"));
+        for role in ["implementer", "strategist", "auto-fixer"] {
+            assert_eq!(request_tools(contract(role)).await, (false, true), "{role}");
+        }
+        assert_eq!(request_tools(contract("researcher")).await, (true, true));
+        assert_eq!(request_tools(None).await, (true, true));
     }
 
     /// The model that served a native Gemini call is the response's

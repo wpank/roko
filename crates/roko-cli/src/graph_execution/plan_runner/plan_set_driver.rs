@@ -355,7 +355,7 @@ pub(super) async fn drive(
                 "graph.plan_cancelled",
                 &format!("plan '{plan_id}' cancelled before it started"),
             );
-            graph_tui_bridge.plan_completed(&plan_id, false);
+            graph_tui_bridge.plan_completed(&plan_id, PlanOutcome::Cancelled.label());
             plan_outcomes.insert(plan_id, false);
             all_succeeded = false;
         }

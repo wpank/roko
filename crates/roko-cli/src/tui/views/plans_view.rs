@@ -2106,6 +2106,7 @@ mod tests {
             &DashboardEvent::PlanCompleted {
                 plan_id: "old-run".to_string(),
                 success: true,
+                outcome: None,
             },
             1_200,
         );

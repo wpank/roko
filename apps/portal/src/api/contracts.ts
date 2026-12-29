@@ -97,7 +97,17 @@ export interface WirePlanSetEntry {
 export type WireDashboardEvent =
   | { type: 'plan_set_loaded'; plans: WirePlanSetEntry[] }
   | { type: 'plan_started'; plan_id: string; tasks_total?: number }
-  | { type: 'plan_completed'; plan_id: string; success: boolean }
+  | {
+      type: 'plan_completed';
+      plan_id: string;
+      success: boolean;
+      /**
+       * How the plan ended, in `run_completed`'s words (`succeeded`, `failed`, `unverified`, `blocked`, `cancelled`,
+       * `interrupted`), when roko says. A plan a stop cut off closes `cancelled` or `interrupted` before its run ends
+       * (bug-8f1297); an older roko says none.
+       */
+      outcome?: string;
+    }
   | {
       type: 'run_completed';
       outcome: string;

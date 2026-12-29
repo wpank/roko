@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Write the crate data the docs site's crate drawings read, and the page section drawn from it; with --check, check both.
+"""Write the crate data the docs site's crate drawing reads, and the page section drawn from it; with --check, check both.
 
-The docs site (docs/v3) draws roko's crates twice: the 2D Architecture Explorer
-(.vitepress/components/ArchitectureExplorer.vue, on explorer/architecture.md) and the 3D crate
-graph (.vitepress/components/CrateGraph3D.vue). Both import one file,
+The docs site (docs/v3) draws roko's crates in the Architecture Explorer
+(.vitepress/components/ArchitectureExplorer.vue, on explorer/architecture.md). It imports
 docs/v3/.vitepress/data/crates.json, which this tool writes from two sources:
 
-- docs/v3/.vitepress/data/crates.toml, written by hand: the tiers the drawings group crates into
+- docs/v3/.vitepress/data/crates.toml, written by hand: the tiers the drawing groups crates into
   and, for each crate drawn, its tier, its docs page and a one-line description;
 - each workspace member's Cargo.toml: its layer (`[package.metadata.roko] layer`, what the Layer
   Check enforces) and its normal dependencies on other members, from `[dependencies]` and every
@@ -19,9 +18,9 @@ run the interactive drawing (GitHub's Markdown view renders Mermaid but no Vue c
 table per tier of each crate's layer and description. The diagram leaves out an edge that a longer
 path implies (`_edges`), as explorer/crate-map.md does, so it stays readable.
 
-The drawings and the page used to carry crate tables and dependency lists of their own, with line,
-test and route counts, that went stale (gap-b57fd6, gap-6918e1). Now no count is written anywhere
-and every edge is a manifest's.
+The site's crate drawings and this page used to carry crate tables and dependency lists of their
+own, with line, test and route counts, that went stale (gap-b57fd6, gap-6918e1). No count is
+written anywhere, and every edge is a manifest's.
 
 With --check it writes nothing and exits 1 when crates.json or the page section is not what it
 would write, when the page has no section, when a member that declares a layer has no entry in

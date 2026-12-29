@@ -153,9 +153,9 @@ impl GraphTaskDispatcher {
 
     /// Price an API provider's usage at the rates of `served`, the model
     /// that served it: the run's price snapshot, else a `[models.*]` profile
-    /// with that slug, else the built-in table. With no price for it the
-    /// cost is unknown (0), not the launched model's. A CLI agent's own
-    /// reported cost stands.
+    /// with that slug, else the built-in table. With no price for it the call
+    /// is counted at the fallback rate (SL-02), never at the launched model's.
+    /// A CLI agent's own reported cost stands.
     pub(super) fn price_by_served_model(
         &self,
         dispatch: &mut crate::dispatch::AgentResultDispatch,
@@ -181,18 +181,27 @@ impl GraphTaskDispatcher {
         }
     }
 
-    /// Whether roko could price the call behind `dispatch`, as the day's and
-    /// the plan's spend ceilings count it ([`Self::record_dispatch_spend`]):
-    /// its cost is known, or the model whose rates price it has a rate, and a
-    /// rate of 0 is free, not unknown (bug-1bc222,
-    /// [`crate::dispatch::pricing::usage_is_priced`]). On an API provider that
-    /// model is the one it reported serving in place of the one launched
-    /// ([`Self::price_by_served_model`]): with no rate for that one, the
-    /// call's cost is unknown whatever the launched model's rate.
-    pub(super) fn dispatch_priced(&self, dispatch: &crate::dispatch::AgentResultDispatch) -> bool {
+    /// How the call behind `dispatch` is counted, by the day's, the plan's
+    /// and the task's spend ceilings ([`Self::record_dispatch_spend`]) and by
+    /// its cost row alike, so the two agree (bug-a56ba1): whether its cost is
+    /// known, and the model whose rates estimated it when its own model has
+    /// none (SL-02, [`crate::dispatch::pricing::CallCost`]). A rate of 0 is
+    /// free, not unknown (bug-1bc222). On an API provider the model is the one
+    /// it reported serving in place of the one launched
+    /// ([`Self::price_by_served_model`]): with no rate for that one, the call
+    /// is counted at the fallback rate whatever the launched model's rate.
+    pub(super) fn dispatch_cost(
+        &self,
+        dispatch: &crate::dispatch::AgentResultDispatch,
+    ) -> crate::dispatch::pricing::CallCost {
         let snapshot = self.pricing_snapshot();
-        let usage = &dispatch.result.usage;
+        let result = &dispatch.result;
         let target = &dispatch.target;
+        // An agent that runs its own tools reports what its call cost, which
+        // stands.
+        let agent_cost = crate::dispatch::provider::runs_own_tools(target)
+            .then(|| result.usage_obs.as_ref()?.cost_usd)
+            .flatten();
         let served = ServedModel::of(dispatch);
         if served.mismatch
             && !is_cli_backend(target.provider_kind)
@@ -200,15 +209,19 @@ impl GraphTaskDispatcher {
         {
             let models = self.config.effective_models();
             let profile = served_profile(&models, reported);
-            return crate::dispatch::pricing::usage_is_priced(
-                usage,
+            return crate::dispatch::pricing::CallCost::of(
+                result,
+                &result.usage,
+                agent_cost,
                 snapshot.as_deref(),
                 profile,
                 reported,
             );
         }
-        crate::dispatch::pricing::usage_is_priced(
-            usage,
+        crate::dispatch::pricing::CallCost::of(
+            result,
+            &result.usage,
+            agent_cost,
             snapshot.as_deref(),
             target.model_profile.as_ref(),
             &target.model_slug,
@@ -413,13 +426,25 @@ mod tests {
         assert_eq!(episode.extra["model_reported"], "glm-4.7");
     }
 
-    /// bug-1bc222: the spend ceilings judge a substituted call by the model
-    /// that served it, whose rates price it. A substitute at a rate of 0 is
-    /// free; one with no rate leaves the call's cost unknown though the
-    /// launched model has a rate, so the plan admits no further call.
+    /// bug-1bc222, bug-a56ba1, SL-02: a substituted call is judged by the
+    /// model that served it, whose rates price it. A substitute at a rate of
+    /// 0 is free. One with no rate is counted at the fallback rate, the
+    /// priciest model's in the price snapshot, though the launched model has
+    /// a rate: the plan's ceiling counts the estimate and admits further
+    /// calls, and the call's cost row agrees with it, priced at the estimate
+    /// and naming the model whose rates gave it.
     #[tokio::test]
-    async fn spend_ceilings_judge_a_substitute_by_the_model_that_served() {
-        for (served, unpriced) in [("free-substitute", false), ("unpriced-substitute", true)] {
+    async fn a_substitute_with_no_rate_is_counted_at_the_fallback_rate() {
+        let fable = roko_core::pricing_snapshot::PriceSnapshot::builtin()
+            .expect("the built-in snapshot")
+            .row("claude-fable-5-1")
+            .map(|row| (row.input, row.output))
+            .expect("Fable's row");
+        let estimate = (1_000.0 * fable.0 + 100.0 * fable.1) / 1e6;
+        for (served, cost_usd, priced_as) in [
+            ("free-substitute", 0.0, None),
+            ("unpriced-substitute", estimate, Some("claude-fable-5-1")),
+        ] {
             let temp = tempdir().expect("tempdir");
             let mut answer = served_as(served, final_turn("done"));
             answer["usage"] = serde_json::json!({
@@ -445,21 +470,29 @@ mod tests {
             let spec = make_spec(&task);
             let dispatcher = make_bare_dispatcher(config, temp.path())
                 .await
-                .with_plan_budget(10.0, 0.0, false);
+                .with_plan_budget(10.0, 0.0, false)
+                .with_feedback(recording_feedback(temp.path()));
             dispatcher
                 .dispatch(&spec, Vec::new(), &CellContext::new())
                 .await
                 .unwrap_or_else(|error| panic!("{served}: the call settles: {error}"));
-            let stop = dispatcher.plan_dispatch_stop(&spec.plan_id);
-            if !unpriced {
-                assert_eq!(stop, None, "{served}: a substitute at a rate of 0 is free");
-                continue;
-            }
-            let stop = stop.expect("the substitute's cost is unknown");
-            assert!(
-                stop.starts_with("plan budget cannot be enforced: 1 unpriced call(s)"),
-                "{stop}"
+            assert_eq!(
+                dispatcher.plan_dispatch_stop(&spec.plan_id),
+                None,
+                "{served}"
             );
+            let spent = dispatcher.plan_budget_snapshot(&spec.plan_id).spent_usd;
+            assert!((spent - cost_usd).abs() < 1e-7, "{served}: {spent}");
+            drop(dispatcher);
+
+            let costs =
+                jsonl_rows_where(&temp.path().join(".roko/learn/costs.jsonl"), 1, |_| true).await;
+            let row = &costs[0];
+            assert_eq!(row["model_reported"], served, "{row}");
+            assert_eq!(row["priced"], true, "{served}: {row}");
+            let counted = row["cost_usd"].as_f64().expect("cost_usd");
+            assert!((counted - spent).abs() < 1e-7, "{served}: {row}");
+            assert_eq!(row["priced_as"].as_str(), priced_as, "{served}: {row}");
         }
     }
 

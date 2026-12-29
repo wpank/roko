@@ -4394,12 +4394,13 @@ mod tests {
     use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
     use alloy_primitives::{Address, B256, Bytes, U256, address, keccak256};
+    use futures_util::FutureExt as _;
     use k256::{
         FieldBytes,
         ecdsa::{SigningKey, hazmat::SignPrimitive},
         sha2,
     };
-    use tokio::{sync::broadcast, time::sleep};
+    use tokio::sync::broadcast;
 
     use super::{
         ERC8004_IDENTITY_REGISTRY, MIRAGE_IDENTITY_REGISTRY_ALIAS, RlpValue, ServerContext,
@@ -5274,12 +5275,13 @@ mod tests {
         assert_eq!(observed, U256::from(42_u64));
     }
 
+    /// A transaction executes on a snapshot: while one is held inside its
+    /// execution (parked on an upstream read), the state lock is free.
     #[tokio::test]
     async fn commit_transaction_request_runs_without_holding_state_write_lock() {
         let from = address!("0x3100000000000000000000000000000000000001");
         let to = address!("0x3100000000000000000000000000000000000002");
         let upstream = Arc::new(UpstreamRpc::mock(1));
-        upstream.set_mock_delay(Duration::from_millis(150));
         let db = HybridDB::new(
             Arc::clone(&upstream),
             32,
@@ -5306,16 +5308,18 @@ mod tests {
             chain_id: None,
         };
 
+        let hold = upstream.hold_mock_reads();
         let state_for_task = Arc::clone(&state);
         let task = tokio::spawn(async move {
             commit_transaction_request(&state_for_task, request, None).await
         });
-        sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(30), hold.read_arrived())
+            .await
+            .expect("the transaction never read the upstream");
 
-        let started = std::time::Instant::now();
-        let read_guard = state.read();
-        assert!(started.elapsed() < Duration::from_millis(75));
-        drop(read_guard);
+        let free = state.try_read().is_some();
+        hold.open();
+        assert!(free, "a state read waits for the executing transaction");
 
         let tx_hash = task
             .await
@@ -5324,12 +5328,13 @@ mod tests {
         assert_ne!(tx_hash, B256::ZERO);
     }
 
+    /// While a transaction is held inside its blocking execution, a short
+    /// state mutation takes the writer gate at once.
     #[tokio::test]
     async fn commit_transaction_request_releases_writer_gate_during_blocking_execution() {
         let from = address!("0x3200000000000000000000000000000000000001");
         let to = address!("0x3200000000000000000000000000000000000002");
         let upstream = Arc::new(UpstreamRpc::mock(1));
-        upstream.set_mock_delay(Duration::from_millis(150));
         let db = HybridDB::new(
             Arc::clone(&upstream),
             32,
@@ -5356,18 +5361,24 @@ mod tests {
             chain_id: None,
         };
 
+        let hold = upstream.hold_mock_reads();
         let state_for_task = Arc::clone(&state);
         let task = tokio::spawn(async move {
             commit_transaction_request(&state_for_task, request, None).await
         });
-        sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(30), hold.read_arrived())
+            .await
+            .expect("the transaction never read the upstream");
 
-        let started = std::time::Instant::now();
-        with_state_write(&state, |state| {
+        let wrote = with_state_write(&state, |state| {
             state.reject_new_forks = !state.reject_new_forks;
         })
-        .await;
-        assert!(started.elapsed() < Duration::from_millis(75));
+        .now_or_never();
+        hold.open();
+        assert!(
+            wrote.is_some(),
+            "a state write waits for the executing transaction's writer gate"
+        );
 
         let tx_hash = task
             .await
@@ -5376,12 +5387,13 @@ mod tests {
         assert_ne!(tx_hash, B256::ZERO);
     }
 
+    /// While a mint is held inside its blocking reads, a short state mutation
+    /// takes the writer gate at once.
     #[tokio::test]
     async fn stage_erc20_mint_releases_writer_gate_during_blocking_reads() {
         let token = address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2");
         let owner = address!("0x3300000000000000000000000000000000000002");
         let upstream = Arc::new(UpstreamRpc::mock(1));
-        upstream.set_mock_delay(Duration::from_millis(150));
         let db = HybridDB::new(
             Arc::clone(&upstream),
             32,
@@ -5397,18 +5409,24 @@ mod tests {
         );
 
         let state = mirage.state();
+        let hold = upstream.hold_mock_reads();
         let state_for_task = Arc::clone(&state);
         let task = tokio::spawn(async move {
             stage_erc20_mint(&state_for_task, token, owner, U256::from(5_u64)).await
         });
-        sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(30), hold.read_arrived())
+            .await
+            .expect("the mint never read the upstream");
 
-        let started = std::time::Instant::now();
-        with_state_write(&state, |state| {
+        let wrote = with_state_write(&state, |state| {
             state.reject_new_forks = !state.reject_new_forks;
         })
-        .await;
-        assert!(started.elapsed() < Duration::from_millis(75));
+        .now_or_never();
+        hold.open();
+        assert!(
+            wrote.is_some(),
+            "a state write waits for the executing mint's writer gate"
+        );
 
         let staged = task
             .await

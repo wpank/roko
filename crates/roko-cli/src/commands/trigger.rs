@@ -303,17 +303,13 @@ async fn cmd_fire(cli: &Cli, workdir: &Path, name: &str, payload_str: &str) -> R
 
     // Persist into the durable inbox. A running server claims these files and
     // records the resulting lifecycle/event evidence separately.
-    let events_dir = triggers_dir(workdir).join("inbox");
-    std::fs::create_dir_all(&events_dir)
-        .with_context(|| format!("create trigger inbox directory {}", events_dir.display()))?;
-
-    let event_path = events_dir.join(format!("{name}-{trace_id}.json"));
-    let temporary_path = event_path.with_extension("json.tmp");
+    let event_path = triggers_dir(workdir)
+        .join("inbox")
+        .join(format!("{name}-{trace_id}.json"));
     let event_json = serde_json::to_string_pretty(&event).context("serialize trigger event")?;
-    std::fs::write(&temporary_path, &event_json)
-        .with_context(|| format!("write trigger event to {}", temporary_path.display()))?;
-    std::fs::rename(&temporary_path, &event_path)
-        .with_context(|| format!("commit trigger event to {}", event_path.display()))?;
+    // Published whole: the server claims only `.json` files from the inbox.
+    roko_core::io::atomic_write_bytes(&event_path, event_json.as_bytes())
+        .with_context(|| format!("write trigger event to {}", event_path.display()))?;
 
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&event)?);

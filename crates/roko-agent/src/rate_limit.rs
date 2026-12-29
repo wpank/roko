@@ -514,6 +514,15 @@ impl ProviderRateLimiter {
         current_tpm
     }
 
+    /// Count `usage`, the tokens a call to `provider_id` reported, toward the
+    /// provider's tokens a minute: its input and output tokens
+    /// ([`Self::record_tokens`]). Every tool-loop backend that takes a run's
+    /// limiter counts each call's usage this way, answered whole or streamed.
+    pub async fn record_usage(&self, provider_id: &str, usage: &roko_core::Usage) -> u64 {
+        let tokens = u64::from(usage.input_tokens) + u64::from(usage.output_tokens);
+        self.record_tokens(provider_id, tokens).await
+    }
+
     /// Return the approximate current rolling TPM for a provider.
     #[must_use]
     pub fn current_tpm(&self, provider_id: &str) -> u64 {

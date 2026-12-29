@@ -187,6 +187,7 @@ pub(super) fn abandoned_cost_line(
         priced: Some(true),
         api_equiv_usd: None,
         price_snapshot_id: None,
+        priced_as: None,
     };
     let row = AttemptKeyed {
         attempt_key: verdict.identity.attempt_key.clone(),

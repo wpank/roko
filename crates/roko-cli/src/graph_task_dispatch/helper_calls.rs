@@ -69,8 +69,11 @@ pub(super) struct SideCall {
     turns: Option<u32>,
     duration_ms: u64,
     success: bool,
-    /// Whether roko could price the call (backlog 2109).
+    /// Whether roko could price the call (backlog 2109, bug-c67afc).
     priced: bool,
+    /// The model whose rates estimated the call's cost, when its own has
+    /// none (SL-02).
+    priced_as: Option<String>,
     /// The call's tokens at API rates ([`api_equiv`], gap-546e8a).
     api_equiv_usd: Option<f64>,
     /// The price snapshot behind `api_equiv_usd`.
@@ -79,21 +82,28 @@ pub(super) struct SideCall {
 
 impl SideCall {
     /// The call behind `dispatch`, which took `duration_ms`, in a run that
-    /// prices from `snapshot`.
+    /// prices from `snapshot`, counted as `cost` says: the dispatcher's
+    /// judgement of the model that served it, which the run's ceilings count
+    /// it by too (bug-a56ba1).
     pub(super) fn of(
         dispatch: &crate::dispatch::AgentResultDispatch,
         duration_ms: u64,
         snapshot: Option<&PriceSnapshot>,
+        cost: crate::dispatch::pricing::CallCost,
     ) -> Self {
-        Self::from_result(
-            &dispatch.target.provider_id,
-            &dispatch.target.model_slug,
-            dispatch.target.model_profile.as_ref(),
-            is_cli_backend(dispatch.target.provider_kind),
-            &dispatch.result,
-            duration_ms,
-            snapshot,
-        )
+        Self {
+            priced: cost.priced,
+            priced_as: cost.priced_as,
+            ..Self::from_result(
+                &dispatch.target.provider_id,
+                &dispatch.target.model_slug,
+                dispatch.target.model_profile.as_ref(),
+                is_cli_backend(dispatch.target.provider_kind),
+                &dispatch.result,
+                duration_ms,
+                snapshot,
+            )
+        }
     }
 
     /// The call of `result` to `model_slug` with `profile`, on a CLI agent
@@ -108,6 +118,18 @@ impl SideCall {
         snapshot: Option<&PriceSnapshot>,
     ) -> Self {
         let (api_equiv_usd, price_snapshot_id) = api_equiv(result, snapshot, model_slug).unzip();
+        // A CLI agent reports what its call cost, which stands.
+        let agent_cost = cli_backend
+            .then(|| result.usage_obs.as_ref()?.cost_usd)
+            .flatten();
+        let cost = crate::dispatch::pricing::CallCost::of(
+            result,
+            &result.usage,
+            agent_cost,
+            snapshot,
+            profile,
+            model_slug,
+        );
         Self {
             provider_id: provider_id.to_string(),
             model_slug: model_slug.to_string(),
@@ -128,12 +150,8 @@ impl SideCall {
                 .and_then(|turns| turns.parse().ok()),
             duration_ms,
             success: result.success,
-            priced: crate::dispatch::pricing::usage_is_priced(
-                &result.usage,
-                snapshot,
-                profile,
-                model_slug,
-            ),
+            priced: cost.priced,
+            priced_as: cost.priced_as,
             api_equiv_usd,
             price_snapshot_id,
         }
@@ -165,8 +183,19 @@ impl SideCall {
             turns: None,
             duration_ms: call.usage.wall_ms,
             success: call.success,
-            priced: crate::dispatch::pricing::usage_is_priced(
+            // A check's call does not say where its usage came from, so a
+            // usage of no token counts as reported.
+            priced: crate::dispatch::pricing::call_is_priced(
                 &call.usage,
+                true,
+                call.success,
+                snapshot,
+                profile,
+                &call.model,
+            ),
+            priced_as: crate::dispatch::pricing::fallback_priced_as(
+                &call.usage,
+                None,
                 snapshot,
                 profile,
                 &call.model,
@@ -420,7 +449,7 @@ impl GraphTaskDispatcher {
             totals.tokens_out += u64::from(call.usage.output_tokens);
             totals.tokens_cache_read += u64::from(call.usage.cache_read_tokens);
             totals.cost_usd += cost_usd;
-            if !call.usage.has_known_cost() {
+            if !call.priced {
                 totals.unpriced_calls = totals.unpriced_calls.saturating_add(1);
             }
 
@@ -565,6 +594,7 @@ impl SideCallRows<'_> {
                 priced: Some(call.priced),
                 api_equiv_usd: call.api_equiv_usd,
                 price_snapshot_id: call.price_snapshot_id.clone(),
+                priced_as: call.priced_as.clone(),
             };
             let row = AttemptKeyed {
                 attempt_key: attempt_key.to_string(),
@@ -751,8 +781,23 @@ mod tests {
         Arc<parking_lot::Mutex<Vec<serde_json::Value>>>,
     ) {
         let mut answer = final_turn("0.5");
-        answer["model"] = serde_json::json!("helper-1");
         answer["usage"] = serde_json::json!({ "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120 });
+        helper_fixture_answering(temp, feedback, answer, finish).await
+    }
+
+    /// Like [`helper_fixture_with`], the helper model answering `answer`, as
+    /// served by `helper-1`.
+    async fn helper_fixture_answering(
+        temp: &tempfile::TempDir,
+        feedback: GraphFeedbackContext,
+        mut answer: serde_json::Value,
+        finish: impl FnOnce(GraphTaskDispatcher) -> GraphTaskDispatcher,
+    ) -> (
+        Arc<GraphTaskDispatcher>,
+        TaskDef,
+        Arc<parking_lot::Mutex<Vec<serde_json::Value>>>,
+    ) {
+        answer["model"] = serde_json::json!("helper-1");
         let (base_url, requests) = spawn_openai_mock(vec![answer; 2]);
         let (dispatcher, mut task) = make_test_dispatcher_with(
             temp,
@@ -1042,6 +1087,116 @@ mod tests {
         }
         let alerts = temp.path().join(".roko/learn/gate-gaming-alerts.jsonl");
         assert!(!alerts.exists(), "{} was written", alerts.display());
+    }
+
+    /// backlog 2109, bug-c67afc: a cost row says whether roko could price the
+    /// call. A helper call that answered and reported no usage at all has an
+    /// unknown cost, its $0 not free, though its model has a rate: its row
+    /// says `priced: false`, and its attempt's verdict counts it unpriced.
+    /// One that reported its usage is priced.
+    #[tokio::test]
+    async fn cost_rows_mark_unpriced_calls() {
+        for priced in [false, true] {
+            let temp = tempdir().expect("tempdir");
+            let mut answer = final_turn("0.5");
+            if !priced {
+                answer
+                    .as_object_mut()
+                    .expect("a response object")
+                    .remove("usage");
+            }
+            let (dispatcher, task, requests) = helper_fixture_answering(
+                &temp,
+                recording_feedback(temp.path()),
+                answer,
+                |dispatcher| dispatcher,
+            )
+            .await;
+            let spec = make_spec(&task);
+            let ctx = CellContext::new().with_run_id(RUN.to_string());
+            dispatcher
+                .dispatch(&spec, Vec::new(), &ctx)
+                .await
+                .expect_err("the first attempt fails its gate");
+            assert_eq!(requests.lock().len(), 1, "the error diagnosis");
+            drop(dispatcher);
+
+            let is_helper = |row: &serde_json::Value| row["role"] == HELPER_ROLE;
+            let costs =
+                jsonl_rows_where(&temp.path().join(".roko/learn/costs.jsonl"), 1, is_helper).await;
+            assert_eq!(costs[0]["priced"], priced, "{}", costs[0]);
+            let verdicts = jsonl_rows_where(
+                &temp
+                    .path()
+                    .join(".roko/runs")
+                    .join(RUN)
+                    .join("attempts.jsonl"),
+                1,
+                |row| row["schema_version"] == "roko.verdict/1",
+            )
+            .await;
+            assert_eq!(
+                verdicts[0]["helpers"]["unpriced_calls"],
+                u32::from(!priced),
+                "{}",
+                verdicts[0]
+            );
+        }
+    }
+
+    /// bug-c67afc: a helper call that answered and reported no usage has an
+    /// unknown cost, though roko has a rate for its model: its row is
+    /// unpriced, so every reader counts it unknown, not free. One that failed
+    /// before it reported any is counted as nothing spent, and a reported
+    /// zero is free.
+    #[test]
+    fn call_without_reported_usage_is_not_priced() {
+        let profile = ModelProfile {
+            provider: "helper_api".to_string(),
+            slug: "helper-1".to_string(),
+            cost_input_per_m: Some(1.0),
+            cost_output_per_m: Some(2.0),
+            ..ModelProfile::default()
+        };
+        let output = || {
+            roko_core::Signal::builder(roko_core::Kind::AgentOutput)
+                .body(roko_core::Body::text("0.5"))
+                .build()
+        };
+        let side = |result: &roko_agent::AgentResult| {
+            SideCall::from_result(
+                "helper_api",
+                "helper-1",
+                Some(&profile),
+                false,
+                result,
+                10,
+                None,
+            )
+        };
+        // As roko's tool loop reports a run none of whose turns reported usage.
+        let unreported = roko_core::UsageObservation {
+            source: roko_core::UsageSource::Unknown,
+            ..roko_core::UsageObservation::default()
+        };
+        let answered = roko_agent::AgentResult::ok(output()).with_usage_obs(unreported.clone());
+        assert!(
+            !side(&answered).priced,
+            "it answered at a cost nobody reported"
+        );
+        let failed = roko_agent::AgentResult::fail(output()).with_usage_obs(unreported);
+        assert!(
+            side(&failed).priced,
+            "it failed before it reported any usage"
+        );
+        let zero = roko_core::UsageObservation {
+            input_tokens: Some(0),
+            output_tokens: Some(0),
+            source: roko_core::UsageSource::ProviderReported,
+            ..roko_core::UsageObservation::default()
+        };
+        let free = roko_agent::AgentResult::ok(output()).with_usage_obs(zero);
+        assert!(side(&free).priced, "a reported zero is free");
     }
 
     /// Decision 4108 (b): a failed verify asks the helper model for the error

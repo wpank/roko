@@ -3,6 +3,15 @@
 //! The runner wraps the existing dream-cycle implementation with a small API
 //! that can be called from the CLI and from other workspace crates without
 //! reimplementing the consolidation logic.
+//!
+//! A cycle's review calls are paid model calls nobody waits for, held to the
+//! workspace's daily spend ceiling, `[budget] max_daily_usd`, and counted
+//! toward it (gap-48fca4): a cycle the day admits no call of does not run
+//! ([`DreamSkipped`]), so its episodes wait for the next one, and every
+//! review dispatcher, whichever path builds it
+//! ([`build_dream_review_dispatcher_with_model_caller`]), asks the day before
+//! each call and writes each call's cost row, role [`DREAM_ROLE`], to
+//! `.roko/learn/costs.jsonl`.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -24,6 +33,9 @@ use roko_core::foundation::{
     CachePolicy, ChatMessage, MessageRole, ModelCallRequest, ModelCaller, caller,
 };
 use roko_core::{Body, Context as RokoContext, Kind, Provenance, Signal};
+use roko_learn::costs_db::CostRecord;
+use roko_learn::costs_log::CostsLog;
+use roko_learn::spend_ceilings::{DailyCeiling, SpendStop, Unlogged};
 use roko_learn::{
     episode_logger::{EpisodeLogger, learnable_episodes},
     playbook::PlaybookStore,
@@ -45,6 +57,26 @@ pub type Episode = roko_learn::episode_logger::Episode;
 
 /// Public alias for replay-generated insights.
 pub type Insight = InsightRecord;
+
+/// The role a dream review call's cost row names.
+pub const DREAM_ROLE: &str = "dream";
+
+/// Why a dream cycle did not run: the day's spend ceiling admits no call.
+///
+/// The workspace's `[budget] max_daily_usd` admits no review call today, or
+/// today's spend is unknown (gap-48fca4). A cycle is paid work nobody waits
+/// for, so it is skipped, as a distillation is, and its episodes wait for the
+/// next cycle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DreamSkipped(pub SpendStop);
+
+impl std::fmt::Display for DreamSkipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the dream cycle was skipped: {}", self.0)
+    }
+}
+
+impl std::error::Error for DreamSkipped {}
 
 /// Public alias for the dream report written by consolidation.
 pub type DreamReport = DreamCycleReport;
@@ -115,7 +147,10 @@ impl DreamAgentConfig {
                 self.agent_options(workdir, self.args.clone(), format!("dream-review:{model}")),
             )
             .with_context(|| format!("create dream review agent for model {model}"))?;
-            Ok(DreamReviewAgent::Agent { inner: agent })
+            Ok(DreamReviewAgent::Agent {
+                inner: agent,
+                model,
+            })
         } else {
             let model = if self.command == "claude" {
                 self.model
@@ -145,7 +180,10 @@ impl DreamAgentConfig {
                 self.agent_options(workdir, extra_args, format!("dream-review:{model}")),
             )
             .with_context(|| format!("create dream review subprocess agent for model {model}"))?;
-            Ok(DreamReviewAgent::Agent { inner: agent })
+            Ok(DreamReviewAgent::Agent {
+                inner: agent,
+                model,
+            })
         }
     }
 
@@ -1160,8 +1198,19 @@ impl DreamRunner {
     ///
     /// # Errors
     ///
-    /// As [`Self::consolidate_now`].
+    /// As [`Self::consolidate_now`], and [`DreamSkipped`] when the day's spend
+    /// ceiling admits no review call: the cycle did not run.
     pub async fn consolidate_async(&mut self, trigger: DreamTrigger) -> Result<DreamReport> {
+        let budget = roko_core::config::loader::load_config_unified(&self.workdir)
+            .unwrap_or_default()
+            .budget;
+        if let Err(stop) = DailyCeiling::for_workspace(&self.workdir, &budget)
+            .admit_async(Unlogged::default())
+            .await
+        {
+            tracing::debug!(%stop, "the daily spend ceiling skips the dream cycle");
+            return Err(DreamSkipped(stop).into());
+        }
         let episodes_path =
             roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
         let episodes = Arc::new(EpisodeLogger::new(episodes_path.clone()));
@@ -1743,13 +1792,78 @@ pub fn build_dream_review_dispatcher_with_model_caller(
         Some(model_caller) => config.build_agent_via_gateway(workdir, model_caller)?,
         None => config.build_agent(workdir)?,
     };
-    Ok(Arc::new(agent))
+    Ok(Arc::new(DreamSpend::for_workspace(workdir, agent)))
+}
+
+/// The dream review agent held to the workspace's daily spend ceiling
+/// (gap-48fca4): a review call the day admits no more of is not made, and
+/// each call made writes its cost row, role [`DREAM_ROLE`].
+struct DreamSpend {
+    agent: DreamReviewAgent,
+    provider: String,
+    day: Arc<DailyCeiling>,
+    costs: CostsLog,
+}
+
+impl DreamSpend {
+    /// `agent` held to `workdir`'s `[budget] max_daily_usd`, its calls'
+    /// rows in `workdir`'s costs log under its model's provider.
+    fn for_workspace(workdir: &Path, agent: DreamReviewAgent) -> Self {
+        let config = roko_core::config::loader::load_config_unified(workdir).unwrap_or_default();
+        let provider = roko_core::agent::resolve_model(&config, agent.model())
+            .profile
+            .map(|profile| profile.provider)
+            .filter(|provider| !provider.trim().is_empty())
+            .unwrap_or_else(|| "unknown-provider".to_string());
+        Self {
+            agent,
+            provider,
+            day: DailyCeiling::for_workspace(workdir, &config.budget),
+            costs: CostsLog::at(roko_core::layout::RokoLayout::for_project(workdir).costs_path()),
+        }
+    }
+}
+
+#[async_trait]
+impl AgentDispatcher for DreamSpend {
+    async fn dispatch(&self, input: &Signal, ctx: &RokoContext) -> AgentResult {
+        if let Err(stop) = self.day.admit_async(Unlogged::default()).await {
+            tracing::debug!(%stop, "the daily spend ceiling skips a dream review call");
+            let output = input
+                .derive(Kind::AgentOutput, Body::text(stop.to_string()))
+                .provenance(Provenance::agent(self.agent.name()))
+                .build();
+            return AgentResult::fail(output);
+        }
+        let started = std::time::Instant::now();
+        let result = self.agent.run(input, ctx).await;
+        let usage = &result.usage;
+        if usage.total_tokens() > 0 || usage.cache_read_tokens > 0 || usage.cost_usd > 0.0 {
+            let record = CostRecord::of_call(
+                DREAM_ROLE,
+                self.agent.model(),
+                &self.provider,
+                usage,
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                result.success,
+            );
+            if let Err(error) = self.costs.append(&record).await {
+                tracing::warn!(
+                    path = %self.costs.path().display(),
+                    %error,
+                    "a dream review call's cost row was not written (best-effort)"
+                );
+            }
+        }
+        result
+    }
 }
 
 /// Thin wrapper around the configured review agent used by dream consolidation.
 enum DreamReviewAgent {
     Agent {
         inner: Box<dyn Agent>,
+        model: String,
     },
     Gateway {
         model: String,
@@ -1758,11 +1872,20 @@ enum DreamReviewAgent {
     },
 }
 
+impl DreamReviewAgent {
+    /// The model the agent reviews with.
+    fn model(&self) -> &str {
+        match self {
+            Self::Agent { model, .. } | Self::Gateway { model, .. } => model,
+        }
+    }
+}
+
 #[async_trait]
 impl Agent for DreamReviewAgent {
     async fn run(&self, input: &Signal, ctx: &RokoContext) -> AgentResult {
         match self {
-            Self::Agent { inner } => inner.run(input, ctx).await,
+            Self::Agent { inner, .. } => inner.run(input, ctx).await,
             Self::Gateway {
                 model,
                 model_caller,
@@ -1838,14 +1961,14 @@ impl Agent for DreamReviewAgent {
 
     fn name(&self) -> &str {
         match self {
-            Self::Agent { inner } => inner.name(),
+            Self::Agent { inner, .. } => inner.name(),
             Self::Gateway { name, .. } => name,
         }
     }
 
     fn supports_streaming(&self) -> bool {
         match self {
-            Self::Agent { inner } => inner.supports_streaming(),
+            Self::Agent { inner, .. } => inner.supports_streaming(),
             Self::Gateway { .. } => false,
         }
     }
@@ -1882,6 +2005,172 @@ mod tests {
         episode.completed_at = timestamp.clone();
         episode.started_at = timestamp;
         episode
+    }
+
+    // ─── The day's spend ceiling (gap-48fca4) ───────────────────────────
+
+    /// A review model that answers with nothing to learn at $0.02 a call,
+    /// and counts its calls.
+    #[derive(Default)]
+    struct CountingReviewer {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ModelCaller for CountingReviewer {
+        async fn call(
+            &self,
+            _req: ModelCallRequest,
+        ) -> roko_core::Result<roko_core::foundation::ModelCallResponse> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(roko_core::foundation::ModelCallResponse {
+                content: serde_json::json!({ "entries": [] }).to_string(),
+                model: "claude-sonnet-4-6".to_string(),
+                usage: roko_core::foundation::TokenUsage {
+                    input_tokens: 1_000,
+                    output_tokens: 100,
+                    total_tokens: 1_100,
+                    cost_usd: 0.02,
+                },
+                stop_reason: Some("end_turn".to_string()),
+                request_id: None,
+            })
+        }
+    }
+
+    impl CountingReviewer {
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A workspace held to `max_daily_usd = 1.0`, whose costs log holds
+    /// `spent_usd` of priced spend for today and for tomorrow (the cycle
+    /// reads the clock's day, which may be tomorrow by then), with a batch of
+    /// passed episodes for a cycle to review.
+    async fn dream_workspace(spent_usd: f64) -> TempDir {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path();
+        std::fs::write(workdir.join("roko.toml"), "[budget]\nmax_daily_usd = 1.0\n")
+            .expect("write roko.toml");
+        let layout = roko_core::layout::RokoLayout::for_project(workdir);
+        std::fs::create_dir_all(layout.learn_dir()).expect("create .roko/learn");
+        if spent_usd > 0.0 {
+            let now = Utc::now();
+            let rows: String = [now, now + chrono::Duration::days(1)]
+                .iter()
+                .map(|at| {
+                    serde_json::json!({
+                        "timestamp": at.to_rfc3339(),
+                        "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                        "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                        "complexity_band": "focused", "input_tokens": 1000,
+                        "output_tokens": 200, "cached_tokens": 0, "cost_usd": spent_usd,
+                        "duration_ms": 1000, "success": true, "session_id": "", "priced": true,
+                    })
+                    .to_string()
+                        + "\n"
+                })
+                .collect();
+            std::fs::write(layout.costs_path(), rows).expect("costs log");
+        }
+        let episodes_path = layout.episodes_path();
+        std::fs::create_dir_all(episodes_path.parent().expect("episodes dir"))
+            .expect("create episodes dir");
+        let logger = EpisodeLogger::new(episodes_path);
+        for index in 0..3 {
+            let mut episode = episode_at("agent-a", &format!("task-{index}"), Utc::now());
+            episode.success = true;
+            episode
+                .extra
+                .insert("plan_id".to_string(), serde_json::json!("dream-plan"));
+            episode.gate_verdicts = vec![roko_learn::episode_logger::EpisodeGateVerdict::new(
+                "compile", true,
+            )];
+            logger.append(&episode).await.expect("append episode");
+        }
+        dir
+    }
+
+    /// The loop config whose review agent runs `claude-sonnet-4-6`.
+    fn reviewing_config() -> DreamLoopConfig {
+        let mut config = test_loop_config();
+        config.agent.model = Some("claude-sonnet-4-6".to_string());
+        config
+    }
+
+    /// gap-48fca4: once today's spend reached `[budget] max_daily_usd`, a
+    /// dream cycle is skipped before it reviews anything: no model call, no
+    /// report, so its episodes wait for the next cycle. The review dispatcher
+    /// every path builds makes no call on that day either.
+    #[tokio::test]
+    async fn a_spent_day_skips_a_dream_cycle() {
+        let dir = dream_workspace(1.0).await;
+        let reviewer = Arc::new(CountingReviewer::default());
+        let mut runner = DreamRunner::new(dir.path(), reviewing_config())
+            .with_model_caller(Arc::clone(&reviewer) as Arc<dyn ModelCaller>);
+
+        let error = runner
+            .consolidate_async(DreamTrigger::Manual)
+            .await
+            .expect_err("a spent day skips the cycle");
+        let skipped = error
+            .downcast_ref::<DreamSkipped>()
+            .unwrap_or_else(|| panic!("{error:#}"));
+        assert!(skipped.0.is_spent(), "{skipped}");
+        assert_eq!(reviewer.calls(), 0);
+        assert!(runner.latest_report().expect("read reports").is_none());
+
+        let dispatcher = build_dream_review_dispatcher_with_model_caller(
+            dir.path(),
+            &reviewing_config().agent,
+            Some(Arc::clone(&reviewer) as Arc<dyn ModelCaller>),
+        )
+        .expect("the review dispatcher");
+        let review = Signal::builder(Kind::Prompt)
+            .body(Body::text("review this batch"))
+            .build();
+        let result = dispatcher.dispatch(&review, &RokoContext::now()).await;
+        assert!(!result.success);
+        assert_eq!(reviewer.calls(), 0);
+    }
+
+    /// gap-48fca4: a dream review call on an unspent day writes its cost
+    /// row, role `dream`, to the workspace's costs log, where the day's
+    /// ceiling reads it.
+    #[tokio::test]
+    async fn a_dream_review_call_writes_its_cost_row() {
+        let dir = dream_workspace(0.0).await;
+        let reviewer = Arc::new(CountingReviewer::default());
+        let dispatcher = build_dream_review_dispatcher_with_model_caller(
+            dir.path(),
+            &reviewing_config().agent,
+            Some(Arc::clone(&reviewer) as Arc<dyn ModelCaller>),
+        )
+        .expect("the review dispatcher");
+        let review = Signal::builder(Kind::Prompt)
+            .body(Body::text("review this batch"))
+            .build();
+        let result = dispatcher.dispatch(&review, &RokoContext::now()).await;
+        assert!(result.success);
+        assert_eq!(reviewer.calls(), 1);
+
+        let costs = roko_core::layout::RokoLayout::for_project(dir.path()).costs_path();
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(costs)
+            .expect("the costs log")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a cost row"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row["role"], DREAM_ROLE, "{row}");
+        assert_eq!(row["model"], "claude-sonnet-4-6", "{row}");
+        assert_eq!(row["input_tokens"], 1_000, "{row}");
+        assert!(
+            (row["cost_usd"].as_f64().expect("cost_usd") - 0.02).abs() < 1e-6,
+            "{row}"
+        );
+        assert_eq!(row["priced"], true, "{row}");
     }
 
     #[test]

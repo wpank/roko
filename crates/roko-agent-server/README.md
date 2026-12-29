@@ -5,8 +5,8 @@ and task queue behind REST and a WebSocket.
 
 ## What it is
 
-A layer 4 library over roko-core, roko-agent, roko-fs, roko-neuro and agent-relay, with roko-chain only
-under its `chain` feature. roko-cli and roko-serve depend on it, both with default features off.
+A layer 4 library over roko-core, roko-agent, roko-fs, roko-learn, roko-neuro and agent-relay, with roko-chain
+only under its `chain` feature. roko-cli and roko-serve depend on it, both with default features off.
 
 - `roko agent serve` (`crates/roko-cli/src/agent_serve.rs`) runs a sidecar with messaging and predictions, a
   dispatcher built from the agent's model, and bearer auth when a token is given. On start it registers at roko
@@ -24,8 +24,11 @@ only through its routes or the relay.
 
 - `AgentServer` and `AgentServerBuilder` (`src/lib.rs`): `AgentServer::builder()`, then `agent_id` (required),
   `bind`, `auth`, the feature switches `messaging`, `predictions`, `research` and `tasks`, `with_message_dispatcher`,
-  `knowledge_store`, `state_store_path`, `serve_url` and `registration`; `build` returns the server and `serve` runs
-  it. `router` builds the routes without binding, for tests.
+  `spend`, `knowledge_store`, `state_store_path`, `serve_url` and `registration`; `build` returns the server and
+  `serve` runs it. `router` builds the routes without binding, for tests.
+- `SidecarSpend` (`src/spend.rs`): holds every turn the dispatcher serves to the workspace's daily spend ceiling,
+  `[budget] max_daily_usd` (`roko_learn::spend_ceilings`), asked before the agent is called, and writes each turn's
+  cost row, role `sidecar`, to `.roko/learn/costs.jsonl`. `roko agent serve` attaches one for its workspace.
 - `AgentState` (`src/state.rs`): the shared state: metrics, predictions, tasks, the log and the optional
   dispatcher, knowledge store and state store. `DispatchLike` is the seam a dispatcher implements, for one turn and
   for a streaming turn; `FileStateStore` persists predictions and tasks.
@@ -44,7 +47,8 @@ only through its routes or the relay.
   through an agent-relay (`apps/agent-relay`).
 
 `POST /message` answers `{"response", "reasoning", "usage", "session", "finish_reason", "signal_id", "context"}`,
-or `503` when no dispatcher is attached and `502` when the turn fails. `/stream` sends `chunk`, `reasoning`,
+or `503` when no dispatcher is attached, `502` when the turn fails and `402` when the day's spend ceiling refused it
+before the agent was called. `/stream` sends `chunk`, `reasoning`,
 `tool_call`, `tool_call_delta`, `tool_call_end` and `usage` frames with `"done": false`, then one
 `{"done": true, "session", "usage", "finish_reason"}` frame, or `{"error", "done": true}`.
 

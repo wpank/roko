@@ -2724,8 +2724,8 @@ command = "grep -q '///' src/parser.rs"
     /// plan it depends on (`depends_on_plan`), writes: `PUT
     /// /api/plans/b/source` saves it (200, the file written) and `POST
     /// /api/plans/b/validate` says it is valid, as a run of the set takes
-    /// it. A run of `b` alone is still refused: nothing it waits for there
-    /// writes the file.
+    /// it. A run of `b` alone is still refused, since it does not run `a`
+    /// first, and says the file comes from plan `a` (gap-d3a273).
     #[tokio::test]
     async fn the_editor_saves_a_plan_that_reads_what_a_plan_beside_it_writes() {
         let workdir = tempfile::tempdir().unwrap();
@@ -2783,8 +2783,9 @@ command = "grep -q '///' src/parser.rs"
         assert_eq!(
             alone.errors,
             [
-                "PLAN_CONTEXT_MISSING: declared context file `a/src/lib.rs` does not exist and no \
-              dependency produces it"
+                "PLAN_CONTEXT_MISSING: declared context file `a/src/lib.rs` does not exist yet: \
+                 plan `a`, which this task depends on, writes it, and this run does not include \
+                 `a`; run `a` first, or run the set: `roko plan run plans`"
             ]
         );
     }

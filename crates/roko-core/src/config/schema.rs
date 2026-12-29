@@ -2178,13 +2178,16 @@ fn edit_distance(left: &str, right: &str) -> usize {
 
 // ---- test helper ---------------------------------------------------------
 
+/// Run the test `test_name` (its full path: `--exact` matches the module path
+/// too) in a child test process with `api_key_env` set to `expected`, or
+/// unset, so the variable never touches this process's environment. The
+/// child's summary must say it ran one test: a name that matches nothing
+/// runs nothing and exits 0 (bug-d62cf8).
 #[cfg(test)]
 fn run_resolve_api_key_child(test_name: &str, api_key_env: &str, expected: Option<&str>) {
     let exe = std::env::current_exe().expect("current exe");
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg(test_name)
-        .arg("--exact")
-        .arg("--nocapture")
+    cmd.args(["--exact", test_name, "--nocapture"])
         .env("ROKO_RESOLVE_API_KEY_CHILD", "1")
         .env("ROKO_API_KEY_ENV_NAME", api_key_env);
     if let Some(value) = expected {
@@ -2193,8 +2196,17 @@ fn run_resolve_api_key_child(test_name: &str, api_key_env: &str, expected: Optio
     } else {
         cmd.env_remove(api_key_env);
     }
-    let status = cmd.status().expect("spawn child test");
-    assert!(status.success(), "child test {test_name} failed");
+    let output = cmd.output().expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child test {test_name} failed\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed;"),
+        "child test {test_name} did not run: {stdout}"
+    );
 }
 
 // ---- tests ---------------------------------------------------------------
@@ -2454,11 +2466,12 @@ pub struct CoreRunnerConfig {
     #[serde(default = "CoreRunnerConfig::default_worktree_per_task")]
     pub worktree_per_task: bool,
     /// Whether a task attempt in the operator's shared checkout, with no
-    /// worktree of its own, may run on a Codex, Cursor or Gemini CLI agent.
-    /// Defaults to `false`: roko cannot check those CLIs' commands before
-    /// they run, so a `git stash` or `git clean -fdx` of theirs would destroy
-    /// the operator's uncommitted work. Failover passes them over there, and
-    /// an attempt no other provider can take fails (decision 1214).
+    /// worktree of its own, may run on a Codex, Cursor or Gemini CLI agent,
+    /// Hermes or an OpenClaw ACP session. Defaults to `false`: roko cannot
+    /// check those agents' commands before they run, so a `git stash` or
+    /// `git clean -fdx` of theirs would destroy the operator's uncommitted
+    /// work. Failover passes them over there, and an attempt no other
+    /// provider can take fails (decision 1214, bug-cc24e9).
     #[serde(default)]
     pub allow_unguarded_agents_in_checkout: bool,
 }
@@ -3261,16 +3274,21 @@ max_output = 16384
     #[test]
     fn resolve_api_key_returns_env_value() {
         run_resolve_api_key_child(
-            "resolve_api_key_child_present",
+            "config::schema::tests::resolve_api_key_child_present",
             "ZAI_API_KEY",
             Some("test123"),
         );
     }
     #[test]
     fn resolve_api_key_returns_none_when_env_missing() {
-        run_resolve_api_key_child("resolve_api_key_child_missing", "ZAI_API_KEY", None);
+        run_resolve_api_key_child(
+            "config::schema::tests::resolve_api_key_child_missing",
+            "ZAI_API_KEY",
+            None,
+        );
     }
 
+    /// Run by [`resolve_api_key_returns_env_value`] only.
     #[test]
     fn resolve_api_key_child_present() {
         if std::env::var_os("ROKO_RESOLVE_API_KEY_CHILD").is_none() {
@@ -3297,6 +3315,7 @@ max_output = 16384
         assert_eq!(cfg.resolve_api_key().as_deref(), Some(expected.as_str()));
     }
 
+    /// Run by [`resolve_api_key_returns_none_when_env_missing`] only.
     #[test]
     fn resolve_api_key_child_missing() {
         if std::env::var_os("ROKO_RESOLVE_API_KEY_CHILD").is_none() {

@@ -358,20 +358,14 @@ impl ProcessSessionLedger {
         }
     }
 
-    /// Save the ledger to disk via tmp + rename.
+    /// Save the ledger to disk, replacing the file atomically
+    /// ([`roko_core::io::atomic_write_json`]).
     ///
     /// # Errors
     ///
     /// Returns filesystem or JSON serialization errors.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(tmp, path)?;
-        Ok(())
+        roko_core::io::atomic_write_json(path, self)
     }
 
     /// Insert or replace a record by invocation id.

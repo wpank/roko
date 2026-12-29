@@ -1499,12 +1499,16 @@ async fn follow_run_text(
                             roko_core::DashboardEvent::PlanCompleted {
                                 plan_id,
                                 success,
+                                outcome,
                             } => {
                                 if print_line {
-                                    println!(
-                                        "plan completed: {plan_id} [{}]",
-                                        if *success { "ok" } else { "failed" }
-                                    );
+                                    // A plan a stop cut off says so (bug-8f1297).
+                                    let ended = match outcome.as_deref() {
+                                        Some(stop @ ("cancelled" | "interrupted")) => stop,
+                                        _ if *success => "ok",
+                                        _ => "failed",
+                                    };
+                                    println!("plan completed: {plan_id} [{ended}]");
                                 }
                             }
                             roko_core::DashboardEvent::RunCompleted { outcome, .. } => {

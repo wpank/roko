@@ -19,7 +19,9 @@ use roko_agent::{
     },
     process::registry::unregister_pid,
 };
-use roko_agent_server::{AgentServer, BearerAuth, DispatchLike, SidecarDispatchError};
+use roko_agent_server::{
+    AgentServer, BearerAuth, DispatchLike, SidecarDispatchError, SidecarSpend,
+};
 use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
 use roko_cli::agents_registry::{self, AgentEntry};
 use roko_cli::chat_inline::ChatView;
@@ -526,8 +528,8 @@ impl AgentServeRuntimeConfig {
             builder = builder.auth(auth.clone());
         }
 
-        if let Some(dispatcher) = self.try_build_dispatcher()? {
-            builder = builder.with_message_dispatcher(dispatcher);
+        if let Some((dispatcher, spend)) = self.try_build_dispatcher()? {
+            builder = builder.with_message_dispatcher(dispatcher).spend(spend);
         }
 
         let startup = self.startup_snapshot();
@@ -745,7 +747,10 @@ impl AgentServeRuntimeConfig {
         }
     }
 
-    fn try_build_dispatcher(&self) -> Result<Option<Arc<dyn DispatchLike>>> {
+    /// The dispatcher of the agent's model, with what holds its turns to the
+    /// workspace's daily spend ceiling and counts their cost (gap-48fca4);
+    /// `None` when no model is configured.
+    fn try_build_dispatcher(&self) -> Result<Option<(Arc<dyn DispatchLike>, SidecarSpend)>> {
         let workdir = std::env::current_dir().context("read current working directory")?;
         let config = roko_core::config::loader::load_config_unified(&workdir)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -800,7 +805,7 @@ impl AgentServeRuntimeConfig {
                 cached_content: None,
                 tools: None,
                 mcp_config: None,
-                working_dir: Some(workdir),
+                working_dir: Some(workdir.clone()),
                 env: config.agent.env.clone().unwrap_or_default(),
                 extra_args: config.agent.args.clone().unwrap_or_default(),
                 effort: Some(config.agent.default_effort.clone()),
@@ -814,9 +819,18 @@ impl AgentServeRuntimeConfig {
             format!("create serving agent for {}", self.agent_id),
         )?;
 
-        Ok(Some(Arc::new(ServingAgentDispatcher {
-            agent: Arc::from(agent),
-        })))
+        let provider = roko_core::agent::resolve_model(&config, &model)
+            .profile
+            .map(|profile| profile.provider)
+            .filter(|provider| !provider.trim().is_empty())
+            .unwrap_or_else(|| "unknown-provider".to_string());
+        let spend = SidecarSpend::for_workspace(&workdir, &config.budget, model, provider);
+        Ok(Some((
+            Arc::new(ServingAgentDispatcher {
+                agent: Arc::from(agent),
+            }),
+            spend,
+        )))
     }
 
     fn startup_snapshot(&self) -> StartupSnapshot {

@@ -126,6 +126,31 @@ describe('plan_completed', () => {
     const s = applyEvent(startPlan('p1'), { type: 'plan_completed', plan_id: 'p1', success: false }, 9000);
     expect(s.plans['p1']!.phase).toBe('failed');
   });
+
+  // bug-8f1297: a plan a stop cut off closes before its run ends, saying how
+  // it ended. It reads cancelled or interrupted, as the server's snapshot
+  // says, not failed, and the run's end leaves it so.
+  for (const stop of ['cancelled', 'interrupted'] as const) {
+    it(`marks a plan its run's stop cut off ${stop}`, () => {
+      let s = applyEvent(
+        startPlan('p1'),
+        { type: 'plan_completed', plan_id: 'p1', success: false, outcome: stop },
+        9000,
+      );
+      expect(s.plans['p1']).toMatchObject({ phase: stop, finishedAtMs: 9000 });
+      s = applyEvent(s, { type: 'run_completed', outcome: stop, duration_ms: 100 }, 9100);
+      expect(s.plans['p1']).toMatchObject({ phase: stop, finishedAtMs: 9000 });
+    });
+  }
+
+  it('reads a plan that ended unverified as failed, as before', () => {
+    const s = applyEvent(
+      startPlan('p1'),
+      { type: 'plan_completed', plan_id: 'p1', success: false, outcome: 'unverified' },
+      9000,
+    );
+    expect(s.plans['p1']!.phase).toBe('failed');
+  });
 });
 
 // ── run_completed ─────────────────────────────────────────────────────────────

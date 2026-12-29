@@ -335,7 +335,18 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   out (a timeout under test, a check that something did not happen) stays short, and what it races runs far
   longer (`sleep 10` against a 100 ms timeout). Nothing scales with `CI`: a busy developer machine needs the
   margin as much as a runner. Don't sleep and then assert that background work happened: wait for a sign of it,
-  such as a file it writes.
+  such as a file it writes. To hold work at a point while the test checks something, have it report that it got
+  there and wait to be let go (mirage-rs's `UpstreamRpc::hold_mock_reads`), rather than sleeping and hoping.
+- **Ports.** Never probe for a free port, release it and pass the number on: any socket can take it in between.
+  Bind `127.0.0.1:0` and hand the listener to the server (`roko_serve::run_server_with_state` takes one), or
+  start the server on port 0 and read the port it reports: `roko serve --port 0` records it in `serve.json`,
+  `roko agent serve --bind 127.0.0.1:0` in `agents.json` (`spawn_roko_serve_on_random_port` in roko-cli's test
+  helpers). A URL that must not answer names port 0, where nothing can listen.
+- **Git.** On unix, cargo starts every test binary through `tools/cargo_runner.sh` (the runner in
+  `.cargo/config.toml`). It runs the tests with no global or system git config and none of the repository
+  variables a git hook exports, as on CI, so a person's `core.hooksPath` or `commit.gpgsign` never reaches the
+  tests' commits; `cargo run` is left as it is. A test that needs a global git config names it on its command
+  (`GIT_CONFIG_GLOBAL=<file>`). A test binary started by hand, not through cargo, gets none of this.
 - **The clock.** A test that stamps records with the time and code that asks the clock for "today" read two days
   when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`,
   `DailyCeiling::with_today`). Where the path under test reads the clock itself (a chat turn, an ACP prompt), stamp
@@ -546,7 +557,7 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
 | cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`, for the default workspace and for the chain workspace: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
 | coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
-| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data and the architecture explorer page's crate section match the manifests (`crate_graph.py --check`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
+| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data and the architecture explorer page's crate section match the manifests (`crate_graph.py --check`); every Mermaid diagram in those Markdown files parses, with the Mermaid `docs/v3`'s lock file installs (`check_mermaid.py`, after `npm ci` in `docs/v3`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
 | Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |

@@ -1121,6 +1121,16 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
     let mut runner = build_dream_runner(cli, &workdir)?;
     let report = match runner.consolidate_now(roko_dreams::DreamTrigger::Manual) {
         Ok(report) => report,
+        // The day's spend ceiling skipped the cycle (gap-48fca4): nothing
+        // failed, and its episodes wait for the next cycle.
+        Err(e) if e.is::<roko_dreams::DreamSkipped>() => {
+            if cli.json {
+                println!("{}", serde_json::json!({ "skipped": e.to_string() }));
+            } else if !cli.quiet {
+                println!("{e}");
+            }
+            return Ok(EXIT_SUCCESS);
+        }
         Err(e) => {
             // Appraise dream failure into the daimon affect state.
             use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState};

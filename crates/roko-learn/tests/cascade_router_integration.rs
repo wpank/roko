@@ -320,7 +320,12 @@ async fn cascade_prefers_the_cheap_backend_after_confidence_learning() {
         .modified()
         .unwrap_or_else(|err| panic!("saved file modified time: {err}"));
     assert!(modified_after > modified_before);
-    assert!(!path.with_extension("json.tmp").exists());
+    let staging: Vec<String> = std::fs::read_dir(path.parent().expect("the state's directory"))
+        .unwrap_or_else(|err| panic!("read the state's directory: {err}"))
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    assert!(staging.is_empty(), "staging files left: {staging:?}");
 
     let persisted: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&path).unwrap_or_else(|err| panic!("read cascade state: {err}")),

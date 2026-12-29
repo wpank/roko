@@ -754,6 +754,7 @@ mod tests {
     use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
     use alloy_primitives::{U256, address};
+    use futures_util::FutureExt as _;
 
     use super::{
         RunMode, Scenario, ScenarioAssertions, ScenarioResult, ScenarioRunner, ScenarioSet,
@@ -906,12 +907,13 @@ mod tests {
         );
     }
 
+    /// A scenario set executes on a snapshot: while one is held inside its
+    /// execution (parked on an upstream read), the state lock is free.
     #[tokio::test]
     async fn scenario_runner_sequential_releases_state_write_lock_during_execution() {
         let sender = address!("0x2100000000000000000000000000000000000001");
         let receiver = address!("0x2100000000000000000000000000000000000002");
         let upstream = Arc::new(UpstreamRpc::mock(1));
-        upstream.set_mock_delay(Duration::from_millis(150));
         let db = HybridDB::new(
             Arc::clone(&upstream),
             32,
@@ -935,13 +937,15 @@ mod tests {
                 transactions: vec![simple_transaction(sender, receiver, U256::from(3_u64))],
                 track_addresses: vec![sender, receiver],
                 max_gas: Some(30_000),
-                timeout: Duration::from_secs(1),
+                // Long enough for the hold below, whatever the machine's load.
+                timeout: Duration::from_secs(60),
                 assertions: ScenarioAssertions::default(),
             }],
             status: ScenarioSetStatus::Draft,
         };
 
         let state = mirage.state();
+        let hold = upstream.hold_mock_reads();
         let state_for_task = Arc::clone(&state);
         let set_for_task = set.clone();
         let task = tokio::spawn(async move {
@@ -949,12 +953,13 @@ mod tests {
                 .run_sequential(&set_for_task)
                 .await
         });
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(30), hold.read_arrived())
+            .await
+            .expect("the scenario never read the upstream");
 
-        let started = std::time::Instant::now();
-        let read_guard = state.read();
-        assert!(started.elapsed() < Duration::from_millis(75));
-        drop(read_guard);
+        let free = state.try_read().is_some();
+        hold.open();
+        assert!(free, "a state read waits for the executing scenario");
 
         let results = task
             .await
@@ -963,12 +968,13 @@ mod tests {
         assert!(matches!(results[0].status, ScenarioStatus::Success));
     }
 
+    /// While a scenario set is held inside its execution, a short state
+    /// mutation takes the writer gate at once.
     #[tokio::test]
     async fn scenario_runner_releases_writer_gate_during_execution() {
         let sender = address!("0x2200000000000000000000000000000000000001");
         let receiver = address!("0x2200000000000000000000000000000000000002");
         let upstream = Arc::new(UpstreamRpc::mock(1));
-        upstream.set_mock_delay(Duration::from_millis(150));
         let db = HybridDB::new(
             Arc::clone(&upstream),
             32,
@@ -992,13 +998,15 @@ mod tests {
                 transactions: vec![simple_transaction(sender, receiver, U256::from(4_u64))],
                 track_addresses: vec![sender, receiver],
                 max_gas: Some(30_000),
-                timeout: Duration::from_secs(1),
+                // Long enough for the hold below, whatever the machine's load.
+                timeout: Duration::from_secs(60),
                 assertions: ScenarioAssertions::default(),
             }],
             status: ScenarioSetStatus::Draft,
         };
 
         let state = mirage.state();
+        let hold = upstream.hold_mock_reads();
         let state_for_task = Arc::clone(&state);
         let set_for_task = set.clone();
         let task = tokio::spawn(async move {
@@ -1006,14 +1014,19 @@ mod tests {
                 .run_sequential(&set_for_task)
                 .await
         });
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(30), hold.read_arrived())
+            .await
+            .expect("the scenario never read the upstream");
 
-        let started = std::time::Instant::now();
-        crate::fork::with_state_write(&state, |state| {
+        let wrote = crate::fork::with_state_write(&state, |state| {
             state.reject_new_forks = !state.reject_new_forks;
         })
-        .await;
-        assert!(started.elapsed() < Duration::from_millis(75));
+        .now_or_never();
+        hold.open();
+        assert!(
+            wrote.is_some(),
+            "a state write waits for the executing scenario's writer gate"
+        );
 
         let results = task
             .await

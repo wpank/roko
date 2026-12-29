@@ -62,10 +62,11 @@ pub struct CostRecord {
     #[serde(default)]
     pub cost_source: CostSource,
     /// Whether roko could price the call: its usage had a known cost, or a
-    /// rate applied to it (a rate of 0 is free, and priced). `false` means
-    /// `cost_usd` is an unknown cost written as 0, not a free call. `None`
-    /// on a row written before this field, or by a writer that cannot tell;
-    /// readers then infer it (backlog 2109).
+    /// rate applied to it (a rate of 0 is free, and priced), the fallback
+    /// rate included (`priced_as`). `false` means `cost_usd` is an unknown
+    /// cost written as 0, not a free call: the call ran and reported no
+    /// usage (bug-c67afc). `None` on a row written before this field, or by a
+    /// writer that cannot tell; readers then infer it (backlog 2109).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priced: Option<bool>,
     /// The call's tokens priced at the API rates of `price_snapshot_id`
@@ -78,6 +79,56 @@ pub struct CostRecord {
     /// The price snapshot behind `api_equiv_usd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_snapshot_id: Option<String>,
+    /// The model whose rates priced the call because roko has none for the
+    /// call's own (SL-02): the priciest model of the price snapshot the run
+    /// prices from. `cost_usd` is then an estimate, likely above what the
+    /// call cost, which every spend cap counts so that it binds on the call;
+    /// `api_equiv_usd` stays `None`. `None` when the model's own rate or its
+    /// agent's figure priced the call, and on a row written before this
+    /// field. It is a field of its own rather than a `cost_source` value: a
+    /// binary that predates it skips a row whose `cost_source` it cannot
+    /// read, and would leave out what the call cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priced_as: Option<String>,
+}
+
+impl CostRecord {
+    /// The row of one model call made outside a plan run (a sidecar turn, a
+    /// dream review, a provider probe; gap-48fca4): made now by `role` on
+    /// `model` at `provider`, with the tokens and the cost `usage` reports,
+    /// priced when the usage shows its cost ([`Usage::has_known_cost`], as a
+    /// chat turn's row is).
+    #[must_use]
+    pub fn of_call(
+        role: &str,
+        model: &str,
+        provider: &str,
+        usage: &Usage,
+        duration_ms: u64,
+        success: bool,
+    ) -> Self {
+        Self {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            model: model.to_string(),
+            provider: provider.to_string(),
+            role: role.to_string(),
+            plan_id: String::new(),
+            task_id: String::new(),
+            complexity_band: "standard".to_string(),
+            input_tokens: u64::from(usage.input_tokens),
+            output_tokens: u64::from(usage.output_tokens),
+            cached_tokens: u64::from(usage.cache_read_tokens),
+            cost_usd: f64::from(usage.cost_usd),
+            duration_ms,
+            success,
+            session_id: String::new(),
+            cost_source: CostSource::Unknown,
+            priced: Some(usage.has_known_cost()),
+            api_equiv_usd: None,
+            price_snapshot_id: None,
+            priced_as: None,
+        }
+    }
 }
 
 /// One payment entry for a paid feed request or metered session.
@@ -707,6 +758,7 @@ pub fn create_cost_record(
         priced: None,
         api_equiv_usd: None,
         price_snapshot_id: None,
+        priced_as: None,
     }
 }
 
@@ -741,6 +793,7 @@ fn make_test_record(
         priced: None,
         api_equiv_usd: None,
         price_snapshot_id: None,
+        priced_as: None,
     }
 }
 

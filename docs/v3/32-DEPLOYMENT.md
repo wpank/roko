@@ -909,12 +909,14 @@ generates the Railway project configuration, sets secrets, and deploys.
 > bundled with the default Railway deployment. Chain/EVM integration
 > remains separate product work.
 
-The Railway deploy backend is implemented in
-`crates/roko-serve/src/deploy/railway_api.rs` and
-`crates/roko-serve/src/deploy/railway_cli.rs`. The CLI backend sets each
-of a worker's variables, its tokens among them, with
-`railway variable set <KEY> --stdin`, the value on the CLI's stdin and
-never among its arguments, which `ps` shows.
+The Railway deploy backend is
+`crates/roko-serve/src/deploy/railway_api.rs`, which calls Railway's
+GraphQL API. The worker deploys `roko serve` makes (`[deploy] backend`,
+or `"backend"` on `POST /api/deployments`) use it (`railway-api`) or write
+a Dockerfile bundle (`manual`). A `railway-cli` backend that shelled out to
+the Railway CLI was removed (bug-3e387f): it ran `railway service create`
+and `railway up --image`, which the Railway CLI does not have, so it never
+deployed a worker, and the API backend makes the same deploys.
 
 ### Worker mode
 

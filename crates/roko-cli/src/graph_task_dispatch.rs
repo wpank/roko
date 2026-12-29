@@ -1081,23 +1081,29 @@ impl GraphTaskDispatcher {
     /// `--no-budget` disables the check. S5's in-run budget cut lowers the
     /// ceiling from the task's position on (8135), and M1's B8 knob scales it
     /// down for the attempt `ctx` is about to open (8125); no ceiling stays
-    /// none.
+    /// none. An admitted attempt is held to the ceiling inside it too
+    /// (SL-02): the ceiling it returns, which its allowance carries, `None`
+    /// without one.
     fn admit_task_budget(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         task_spend_key: &str,
         ctx: &CellContext,
-    ) -> Result<()> {
+    ) -> Result<Option<budget::TaskCeiling>> {
         let policy = self.budget_policy;
         if policy.continue_on_exhaustion && policy.ceiling_micro_usd.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let scale = self.task_budget_scale(spec, task, ctx);
         let cut = self.budget_cut(task_spend_key, ctx);
         let ceiling_usd = task_budget_ceiling_usd(&self.config.budget, task) * cut * scale;
         let Err(error) = self.task_spend.admit(task_spend_key, ceiling_usd) else {
-            return Ok(());
+            if policy.continue_on_exhaustion {
+                return Ok(None);
+            }
+            let earlier = self.task_spend.task_total(task_spend_key);
+            return Ok(budget::TaskCeiling::of(ceiling_usd, earlier));
         };
         if policy.continue_on_exhaustion {
             tracing::warn!(
@@ -1107,7 +1113,7 @@ impl GraphTaskDispatcher {
                 %error,
                 "per-task budget exhausted; continuing, as the plan's budget policy allows"
             );
-            return Ok(());
+            return Ok(None);
         }
         tracing::warn!(
             plan_id = %spec.plan_id,

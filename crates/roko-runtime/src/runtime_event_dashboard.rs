@@ -226,6 +226,7 @@ impl RuntimeEventDashboardProjector {
                     events.push(DashboardEvent::PlanCompleted {
                         plan_id: plan_id_opt.to_string(),
                         success: *success,
+                        outcome: None,
                     });
                 }
                 events.push(DashboardEvent::RunCompleted {

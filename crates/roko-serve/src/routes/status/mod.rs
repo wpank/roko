@@ -398,6 +398,7 @@ mod tests {
         hub.publish(DashboardEvent::PlanCompleted {
             plan_id: "hello".into(),
             success: true,
+            outcome: None,
         });
 
         let app = build_router(

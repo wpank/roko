@@ -3165,7 +3165,9 @@ async fn build_output_an_attempt_staged_is_left_out_too() {
 /// `core.excludesFile` the operator names in their own `~/.gitconfig` on its
 /// own. Acceptance must still keep what that file ignores out of the
 /// attempt's commit, by naming the resolved file explicitly. The scratch
-/// `HOME` below is this test's own, never the operator's real one.
+/// `HOME` below is this test's own, never the operator's real one, and its
+/// `.gitconfig` is named as the global config outright: test binaries run
+/// with `GIT_CONFIG_GLOBAL=/dev/null` (`tools/cargo_runner.sh`).
 #[tokio::test]
 async fn acceptance_honours_the_operators_excludes_file() {
     let Some((_tmp, manager)) = make_manager() else {
@@ -3174,16 +3176,23 @@ async fn acceptance_honours_the_operators_excludes_file() {
     let repo = manager.config.repo_root.clone();
 
     let home = TempDir::new().unwrap();
+    let global_config = home.path().join(".gitconfig");
     std::fs::write(
-        home.path().join(".gitconfig"),
+        &global_config,
         "[core]\n\texcludesFile = ~/.gitignore_global\n",
     )
     .unwrap();
     std::fs::write(home.path().join(".gitignore_global"), "scratch.log\n").unwrap();
-    manager.set_test_git_probe_environment(vec![(
-        std::ffi::OsString::from("HOME"),
-        home.path().as_os_str().to_os_string(),
-    )]);
+    manager.set_test_git_probe_environment(vec![
+        (
+            std::ffi::OsString::from("HOME"),
+            home.path().as_os_str().to_os_string(),
+        ),
+        (
+            std::ffi::OsString::from("GIT_CONFIG_GLOBAL"),
+            global_config.into_os_string(),
+        ),
+    ]);
 
     let handle = manager.create_for_attempt("plan", "task", 0).await.unwrap();
     std::fs::write(handle.path.join("declared.txt"), b"declared\n").unwrap();

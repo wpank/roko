@@ -48,10 +48,10 @@ pub use routing_advice::{
     relevant_pattern_summaries, save_dream_routing_advice,
 };
 pub use runner::{
-    BusPulseTriggerConfig, DreamAgentConfig, DreamBudget, DreamConfig, DreamEngine,
+    BusPulseTriggerConfig, DREAM_ROLE, DreamAgentConfig, DreamBudget, DreamConfig, DreamEngine,
     DreamHeartbeatPolicy, DreamHeartbeatReport, DreamLoopConfig, DreamReport, DreamRunner,
-    DreamRuntimeControls, DreamSchedulePolicy, DreamTrigger, Episode, Insight, IntensiveMode,
-    PlanCompletionTriggerPolicy, build_dream_review_dispatcher,
+    DreamRuntimeControls, DreamSchedulePolicy, DreamSkipped, DreamTrigger, Episode, Insight,
+    IntensiveMode, PlanCompletionTriggerPolicy, build_dream_review_dispatcher,
 };
 pub use staging::{ConfidenceStage, StagingBuffer, StagingEntry};
 pub use threat::{ThreatScenario, enumerate_threats, threat_warning_entries};

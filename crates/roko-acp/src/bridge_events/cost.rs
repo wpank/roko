@@ -429,8 +429,13 @@ pub(crate) fn maybe_spawn_dream_consolidation(
         let mut runner = roko_dreams::DreamRunner::new(workdir, dream_config);
         // The session's episodes since the last dream started it.
         let trigger = roko_dreams::DreamTrigger::EpisodeCount;
-        if let Err(err) = runner.consolidate_async(trigger).await {
-            warn!(?err, "background dream consolidation failed");
+        match runner.consolidate_async(trigger).await {
+            Ok(_) => {}
+            // The day's spend ceiling skipped it, quietly (gap-48fca4).
+            Err(err) if err.is::<roko_dreams::DreamSkipped>() => {
+                tracing::debug!(%err, "background dream consolidation skipped");
+            }
+            Err(err) => warn!(?err, "background dream consolidation failed"),
         }
         // The dream is over, failed or not: free its slot.
         drop(slot);
@@ -533,6 +538,7 @@ pub(crate) async fn append_acp_cost_row(
         priced: Some(priced),
         api_equiv_usd: None,
         price_snapshot_id: None,
+        priced_as: None,
     };
     let costs = roko_learn::costs_log::CostsLog::at(
         roko_core::layout::RokoLayout::for_project(workdir).costs_path(),

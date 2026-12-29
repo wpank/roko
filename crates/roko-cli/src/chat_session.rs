@@ -14,9 +14,11 @@
 //! Every turn is held to the workspace's daily ceiling (`[budget]
 //! max_daily_usd`) and the session's cap (`[budget] max_session_usd`) before
 //! its model is called ([`ChatSpend`], bug-219ca7, gap-027d52). A turn is one
-//! model call to roko: a Claude CLI turn's own calls are its CLI's. Its cost
-//! counts toward both once it ends, and reaches `.roko/learn/costs.jsonl`,
-//! where the daily ceiling reads it.
+//! model call to roko: a Claude CLI turn's own calls are its CLI's, which it
+//! keeps to the smallest of what the turn (`[budget] max_turn_usd`), the
+//! session and the day have left, as its own `--max-budget-usd` (SL-04); with
+//! no cap set it gets none. Its cost counts toward both once it ends, and
+//! reaches `.roko/learn/costs.jsonl`, where the daily ceiling reads it.
 
 use std::fs;
 use std::io::Read as _;
@@ -49,7 +51,7 @@ use roko_core::foundation::{
 };
 use roko_core::{AgentRole, Body, Context, Kind, Signal};
 use roko_learn::feedback_service::FeedbackService;
-use roko_learn::spend_ceilings::{DailyCeiling, SessionCeiling, SpendGuard, SpendStop};
+use roko_learn::spend_ceilings::{DailyCeiling, SessionCeiling, SpendGuard, SpendLeft, SpendStop};
 use thiserror::Error;
 use tokio::signal;
 use tokio::sync::mpsc;
@@ -144,15 +146,16 @@ impl ChatSpend {
         }
     }
 
-    /// Admit one more turn: the guard that records what it costs.
-    async fn admit(&self) -> std::result::Result<Arc<SpendGuard>, SessionError> {
+    /// Admit one more turn: the guard that records what it costs, and what
+    /// the turn, the session and the day have left.
+    async fn admit(&self) -> std::result::Result<(Arc<SpendGuard>, SpendLeft), SessionError> {
         let guard = Arc::new(
             SpendGuard::new(Arc::clone(&self.day))
                 .with_session(Arc::clone(&self.session))
                 .with_turn_cap(self.max_turn_usd),
         );
-        guard.admit_async().await.map_err(SessionError::Spend)?;
-        Ok(guard)
+        let left = guard.admit_async().await.map_err(SessionError::Spend)?;
+        Ok((guard, left))
     }
 }
 
@@ -739,7 +742,7 @@ impl ChatAgentSession {
         let started = Instant::now();
         let provider_kind = self.model_selection.provider_kind.clone();
         let model_slug = self.model_call_slug();
-        let spend = self.spend.admit().await?;
+        let (spend, _) = self.spend.admit().await?;
 
         // Resolve the key before mutating history so missing-key failures keep
         // the same session semantics as the previous API path.
@@ -904,6 +907,18 @@ impl ChatAgentSession {
         Ok(agent)
     }
 
+    /// The agent of one Claude CLI turn: [`Self::build_agent`], keeping the
+    /// smallest cap `left` of the turn's, the session's and the day's as its
+    /// own spend limit (`--max-budget-usd`, SL-04), which the CLI stops its
+    /// agent loop at. With no cap set it gets none.
+    fn turn_agent(&self, left: &SpendLeft) -> Result<ClaudeCliAgent> {
+        let agent = self.build_agent()?;
+        Ok(match left.tightest_usd() {
+            Some(usd) => agent.with_max_budget_usd(usd),
+            None => agent,
+        })
+    }
+
     /// Build the input signal for a user prompt.
     pub fn build_signal(&self, prompt: &str) -> Signal {
         Signal::builder(Kind::Prompt)
@@ -968,6 +983,7 @@ impl ChatAgentSession {
             priced: Some(priced),
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         };
         let costs = roko_learn::costs_log::CostsLog::at(
             roko_fs::RokoLayout::for_project(&self.workdir).costs_path(),
@@ -998,8 +1014,8 @@ impl ChatAgentSession {
         }
 
         let started = Instant::now();
-        let spend = self.spend.admit().await?;
-        let agent = self.build_agent()?;
+        let (spend, left) = self.spend.admit().await?;
+        let agent = self.turn_agent(&left)?;
         let input = self.build_signal(prompt);
         let ctx = Context::default();
         let timeout_duration = self.timeout.unwrap_or(Duration::from_secs(300));
@@ -1137,9 +1153,9 @@ impl ChatAgentSession {
         }
 
         let started = Instant::now();
-        let spend = self.spend.admit().await?;
+        let (spend, left) = self.spend.admit().await?;
         let timeout_duration = self.timeout.unwrap_or(Duration::from_secs(300));
-        let agent = self.build_agent()?;
+        let agent = self.turn_agent(&left)?;
         let input = self.build_signal(prompt);
         let (run_tx, mut run_rx) = mpsc::channel::<AgentRuntimeEvent>(256);
         let mut turn = StreamedTurn::default();
@@ -1907,6 +1923,50 @@ printf '%s\n' '{{"type":"result","session_id":"sess-cap","is_error":false}}'
             .expect("second turn");
         let (args, _) = captured_run(&captured);
         assert_eq!(flag_value(&args, "--resume"), Some("sess-cap"));
+    }
+
+    /// SL-04: a Claude CLI chat turn keeps a spend limit of its own,
+    /// `--max-budget-usd`, at the smallest cap left of the turn's
+    /// (`max_turn_usd`), the session's (`max_session_usd`) and the day's
+    /// (`max_daily_usd`). With none set, the default, it gets no flag.
+    #[tokio::test]
+    async fn a_chat_turn_gets_the_smallest_cap_left_as_its_spend_limit() {
+        let turn_limit = |budget: Option<roko_core::config::BudgetConfig>| async move {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let workdir = tmp.path().join("work");
+            std::fs::create_dir_all(&workdir).expect("workdir");
+            let captured = tmp.path().join("captured");
+            let script = write_capturing_claude(&tmp, &captured);
+            let mut session = streaming_test_session(workdir.clone());
+            session.claude_command = Some(script.display().to_string());
+            if let Some(budget) = budget {
+                session.spend = ChatSpend::for_workspace(&workdir, &budget);
+            }
+            let (tx, _rx) = tokio::sync::mpsc::channel(64);
+            session
+                .send_turn_streaming("hi", tx)
+                .await
+                .expect("streaming turn");
+            let (args, _) = captured_run(&captured);
+            flag_value(&args, "--max-budget-usd").map(str::to_string)
+        };
+        let budget = |turn: f32, session: f32, day: f32| roko_core::config::BudgetConfig {
+            max_turn_usd: turn,
+            max_session_usd: session,
+            max_daily_usd: day,
+            ..roko_core::config::BudgetConfig::default()
+        };
+        let cases = [
+            (budget(0.5, 2.0, 0.0), Some("0.500000")),
+            (budget(0.5, 0.25, 0.0), Some("0.250000")),
+            (budget(0.0, 0.0, 0.125), Some("0.125000")),
+            (budget(0.0, 0.0, 0.0), None),
+        ];
+        for (budget, limit) in cases {
+            let passed = turn_limit(Some(budget.clone())).await;
+            assert_eq!(passed.as_deref(), limit, "{budget:?}");
+        }
+        assert_eq!(turn_limit(None).await, None, "a session with no ceiling");
     }
 
     /// bug-ca30d6: a chat turn given roko's MCP config (`{"servers": [...]}`)

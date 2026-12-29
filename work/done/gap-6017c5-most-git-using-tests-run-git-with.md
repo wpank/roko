@@ -2,15 +2,16 @@
 id = "gap-6017c5"
 kind = "gap"
 title = "Most git-using tests run git with the developer's global config, so settings like commit.gpgsign or core.hooksPath reach their commits on a developer machine but never on CI"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "L"
 subsystem = ["roko-cli", "roko-std", "roko-serve", "roko-acp", "roko-gate"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "b3e14bf0d"
 source = "audit flaky-tests FLK-10 (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/flaky-tests.md#FLK-10"
 anchors = ["crates/roko-cli/tests/common/mod.rs", "crates/roko-cli/src/orchestrator/worktree/git_ops.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-37a893", "bug-346498"], 
 
 [[verify]]
 command = "h=$(mktemp -d) && mkdir \"$h/hooks\" && printf '#!/bin/sh\\nexit 1\\n' > \"$h/hooks/pre-commit\" && chmod +x \"$h/hooks/pre-commit\" && printf '[core]\\n\\thooksPath = %s\\n' \"$h/hooks\" > \"$h/gitconfig\" && GIT_CONFIG_GLOBAL=\"$h/gitconfig\" cargo test -p roko-cli --lib graph_execution"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:16:03Z"
+commit = "b3e14bf0d"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "b3e14bf0d: .cargo/config.toml sets [target.cfg(unix)] runner = tools/cargo_runner.sh; for a binary under <target-dir>/<profile>/deps/ (every unit, integration and bench test binary) the script exports GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1 and GIT_TERMINAL_PROMPT=0 and unsets the git rev-parse --local-env-vars list, and it runs every other binary (cargo run target/<profile>/roko) as it is. acceptance_honours_the_operators_excludes_file names its .gitconfig with GIT_CONFIG_GLOBAL. Red first, the verify under rcargo with --config env.GIT_CONFIG_GLOBAL pointing at a config whose core.hooksPath holds a pre-commit that exits 1: with the runner bypassed (--config target.aarch64-apple-darwin.runner=env) 57 of 291 roko-cli graph_execution tests fail (global pre-commit hook refuses on their setup commits); through the runner all 291 pass, also with commit.gpgsign, diff.noprefix, color.ui always and init.defaultBranch trunk added. A throwaway crate showed cargo hands the runner the absolute path, test binaries sit in deps/ and cargo run binaries do not."
 +++
 
 ## Problem
@@ -54,11 +64,28 @@ exposure is the tests' setup commands, not roko's.
 
 ## Current state
 
-Open. Round 3 (2026-12-28) looked for a small central fix and found none: no shared test helper, and a cargo
+Fixed on 2026-12-28 (branch `work/r3-flakes-rest`) at the one place every test binary passes: cargo's runner.
+`.cargo/config.toml` sets `[target.'cfg(unix)'] runner = "tools/cargo_runner.sh"`, and cargo starts every target
+binary it runs through it. The script gives a binary in `<target-dir>/<profile>/deps/` (every unit, integration
+and bench test binary) `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, and
+unsets the repository variables a git hook exports (the `git rev-parse --local-env-vars` list: `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and the rest); it runs every other binary as it is, so
+`cargo run -p roko-cli` (`target/<profile>/roko`) keeps the person's real git config. Every test's git inherits
+this, the helpers' own `Command::new("git")` and roko's unmanaged git under test alike, so no helper had to
+change. One test reads an operator's global config on purpose (bug-346498's
+`acceptance_honours_the_operators_excludes_file`); it now names its `.gitconfig` with `GIT_CONFIG_GLOBAL` rather
+than through `HOME`. A test binary run by hand, outside cargo, gets none of this; CONTRIBUTING.md ("The
+environment, waits and the clock") says so.
+
+Before the runner, round 3 looked for a small central fix and found none: no shared test helper, and a cargo
 `[env]` entry in `.cargo/config.toml` would also apply to `cargo run -p roko-cli`, changing the real git behaviour
-of everyone who runs roko through cargo (the self-hosting workflow in CLAUDE.md does).
+of everyone who runs roko through cargo (the self-hosting workflow in CLAUDE.md does). The runner tells the two
+apart by the binary's path.
 
 ## Plan
+
+Done with the cargo runner instead (Current state), which needs none of the steps below. They were the plan
+while no central place was known:
 
 1. One function that builds a test's git command: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, fixed
    `GIT_AUTHOR_*`/`GIT_COMMITTER_*` names, emails and dates, `GIT_TERMINAL_PROMPT=0`, and `env_remove` of

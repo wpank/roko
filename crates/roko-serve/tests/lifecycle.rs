@@ -85,14 +85,26 @@ async fn build_test_app_state(workdir: &std::path::Path) -> Arc<AppState> {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// How long a test waits for the server it started to answer: it ends as soon
+/// as it does, and a loaded machine can take seconds to get there.
+const START_WAIT: Duration = Duration::from_secs(30);
+
+/// A loopback listener on a port the OS picks, and that port. The server is
+/// handed the listener itself: a port probed, released and bound again later
+/// can be taken in between by any other socket on the machine.
+async fn loopback_listener() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback port");
+    let port = listener.local_addr().expect("listener address").port();
+    (listener, port)
+}
+
 /// Full lifecycle: start server on random port, health check, shutdown, verify
 /// port is released.
 #[tokio::test]
 async fn serve_start_health_shutdown() {
-    // Bind to random port, capture port, release it.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let (listener, port) = loopback_listener().await;
 
     // Build app state with temp workdir.
     let tmp = tempfile::tempdir().unwrap();
@@ -102,13 +114,13 @@ async fn serve_start_health_shutdown() {
     // Start server in background.
     let handle = tokio::spawn({
         let state = Arc::clone(&state);
-        async move { roko_serve::run_server_with_state(state, "127.0.0.1", port).await }
+        async move { roko_serve::run_server_with_state(state, listener).await }
     });
 
     // Poll readiness: wait for /api/health to return 200.
     let health_url = format!("http://127.0.0.1:{port}/api/health");
     let client = reqwest::Client::new();
-    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+    let ready = tokio::time::timeout(START_WAIT, async {
         loop {
             if let Ok(resp) = client.get(&health_url).send().await {
                 if resp.status().is_success() {
@@ -121,7 +133,7 @@ async fn serve_start_health_shutdown() {
     .await;
     assert!(
         ready.is_ok(),
-        "server did not become healthy at {health_url} within 5 seconds"
+        "server did not become healthy at {health_url} within {START_WAIT:?}"
     );
 
     // Verify health response content.
@@ -148,9 +160,7 @@ async fn serve_start_health_shutdown() {
 /// Verify that multiple endpoints respond correctly before shutdown.
 #[tokio::test]
 async fn serve_endpoints_respond_before_shutdown() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let (listener, port) = loopback_listener().await;
 
     let tmp = tempfile::tempdir().unwrap();
     let state = build_test_app_state(tmp.path()).await;
@@ -158,14 +168,14 @@ async fn serve_endpoints_respond_before_shutdown() {
 
     let handle = tokio::spawn({
         let state = Arc::clone(&state);
-        async move { roko_serve::run_server_with_state(state, "127.0.0.1", port).await }
+        async move { roko_serve::run_server_with_state(state, listener).await }
     });
 
     let base_url = format!("http://127.0.0.1:{port}");
     let client = reqwest::Client::new();
 
     // Wait for readiness.
-    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+    let ready = tokio::time::timeout(START_WAIT, async {
         loop {
             if let Ok(resp) = client.get(format!("{base_url}/api/health")).send().await {
                 if resp.status().is_success() {
@@ -215,21 +225,19 @@ async fn serve_shutdown_ends_open_event_streams() {
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let (listener, port) = loopback_listener().await;
 
     let tmp = tempfile::tempdir().unwrap();
     let state = build_test_app_state(tmp.path()).await;
     let cancel = state.cancel.clone();
     let handle = tokio::spawn({
         let state = Arc::clone(&state);
-        async move { roko_serve::run_server_with_state(state, "127.0.0.1", port).await }
+        async move { roko_serve::run_server_with_state(state, listener).await }
     });
 
     let base_url = format!("http://127.0.0.1:{port}");
     let client = reqwest::Client::new();
-    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+    let ready = tokio::time::timeout(START_WAIT, async {
         loop {
             if let Ok(resp) = client.get(format!("{base_url}/api/health")).send().await {
                 if resp.status().is_success() {

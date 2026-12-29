@@ -2618,7 +2618,7 @@ mod tests {
         }
 
         async fn wait_for_calls(&self, expected: usize) {
-            tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::time::timeout(WAIT, async {
                 loop {
                     if self.calls.lock().await.len() >= expected {
                         return;
@@ -2674,6 +2674,43 @@ mod tests {
                 rendered: String::new(),
             }
         }
+    }
+
+    /// How long a test waits for what the coordinator must do: its flows and
+    /// the evidence they leave run on tasks it spawned, which a loaded
+    /// machine can start late. A wait ends as soon as the thing is done.
+    const WAIT: Duration = Duration::from_secs(30);
+
+    /// Whether `done` holds within [`WAIT`], looking every 10 ms.
+    async fn holds_within_wait(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            if done() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The lifecycle events the coordinator has logged so far.
+    fn logged_lifecycle(state: &AppState) -> Vec<TriggerLifecycleEvent> {
+        std::fs::read_to_string(state.layout.triggers_dir().join("lifecycle.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// Whether the lifecycle log records a delivered log a chain reorg took
+    /// back.
+    #[cfg(feature = "chain")]
+    fn logged_reorg_invalidation(state: &AppState) -> bool {
+        logged_lifecycle(state)
+            .iter()
+            .any(|event| event.detail["reorg_invalidated"] == true)
     }
 
     fn manual_binding(name: &str) -> TriggerBinding {
@@ -2771,22 +2808,22 @@ mod tests {
             TriggerSubmitStatus::Started
         );
         runtime.wait_for_calls(1).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
 
+        // The lifecycle log, the fired event's file and the signal log.
+        let triggers = state.layout.triggers_dir();
+        let signals = state.layout.root().join("signals.jsonl");
+        let evidence = || {
+            (
+                triggers.join("lifecycle.jsonl").is_file(),
+                std::fs::read_dir(triggers.join("events")).map_or(0, Iterator::count),
+                signals.is_file(),
+            )
+        };
         assert!(
-            state
-                .layout
-                .triggers_dir()
-                .join("lifecycle.jsonl")
-                .is_file()
+            holds_within_wait(|| evidence() == (true, 1, true)).await,
+            "the flow's durable evidence (lifecycle log, event files, signal log): {:?}",
+            evidence()
         );
-        assert_eq!(
-            std::fs::read_dir(state.layout.triggers_dir().join("events"))
-                .expect("events")
-                .count(),
-            1
-        );
-        assert!(state.layout.root().join("signals.jsonl").is_file());
         shutdown(&state).await;
     }
 
@@ -2964,11 +3001,14 @@ mod tests {
             .unwrap(),
         );
         publish_watcher_block(&state, 202, "0xnew-head", "0xreplacement-201");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            holds_within_wait(|| logged_reorg_invalidation(&state)).await,
+            "no reorg invalidation was logged: {:?}",
+            logged_lifecycle(&state)
+        );
         let lifecycle =
             std::fs::read_to_string(state.layout.triggers_dir().join("lifecycle.jsonl"))
                 .expect("lifecycle evidence");
-        assert!(lifecycle.contains("reorg_invalidated"));
         assert!(lifecycle.contains("0xorphan"));
         assert_eq!(runtime.calls.lock().await.len(), 1);
         shutdown(&state).await;
@@ -3047,11 +3087,11 @@ mod tests {
             chain_id: 8453,
             orphaned_block_hashes: vec!["0xcanonical".to_string()],
         });
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let lifecycle =
-            std::fs::read_to_string(state.layout.triggers_dir().join("lifecycle.jsonl"))
-                .expect("lifecycle evidence");
-        assert!(lifecycle.contains("reorg_invalidated"));
+        assert!(
+            holds_within_wait(|| logged_reorg_invalidation(&state)).await,
+            "no reorg invalidation was logged: {:?}",
+            logged_lifecycle(&state)
+        );
         shutdown(&state).await;
     }
 
@@ -3169,15 +3209,25 @@ cell_type = "noop"
         runtime.wait_for_calls(1).await;
         assert_eq!(runtime.calls.lock().await[0].payload["value"], 3);
 
-        // After the debounce window this event reaches rate limiting and drops.
+        // After the debounce window this event reaches rate limiting, which
+        // drops it and logs why.
+        let excess = manual_event("filtered", 4);
+        let trace = excess.trace_id.clone();
         assert_eq!(
-            handle
-                .submit(manual_event("filtered", 4))
-                .await
-                .expect("second debounce"),
+            handle.submit(excess).await.expect("second debounce"),
             TriggerSubmitStatus::Queued
         );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let rate_limited = || {
+            logged_lifecycle(&state).iter().any(|event| {
+                event.kind == TriggerEventKind::RateLimited
+                    && event.trace_id.as_deref() == Some(trace.as_str())
+            })
+        };
+        assert!(
+            holds_within_wait(rate_limited).await,
+            "the excess event was never rate limited: {:?}",
+            logged_lifecycle(&state)
+        );
         assert_eq!(runtime.calls.lock().await.len(), 1);
         shutdown(&state).await;
     }

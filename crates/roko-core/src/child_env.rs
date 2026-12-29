@@ -2412,14 +2412,20 @@ mod tests {
     fn git_environment_config_stays_whole_in_a_child() {
         let path = std::env::var("PATH").unwrap_or_default();
         let home = std::env::temp_dir().display().to_string();
+        // git runs outside any repository, so it reads no repository's own
+        // config: a CI checkout keeps an `http.<url>.extraheader` there.
+        let outside = tempfile::tempdir().expect("tempdir");
+        let ceiling = outside.path().display().to_string();
         let mut git = Command::new("git");
-        git.args(["config", "--get-regexp", r"^(safe|http|roko)\."]);
+        git.current_dir(outside.path())
+            .args(["config", "--get-regexp", r"^(safe|http|roko)\."]);
         apply_credential_scrub_from(
             &mut git,
             &CredentialScrub::for_kind(ProviderKind::ClaudeCli),
             os_parent(&[
                 ("PATH", path.as_str()),
                 ("HOME", home.as_str()),
+                ("GIT_CEILING_DIRECTORIES", ceiling.as_str()),
                 ("GIT_CONFIG_NOSYSTEM", "1"),
                 ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ("GIT_CONFIG_COUNT", "3"),

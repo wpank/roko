@@ -40,7 +40,7 @@ pub struct BudgetConfig {
 | `max_task_usd` | Single task attempt | 0.0 (unlimited) | Base ceiling, scaled by tier multiplier |
 | `max_turn_usd` | Single provider turn | 0.0 (unlimited) | Rejects response if turn cost exceeds |
 | `max_task_retry_usd` | All attempts of one task, and inside each | 5.0 | Starts no attempt once the task's spend reaches it, and makes no further model call of an attempt once that spend, or it and one more call like the attempt's last, would pass it; a Claude CLI attempt gets the smallest remainder of the task, plan and day as `--max-budget-usd` |
-| `max_daily_usd` | Calendar day (UTC), the runs and commands that record to the costs log | 0.0 (unlimited) | Reads the costs log again, rotated archives included, before every model call; refuses on unknown spend (a call that ran and reported no usage, an unreadable log); distillation is skipped quietly |
+| `max_daily_usd` | Calendar day (UTC), the runs and commands that record to the costs log | 0.0 (unlimited) | Reads the costs log again, rotated archives included, before every model call; refuses on unknown spend (a call that ran and reported no usage, an unreadable log); a sidecar turn is refused, and dream cycles and distillation are skipped quietly |
 | `max_session_usd` | One ACP or chat session | 0.0 (unlimited) | Checked before each model call of the session; refuses on unknown spend; a Claude CLI chat turn gets the smallest remainder of the turn, session and day as `--max-budget-usd` |
 | `max_agent_lifetime_usd` | Agent's entire lifetime | 0.0 (unlimited) | Emits `AgentBudgetExhausted` and drains agent |
 

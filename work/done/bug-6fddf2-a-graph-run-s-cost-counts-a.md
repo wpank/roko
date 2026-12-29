@@ -2,16 +2,16 @@
 id = "bug-6fddf2"
 kind = "bug"
 title = "A Graph run's cost counts a try twice when the hub gets its cost row twice: roko serve's run summary and the dashboard snapshot add up `cost_usd` rows that name no try (rehearsal run b2372e07 read $0.0086, with \"$0.0032 helper calls\" on the Hermes run card, for $0.0054 of tries)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "M"
 subsystem = ["roko-serve/runs", "roko-cli/graph_task_dispatch", "roko-core/dashboard_snapshot"]
 created = 2026-11-12
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "ccc9c4105"
 source = "round-v8-run-analyst-v8#dispatch-v2-diagnosis"
 discovered_from = "agent:run-analyst-v8 (round v8, the lead's ask, 2026-11-12)"
 anchors = ["crates/roko-serve/src/routes/runs.rs::summarize_events", "crates/roko-serve/src/routes/runs.rs::Efficiency", "crates/roko-cli/src/graph_task_dispatch/feedback.rs::emit_feedback", "crates/roko-cli/src/runner/tui_bridge.rs::try_efficiency_event", "crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-2839c4", "gap-1430ea", "
 
 [[verify]]
 command = "grep -rqw 'fn a_graph_runs_summary_counts_each_try_once' crates/roko-serve/src && cargo test -p roko-serve --lib a_graph_runs_summary_counts_each_try_once"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:28:32Z"
+commit = "ccc9c4105"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "Second publish found: roko serve bridges marked a bridged event seq only after publishing it, so Bridge A could carry Bridge B cost row back onto the StateHub (events.jsonl and the run index twice, same ts_millis). BridgeDedup::publish_to_hub and publish_to_server now mark under the lock the other bridge check takes (crates/roko-serve/src/lib.rs). summarize_events counts each try cost row once by plan, task and attempt (Efficiency::try_cost_usd, routes/runs.rs) and DashboardSnapshot::apply replaces a try earlier row (PlanDisplayState::try_costs). Red first on main: a_graph_runs_summary_counts_each_try_once read 0.0086054 for 0.0054416, a_tries_cost_row_heard_twice_counts_once read SPENT 0.50 for a 0.25 try, a_bridged_event_is_marked_before_the_other_bridge_reads_it saw the row on the bus before its mark; all pass now. rcargo test -p roko-core and -p roko-serve: all pass."
 +++
 
 ## Problem
@@ -102,3 +111,13 @@ excess helper calls.
   from the rehearsal workspace's records.
 
 2026-12-22 sweep: plan step 1 is done in ad8558c15 (bug-80c642): the try's cost row names its attempt and goes out before attempt_settled (crates/roko-cli/src/graph_task_dispatch/feedback.rs:424-430). What remains: summarize_events still sums every cost_usd efficiency row (Efficiency::add, crates/roko-serve/src/routes/runs.rs:2395-2401; run cost at runs.rs:2293-2299) instead of one per (plan, task, attempt), so a doubled row still doubles the run's cost_usd; DashboardSnapshot::apply (crates/roko-core/src/dashboard_snapshot.rs:3448-3477) still adds each cost_usd row to the agent, plan and stats.cost_usd_total instead of replacing the try's earlier row; the second publish's source is still not found; and the test a_graph_runs_summary_counts_each_try_once does not exist.
+
+2026-12-28 (work/r3-cost-accounting): the second publish's source is found. roko serve runs two bridges between its
+StateHub and its server event bus, and each marked the seq of the event it carried over only after publishing it.
+Bridge B (StateHub -> bus) published T1's cost row on the bus; Bridge A (bus -> StateHub), woken on another worker
+before the mark, did not find it and carried the row back onto the StateHub, which wrote it to `events.jsonl` and,
+through the run's tap, to its index a second time, at the same `ts_millis`. The token rows went through the same
+race and happened to lose it. Each bridge now marks under the lock the other bridge's check takes
+(`BridgeDedup::publish_to_hub`, `publish_to_server`), and the summary and the snapshot count a try's cost row once
+by its plan, task and attempt. `a_bridged_event_is_marked_before_the_other_bridge_reads_it` shows the race on
+main's bridges deterministically, by holding that lock while the row crosses.

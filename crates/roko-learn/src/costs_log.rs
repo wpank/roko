@@ -1,8 +1,8 @@
 //! `.roko/learn/costs.jsonl`: one [`CostRecord`] per paid model call, appended
 //! by the paths that make one (plan runs, chat, ACP, research, plan writing,
-//! distillation, roko serve; gap-48fca4 lists those that do not yet), and
-//! read back by `roko status`, the daily ceiling ([`crate::spend_ceilings`])
-//! and serve's views.
+//! distillation, roko serve and its provider probe, the per-agent sidecar,
+//! dream cycles), and read back by `roko status`, the daily ceiling
+//! ([`crate::spend_ceilings`]) and serve's views.
 //!
 //! # One appender
 //!

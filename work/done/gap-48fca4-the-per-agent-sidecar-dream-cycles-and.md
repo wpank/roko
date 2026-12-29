@@ -2,15 +2,16 @@
 id = "gap-48fca4"
 kind = "gap"
 title = "The per-agent sidecar, dream cycles and serve's provider probe make paid model calls that the daily ceiling neither counts nor holds"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent-server", "roko-dreams", "roko-serve/routes"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "d7b1b3500"
 source = "spend-ceilings worker, refactor round 3 (2026-12-28), found while wiring audit SL-06"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/spend-limits.md#SL-06"
 anchors = ["crates/roko-agent-server/src/state.rs::BackendMessageDispatcher", "crates/roko-dreams/src/runner.rs::consolidate_async", "crates/roko-serve/src/routes/providers.rs::test_provider"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-219ca7"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_spent_day_refuses_a_sidecar_message' crates/roko-agent-server/src && cargo test -p roko-agent-server --lib a_spent_day_refuses_a_sidecar_message && grep -rqw 'fn a_spent_day_skips_a_dream_cycle' crates/roko-dreams/src && cargo test -p roko-dreams --lib a_spent_day_skips_a_dream_cycle"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:29:17Z"
+commit = "d7b1b3500"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "Sidecar: SidecarSpend (crates/roko-agent-server/src/spend.rs) wraps the attached dispatcher, asks roko_learn::spend_ceilings day before every /message, /stream and relay turn and refuses one the day admits no more of before the agent is called (402), and writes each turn cost row, role sidecar; roko agent serve attaches it. Dreams: DreamRunner::consolidate_async returns DreamSkipped before reading the batch on a spent day, and every review dispatcher (DreamSpend) asks the day per call and writes role dream rows. Probe: test_provider writes a role probe row; whether a spent day refuses it is q-8d9d27. a_spent_day_refuses_a_sidecar_message, a_sidecar_turn_writes_its_cost_row, a_spent_day_skips_a_dream_cycle and a_dream_review_call_writes_its_cost_row pass; rcargo test -p roko-learn, -p roko-dreams, -p roko-agent-server, -p roko-serve all pass; clippy and fmt clean."
 +++
 
 ## Problem

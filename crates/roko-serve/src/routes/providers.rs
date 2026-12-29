@@ -89,9 +89,13 @@ async fn list_providers(State(state): State<Arc<AppState>>) -> Json<ProvidersRes
 ///
 /// A model's prices are the rates roko prices its calls at, in dispatch's
 /// order: the workspace's price snapshot, then its `[models.*]` prices (with
-/// its provider's cache-read rate, else a tenth of its input rate), then
+/// its provider's cache-read rate, else a tenth of its input rate, and a
+/// cache write at 1.25 times its input rate unless it names one), then
 /// roko's built-in pricing. `priced_by` says which; a model none of them
-/// prices has no prices.
+/// prices has no prices. A cache write's rate comes with the 1-hour one,
+/// which Claude Code's print mode writes at, where the rates name it, so a
+/// host can estimate a Claude CLI rung, whose calls are mostly cache writes
+/// (bug-eb55eb).
 async fn list_models(State(state): State<Arc<AppState>>) -> Json<ModelsResponse> {
     let config = state.load_roko_config();
     let snapshot =
@@ -122,6 +126,8 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Json<ModelsResponse>
                 cost_input_per_m: rates.map(|rates| rates.input_per_m),
                 cost_output_per_m: rates.map(|rates| rates.output_per_m),
                 cost_cache_read_per_m: rates.map(|rates| rates.cache_read_per_m),
+                cost_cache_write_per_m: rates.map(|rates| rates.cache_write_per_m),
+                cost_cache_write_1h_per_m: rates.and_then(|rates| rates.cache_write_1h_per_m),
                 priced_by: source.map(|source| source.as_str().to_string()),
                 price_snapshot: snapshot
                     .as_deref()
@@ -322,7 +328,15 @@ async fn provider_health(
     })
 }
 
-/// `POST /api/providers/{id}/test` — send a minimal live request through the provider.
+/// The role a provider probe's cost row names.
+const PROBE_ROLE: &str = "probe";
+
+/// `POST /api/providers/{id}/test` — send a minimal live request through the
+/// provider. A probe that answered is a paid call: its cost row, role
+/// [`PROBE_ROLE`], reaches `.roko/learn/costs.jsonl`, so the day's spend
+/// counts it (gap-48fca4). A spent day does not refuse it: whether
+/// `[budget] max_daily_usd` should refuse an operator's probe is Will's
+/// question q-8d9d27.
 async fn test_provider(
     State(state): State<Arc<AppState>>,
     Path(provider_id): Path<String>,
@@ -377,6 +391,17 @@ async fn test_provider(
         }
     };
 
+    if success {
+        record_probe_spend(
+            &state.workdir,
+            &model_slug,
+            &provider_id,
+            &usage,
+            latency_ms,
+        )
+        .await;
+    }
+
     // The probe is a single-shot request, so use the same end-to-end latency
     // for both TTFT and total latency until streaming timings are available.
     state.latency_registry.record(
@@ -399,6 +424,41 @@ async fn test_provider(
         response: response_text,
         error: error_text,
     }))
+}
+
+/// Write the cost row of a probe of `provider` on `model` that answered with
+/// `usage` after `duration_ms`. Best-effort: a row that is not written is
+/// logged.
+async fn record_probe_spend(
+    workdir: &std::path::Path,
+    model: &str,
+    provider: &str,
+    usage: &roko_core::foundation::TokenUsage,
+    duration_ms: u64,
+) {
+    let usage = roko_agent::Usage {
+        input_tokens: u32::try_from(usage.input_tokens).unwrap_or(u32::MAX),
+        output_tokens: u32::try_from(usage.output_tokens).unwrap_or(u32::MAX),
+        cost_usd: usage.cost_usd as f32,
+        ..roko_agent::Usage::default()
+    };
+    let record = roko_learn::costs_db::CostRecord::of_call(
+        PROBE_ROLE,
+        model,
+        provider,
+        &usage,
+        duration_ms,
+        true,
+    );
+    let costs =
+        roko_learn::costs_log::CostsLog::at(roko_fs::RokoLayout::for_project(workdir).costs_path());
+    if let Err(error) = costs.append(&record).await {
+        tracing::warn!(
+            path = %costs.path().display(),
+            %error,
+            "a provider probe's cost row was not written (best-effort)"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -511,6 +571,15 @@ struct ModelInfo {
     /// rates name none, so a cache read costs as input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cost_cache_read_per_m: Option<f64>,
+    /// USD per 1M input tokens written to the prompt cache, at the 5-minute
+    /// TTL roko prices every cache write at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_cache_write_per_m: Option<f64>,
+    /// USD per 1M input tokens written to the prompt cache with a 1-hour
+    /// TTL, as Claude Code's print mode writes them; absent when the rates
+    /// name no 1-hour rate (only a price snapshot's row does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_cache_write_1h_per_m: Option<f64>,
     /// Which rates those are: `snapshot` (the workspace's price snapshot),
     /// `profile` (its `[models.*]` prices) or `builtin` (roko's own table);
     /// absent when nothing prices the model.
@@ -1279,6 +1348,114 @@ mod tests {
         }
     }
 
+    /// bug-eb55eb: `/api/models` serves the cache-write rates roko prices a
+    /// call's cache writes at, so a host's estimate of a Claude CLI rung,
+    /// whose calls are mostly cache writes, does not miss them: a 5-minute
+    /// write rate for every priced model, and the 1-hour rate Claude Code's
+    /// print mode writes at where the rates name one (the price snapshot's
+    /// rows). A model priced by its `[models.*]` entry without a write price
+    /// writes at 1.25 times its input rate, as dispatch charges it; one
+    /// nothing prices has no rates.
+    #[tokio::test]
+    async fn list_models_serves_cache_write_rates() {
+        use roko_core::config::schema::ModelProfile;
+        use roko_core::pricing_snapshot::PriceSnapshot;
+
+        let dir = tempdir().expect("tempdir");
+        let deploy_backend =
+            Arc::from(create_backend("manual", None, None, None).expect("manual backend"));
+        let mut config = roko_core::config::schema::RokoConfig::default();
+        let profile = |slug: &str, prices: Option<(f64, f64)>, write: Option<f64>| ModelProfile {
+            provider: "openai".into(),
+            slug: slug.into(),
+            cost_input_per_m: prices.map(|(input, _)| input),
+            cost_output_per_m: prices.map(|(_, output)| output),
+            cost_cache_write_per_m: write,
+            ..ModelProfile::default()
+        };
+        for (key, slug, prices, write) in [
+            ("top", "claude-sonnet-4-6", None, None),
+            ("own", "my-own-model", Some((1.0, 2.0)), None),
+            (
+                "own-writes",
+                "my-writing-model",
+                Some((1.0, 2.0)),
+                Some(1.5),
+            ),
+            ("registry", "o3", None, None),
+            ("mystery", "no-such-model", None, None),
+        ] {
+            config
+                .models
+                .insert(key.into(), profile(slug, prices, write));
+        }
+        let state = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(NoOpRuntime),
+                config,
+                deploy_backend,
+            )
+            .expect("AppState::new"),
+        );
+        let response = routes()
+            .with_state(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/models")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body bytes");
+        let models: serde_json::Value = serde_json::from_slice(&body).expect("parse response");
+        let model = |key: &str| {
+            models["models"]
+                .as_array()
+                .and_then(|models| models.iter().find(|model| model["key"] == key))
+                .cloned()
+                .unwrap_or_else(|| panic!("{key} is listed"))
+        };
+
+        // The ladder's top rung, from the built-in snapshot's row: $3.75 and
+        // $6.00 per 1M, 1.25 and 2 times its $3.00 input.
+        let snapshot = PriceSnapshot::builtin().expect("the built-in snapshot");
+        let row = snapshot.row("claude-sonnet-4-6").expect("a snapshot row");
+        let top = model("top");
+        assert_eq!(top["priced_by"], "snapshot", "{top}");
+        assert_eq!(top["cost_cache_write_per_m"], row.cache_write_5m, "{top}");
+        assert_eq!(
+            top["cost_cache_write_1h_per_m"], row.cache_write_1h,
+            "{top}"
+        );
+        assert_eq!(row.cache_write_1h, 2.0 * row.input, "{top}");
+
+        let own = model("own");
+        assert_eq!(own["priced_by"], "profile", "{own}");
+        assert_eq!(own["cost_cache_write_per_m"], 1.25, "{own}");
+        assert!(own.get("cost_cache_write_1h_per_m").is_none(), "{own}");
+        let own_writes = model("own-writes");
+        assert_eq!(own_writes["cost_cache_write_per_m"], 1.5, "{own_writes}");
+
+        // o3's built-in rates bill a cache write as input.
+        let registry = model("registry");
+        assert_eq!(registry["priced_by"], "builtin", "{registry}");
+        assert_eq!(registry["cost_cache_write_per_m"], 2.0, "{registry}");
+        assert!(
+            registry.get("cost_cache_write_1h_per_m").is_none(),
+            "{registry}"
+        );
+
+        let mystery = model("mystery");
+        for field in ["cost_cache_write_per_m", "cost_cache_write_1h_per_m"] {
+            assert!(mystery.get(field).is_none(), "{field}: {mystery}");
+        }
+    }
+
     #[tokio::test]
     async fn explain_routing_reports_scores_and_provider_health() {
         let dir = tempdir().expect("tempdir");
@@ -1707,6 +1884,23 @@ mod tests {
             "provider probe should send a POST request to the chat completions endpoint: {request}"
         );
         assert!(request.contains("\"content\":\"Say hello.\""));
+
+        // gap-48fca4: the probe is a paid call, and the day's spend counts it.
+        let costs = roko_fs::RokoLayout::for_project(dir.path()).costs_path();
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(costs)
+            .expect("the costs log")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a cost row"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row["role"], PROBE_ROLE, "{row}");
+        assert_eq!(row["model"], "glm-5.1", "{row}");
+        assert_eq!(row["provider"], "zai", "{row}");
+        assert_eq!(row["input_tokens"], 9, "{row}");
+        assert_eq!(row["output_tokens"], 4, "{row}");
+        let cost = row["cost_usd"].as_f64().expect("cost_usd");
+        assert_eq!(row["priced"], cost > 0.0, "{row}");
 
         handle.join().expect("server thread");
     }

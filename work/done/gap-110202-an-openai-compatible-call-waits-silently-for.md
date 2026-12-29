@@ -2,15 +2,16 @@
 id = "gap-110202"
 kind = "gap"
 title = "An OpenAI-compatible call waits silently for its provider's max_concurrent permit: unlike the Claude CLI's wait (bug-eba31d) and the backend's own slot waits (gap-fd15bb), it is not said queued, so the watchdog counts it as silence and try time"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/providers"]
 created = 2026-12-22
-updated = 2026-12-22
-last_verified = 2026-12-22
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "68c69eecd"
 source = "r3-provider-limits: gap-fd15bb (2026-12-22)"
 discovered_from = "item:gap-fd15bb"
 anchors = ["crates/roko-agent/src/openai_compat_backend.rs::OpenAiCompatLlmBackend::concurrency_permit", "crates/roko-agent/src/claude_cli_agent.rs::ClaudeCliAgent::provider_permit"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-fd15bb", "bug-eba31d"], 
 
 [[verify]]
 command = "grep -rqw 'fn an_openai_compatible_call_waiting_for_its_permit_says_it_is_queued' crates/roko-agent/src && cargo test -p roko-agent --lib an_openai_compatible_call_waiting_for_its_permit_says_it_is_queued"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:28:05Z"
+commit = "68c69eecd"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "OpenAiCompatLlmBackend::concurrency_permit takes its permit through live_output::wait_said_queued, which says Queued waiting=true on every look until the permit comes and waiting=false once it does (crates/roko-agent/src/openai_compat_backend.rs, live_output.rs); the rpm slot wait uses the same helper. Red first: an_openai_compatible_call_waiting_for_its_permit_says_it_is_queued got no Queued event before its deadline on main; it passes now. rcargo test -p roko-agent: all pass; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

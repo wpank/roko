@@ -26,7 +26,7 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 - `latency` -- rolling latency EMAs and percentiles for routing feedback
 - `anomaly` -- runaway loop, cost spike, and quality degradation detection
 - `pareto` -- cost-quality Pareto frontier computation
-- `spend_ceilings` -- the daily and session spend ceilings each paid path asks before a model call (gap-48fca4 lists those that do not yet)
+- `spend_ceilings` -- the daily and session spend ceilings each paid path asks before a model call
 - `costs_log` -- `costs.jsonl`, its one locked appender and the day's reader
 - `efficiency` / `aggregate` -- per-turn efficiency JSONL telemetry
 - `bayesian_confidence` -- Beta-Binomial confidence updating (AS-07)

@@ -1680,6 +1680,14 @@ fn scan_knowledge_entries(
 /// `BridgeDedup` breaks the cycle by tracking which sequence numbers on each
 /// bus were produced by a bridge. The other bridge skips those seqs.
 ///
+/// A bridge marks the seq its event takes while it publishes, under the lock
+/// the other bridge's check takes ([`Self::publish_to_hub`],
+/// [`Self::publish_to_server`]), so the check, which can only see the event
+/// once it is published, waits until the mark is in. Marked after the
+/// publish, an event the other bridge read first went back as a second copy:
+/// a Graph run's try had its cost row twice in `events.jsonl` and the run's
+/// index, and serve's run summary charged the try twice (bug-6fddf2).
+///
 /// The sets are bounded: once an entry is consumed (checked + removed) or the
 /// set exceeds `MAX_TRACKED`, the oldest entries are drained.
 #[derive(Clone)]
@@ -1703,12 +1711,18 @@ impl BridgeDedup {
         }
     }
 
-    /// Record a StateHub seq as bridge-produced. Called by Bridge A.
-    fn mark_dashboard_seq(&self, seq: u64) {
+    /// Publish `event` on the StateHub as Bridge A, its seq marked as
+    /// bridge-produced before Bridge B can check it.
+    fn publish_to_hub(&self, sender: &StateHubSender, event: DashboardEvent) {
         let mut set = self
             .dashboard_seqs
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        Self::track(&mut set, sender.publish(event));
+    }
+
+    /// Record `seq` in a bridge's `set`, which is drained when full.
+    fn track(set: &mut HashSet<u64>, seq: u64) {
         if set.len() >= Self::MAX_TRACKED {
             set.clear();
         }
@@ -1725,13 +1739,11 @@ impl BridgeDedup {
         set.remove(&seq)
     }
 
-    /// Record an EventBus seq as bridge-produced. Called by Bridge B.
-    fn mark_server_seq(&self, seq: u64) {
+    /// Publish `event` on the EventBus as Bridge B, its seq marked as
+    /// bridge-produced before Bridge A can check it.
+    fn publish_to_server(&self, bus: &crate::event_bus::EventBus<ServerEvent>, event: ServerEvent) {
         let mut set = self.server_seqs.lock().unwrap_or_else(|e| e.into_inner());
-        if set.len() >= Self::MAX_TRACKED {
-            set.clear();
-        }
-        set.insert(seq);
+        Self::track(&mut set, bus.publish(event));
     }
 
     /// Check if an EventBus seq was bridge-produced. Called by Bridge A.
@@ -1843,8 +1855,7 @@ fn start_state_hub_bridge(state: Arc<AppState>, dedup: BridgeDedup) -> JoinHandl
                         continue;
                     }
                     if let Some(event) = server_event_to_dashboard(&envelope.payload) {
-                        let dashboard_seq = sender.publish(event);
-                        dedup.mark_dashboard_seq(dashboard_seq);
+                        dedup.publish_to_hub(&sender, event);
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -2238,8 +2249,7 @@ fn start_orchestrator_event_bridge_dedup(
                         continue;
                     }
                     if let Some(server_event) = dashboard_event_to_server(&envelope.payload) {
-                        let server_seq = bus.publish(server_event);
-                        dedup.mark_server_seq(server_seq);
+                        dedup.publish_to_server(&bus, server_event);
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -5109,5 +5119,123 @@ mod tests {
         let (eff, msg) = live_agent_output_for_bind(LiveAgentOutput::ToolSteps, "0.0.0.0");
         assert_eq!(eff, LiveAgentOutput::ToolSteps);
         assert_eq!(msg, "live agent output: tool_steps");
+    }
+}
+
+#[cfg(test)]
+mod bridge_echo_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// How long the test waits for the bridges to carry an event across.
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    /// The hub's cost rows and the server bus's, counted from their replays.
+    fn cost_rows(state: &AppState) -> (usize, usize) {
+        let hub = state
+            .state_hub
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, DashboardEvent::EfficiencyEvent { .. }))
+            .count();
+        let bus = state
+            .event_bus
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, ServerEvent::EfficiencyEvent { .. }))
+            .count();
+        (hub, bus)
+    }
+
+    /// A route's errors on the hub and on the server bus.
+    fn route_errors(state: &AppState) -> (usize, usize) {
+        let hub = state
+            .state_hub
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, DashboardEvent::Error { .. }))
+            .count();
+        let bus = state
+            .event_bus
+            .replay_from(0)
+            .into_iter()
+            .filter(|envelope| matches!(envelope.payload, ServerEvent::Error { .. }))
+            .count();
+        (hub, bus)
+    }
+
+    /// bug-6fddf2: a bridge marks the seq its event takes on the other bus
+    /// before the other bridge can read the event there, so the other
+    /// bridge never sends it back. Marked after the publish, an event the
+    /// other bridge read first went back as a second copy: rehearsal run
+    /// b2372e07's try had its cost row twice in `events.jsonl` and the run's
+    /// index, and serve's run summary charged the try twice.
+    ///
+    /// The test holds the lock a bridge's check takes, as the other bridge
+    /// does while it checks, and publishes a try's cost row where a run
+    /// publishes it, on the StateHub: whatever the server bus delivers while
+    /// the lock is held must carry its mark already. Once the lock is free
+    /// and the bridges settle, each bus holds the row once. The same holds
+    /// the other way, for a route's event Bridge A carries onto the hub.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bridged_event_is_marked_before_the_other_bridge_reads_it() {
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let hub = roko_runtime::SharedStateHub::new_in_process();
+        let state = Arc::new(
+            build_app_state(
+                workdir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                RokoConfig::default(),
+                Some(hub.clone()),
+                None,
+                None,
+            )
+            .expect("build state"),
+        );
+        let dedup = BridgeDedup::new();
+        let bridges = [
+            start_state_hub_bridge(Arc::clone(&state), dedup.clone()),
+            start_orchestrator_event_bridge_dedup(Arc::clone(&state), dedup.clone()),
+        ];
+
+        // A run's cost row crosses to the server bus (Bridge B).
+        let mut bus = state.event_bus.subscribe();
+        let held = dedup.server_seqs.lock().expect("server seqs");
+        hub.sender().publish(DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".into(),
+            task_id: "T1".into(),
+            attempt: Some(1),
+            metric: "cost_usd".into(),
+            value: 0.003_163_88,
+        });
+        if let Ok(Ok(envelope)) = tokio::time::timeout(SETTLE, bus.recv()).await {
+            assert!(
+                held.contains(&envelope.seq),
+                "the bus delivered the row before its mark: Bridge A would send it back"
+            );
+        }
+        drop(held);
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(cost_rows(&state), (1, 1), "the row crossed once");
+
+        // A route's event crosses to the StateHub (Bridge A).
+        let mut events = hub.subscribe_events();
+        let held = dedup.dashboard_seqs.lock().expect("dashboard seqs");
+        state.event_bus.publish(ServerEvent::Error {
+            message: "a route's event".into(),
+        });
+        if let Ok(Ok(envelope)) = tokio::time::timeout(SETTLE, events.recv()).await {
+            assert!(
+                held.contains(&envelope.seq),
+                "the hub delivered the event before its mark: Bridge B would send it back"
+            );
+        }
+        drop(held);
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(route_errors(&state), (1, 1), "the event crossed once");
+
+        for bridge in bridges {
+            bridge.abort();
+        }
     }
 }

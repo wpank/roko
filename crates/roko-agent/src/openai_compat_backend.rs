@@ -47,12 +47,6 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// after the provider's last refusal, so a hold rarely lasts this long.
 pub const HELD_CALL_WAIT: Duration = Duration::from_secs(300);
 
-/// How often a call that waits for a slot says again that it is queued
-/// (bug-33a61f): the run's own last events reach the live output through the
-/// immune boundary's buffer, and one that lands after the first would end the
-/// queue there.
-const HELD_CALL_POLL: Duration = Duration::from_millis(250);
-
 /// How often a streamed Responses call that is reasoning says it is alive,
 /// as an empty reasoning delta the stall watchdog counts as progress: the
 /// model sends nothing until its reasoning ends (gap-1ba0ac).
@@ -79,13 +73,6 @@ pub fn shared_rate_limiter() -> Arc<ProviderRateLimiter> {
         SHARED_RATE_LIMITER
             .get_or_init(|| Arc::new(ProviderRateLimiter::new(DEFAULT_PROVIDER_RPM))),
     )
-}
-
-/// Count `usage`, the tokens a call to `provider` reported, toward its
-/// tokens a minute on `limiter` ([`ProviderRateLimiter::record_tokens`]).
-async fn count_tokens(limiter: &ProviderRateLimiter, provider: &str, usage: &roko_core::Usage) {
-    let tokens = u64::from(usage.input_tokens) + u64::from(usage.output_tokens);
-    limiter.record_tokens(provider, tokens).await;
 }
 
 /// The turn error an [`HttpPostError`] from `provider` becomes: an error
@@ -642,49 +629,34 @@ impl OpenAiCompatLlmBackend {
         chat_endpoint(&self.base_url)
     }
 
-    /// One of the provider's `max_concurrent` permits, waited for, when the
-    /// run caps its concurrency ([`Self::with_provider_semaphores`]).
+    /// One of the provider's `max_concurrent` permits, when the run caps its
+    /// concurrency ([`Self::with_provider_semaphores`]). A call that has to
+    /// wait for one says so on the live output as queued, on every look as a
+    /// held call does ([`Self::admit`]), so the stall watchdog and the try's
+    /// time bound skip the wait (gap-110202).
     async fn concurrency_permit(&self) -> Option<OwnedSemaphorePermit> {
         let semaphores = self.provider_semaphores.as_ref()?;
-        semaphores.acquire(&self.provider_id).await.ok()
+        crate::live_output::wait_said_queued(
+            self.live_output.as_ref(),
+            &self.provider_id,
+            "one of its provider's max_concurrent permits",
+            semaphores.acquire(&self.provider_id),
+        )
+        .await
+        .ok()
     }
 
     /// Wait for one of the requests a minute the provider's limits allow
-    /// ([`Self::with_rate_limiter`]). A call that has to wait says so on the
-    /// live output as queued, on every look as a held call does
-    /// ([`Self::admit`]), so the stall watchdog and the try's time bound skip
-    /// the wait.
+    /// ([`Self::with_rate_limiter`]), said on the live output as queued as
+    /// the permit's wait is.
     async fn requests_a_minute_slot(&self) {
-        use std::future::Future as _;
-
-        let slot = self.rate_limiter.acquire(&self.provider_id);
-        tokio::pin!(slot);
-        let free =
-            std::future::poll_fn(|cx| std::task::Poll::Ready(slot.as_mut().poll(cx).is_ready()))
-                .await;
-        if free {
-            return;
-        }
-        let since = std::time::Instant::now();
-        tracing::info!(
-            provider = %self.provider_id,
-            "a call waits for a slot: its provider's requests a minute are used up"
-        );
-        loop {
-            self.say_queued(true);
-            if tokio::time::timeout(HELD_CALL_POLL, slot.as_mut())
-                .await
-                .is_ok()
-            {
-                break;
-            }
-        }
-        self.say_queued(false);
-        tracing::info!(
-            provider = %self.provider_id,
-            waited_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "a call got its slot of its provider's requests a minute"
-        );
+        crate::live_output::wait_said_queued(
+            self.live_output.as_ref(),
+            &self.provider_id,
+            "a slot of its provider's requests a minute",
+            self.rate_limiter.acquire(&self.provider_id),
+        )
+        .await;
     }
 
     /// Admit a call to the endpoint. While the provider is at the calls at
@@ -725,8 +697,8 @@ impl OpenAiCompatLlmBackend {
                 }));
             }
             self.say_queued(true);
-            if let Ok(call) = tokio::time::timeout(HELD_CALL_POLL.min(left), held.admitted()).await
-            {
+            let look = crate::live_output::QUEUED_REPEAT.min(left);
+            if let Ok(call) = tokio::time::timeout(look, held.admitted()).await {
                 break Ok(call);
             }
         };
@@ -742,14 +714,9 @@ impl OpenAiCompatLlmBackend {
     }
 
     /// Say on the live output whether a call is `waiting` for a slot at its
-    /// provider. The output's channel is never waited on: an event that does
-    /// not fit is dropped.
+    /// provider ([`crate::live_output::say_queued`]).
     fn say_queued(&self, waiting: bool) {
-        if let Some(live_output) = &self.live_output {
-            let _ = live_output
-                .sink
-                .try_send(crate::live_output::LiveAgentEvent::Queued { waiting });
-        }
+        crate::live_output::say_queued(self.live_output.as_ref(), waiting);
     }
 
     /// Note a refusal `error` that is a rate limit with the process-wide
@@ -1013,12 +980,9 @@ impl LlmBackend for OpenAiCompatLlmBackend {
             recorder.record_provider_success(&self.provider_id);
         }
         let response = BackendResponse::Json(json);
-        count_tokens(
-            &self.rate_limiter,
-            &self.provider_id,
-            &response.extract_usage(),
-        )
-        .await;
+        self.rate_limiter
+            .record_usage(&self.provider_id, &response.extract_usage())
+            .await;
         Ok(response)
     }
 
@@ -1294,7 +1258,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
                 }
             }
             if let Some(usage) = usage {
-                count_tokens(&rate_limiter, &metrics_provider, &usage).await;
+                rate_limiter.record_usage(&metrics_provider, &usage).await;
             }
 
             // Every turn ends with exactly one Done. A stream that named no
@@ -3579,11 +3543,15 @@ mod tests {
         );
     }
 
-    /// Each call holds one of its provider's `max_concurrent` permits until
-    /// its answer: with one permit, a second call to the provider goes out
-    /// only once the first has ended.
+    /// gap-110202: each call holds one of its provider's `max_concurrent`
+    /// permits until its answer. With one permit, a second call to the
+    /// provider waits for it, said on its live output as queued, so the
+    /// attempt's watchdog skips the wait; once the first call has ended the
+    /// wait ends on the live output and the second call goes out.
     #[tokio::test]
-    async fn a_call_waits_for_its_providers_concurrency_permit() {
+    async fn an_openai_compatible_call_waiting_for_its_permit_says_it_is_queued() {
+        use crate::live_output::LiveAgentEvent;
+
         let answer = serde_json::json!({
             "choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]
         })
@@ -3610,12 +3578,17 @@ mod tests {
                 answer: answer.clone(),
             }));
         let (poster, requests) = MockPoster::new(vec![Ok(answer)]);
+        let (sink, mut said) = tokio::sync::mpsc::channel(64);
         let second = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
             .with_provider_id("zai")
             .with_base_url(base_url)
             .with_rate_limiter(limiter)
             .with_provider_semaphores(semaphores)
-            .with_poster(Box::new(poster));
+            .with_poster(Box::new(poster))
+            .with_live_output(Some(crate::live_output::LiveOutput {
+                sink,
+                trusted: true,
+            }));
         let call = |backend: OpenAiCompatLlmBackend| {
             tokio::spawn(async move {
                 backend
@@ -3631,6 +3604,14 @@ mod tests {
         let in_flight = call(first);
         tokio::time::sleep(Duration::from_millis(50)).await;
         let waiting = call(second);
+        let first_said = timeout(DEADLINE, said.recv())
+            .await
+            .expect("the waiting call says so")
+            .expect("the live output is open");
+        assert!(
+            matches!(first_said, LiveAgentEvent::Queued { waiting: true }),
+            "{first_said:?}"
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
             requests.lock().expect("requests lock").is_empty(),
@@ -3648,6 +3629,15 @@ mod tests {
             .expect("the second call's task")
             .expect("the second call is served");
         assert_eq!(requests.lock().expect("requests lock").len(), 1);
+        let mut rest = Vec::new();
+        while let Ok(LiveAgentEvent::Queued { waiting }) = said.try_recv() {
+            rest.push(waiting);
+        }
+        assert_eq!(rest.last(), Some(&false), "the wait ends: {rest:?}");
+        assert!(
+            rest[..rest.len() - 1].iter().all(|waiting| *waiting),
+            "said queued on every look until the permit came: {rest:?}"
+        );
     }
 
     #[tokio::test]

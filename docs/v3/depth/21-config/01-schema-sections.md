@@ -246,7 +246,7 @@ daily ceilings then refuse every call. Defaults come from `BudgetConfig` (`crate
 | `max_task_retry_usd` | f32 | 5.0 | One task of a plan run, across all its attempts and inside each: no attempt starts once the task's spend reaches it, and roko's tool loop makes no further model call once that spend, or it and one more call like the attempt's last, would pass it. A Claude CLI attempt gets what is left, or the plan's or the day's remainder when smaller, as its own `--max-budget-usd`. With the defaults it is the only cap a workspace has |
 | `max_turn_usd` | f32 | 0.0 | One model call of a plan run. A Claude CLI chat turn gets the smallest of it and what the session and the day have left as its `--max-budget-usd`; with none of the three set, no flag |
 | `max_session_usd` | f32 | 0.0 | One ACP or chat session, across its prompts or turns, checked before each model call. A call that ran and reported no usage leaves the session's spend unknown, which refuses the next call |
-| `max_daily_usd` | f32 | 0.0 | One UTC day of the workspace, across the runs and commands that record to the costs log: plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools, distillation. The day's spend is read again from `.roko/learn/costs.jsonl`, rotated archives included, before every model call; distillation is skipped quietly once the day is spent. A row whose cost is unknown (`priced = false`), or a costs log that cannot be read, leaves the day's spend unknown, which refuses the next call. `--no-budget` lifts it for a plan run |
+| `max_daily_usd` | f32 | 0.0 | One UTC day of the workspace, across the runs and commands that record to the costs log: plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools, the per-agent sidecar, dream cycles, distillation. The day's spend is read again from `.roko/learn/costs.jsonl`, rotated archives included, before every model call; a sidecar turn is refused (`402`), and a dream cycle and a distillation are skipped quietly, once the day is spent. A row whose cost is unknown (`priced = false`), or a costs log that cannot be read, leaves the day's spend unknown, which refuses the next call. `--no-budget` lifts it for a plan run |
 | `alert_at_percent` | [u8] | [50, 80] | Percentages of a plan's ceiling at which a plan run raises a budget alert |
 | `prompt_token_budget` | usize | 10000 | Token budget for prompt composition |
 | `tier_multipliers` | table | 0.2 / 1.0 / 3.0 / 5.0 | Multipliers of `max_task_usd` for mechanical, standard, complex and expert tasks |
@@ -260,8 +260,9 @@ cost; a run whose only cap is its tasks' ceiling calls it and counts the estimat
 distillation price through `ModelCallService`, which still counts such a call as unknown (gap-b8291a).
 
 The session and daily ceilings are one helper, roko-learn's `spend_ceilings` (`DailyCeiling`, `SessionCeiling`,
-`SpendGuard`), which the paths the `max_daily_usd` row names ask before a model call; the per-agent sidecar, dream
-cycles and serve's provider probe neither write cost rows nor ask it yet (gap-48fca4). `max_plan_usd` used to cap more than plans; a config
+`SpendGuard`), which the paths the `max_daily_usd` row names ask before a model call. Serve's provider probe
+(`POST /api/providers/{id}/test`) writes its cost row, so the day counts it, but a spent day does not refuse it
+(gap-48fca4). `max_plan_usd` used to cap more than plans; a config
 that sets it is told once, in one sentence, where it would have: an ACP session or roko serve's dispatch while
 `max_session_usd` is unset, `roko run "<prompt>"` while `max_daily_usd` is unset.
 

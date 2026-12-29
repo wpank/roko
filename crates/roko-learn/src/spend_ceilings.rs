@@ -3,8 +3,9 @@
 //! workspace may spend in one UTC day, and `[budget] max_session_usd`, what
 //! one ACP or chat session may spend. `max_plan_usd` caps a plan run and
 //! nothing else. Plan runs, chat, ACP, research, plan writing, the vision
-//! loop, roko serve's dispatch and runs, and distillation ask them before
-//! each model call; gap-48fca4 lists the paths that do not yet.
+//! loop, roko serve's dispatch and runs, the per-agent sidecar, dream cycles
+//! and distillation ask them before each model call. Serve's provider probe
+//! records its cost but is not refused on a spent day.
 //!
 //! # The day
 //!

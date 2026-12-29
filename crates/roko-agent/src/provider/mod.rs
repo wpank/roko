@@ -1185,8 +1185,9 @@ pub struct AgentOptions {
     /// built from `[providers.<id>.limits]` and shared by its concurrent
     /// dispatches. The tool-loop backends of the OpenAI-wire kinds
     /// (OpenAI-compatible, Cerebras, Perplexity) and of the Anthropic API take
-    /// a slot of it before each call; the OpenAI-wire ones count every call's
-    /// tokens on it, the Anthropic API's its unstreamed calls' (gap-49a306).
+    /// a slot of it before each call, said on the agent's live output as
+    /// queued while they wait, and count every call's tokens on it, answered
+    /// whole or streamed (gap-fd15bb, gap-49a306).
     /// `None` leaves an OpenAI-wire call on the process-wide default
     /// (`openai_compat_backend::shared_rate_limiter`) and an Anthropic API
     /// call unlimited.

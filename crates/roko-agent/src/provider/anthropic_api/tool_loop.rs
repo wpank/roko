@@ -184,6 +184,7 @@ fn create_tool_loop_backend_with_api_key(
     if let Some(rate_limiter) = options.rate_limiter.clone() {
         backend = backend.with_rate_limiter(rate_limiter);
     }
+    backend = backend.with_live_output(options.live_output.clone());
 
     Ok(Arc::new(backend))
 }
@@ -331,7 +332,14 @@ struct AnthropicMessagesBackend {
     max_tokens: u32,
     extra_headers: Vec<(String, String)>,
     provider_semaphores: Option<Arc<ProviderSemaphores>>,
+    /// The run's limiter of the provider's requests and tokens a minute:
+    /// each call waits for one of its `rpm` and counts the tokens it
+    /// reports, answered whole or streamed, toward its `tpm`. `None` leaves
+    /// the provider unlimited.
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
+    /// Where a call that waits for a slot of the provider's requests a
+    /// minute says it is queued (gap-49a306).
+    live_output: Option<crate::live_output::LiveOutput>,
     outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     poster: Box<dyn HttpPoster>,
     /// When `Some`, the backend includes the `thinking` block in requests
@@ -356,6 +364,7 @@ impl AnthropicMessagesBackend {
             extra_headers: Vec::new(),
             provider_semaphores: None,
             rate_limiter: None,
+            live_output: None,
             outcome_recorder: None,
             poster: Box::new(ReqwestPoster::new()),
             thinking_budget: None,
@@ -421,6 +430,14 @@ impl AnthropicMessagesBackend {
 
     fn with_rate_limiter(mut self, rate_limiter: Arc<ProviderRateLimiter>) -> Self {
         self.rate_limiter = Some(rate_limiter);
+        self
+    }
+
+    /// Say on `live_output`, as queued, while a call waits for a slot of its
+    /// provider's requests a minute, so the stall watchdog and the try's time
+    /// bound skip the wait (gap-49a306).
+    fn with_live_output(mut self, live_output: Option<crate::live_output::LiveOutput>) -> Self {
+        self.live_output = live_output;
         self
     }
 
@@ -617,6 +634,31 @@ impl AnthropicMessagesBackend {
         }
     }
 
+    /// Wait for one of the requests a minute the run's limiter allows the
+    /// provider, said on the live output as queued while it waits, as the
+    /// OpenAI-compatible backend's slot wait is (gap-49a306). A provider
+    /// whose circuit is open fails the call as rate-limited at once, without
+    /// a slot ([`ProviderRateLimiter::try_acquire`]). Without a limiter the
+    /// call does not wait.
+    async fn requests_a_minute_slot(&self) -> Result<(), LlmError> {
+        let Some(limiter) = &self.rate_limiter else {
+            return Ok(());
+        };
+        crate::live_output::wait_said_queued(
+            self.live_output.as_ref(),
+            &self.provider_id,
+            "a slot of its provider's requests a minute",
+            limiter.try_acquire(&self.provider_id),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|_| {
+            LlmError::Provider(ProviderError::RateLimit {
+                retry_after_ms: None,
+            })
+        })
+    }
+
     fn record_failure(&self, error: &LlmError) {
         let Some(recorder) = &self.outcome_recorder else {
             return;
@@ -662,13 +704,7 @@ impl LlmBackend for AnthropicMessagesBackend {
         };
 
         let body_bytes = self.build_body(messages, tools)?;
-        if let Some(limiter) = &self.rate_limiter
-            && limiter.try_acquire(&self.provider_id).await.is_err()
-        {
-            return Err(LlmError::Provider(ProviderError::RateLimit {
-                retry_after_ms: None,
-            }));
-        }
+        self.requests_a_minute_slot().await?;
 
         let raw = match self
             .poster
@@ -699,15 +735,8 @@ impl LlmBackend for AnthropicMessagesBackend {
 
         let response = BackendResponse::Json(Self::normalize_response(json));
         if let Some(limiter) = &self.rate_limiter {
-            let usage = response.extract_usage();
             limiter
-                .record_tokens(
-                    &self.provider_id,
-                    usage
-                        .input_tokens
-                        .saturating_add(usage.output_tokens)
-                        .into(),
-                )
+                .record_usage(&self.provider_id, &response.extract_usage())
                 .await;
         }
         if let Some(recorder) = &self.outcome_recorder {
@@ -731,14 +760,7 @@ impl LlmBackend for AnthropicMessagesBackend {
         };
 
         let body_bytes = self.build_streaming_body(messages, tools)?;
-
-        if let Some(limiter) = &self.rate_limiter
-            && limiter.try_acquire(&self.provider_id).await.is_err()
-        {
-            return Err(LlmError::Provider(ProviderError::RateLimit {
-                retry_after_ms: None,
-            }));
-        }
+        self.requests_a_minute_slot().await?;
 
         let mut req = crate::provider::shared_http_client().post(self.endpoint());
         for (key, value) in &self.headers() {
@@ -795,116 +817,140 @@ impl LlmBackend for AnthropicMessagesBackend {
                 .min(STREAM_TTFT_TIMEOUT_MS as u128) as u64,
         );
         let idle_timeout = Duration::from_millis(STREAM_IDLE_TIMEOUT_MS);
+        let rate_limiter = self.rate_limiter.clone();
+        let provider_id = self.provider_id.clone();
 
         tokio::spawn(async move {
             use super::stream::{AnthropicStreamState, SseLineDecoder, parse_sse_frames};
 
-            let mut response = response;
-            let mut decoder = SseLineDecoder::new();
-            let mut state = AnthropicStreamState::new();
-            let mut first_chunk = true;
-            let mut first_semantic_event = true;
+            // The last usage the stream reports is the call's: the input it
+            // reported as the message started, and its output at the end.
+            let mut usage = None;
+            let relayed = async {
+                let mut response = response;
+                let mut decoder = SseLineDecoder::new();
+                let mut state = AnthropicStreamState::new();
+                let mut first_chunk = true;
+                let mut first_semantic_event = true;
 
-            loop {
-                let chunk_fut = response.chunk();
-                let timeout = if first_chunk {
-                    first_chunk = false;
-                    ttft_timeout
-                } else {
-                    idle_timeout
-                };
+                loop {
+                    let chunk_fut = response.chunk();
+                    let timeout = if first_chunk {
+                        first_chunk = false;
+                        ttft_timeout
+                    } else {
+                        idle_timeout
+                    };
 
-                let next = crate::streaming::chunk_wait(timeout, request_start);
-                let chunk = match tokio::time::timeout(next, chunk_fut).await {
-                    Ok(Ok(Some(bytes))) => bytes,
-                    Ok(Ok(None)) => {
-                        // Stream ended normally.
-                        break;
-                    }
-                    Ok(Err(e)) => {
-                        let _ = tx
-                            .send(Err(LlmError::Network(format!("read SSE chunk: {e}"))))
-                            .await;
+                    let next = crate::streaming::chunk_wait(timeout, request_start);
+                    let chunk = match tokio::time::timeout(next, chunk_fut).await {
+                        Ok(Ok(Some(bytes))) => bytes,
+                        Ok(Ok(None)) => {
+                            // Stream ended normally.
+                            break;
+                        }
+                        Ok(Err(e)) => {
+                            let _ = tx
+                                .send(Err(LlmError::Network(format!("read SSE chunk: {e}"))))
+                                .await;
+                            return;
+                        }
+                        Err(_)
+                            if request_start.elapsed() >= crate::streaming::MAX_STREAM_DURATION =>
+                        {
+                            let error = crate::streaming::chunk_timeout(timeout, request_start);
+                            let _ = tx.send(Err(error)).await;
+                            return;
+                        }
+                        Err(_) => {
+                            let kind = if first_semantic_event { "TTFT" } else { "idle" };
+                            let _ = tx
+                                .send(Err(LlmError::Timeout(format!(
+                                    "{kind} timeout on {endpoint}: no data within {}ms",
+                                    timeout.as_millis()
+                                ))))
+                                .await;
+                            return;
+                        }
+                    };
+
+                    if let Err(e) = decoder.push(&chunk) {
+                        let _ = tx.send(Err(e)).await;
                         return;
                     }
-                    Err(_) if request_start.elapsed() >= crate::streaming::MAX_STREAM_DURATION => {
-                        let error = crate::streaming::chunk_timeout(timeout, request_start);
-                        let _ = tx.send(Err(error)).await;
-                        return;
-                    }
-                    Err(_) => {
-                        let kind = if first_semantic_event { "TTFT" } else { "idle" };
-                        let _ = tx
-                            .send(Err(LlmError::Timeout(format!(
-                                "{kind} timeout on {endpoint}: no data within {}ms",
-                                timeout.as_millis()
-                            ))))
-                            .await;
-                        return;
-                    }
-                };
 
-                if let Err(e) = decoder.push(&chunk) {
-                    let _ = tx.send(Err(e)).await;
-                    return;
-                }
+                    let lines = decoder.drain_lines();
+                    let frames = parse_sse_frames(&lines);
 
-                let lines = decoder.drain_lines();
-                let frames = parse_sse_frames(&lines);
-
-                for (event_type, data) in frames {
-                    match state.process_sse_event(&event_type, &data) {
-                        Ok(events) => {
-                            for event in events {
-                                if first_semantic_event {
-                                    let is_semantic = matches!(
-                                        event.kind,
-                                        StreamEventKind::TextDelta(_)
-                                            | StreamEventKind::ReasoningDelta(_)
-                                            | StreamEventKind::ToolCallStart { .. }
-                                    );
-                                    if is_semantic {
-                                        first_semantic_event = false;
+                    for (event_type, data) in frames {
+                        match state.process_sse_event(&event_type, &data) {
+                            Ok(events) => {
+                                for event in events {
+                                    if first_semantic_event {
+                                        let is_semantic = matches!(
+                                            event.kind,
+                                            StreamEventKind::TextDelta(_)
+                                                | StreamEventKind::ReasoningDelta(_)
+                                                | StreamEventKind::ToolCallStart { .. }
+                                        );
+                                        if is_semantic {
+                                            first_semantic_event = false;
+                                        }
+                                    }
+                                    if let StreamEventKind::Usage(reported) = &event.kind {
+                                        usage = Some(*reported);
+                                    }
+                                    if tx.send(Ok(event)).await.is_err() {
+                                        // Receiver dropped -- cancel the stream promptly.
+                                        return;
                                     }
                                 }
-                                if tx.send(Ok(event)).await.is_err() {
-                                    // Receiver dropped -- cancel the stream promptly.
-                                    return;
-                                }
                             }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e)).await;
-                            return;
+                            Err(e) => {
+                                let _ = tx.send(Err(e)).await;
+                                return;
+                            }
                         }
                     }
                 }
-            }
 
-            // Flush any remaining unterminated data.
-            if let Some(remaining) = decoder.flush() {
-                let lines = vec![remaining];
-                let frames = parse_sse_frames(&lines);
-                for (event_type, data) in frames {
-                    match state.process_sse_event(&event_type, &data) {
-                        Ok(events) => {
-                            for event in events {
-                                if tx.send(Ok(event)).await.is_err() {
-                                    return;
+                // Flush any remaining unterminated data.
+                if let Some(remaining) = decoder.flush() {
+                    let lines = vec![remaining];
+                    let frames = parse_sse_frames(&lines);
+                    for (event_type, data) in frames {
+                        match state.process_sse_event(&event_type, &data) {
+                            Ok(events) => {
+                                for event in events {
+                                    if let StreamEventKind::Usage(reported) = &event.kind {
+                                        usage = Some(*reported);
+                                    }
+                                    if tx.send(Ok(event)).await.is_err() {
+                                        return;
+                                    }
                                 }
                             }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e)).await;
-                            return;
+                            Err(e) => {
+                                let _ = tx.send(Err(e)).await;
+                                return;
+                            }
                         }
                     }
                 }
-            }
 
-            // If the stream ended without a Done event (truncation),
-            // do NOT emit a synthetic Done -- the spec says truncation
-            // must never emit Done.
+                // If the stream ended without a Done event (truncation),
+                // do NOT emit a synthetic Done -- the spec says truncation
+                // must never emit Done.
+            };
+            relayed.await;
+            // Its tokens count toward the provider's tokens a minute however
+            // the stream ends, as the provider counted the input it reported
+            // (gap-49a306). The stream stays open until they have counted, so
+            // the limiter's back-off at the provider's `tpm` holds the caller
+            // as it holds an answered call's.
+            if let (Some(limiter), Some(usage)) = (&rate_limiter, &usage) {
+                limiter.record_usage(&provider_id, usage).await;
+            }
         });
 
         // Convert tokio mpsc::Receiver into a futures::Stream. Each event
@@ -2754,5 +2800,216 @@ data: {}\n\
             Some(json!({"type": "enabled", "budget_tokens": 32_768}))
         );
         assert!(beta.is_some());
+    }
+
+    // ─── A provider's requests and tokens a minute (gap-49a306) ──────────
+
+    /// An Anthropic API provider `id` at `base_url` with `limits`, a model
+    /// on it, and the limiter of its `[providers.<id>.limits]` a run builds
+    /// for its agents, as `SharedAgentFactory` does.
+    fn limited_provider(
+        id: &str,
+        base_url: Option<String>,
+        limits: roko_core::config::provider::ProviderLimits,
+    ) -> (ProviderConfig, ModelProfile, Arc<ProviderRateLimiter>) {
+        let provider = ProviderConfig {
+            base_url,
+            limits: Some(limits),
+            ..ProviderConfig::default()
+        };
+        let model = ModelProfile {
+            provider: id.to_string(),
+            slug: "claude-sonnet-4-6".to_string(),
+            context_window: 200_000,
+            supports_tools: true,
+            ..ModelProfile::default()
+        };
+        let configs = HashMap::from([(id.to_string(), provider.clone())]);
+        let limiter = Arc::new(ProviderRateLimiter::from_provider_configs(
+            roko_core::defaults::DEFAULT_PROVIDER_RPM,
+            configs.iter(),
+        ));
+        (provider, model, limiter)
+    }
+
+    /// Answers every request with `answer`, counting them in `sent`.
+    struct RepeatPoster {
+        answer: String,
+        sent: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl HttpPoster for RepeatPoster {
+        async fn post_json(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &[u8],
+            _timeout_ms: u64,
+        ) -> Result<String, HttpPostError> {
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// gap-49a306: the tokens a streamed Anthropic API call reports count
+    /// toward its provider's tokens a minute on its run's limiter, as an
+    /// answered call's do: the input its message started with and the output
+    /// its end reported, once.
+    #[tokio::test]
+    async fn a_streamed_anthropic_api_call_counts_its_tokens_on_its_run_limiter() {
+        use futures::StreamExt as _;
+
+        let id = "anthropic_counted_tokens";
+        let mut events = vec![message_start("msg_counted")];
+        events.extend([
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "done"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                "usage": {"output_tokens": 12}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let base_url = spawn_sse_server(sse_reply(&events));
+        let (provider, model, limiter) = limited_provider(
+            id,
+            Some(base_url),
+            roko_core::config::provider::ProviderLimits {
+                rpm: 600,
+                tpm: 100_000,
+                ..Default::default()
+            },
+        );
+        let options = AgentOptions {
+            rate_limiter: Some(Arc::clone(&limiter)),
+            ..AgentOptions::default()
+        };
+        let backend = create_tool_loop_backend_with_api_key(
+            "test-key".to_string(),
+            &provider,
+            &model,
+            &options,
+            Box::new(ReqwestPoster::new()),
+        )
+        .expect("backend");
+
+        let streamed: Vec<_> = backend
+            .stream_turn(
+                &[json!({"role": "user", "content": "hi"})],
+                &RenderedTools::JsonArray(json!([])),
+                &SessionState::default(),
+                &TurnConfig::default(),
+            )
+            .await
+            .expect("stream turn")
+            .collect()
+            .await;
+        assert!(streamed.iter().all(Result::is_ok), "{streamed:?}");
+        assert_eq!(
+            limiter.current_tpm(id),
+            132,
+            "120 in as the message started, 12 out at its end"
+        );
+    }
+
+    /// gap-49a306: an Anthropic API call waits for a slot of its provider's
+    /// requests a minute on its run's limiter, said on the agent's live
+    /// output as queued, as an OpenAI-compatible call's wait is (gap-fd15bb).
+    /// With `rpm = 120`, 120 calls go out at once and say nothing; the next
+    /// waits unsent and says it is queued, then goes out when its slot comes
+    /// half a second after the first, and its wait ends on the live output.
+    #[tokio::test]
+    async fn an_anthropic_api_call_past_its_rpm_says_it_is_queued() {
+        use crate::live_output::{LiveAgentEvent, LiveOutput};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rpm = 120;
+        let (provider, model, limiter) = limited_provider(
+            "anthropic_free_tier",
+            None,
+            roko_core::config::provider::ProviderLimits {
+                rpm,
+                ..Default::default()
+            },
+        );
+        let (sink, mut said) = tokio::sync::mpsc::channel(64);
+        let options = AgentOptions {
+            rate_limiter: Some(limiter),
+            live_output: Some(LiveOutput {
+                sink,
+                trusted: true,
+            }),
+            ..AgentOptions::default()
+        };
+        let sent = Arc::new(AtomicUsize::new(0));
+        let answer = json!({
+            "id": "msg_ok",
+            "model": "claude-sonnet-4-6",
+            "stop_reason": "end_turn",
+            "content": [{ "type": "text", "text": "ok" }],
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        })
+        .to_string();
+        let backend = create_tool_loop_backend_with_api_key(
+            "test-key".to_string(),
+            &provider,
+            &model,
+            &options,
+            Box::new(RepeatPoster {
+                answer,
+                sent: Arc::clone(&sent),
+            }),
+        )
+        .expect("backend");
+        let send = |backend: Arc<dyn LlmBackend>| async move {
+            backend
+                .send_turn(
+                    &[json!({"role": "user", "content": "hi"})],
+                    &RenderedTools::JsonArray(json!([])),
+                    &SessionState::default(),
+                )
+                .await
+                .expect("turn");
+        };
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..rpm {
+                send(Arc::clone(&backend)).await;
+            }
+        })
+        .await
+        .expect("the calls within the provider's rpm go out at once");
+        assert!(said.try_recv().is_err(), "no call within rpm waited");
+
+        let past_rpm = tokio::spawn(send(Arc::clone(&backend)));
+        let first = tokio::time::timeout(Duration::from_secs(5), said.recv())
+            .await
+            .expect("the call past rpm says it waits")
+            .expect("the live output is open");
+        assert!(
+            matches!(first, LiveAgentEvent::Queued { waiting: true }),
+            "{first:?}"
+        );
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            rpm as usize,
+            "the call past rpm waits unsent"
+        );
+        tokio::time::timeout(Duration::from_secs(5), past_rpm)
+            .await
+            .expect("its slot comes")
+            .expect("the call's task");
+        assert_eq!(sent.load(Ordering::SeqCst), rpm as usize + 1);
+        let mut last = first;
+        while let Ok(event) = said.try_recv() {
+            last = event;
+        }
+        assert!(
+            matches!(last, LiveAgentEvent::Queued { waiting: false }),
+            "the wait ends on the live output: {last:?}"
+        );
     }
 }

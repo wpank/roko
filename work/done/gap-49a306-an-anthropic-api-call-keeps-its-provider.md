@@ -2,15 +2,16 @@
 id = "gap-49a306"
 kind = "gap"
 title = "An Anthropic API call keeps its provider's [providers.<id>.limits] only in part: a streamed call's tokens never count toward tpm, and a wait for an rpm slot is not said queued"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent/providers"]
 created = 2026-12-22
-updated = 2026-12-22
-last_verified = 2026-12-22
+updated = 2026-12-29
+last_verified = 2026-12-29
+last_verified_rev = "68c69eecd"
 source = "r3-provider-limits: gap-fd15bb (2026-12-22)"
 discovered_from = "item:gap-fd15bb"
 anchors = ["crates/roko-agent/src/provider/anthropic_api/tool_loop.rs::AnthropicMessagesBackend::stream_turn", "crates/roko-agent/src/provider/anthropic_api/tool_loop.rs::create_tool_loop_backend_with_api_key"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-fd15bb"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_streamed_anthropic_api_call_counts_its_tokens_on_its_run_limiter' crates/roko-agent/src && grep -rqw 'fn an_anthropic_api_call_past_its_rpm_says_it_is_queued' crates/roko-agent/src && cargo test -p roko-agent --lib -- a_streamed_anthropic_api_call_counts_its_tokens_on_its_run_limiter an_anthropic_api_call_past_its_rpm_says_it_is_queued"
+
+[closed]
+at = 2026-12-29
+at_ts = "2026-12-28T23:28:08Z"
+commit = "68c69eecd"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "The Anthropic API backend takes the agent live output (create_tool_loop_backend_with_api_key) and its rpm slot wait goes through live_output::wait_said_queued, keeping try_acquire circuit check; its stream task counts the last usage the stream reported on the run limiter (ProviderRateLimiter::record_usage) when the stream ends (crates/roko-agent/src/provider/anthropic_api/tool_loop.rs). The docs of ProviderConfig::limits, AgentOptions::rate_limiter and ProviderDispatcher::with_rate_limiter name no exception. Red first on main: a_streamed_anthropic_api_call_counts_its_tokens_on_its_run_limiter counted 0 of 132 tokens and an_anthropic_api_call_past_its_rpm_says_it_is_queued saw no Queued event; both pass now. rcargo test -p roko-agent: all pass. The permit wait is filed as gap-954742."
 +++
 
 ## Problem

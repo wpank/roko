@@ -613,7 +613,7 @@ graph TD
     end
 
     subgraph T2 ["Tier 2: Execution Engine"]
-        graph["roko-graph"]
+        graph_e["roko-graph"]
         execution["roko-execution"]
         runtime["roko-runtime"]
     end

@@ -29,7 +29,7 @@ graph TB
     %% ── Tier 1: Core Kernel ──────────────────────────────────────
     subgraph T1["Tier 1: Core Kernel"]
         direction LR
-        core["<b>roko-core</b><br/><sub>Signal, 8 traits, config,<br/>tools, errors</sub>"]
+        core["<b>roko-core</b><br/><sub>Signal, kernel traits,<br/>config, tools, errors</sub>"]
         primitives["<b>roko-primitives</b><br/><sub>HDC vectors, PAD,<br/>tier routing</sub>"]
         fs["<b>roko-fs</b><br/><sub>JSONL substrate,<br/>GC, layout</sub>"]
         std["<b>roko-std</b><br/><sub>Default impls,<br/>tool registry</sub>"]
@@ -46,9 +46,9 @@ graph TB
     %% ── Tier 3: Agent and Composition ────────────────────────────
     subgraph T3["Tier 3: Agent and Composition"]
         direction LR
-        agent["<b>roko-agent</b><br/><sub>12 providers, tool loop,<br/>MCP, safety</sub>"]
-        compose["<b>roko-compose</b><br/><sub>9-layer prompts,<br/>role identities</sub>"]
-        gate["<b>roko-gate</b><br/><sub>gates, 7 rungs,<br/>adaptive EMA</sub>"]
+        agent["<b>roko-agent</b><br/><sub>Provider adapters, tool loop,<br/>MCP, safety</sub>"]
+        compose["<b>roko-compose</b><br/><sub>Layered prompts,<br/>role identities</sub>"]
+        gate["<b>roko-gate</b><br/><sub>gates, rung pipeline,<br/>adaptive thresholds</sub>"]
         conductor["<b>roko-conductor</b><br/><sub>attempt watchers,<br/>circuit breaker</sub>"]
     end
 
@@ -64,10 +64,10 @@ graph TB
     %% ── Tier 5: External Interfaces ──────────────────────────────
     subgraph T5["Tier 5: External Interfaces"]
         direction LR
-        cli["<b>roko-cli</b><br/><sub>85+ commands, TUI,<br/>plan runner, F1-F10</sub>"]
+        cli["<b>roko-cli</b><br/><sub>The roko binary: commands,<br/>TUI, plan runner</sub>"]
         serve["<b>roko-serve</b><br/><sub>REST, SSE, WS<br/>port 6677</sub>"]
         acp["<b>roko-acp</b><br/><sub>Editor protocol<br/>for Cursor and others</sub>"]
-        agent_server["<b>roko-agent-server</b><br/><sub>Per-agent sidecar<br/>14 routes</sub>"]
+        agent_server["<b>roko-agent-server</b><br/><sub>Per-agent sidecar,<br/>REST and WebSocket</sub>"]
     end
 
     %% ── Tier 6: Code Intelligence ────────────────────────────────
@@ -80,8 +80,8 @@ graph TB
         lang_go["<b>roko-lang-go</b><br/><sub>Go support</sub>"]
     end
 
-    %% ── Tier 7: MCP, Plugin, Gateway ─────────────────────────────
-    subgraph T7["Tier 7: MCP, Plugin, Gateway"]
+    %% ── Tier 7: MCP and Plugin ──────────────────────────────────
+    subgraph T7["Tier 7: MCP and Plugin"]
         direction LR
         mcp_gh["<b>roko-mcp-github</b><br/><sub>GitHub plan PRs,<br/>CI integration</sub>"]
         mcp_stdio["<b>roko-mcp-stdio</b><br/><sub>JSON-RPC 2.0<br/>transport</sub>"]
@@ -209,17 +209,17 @@ graph TB
 
 ## Tier Summary
 
-| Tier | Crates | Role | Status |
-|------|--------|------|--------|
-| **T1: Core Kernel** | roko-core, roko-primitives, roko-fs, roko-std | Types, traits, storage primitives | Stable |
-| **T2: Execution** | roko-graph, roko-execution, roko-runtime | Graph DAG engine, runtime services, process supervision | Wired |
-| **T3: Operations** | roko-agent, roko-compose, roko-gate, roko-conductor | LLM dispatch, prompt assembly, gate verification, monitoring | Wired |
-| **T4: Learning** | roko-learn, roko-neuro, roko-dreams, roko-daimon | Episodes, knowledge, offline consolidation, affect | Wired |
-| **T5: Interfaces** | roko-cli, roko-serve, roko-acp, roko-agent-server | CLI (85+ cmds), HTTP (REST routes), editor protocol, sidecar | Wired |
-| **T6: Code Intel** | roko-index, roko-mcp-code, roko-lang-{rust,typescript,go} | Parsing, symbol graphs, language providers | Built |
-| **T7: Ecosystem** | roko-mcp-{github,stdio}, roko-plugin | MCP servers, plugin SDK | Mixed |
-| **T8: Chain** | roko-chain | Registry, marketplace, arena, DeFi state machines | Partial |
-| **T9: Apps** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests | Mixed |
+| Tier | Crates | Role |
+|------|--------|------|
+| **T1: Core Kernel** | roko-core, roko-primitives, roko-fs, roko-std | Types, traits, storage primitives |
+| **T2: Execution Engine** | roko-graph, roko-execution, roko-runtime | Graph DAG engine, diagnostics and authored graphs, process supervision |
+| **T3: Agent and Composition** | roko-agent, roko-compose, roko-gate, roko-conductor | LLM dispatch, prompt assembly, gate verification, monitoring |
+| **T4: Learning and Memory** | roko-learn, roko-neuro, roko-dreams, roko-daimon | Episodes, knowledge, offline consolidation, affect |
+| **T5: External Interfaces** | roko-cli, roko-serve, roko-acp, roko-agent-server | CLI, HTTP control plane, editor protocol, per-agent sidecar |
+| **T6: Code Intelligence** | roko-index, roko-mcp-code, roko-lang-{rust,typescript,go} | Parsing, symbol graphs, language providers |
+| **T7: MCP and Plugin** | roko-mcp-{github,stdio}, roko-plugin | MCP servers, plugin SDK |
+| **T8: Chain and Economy** | roko-chain | Registry, marketplace, arena, DeFi state machines (parked: a default build leaves it out) |
+| **T9: Apps and Tests** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests |
 
 ## Key Architectural Invariants
 

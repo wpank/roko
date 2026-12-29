@@ -2,7 +2,7 @@
 id = "gap-093a02"
 kind = "gap"
 title = "docs/v3's explorer index, crate map and citation explorer keep stale counts and claims: LOC and test counts the explorer no longer shows, a Gateway tier, 85+ commands, 440+ references"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-28
 updated = 2026-12-28
 last_verified = 2026-12-28
+last_verified_rev = "143ebd250"
 source = "refactor round 3 worker r3-docs-site, closing gap-6918e1, 2026-12-28"
 discovered_from = "gap-6918e1"
 anchors = ["docs/v3/explorer/index.md", "docs/v3/explorer/crate-map.md", "docs/v3/explorer/citations.md"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-6918e1", "gap-2bdfb0", "
 
 [[verify]]
 command = "! grep -qE 'LOC count|test count|39 workspace crates|Gateway' docs/v3/explorer/index.md && ! grep -qE '85\\+|14 routes|12 providers|9-layer|Gateway|\\| (Stable|Wired|Built|Mixed|Partial) \\|' docs/v3/explorer/crate-map.md && ! grep -qF '440+' docs/v3/explorer/citations.md"
+
+[closed]
+at = 2026-12-28
+at_ts = "2026-12-28T20:56:37Z"
+commit = "143ebd250"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "143ebd250: explorer/index.md describes each tool as the site shows it (a node shows its name and dependency and dependent counts computed from crates.json, its panel the description, tier, layer, dependencies and dependents; crate_graph.py writes the data), drops the 39-crate count and the nine-tier colour table with its Gateway tier (the explorer draws crates.toml tiers with its own legend, the crate map the Architecture Guide numbered tiers), and lists the Citation Explorer, which the sidebar now lists too. explorer/crate-map.md labels carry no counts, Tier 7 is MCP and Plugin, and the Tier Summary uses the diagram tier names with no Status column. explorer/citations.md says the database holds a selection, counted by its stats bar, instead of 440+. Checked: the verify passes; check_markdown_links.py and check_mermaid.py pass; npm ci and npm run docs:build pass; headless Chromium shows the index with four tools, the sidebar with the Citation Explorer, the crate map with nine tiers, Tier 7: MCP and Plugin and none of the counts, and 120 citations on the citation page."
 +++
 
 ## Problem

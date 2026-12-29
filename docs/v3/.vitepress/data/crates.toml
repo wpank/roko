@@ -1,12 +1,11 @@
 # What the docs site says about each crate it draws: the editorial half of crates.json.
 #
-# The two crate drawings (components/ArchitectureExplorer.vue and components/CrateGraph3D.vue)
-# import crates.json, which tools/docs_integrity/crate_graph.py writes from this file and from the
-# workspace manifests; the tool also writes explorer/architecture.md's static Mermaid diagram and
-# crate tables from the same data. This file holds only what no manifest knows: the tiers the
-# drawings group crates into, and for each crate its tier, its docs page and a one-line
-# description. Each crate's layer and dependencies come from its Cargo.toml, so they are not
-# written here.
+# The crate drawing (components/ArchitectureExplorer.vue) imports crates.json, which
+# tools/docs_integrity/crate_graph.py writes from this file and from the workspace manifests; the
+# tool also writes explorer/architecture.md's static Mermaid diagram and crate tables from the same
+# data. This file holds only what no manifest knows: the tiers the drawing groups crates into, and
+# for each crate its tier, its docs page and a one-line description. Each crate's layer and
+# dependencies come from its Cargo.toml, so they are not written here.
 #
 # After editing this file or a crate's dependencies, run
 #

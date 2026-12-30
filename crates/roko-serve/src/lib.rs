@@ -79,6 +79,11 @@ mod subscription_relay;
 mod telemetry_observer;
 pub mod templates;
 pub mod terminal;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod trigger_runtime;
 mod trigger_tls;
 pub mod truth_map;

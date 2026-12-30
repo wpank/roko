@@ -1625,23 +1625,15 @@ slug = "global-shared"
             let workdir = root.path().join(mode).join("project");
             std::fs::create_dir_all(&workdir).expect("create project directory");
             std::fs::write(workdir.join("roko.toml"), source).expect("write project source");
-            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .arg("--exact")
-                .arg(
-                    "routes::config::tests::put_preserves_effective_exact_key_over_source_alias_child",
-                )
-                .arg("--nocapture")
-                .env_clear()
-                .env("HOME", &home)
-                .env("CTRL02_COLLISION_CHILD", mode)
-                .env("CTRL02_WORKDIR", &workdir)
-                .output()
-                .expect("run isolated exact-key test");
-            assert!(
-                output.status.success(),
-                "{mode} child failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+            crate::test_child::run(
+                "routes::config::tests::put_preserves_effective_exact_key_over_source_alias_child",
+                |child| {
+                    child
+                        .env_clear()
+                        .env("HOME", &home)
+                        .env("CTRL02_COLLISION_CHILD", mode)
+                        .env("CTRL02_WORKDIR", &workdir);
+                },
             );
 
             let source_text =
@@ -1737,24 +1729,18 @@ slug = "global-slug"
             let workdir = root.path().join(mode).join("project");
             std::fs::create_dir_all(&workdir).expect("create project directory");
             std::fs::write(workdir.join("roko.toml"), &source).expect("write project source");
-            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .arg("--exact")
-                .arg("routes::config::tests::put_preserves_runtime_overlay_sources_child")
-                .arg("--nocapture")
-                .env_clear()
-                .env("HOME", &home)
-                .env("CTRL02_CONFIG_CHILD", mode)
-                .env("CTRL02_WORKDIR", &workdir)
-                .env("CTRL02_INTERPOLATED", "runtime-fragment")
-                .env("ROKO_MODEL", "global-model")
-                .env("ROKO__SERVER__PORT", "4555")
-                .output()
-                .expect("run isolated config source test");
-            assert!(
-                output.status.success(),
-                "{mode} child failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+            crate::test_child::run(
+                "routes::config::tests::put_preserves_runtime_overlay_sources_child",
+                |child| {
+                    child
+                        .env_clear()
+                        .env("HOME", &home)
+                        .env("CTRL02_CONFIG_CHILD", mode)
+                        .env("CTRL02_WORKDIR", &workdir)
+                        .env("CTRL02_INTERPOLATED", "runtime-fragment")
+                        .env("ROKO_MODEL", "global-model")
+                        .env("ROKO__SERVER__PORT", "4555");
+                },
             );
 
             let after = std::fs::read_to_string(workdir.join("roko.toml"))

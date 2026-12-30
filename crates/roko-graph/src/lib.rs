@@ -63,6 +63,11 @@ pub mod profile;
 pub mod registry;
 pub mod replay;
 pub mod snapshot;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod topo;
 pub mod topology;
 pub mod types;

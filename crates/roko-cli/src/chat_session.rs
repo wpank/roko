@@ -1686,20 +1686,11 @@ mod tests {
         let workdir = root.path().join("project");
         std::fs::create_dir_all(&workdir).unwrap();
 
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "chat_session::tests::chat_mcp_config_child"])
-            .arg("--nocapture")
-            .env("HOME", root.path().join("home"))
-            .env("ROKO_CHAT_MCP_CHILD_WORKDIR", &workdir)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
-        );
+        crate::test_child::run("chat_session::tests::chat_mcp_config_child", |child| {
+            child
+                .env("HOME", root.path().join("home"))
+                .env("ROKO_CHAT_MCP_CHILD_WORKDIR", &workdir);
+        });
     }
 
     #[test]

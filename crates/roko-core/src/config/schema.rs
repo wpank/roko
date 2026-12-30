@@ -2179,35 +2179,21 @@ fn edit_distance(left: &str, right: &str) -> usize {
 
 // ---- test helper ---------------------------------------------------------
 
-/// Run the test `test_name` (its full path: `--exact` matches the module path
-/// too) in a child test process with `api_key_env` set to `expected`, or
-/// unset, so the variable never touches this process's environment. The
-/// child's summary must say it ran one test: a name that matches nothing
-/// runs nothing and exits 0 (bug-d62cf8).
+/// Run the test `test_name` (its full path) in a child test process with
+/// `api_key_env` set to `expected`, or unset, so the variable never touches
+/// this process's environment.
 #[cfg(test)]
 fn run_resolve_api_key_child(test_name: &str, api_key_env: &str, expected: Option<&str>) {
-    let exe = std::env::current_exe().expect("current exe");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env("ROKO_RESOLVE_API_KEY_CHILD", "1")
-        .env("ROKO_API_KEY_ENV_NAME", api_key_env);
-    if let Some(value) = expected {
-        cmd.env(api_key_env, value)
-            .env("ROKO_EXPECT_API_KEY", value);
-    } else {
-        cmd.env_remove(api_key_env);
-    }
-    let output = cmd.output().expect("spawn child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "child test {test_name} failed\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stdout.contains("test result: ok. 1 passed;"),
-        "child test {test_name} did not run: {stdout}"
-    );
+    crate::test_child::run(test_name, |cmd| {
+        cmd.env("ROKO_RESOLVE_API_KEY_CHILD", "1")
+            .env("ROKO_API_KEY_ENV_NAME", api_key_env);
+        if let Some(value) = expected {
+            cmd.env(api_key_env, value)
+                .env("ROKO_EXPECT_API_KEY", value);
+        } else {
+            cmd.env_remove(api_key_env);
+        }
+    });
 }
 
 // ---- tests ---------------------------------------------------------------

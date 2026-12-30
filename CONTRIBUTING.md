@@ -330,6 +330,11 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   (`global_config_path_with` in roko-core's config loader). A test that must set one holds its module's lock
   (`TEST_ENV_LOCK`), and so does every test that reads it: a lock orders only the tests that take it. roko-core's
   config tests load with `isolated_load_options()`, without `~/.roko/config.toml` and the `ROKO_*` variables.
+- **A process of its own.** A test that needs state only a whole process has (a variable no lock orders, a umask,
+  a resource limit, signal handlers) runs a child test in a process of its own: `test_child::run(<path>, …)`
+  (`crates/roko-core/src/test_child.rs`, which each crate's tests include by `#[path]`) runs the test binary again
+  with `--exact <path>`, and fails unless that one test ran and passed: a path that names no test runs nothing and
+  exits 0 (bug-d62cf8). The child test does nothing outside that process.
 - **Waits.** A wait for something that must happen polls under a long deadline (30 s): it ends as soon as the
   thing happens, so the deadline costs nothing on an idle machine and holds on a loaded one. A wait that must run
   out (a timeout under test, a check that something did not happen) stays short, and what it races runs far

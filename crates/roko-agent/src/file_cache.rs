@@ -206,7 +206,6 @@ mod tests {
             println!("demo-cache-enabled={}", FileCache::is_enabled());
             return;
         }
-        let exe = std::env::current_exe().expect("the test binary");
         for (value, on) in [
             ("TRUE", true),
             ("yes", true),
@@ -216,17 +215,12 @@ mod tests {
             ("off", false),
             ("", false),
         ] {
-            let output = std::process::Command::new(&exe)
-                .args([
-                    "--exact",
-                    "file_cache::tests::the_demo_cache_switch_reads_like_every_switch",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(PROBE, "1")
-                .env("ROKO_DEMO_CACHE", value)
-                .output()
-                .expect("run the probe");
+            let output = crate::test_child::run(
+                "file_cache::tests::the_demo_cache_switch_reads_like_every_switch",
+                |probe| {
+                    probe.env(PROBE, "1").env("ROKO_DEMO_CACHE", value);
+                },
+            );
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 stdout.contains(&format!("demo-cache-enabled={on}")),

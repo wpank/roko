@@ -13,6 +13,10 @@ use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tokio::fs;
 
+/// roko-core's child-test support, shared by path.
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
+
 async fn scaffold_cargo_project(root: &Path, lib_rs: &str) {
     fs::write(
         root.join("Cargo.toml"),
@@ -117,19 +121,11 @@ const SHARED_TARGET_CHILD: &str = "ROKO_GATE_SHARED_TARGET_CHILD";
 fn a_shared_target_dir_does_not_pass_another_checkouts_build() {
     let root = TempDir::new().expect("tempdir");
     let repo = root.path().join("repo");
-    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "shared_target_dir_child", "--nocapture"])
-        .env(SHARED_TARGET_CHILD, &repo)
-        .env("CARGO_TARGET_DIR", repo.join("target"))
-        .output()
-        .expect("run the child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("1 passed"),
-        "the child test did not run: {stdout}"
-    );
+    test_child::run("shared_target_dir_child", |child| {
+        child
+            .env(SHARED_TARGET_CHILD, &repo)
+            .env("CARGO_TARGET_DIR", repo.join("target"));
+    });
 }
 
 /// Run by [`a_shared_target_dir_does_not_pass_another_checkouts_build`] only.

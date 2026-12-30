@@ -1937,6 +1937,24 @@ async fn cross_root_create_serializes_remove() {
     assert!(!removed_path.exists());
 }
 
+/// The child test the repository lock tests run in a process of their own.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const LOCK_HELPER: &str = "orchestrator::worktree::tests::repository_lock_process_helper";
+
+/// A [`LOCK_HELPER`] process, its report read back once it ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lock_helper() -> StdCommand {
+    let mut command = crate::test_child::command(LOCK_HELPER);
+    command.stdout(std::process::Stdio::piped());
+    command
+}
+
+/// Wait for a [`lock_helper`] process to end, and check it ran and passed.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn finish_lock_helper(child: std::process::Child) {
+    crate::test_child::assert_ran(LOCK_HELPER, &child.wait_with_output().unwrap());
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn repository_flock_serializes_a_separate_process() {
@@ -1946,12 +1964,7 @@ fn repository_flock_serializes_a_separate_process() {
     let owner = manager.acquire_repository_mutation_lock().unwrap();
     let started = tmp.path().join("subprocess-lock-started");
     let acquired = tmp.path().join("subprocess-lock-acquired");
-    let mut child = StdCommand::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "orchestrator::worktree::tests::repository_lock_process_helper",
-            "--nocapture",
-        ])
+    let child = lock_helper()
         .env("ROKO_TEST_REPO_ROOT", &manager.config.repo_root)
         .env(
             "ROKO_TEST_WORKTREES_ROOT",
@@ -1966,7 +1979,7 @@ fn repository_flock_serializes_a_separate_process() {
     assert!(!acquired.exists(), "subprocess bypassed repository flock");
     drop(owner);
     wait_for_file_sync(&acquired);
-    assert!(child.wait().unwrap().success());
+    finish_lock_helper(child);
 }
 
 /// bug-53475e: a process kept waiting on another's repository mutation lock
@@ -1979,12 +1992,7 @@ fn a_contended_repository_lock_times_out_naming_its_holder() {
     };
     let _owner = manager.acquire_repository_mutation_lock().unwrap();
     let outcome = tmp.path().join("contender-outcome");
-    let mut child = StdCommand::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "orchestrator::worktree::tests::repository_lock_process_helper",
-            "--nocapture",
-        ])
+    let child = lock_helper()
         .env("ROKO_TEST_REPO_ROOT", &manager.config.repo_root)
         .env(
             "ROKO_TEST_WORKTREES_ROOT",
@@ -1999,7 +2007,7 @@ fn a_contended_repository_lock_times_out_naming_its_holder() {
         .env("ROKO_TEST_LOCK_ACQUIRED", &outcome)
         .spawn()
         .unwrap();
-    assert!(child.wait().unwrap().success());
+    finish_lock_helper(child);
     let error = std::fs::read_to_string(&outcome).unwrap();
     assert!(error.contains("worktree mutations are on hold"), "{error}");
     assert!(
@@ -2030,12 +2038,7 @@ async fn cross_root_create_serializes_a_subprocess_prune() {
             .await
     });
     wait_for_barrier(&create_started).await;
-    let mut child = StdCommand::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "orchestrator::worktree::tests::repository_lock_process_helper",
-            "--nocapture",
-        ])
+    let child = lock_helper()
         .env("ROKO_TEST_REPO_ROOT", &manager.config.repo_root)
         .env(
             "ROKO_TEST_WORKTREES_ROOT",
@@ -2052,7 +2055,7 @@ async fn cross_root_create_serializes_a_subprocess_prune() {
     std::fs::write(&create_release, b"release").unwrap();
     assert!(owner.await.unwrap().unwrap().path.exists());
     wait_for_file_sync(&acquired);
-    assert!(child.wait().unwrap().success());
+    finish_lock_helper(child);
 }
 
 /// bug-7e2251: under umask 002 (Debian's and Ubuntu's default for a user
@@ -2077,22 +2080,17 @@ fn worktree_creation_under_umask_002_accepts_only_a_private_group() {
     let run_child = |stand_in_private: bool| {
         let tmp = TempDir::new().unwrap();
         let report = tmp.path().join("umask-002-report");
-        let mut child = StdCommand::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--exact",
-                "orchestrator::worktree::tests::umask_002_creation_helper",
-                "--nocapture",
-            ])
-            .env("ROKO_TEST_UMASK_002_ROOT", tmp.path())
-            .env("ROKO_TEST_UMASK_002_REPORT", &report)
-            .env_remove("ROKO_TEST_PRIVATE_GID");
-        if stand_in_private {
-            child.env("ROKO_TEST_PRIVATE_GID", primary_gid.to_string());
-        }
-        assert!(
-            child.status().unwrap().success(),
-            "the umask-002 helper failed"
+        crate::test_child::run(
+            "orchestrator::worktree::tests::umask_002_creation_helper",
+            |child| {
+                child
+                    .env("ROKO_TEST_UMASK_002_ROOT", tmp.path())
+                    .env("ROKO_TEST_UMASK_002_REPORT", &report)
+                    .env_remove("ROKO_TEST_PRIVATE_GID");
+                if stand_in_private {
+                    child.env("ROKO_TEST_PRIVATE_GID", primary_gid.to_string());
+                }
+            },
         );
         let report = std::fs::read_to_string(&report).unwrap();
         let (verdict, detail) = report.split_once('\n').unwrap();

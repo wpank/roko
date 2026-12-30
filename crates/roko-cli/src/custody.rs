@@ -576,26 +576,22 @@ mod tests {
     fn custody_appends_are_serialized_across_processes() {
         let tmp = TempDir::new().expect("tempdir");
         let log = tmp.path().join("custody.jsonl");
-        let exe = std::env::current_exe().expect("the test binary");
+        const CHILD: &str = "custody::tests::custody_append_child";
         let children: Vec<std::process::Child> = ["a", "b", "c"]
             .into_iter()
             .map(|writer| {
-                std::process::Command::new(&exe)
-                    .args([
-                        "--exact",
-                        "custody::tests::custody_append_child",
-                        "--ignored",
-                    ])
+                crate::test_child::command(CHILD)
+                    .arg("--ignored")
                     .env("CUSTODY_TEST_LOG", &log)
                     .env("CUSTODY_TEST_WRITER", writer)
-                    .stdout(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .expect("start a child")
             })
             .collect();
-        for mut child in children {
-            assert!(child.wait().expect("a child").success());
+        for child in children {
+            crate::test_child::assert_ran(CHILD, &child.wait_with_output().expect("a child"));
         }
 
         // Three processes appended at once, and the chain did not fork.

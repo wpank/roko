@@ -281,7 +281,8 @@ impl Drop for WorkspaceLockGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Child, Command};
+    use std::io::Read as _;
+    use std::process::{Child, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -296,10 +297,11 @@ mod tests {
     impl LockProcess {
         fn spawn(roko_dir: &Path, role: &str) -> Self {
             let release_path = roko_dir.join(format!("{role}-release"));
-            let child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", HELPER_TEST, "--ignored", "--nocapture"])
+            let child = crate::test_child::command(HELPER_TEST)
+                .arg("--ignored")
                 .env("ROKO_LOCK_TEST_DIR", roko_dir)
                 .env("ROKO_LOCK_TEST_ROLE", role)
+                .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
             Self {
@@ -315,9 +317,21 @@ mod tests {
 
         fn finish(mut self) {
             fs::write(&self.release_path, b"release").unwrap();
+            let mut stdout = Vec::new();
+            self.child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_end(&mut stdout)
+                .unwrap();
             let status = self.child.wait().unwrap();
             self.finished = true;
-            assert!(status.success(), "lock helper failed with {status}");
+            let output = std::process::Output {
+                status,
+                stdout,
+                stderr: Vec::new(),
+            };
+            crate::test_child::assert_ran(HELPER_TEST, &output);
         }
     }
 

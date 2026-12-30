@@ -64,33 +64,25 @@ pub fn run_child(child: &str) {
     std::fs::write(&llvm_cov, "#!/bin/sh\nexec \"$@\"\n").expect("a stand-in cargo-llvm-cov");
     std::fs::set_permissions(&llvm_cov, std::fs::Permissions::from_mode(0o755))
         .expect("make the stand-in executable");
-    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
-    command
-        .args(["--exact", child, "--nocapture"])
-        .env(CHILD, login.path())
-        .env(child_env::GH_CONFIG_DIR, login.path())
-        .env(DOTENV_KEY, "sk-probe-not-real")
-        .env(PASSED, PASSED_VALUE)
-        .env("RUSTC_WRAPPER", &llvm_cov)
-        .env(LLVM_COV_MARKER, "1")
-        // The parent's job counts (heavy.sh sets them) must not stand in for
-        // the throttle's.
-        .env_remove("CARGO_BUILD_JOBS")
-        .env_remove("RUST_TEST_THREADS");
-    for name in GITHUB_TOKEN_VARS {
-        command.env(name, "gh-probe-not-real");
-    }
-    for name in CARGO_BUILD_DIR_VARS {
-        command.env(name, shared.path().join(name));
-    }
-    let output = command.output().expect("run the child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("1 passed"),
-        "the child test did not run: {stdout}"
-    );
+    crate::test_child::run(child, |command| {
+        command
+            .env(CHILD, login.path())
+            .env(child_env::GH_CONFIG_DIR, login.path())
+            .env(DOTENV_KEY, "sk-probe-not-real")
+            .env(PASSED, PASSED_VALUE)
+            .env("RUSTC_WRAPPER", &llvm_cov)
+            .env(LLVM_COV_MARKER, "1")
+            // The parent's job counts (heavy.sh sets them) must not stand in
+            // for the throttle's.
+            .env_remove("CARGO_BUILD_JOBS")
+            .env_remove("RUST_TEST_THREADS");
+        for name in GITHUB_TOKEN_VARS {
+            command.env(name, "gh-probe-not-real");
+        }
+        for name in CARGO_BUILD_DIR_VARS {
+            command.env(name, shared.path().join(name));
+        }
+    });
 }
 
 /// In [`run_child`]'s child process: record [`DOTENV_KEY`] as loaded from a

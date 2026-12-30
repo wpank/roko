@@ -2,16 +2,16 @@
 id = "bug-6d651d"
 kind = "bug"
 title = "roko daemon install is not per project (runs in $HOME on 6677), writes no serve.json, 401s its own health probe, sets a systemd watchdog nothing feeds, and duplicates the plugin's --launchd login item"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/daemon"]
 created = 2026-10-19
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "fd79f3a99"
 source = "roko-autostart round research, 2026-10-19 (roko 3b34aed92)"
 anchors = ["crates/roko-cli/src/daemon.rs::daemon_install", "crates/roko-cli/src/daemon/launchd.rs::generate_plist", "crates/roko-cli/src/daemon/systemd.rs"]
 parent = "spec-13c7ba"
@@ -19,6 +19,17 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "{ ! grep -q '^WatchdogSec=' crates/roko-cli/src/daemon/systemd.rs || grep -rqE 'sd_notify|NOTIFY_SOCKET' crates/roko-cli/src; } && grep -rqw 'fn generated_plist_serves_the_project_workdir' crates/roko-cli/src/daemon && cargo test -p roko-cli generated_plist_serves_the_project_workdir"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:38:41Z"
+commit = "fd79f3a99"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-30T13:40:14Z"
+forced = false
+evidence = "roko daemon install [--port] installs per project for the workspace it runs in: launchd label dev.nunchi.roko.serve.<id> (12 hex of the sha256 of the project path), roko --workdir <project> daemon start --foreground --port <port> with the project as working directory and logs in its .roko/logs, loaded with launchctl bootstrap and unloaded with bootout (daemon/launchd.rs, daemon.rs daemon_install); the systemd unit is roko-serve-<id>.service in the project with no WatchdogSec, since nothing sends sd_notify (daemon/systemd.rs). The daemon builds roko serve server, so it writes serve.json and the launch token. A port another project login item uses is refused. generated_plist_serves_the_project_workdir passes (roko-cli suite 4433 passed); the Linux-only systemd module tests ran on macOS by compiling its own file in a scratch crate (3 passed). Nothing installed on this machine. Plugin --launchd item (plan step 4): gap-77c7fb."
 +++
 
 ## Problem

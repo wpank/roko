@@ -151,6 +151,67 @@ fn diagnose_takes_the_global_verbose() {
     }
 }
 
+/// CLI-14: CLAUDE.md's "CLI commands reference", which agents read to choose
+/// a command, names every visible subcommand: some code span in it is
+/// `roko <parents> <name>`, where the name may be one of `a/b/c` or `a|b|c`
+/// (`a\|b` in a table), or an alias.
+#[test]
+fn claude_md_lists_every_command() {
+    let claude_md =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CLAUDE.md"))
+            .expect("read CLAUDE.md");
+    let reference = claude_md
+        .split("\n## CLI commands reference\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("CLAUDE.md has a CLI commands reference");
+    let spans: Vec<Vec<&str>> = reference
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|span| span.strip_prefix("roko "))
+        .map(|span| span.split_whitespace().collect())
+        .collect();
+    let visible = |cmd: &clap::Command| !cmd.is_hide_set() && cmd.get_name() != "help";
+    let root = Cli::command();
+    let mut pending: Vec<(Vec<&str>, &clap::Command)> = root
+        .get_subcommands()
+        .filter(|sub| visible(sub))
+        .map(|sub| (Vec::new(), sub))
+        .collect();
+    let mut missing = Vec::new();
+    while let Some((parents, cmd)) = pending.pop() {
+        let mut path = parents.clone();
+        path.push(cmd.get_name());
+        let subs: Vec<&clap::Command> = cmd.get_subcommands().filter(|sub| visible(sub)).collect();
+        if !subs.is_empty() {
+            pending.extend(subs.into_iter().map(|sub| (path.clone(), sub)));
+            continue;
+        }
+        let names: Vec<&str> = std::iter::once(cmd.get_name())
+            .chain(cmd.get_all_aliases())
+            .collect();
+        let listed = spans.iter().any(|span| {
+            span.len() > parents.len()
+                && span
+                    .iter()
+                    .zip(&parents)
+                    .all(|(word, parent)| word == parent)
+                && span[parents.len()]
+                    .split(['/', '|', '\\'])
+                    .any(|name| names.contains(&name))
+        });
+        if !listed {
+            missing.push(format!("roko {}", path.join(" ")));
+        }
+    }
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "CLAUDE.md's CLI commands reference does not list {missing:#?}"
+    );
+}
+
 #[test]
 fn cli_parses_no_args() {
     // With no args and no subcommand, cli.prompt and cli.command are None.

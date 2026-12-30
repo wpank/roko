@@ -20,7 +20,9 @@
 //! later. [`CostsLog::spend_on`], [`CostsLog::daily_cost`] and [`DayLog`], the
 //! incremental reader behind the daily ceiling, read those, so a rotation
 //! hides no spend from them. [`CostsLog::read_all`] and the totals built on
-//! it read the live file only.
+//! it read the live file only. Retention (`roko_fs::retention`) keeps the
+//! archives last written in the past 35 days, the 31 `roko status` sums and
+//! a margin: a reader of more days than that would miss the older ones.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, Seek as _};
@@ -787,6 +789,64 @@ mod tests {
         assert!((spend.cost_usd - 1.75).abs() < 1e-9, "{spend:?}");
         let daily = log.daily_cost_through(day(), 1).await.unwrap();
         assert!((daily[0].1 - 1.75).abs() < 1e-9, "{daily:?}");
+    }
+
+    /// gap-e35f2b: retention, which roko serve and `roko cache prune` apply
+    /// (`roko_fs::retention`), keeps every archive the 31 days `roko status`
+    /// sums read, so the month's spend reads the same after it, and lets an
+    /// older archive go.
+    #[tokio::test]
+    async fn retention_keeps_the_archives_of_the_month_roko_status_sums() {
+        let tmp = TempDir::new().unwrap();
+        let roko_dir = tmp.path().join(".roko");
+        let path = roko_dir.join("learn/costs.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let now = Utc::now();
+        let today = now.date_naive();
+        let row = |days_ago: i64, cost: f64| {
+            let record = CostRecord {
+                timestamp: (now - ChronoDuration::days(days_ago)).to_rfc3339(),
+                ..record("task", cost)
+            };
+            serde_json::to_string(&record).unwrap() + "\n"
+        };
+        // An archive rotated `days_ago` days ago, holding a row of the day
+        // before, last written when it was rotated.
+        let archive = |days_ago: i64, cost: f64| {
+            let rotated = today - ChronoDuration::days(days_ago);
+            let file =
+                path.with_file_name(format!("costs.{}T000000Z.jsonl", rotated.format("%Y%m%d")));
+            std::fs::write(&file, row(days_ago + 1, cost)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now()
+                        - Duration::from_secs(u64::try_from(days_ago).unwrap() * 86_400),
+                )
+                .unwrap();
+            file
+        };
+        std::fs::write(&path, row(0, 1.0)).unwrap();
+        let last_quarter = archive(40, 4.0);
+        let this_month = archive(20, 2.0);
+        let newest = archive(2, 8.0);
+        let log = CostsLog::at(&path);
+        let month = |days: Vec<(String, f64)>| days.iter().map(|(_, usd)| usd).sum::<f64>();
+        let before = month(log.daily_cost_through(today, 31).await.unwrap());
+        assert!((before - 11.0).abs() < 1e-9, "{before}");
+
+        let policy = roko_fs::retention::default_retention_policies()
+            .into_iter()
+            .find(|policy| policy.artifact == "learn/costs.jsonl")
+            .unwrap();
+        roko_fs::retention::apply_policies(&roko_dir, &[policy], false);
+
+        assert!(!last_quarter.exists(), "older than the month");
+        assert!(this_month.exists() && newest.exists());
+        let after = month(log.daily_cost_through(today, 31).await.unwrap());
+        assert!((after - before).abs() < 1e-9, "{before} then {after}");
     }
 
     /// A [`DayLog`] reads the rows appended since its last read; a line still

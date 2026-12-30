@@ -1370,6 +1370,65 @@ mod tests {
         assert_eq!(all[1].agent_id, "agent-live");
     }
 
+    /// find-ef7325: the episode log's one growth control is the rotation its
+    /// appenders apply; retention (`roko_fs::retention`, which roko serve
+    /// and `roko cache prune` apply) rotates it the same way, and the
+    /// episode readers read every generation, so no episode a rotation
+    /// moved is hidden from them.
+    #[tokio::test]
+    async fn a_rotated_episode_log_still_reads_every_episode() {
+        use roko_fs::retention::{ActionKind, ArtifactRetentionPolicy, RetentionAction};
+        const MIB: u64 = 1024 * 1024;
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let roko_dir = dir.path().join(".roko");
+        std::fs::create_dir_all(&roko_dir).unwrap();
+        let log = roko_dir.join("episodes.jsonl");
+        let mut seed = String::new();
+        let mut seeded = 0;
+        while (seed.len() as u64) < MIB {
+            let episode = Episode::new("agent", format!("task-{seeded}"));
+            seed.push_str(&serde_json::to_string(&episode).unwrap());
+            seed.push('\n');
+            seeded += 1;
+        }
+        std::fs::write(&log, seed).unwrap();
+        let policy = ArtifactRetentionPolicy {
+            max_size_bytes: MIB,
+            ..roko_fs::retention::default_retention_policies()
+                .into_iter()
+                .find(|policy| policy.artifact == "episodes.jsonl")
+                .unwrap()
+        };
+
+        let actions = roko_fs::retention::apply_policies(&roko_dir, &[policy], false);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [RetentionAction {
+                    action: ActionKind::Rotated,
+                    ..
+                }]
+            ),
+            "{actions:?}"
+        );
+        let logger = EpisodeLogger::new(&log);
+        logger
+            .append(&Episode::new("agent", "after"))
+            .await
+            .unwrap();
+
+        let episodes = EpisodeLogger::read_all(&log).await.unwrap();
+        let tasks: Vec<&str> = episodes
+            .iter()
+            .map(|episode| episode.task_id.as_str())
+            .collect();
+        assert_eq!(tasks.len(), seeded + 1);
+        assert_eq!(tasks.first(), Some(&"task-0"));
+        assert_eq!(tasks.last(), Some(&"after"));
+        let archives = roko_fs::log_rotation::discover_archives_sync(&log).unwrap();
+        assert_eq!(archives.len(), 1);
+    }
+
     #[tokio::test]
     async fn backend_round_trips_through_jsonl_append_and_read() {
         let (_dir, path) = tmp_log();

@@ -35,6 +35,7 @@ pub mod presets;
 pub mod project;
 pub mod provenance;
 pub mod provider;
+pub mod retention;
 pub mod routing;
 pub mod schema;
 pub mod sections;

@@ -61,7 +61,6 @@ pub mod parity;
 pub mod plan_types;
 pub mod rbac;
 pub mod relay;
-pub mod retention;
 pub mod routes;
 pub mod run_end;
 pub mod run_table;
@@ -2783,9 +2782,10 @@ fn emit_lens_observation(state: &AppState, event: roko_core::ObservableEvent) {
 ///  1. Opens the hot `FileSubstrate`.
 ///  2. Queries for signals older than 7 days (default).
 ///  3. Batch-archives them to `ArchiveColdSubstrate`.
-///  4. Applies the retention policies to the observability logs
-///     ([`retention`]), on the blocking pool: rotating a log waits for its
-///     appenders' lock.
+///  4. Applies `.roko/`'s retention table ([`roko_fs::retention`], under
+///     the config's `[retention]`), on the blocking pool: rotating a log
+///     waits for its appenders' lock. `roko cache prune --apply` applies the
+///     same table where no serve runs.
 ///
 /// Failures are logged but never crash the server.
 fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
@@ -2848,8 +2848,9 @@ fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
 
             // -- Phase 2: apply retention ------------------------------------
             let retention_workdir = workdir.clone();
+            let retention = state.load_roko_config().retention.clone();
             let actions = tokio::task::spawn_blocking(move || {
-                retention::apply_retention(&retention_workdir, false)
+                roko_fs::retention::apply_retention(&retention_workdir, &retention, false)
             })
             .await
             .unwrap_or_else(|error| {

@@ -559,7 +559,7 @@ aliases (both are mounted).
 | GET | `/api/operations/{id}` | Background operation status: `running`, `completed`, `failed`, or `cancelled` for a plan write that was stopped |
 | GET | `/api/relay/health` | Relay connection diagnostics |
 | GET | `/api/parity` | TUI / HTTP / CLI feature coverage matrix |
-| GET | `/api/retention` | Retention policies and violations |
+| GET | `/api/retention` | The retention table (`roko_fs::retention`, under `[retention]`) and what is due under it |
 | GET | `/api/diagnosis/recent` | Recent conductor diagnoses from the StateHub snapshot |
 | GET | `/api/doctor` | Workspace diagnostic report (mirrors `roko doctor`) |
 | GET | `/api/truth_map` | Entity-to-canonical-source registry |

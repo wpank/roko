@@ -2127,8 +2127,8 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
     checks.push(legacy_check);
 
     // -- 3. Orphan files ------------------------------------------------------
-    // Files no code writes or reads any more (backlog 2128). Roko never
-    // deletes them.
+    // Files no code writes or reads any more (backlog 2128). Retention deletes
+    // the ones listed here for a release (`roko_fs::retention::ORPHAN_FILES`).
     let orphans = orphan_state_files(&layout);
     let orphan_check = if orphans.is_empty() {
         DoctorCheck {
@@ -2141,11 +2141,27 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
             fix: None,
         }
     } else {
-        let total_bytes: u64 = orphans.iter().map(|(_, bytes)| bytes).sum();
+        let total_bytes: u64 = orphans.iter().map(|(_, bytes, _)| bytes).sum();
         let listed: Vec<String> = orphans
             .iter()
-            .map(|(name, bytes)| format!("{name} ({})", size_label(*bytes)))
+            .map(|(name, bytes, _)| format!("{name} ({})", size_label(*bytes)))
             .collect();
+        let kept: Vec<&str> = orphans
+            .iter()
+            .filter(|(_, _, deleted)| !deleted)
+            .map(|(name, _, _)| name.as_str())
+            .collect();
+        let fix = if kept.is_empty() {
+            "retention deletes them: roko serve's on its own, or `roko cache prune --apply`"
+                .to_string()
+        } else {
+            format!(
+                "retention deletes them (roko serve's on its own, or `roko cache prune --apply`) \
+                 except {}, which it keeps until a later release: delete those by hand if you \
+                 do not need them",
+                kept.join(", ")
+            )
+        };
         DoctorCheck {
             id: "state_orphan_files".to_string(),
             status: DoctorStatus::Warn,
@@ -2157,9 +2173,7 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
             detail: Some(listed.join(", ")),
             path: Some(layout.root().display().to_string()),
             url: None,
-            fix: Some(
-                "delete them by hand if you do not need them; roko never deletes them".to_string(),
-            ),
+            fix: Some(fix),
         }
     };
     checks.push(orphan_check);
@@ -2167,56 +2181,23 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
     checks
 }
 
-/// Files under `.roko/` that no code writes or reads any more, relative to
-/// `.roko/`, each with its size in bytes (backlog 2128): Runner-v2's run
-/// ledger and gate verdict log, the tool metrics and Lens samples nothing
-/// read (backlog 2123, 2124), the `.old` copies roko serve's retention once
-/// renamed logs to (bug-77381a), and files no code names. The per-run taint
-/// graphs under `custody/` count as one entry.
-fn orphan_state_files(layout: &RokoLayout) -> Vec<(String, u64)> {
-    const ORPHANS: &[&str] = &[
-        "state/run-ledger.jsonl",
-        "gate-verdicts.jsonl",
-        "learn/compounding.jsonl",
-        "metrics/tool_metrics.jsonl",
-        "metrics/telemetry-observations.jsonl",
-        "metrics/prometheus.txt",
-        "metrics/registry_snapshot.json",
-        "roko.old",
-        "chain-watcher.old",
-        "engrams.old",
-    ];
-    let root = layout.root();
-    let mut orphans: Vec<(String, u64)> = ORPHANS
-        .iter()
-        .filter_map(|name| {
-            let metadata = std::fs::metadata(root.join(name)).ok()?;
-            metadata
-                .is_file()
-                .then(|| ((*name).to_string(), metadata.len()))
-        })
-        .collect();
-    let taint_graphs: Vec<u64> = std::fs::read_dir(root.join("custody"))
+/// Files under `.roko/` that no code writes or reads any more
+/// ([`roko_fs::retention::ORPHAN_FILES`]), relative to `.roko/`, each with
+/// its size in bytes and whether retention deletes it. The files a pattern
+/// matches, such as the per-run taint graphs under `custody/`, count as one
+/// entry.
+fn orphan_state_files(layout: &RokoLayout) -> Vec<(String, u64, bool)> {
+    roko_fs::retention::orphan_files(layout.root())
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("taint-graph-run-") && name.ends_with(".json")
+        .map(|orphan| {
+            let name = if orphan.path.contains('*') {
+                format!("{}, {} files", orphan.path, orphan.files)
+            } else {
+                orphan.path.to_string()
+            };
+            (name, orphan.bytes, orphan.deleted)
         })
-        .filter_map(|entry| entry.metadata().ok().map(|metadata| metadata.len()))
-        .collect();
-    if !taint_graphs.is_empty() {
-        orphans.push((
-            format!(
-                "custody/taint-graph-run-*.json, {} files",
-                taint_graphs.len()
-            ),
-            taint_graphs.iter().sum(),
-        ));
-    }
-    orphans
+        .collect()
 }
 
 /// `bytes` in KB, or in MB from 1 MB up.
@@ -4704,7 +4685,8 @@ mod tests {
     }
 
     /// backlog 2128: the doctor lists the state files no code writes or reads
-    /// any more, with their sizes, as a warning, and deletes none of them.
+    /// any more, with their sizes, as a warning, and deletes none of them;
+    /// its hint names the ones retention keeps for now (gap-e35f2b).
     #[tokio::test]
     async fn state_layout_audit_lists_orphan_files() {
         let temp = tempdir().unwrap();
@@ -4746,9 +4728,14 @@ mod tests {
             assert!(detail.contains(listed), "{listed}: {detail}");
         }
         assert!(!detail.contains("other.json"), "{detail}");
+        let fix = orphan_check.fix.as_deref().unwrap_or_default();
+        assert!(
+            fix.contains("roko cache prune --apply") && fix.contains("except roko.old,"),
+            "{fix}"
+        );
         assert!(
             ledger.exists() && verdicts.exists(),
-            "roko deletes no orphan"
+            "the doctor deletes no orphan"
         );
     }
 

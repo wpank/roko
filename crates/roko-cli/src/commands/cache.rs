@@ -1,8 +1,11 @@
-//! Workspace-local target, evidence and log cache lifecycle.
+//! Workspace-local target, evidence and log cache lifecycle, and `.roko/`'s
+//! retention table (`roko_fs::retention`), which `roko serve` applies on its
+//! own and `roko cache prune --apply` applies where no serve runs.
 
 use crate::{Cli, EXIT_FAILURE, EXIT_SUCCESS, resolve_workdir};
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
+use roko_fs::retention::{ActionKind, RetentionAction};
 use roko_fs::{CacheCleanupPolicy, CacheCleanupReport, cleanup_workspace_caches};
 use std::path::Path;
 use std::time::Duration;
@@ -10,9 +13,11 @@ use std::time::Duration;
 /// Workspace-local build and evidence cache lifecycle.
 #[derive(Debug, Subcommand)]
 pub(crate) enum CacheCmd {
-    /// Report cache pressure and protected/eligible entries without deleting.
+    /// Report cache pressure, protected/eligible entries and what `.roko/`'s
+    /// retention has due, without deleting.
     Status,
-    /// Plan a safe prune; pass --apply to perform it.
+    /// Plan a safe prune, `.roko/`'s retention included; pass --apply to
+    /// perform it.
     Prune {
         /// Perform deletion. Without this flag the command is read-only.
         #[arg(long)]
@@ -26,7 +31,8 @@ pub(crate) enum CacheCmd {
         /// Minimum age of incremental partitions selected under pressure.
         #[arg(long, default_value_t = 6)]
         min_age_hours: u64,
-        /// Maximum age of terminal evidence and immutable log generations.
+        /// Maximum age of terminal evidence. Log archives and run histories
+        /// keep what the retention table and `[retention]` say.
         #[arg(long, default_value_t = 14)]
         max_evidence_age_days: u64,
         /// Number of newest terminal evidence runs always retained.
@@ -39,7 +45,7 @@ const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
 pub(crate) async fn cmd_cache(cli: &Cli, cmd: CacheCmd) -> Result<i32> {
-    let (workdir, policy, apply) = match cmd {
+    let (workdir, mut policy, apply) = match cmd {
         CacheCmd::Status => (resolve_workdir(cli), CacheCleanupPolicy::default(), false),
         CacheCmd::Prune {
             apply,
@@ -60,6 +66,16 @@ pub(crate) async fn cmd_cache(cli: &Cli, cmd: CacheCmd) -> Result<i32> {
             (resolve_workdir(cli), policy, apply)
         }
     };
+    // The windows the workspace set: a config that does not read stops the
+    // command rather than let the defaults delete what it keeps longer.
+    policy.retention = roko_core::config::loader::load_config_unified(&workdir)
+        .with_context(|| {
+            format!(
+                "read {}'s config for its [retention] settings",
+                workdir.display()
+            )
+        })?
+        .retention;
 
     let report = cleanup_workspace_caches(&workdir, policy, apply)
         .await
@@ -102,6 +118,7 @@ fn print_report(workdir: &Path, report: &CacheCleanupReport) {
             println!("    ... {} more", report.candidates.len() - 50);
         }
     }
+    print_retention(&report.retention);
     if report.dry_run {
         println!("dry run: nothing deleted; use `roko cache prune --apply` to apply this plan");
     } else {
@@ -114,6 +131,32 @@ fn print_report(workdir: &Path, report: &CacheCleanupReport) {
     }
     if !report.protected.is_empty() {
         println!("protected entries: {}", report.protected.len());
+    }
+}
+
+/// The retention table's actions, one line each: due in a dry run, done in
+/// an apply.
+fn print_retention(actions: &[RetentionAction]) {
+    if actions.is_empty() {
+        println!("  retention:        nothing due");
+        return;
+    }
+    println!("  retention:");
+    for action in actions {
+        match &action.action {
+            ActionKind::Rotated => println!("    rotate   {}", action.artifact),
+            ActionKind::Deleted { count, bytes } => println!(
+                "    delete   {}: {count} file{}, {}",
+                action.artifact,
+                if *count == 1 { "" } else { "s" },
+                human_bytes(*bytes)
+            ),
+            ActionKind::Archived { archive_path } => println!(
+                "    archive  {} to {}",
+                action.artifact,
+                archive_path.display()
+            ),
+        }
     }
 }
 

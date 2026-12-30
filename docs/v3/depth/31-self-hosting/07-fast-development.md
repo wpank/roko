@@ -144,8 +144,9 @@ it launches anything (`--admit-resources`): below 5 GiB or 3 % free it refuses, 
 
 ## 6. Caches and disk
 
-`roko cache status` reports the workspace's build targets, run evidence and rotated log archives, and changes
-nothing. `roko cache prune` prints the plan a prune would carry out and deletes nothing without `--apply`:
+`roko cache status` reports the workspace's build targets, run evidence and rotated log archives, and what
+`.roko/`'s retention table has due, and changes nothing. `roko cache prune` prints the plan a prune would carry out,
+the retention table's included, and deletes nothing without `--apply`:
 
 | `roko cache prune` option | Default |
 |---|---|
@@ -159,9 +160,14 @@ nothing. `roko cache prune` prints the plan a prune would carry out and deletes 
 Under target pressure it picks old incremental partitions first and keeps compiled dependencies; a worktree target
 nothing registers is a candidate once it is old enough. It keeps the newest finished evidence runs and the current
 revision's, never touches a run without a terminal summary or a live log, refuses symlinks and paths outside the
-workspace, and skips an entry whose lock (a workspace, a Cargo profile, a log writer) another process holds; with
-`--apply`, a skipped entry makes the command exit 1. `./dev.sh cache` runs the same command through
-`target/debug/roko` or `target/release/roko`. `roko serve` has no cache routes.
+workspace, and skips an entry whose lock (a workspace, a Cargo profile) another process holds; with
+`--apply`, a skipped entry makes the command exit 1. The retention table (`roko_fs::retention`, the one `roko serve`
+applies on its own) rotates and ages out the JSONL logs by the windows their readers read, ages out finished runs'
+event histories after `[retention] run_history_days` (the newest `run_history_keep`, a run in progress and a plan's
+last run kept), and deletes the orphan files `roko doctor` has listed for a release; an apply leaves it alone while a
+roko serve or a plan run holds the workspace. `./dev.sh cache` runs the same command through
+`target/debug/roko` or `target/release/roko`. `roko serve` has no cache routes; `GET /api/retention` reports the
+table and what is due.
 
 ---
 

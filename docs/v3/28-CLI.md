@@ -676,7 +676,14 @@ roko history 2026-04-29T14-23-05-my-agent           # Show one session in detail
 
 ### `roko cache`
 
-Inspect and safely prune workspace-local build/evidence caches.
+Inspect and safely prune workspace-local build/evidence caches, and apply `.roko/`'s retention
+table (`roko_fs::retention`), the one `roko serve` applies on its own: JSONL logs rotate at their
+size and their archives expire by the window their readers read (the cost log's keep the 31 days
+`roko status` sums), finished runs' event histories expire after `[retention] run_history_days`
+(default 30) except the newest `run_history_keep` (default 128), and files no code writes or reads
+any more go once `roko doctor` has listed them for a release. A run in progress, a plan's last run
+and a run a set-aside checkpoint names keep their histories; the runs' own records in
+`.roko/runs/` stay.
 
 ```
 roko cache status [--workdir <path>]
@@ -688,8 +695,8 @@ roko cache prune [--apply] [--workdir <path>]
 
 | Subcommand | Description |
 |---|---|
-| `status` | Report cache pressure and protected/eligible entries without deleting. |
-| `prune` | Plan a safe prune. Without `--apply`, the command is read-only. |
+| `status` | Report cache pressure, protected/eligible entries and what retention has due, without deleting. |
+| `prune` | Plan a safe prune, retention included. Without `--apply`, the command is read-only; with it, retention waits while a roko serve or a plan run holds the workspace. |
 
 | Prune flag | Default | Description |
 |---|---|---|
@@ -697,7 +704,7 @@ roko cache prune [--apply] [--workdir <path>]
 | `--target-budget-gb` | 96 | Combined target budget across linked worktrees. |
 | `--evidence-budget-mb` | 2048 | Terminal run-evidence budget. |
 | `--min-age-hours` | 6 | Minimum age of incremental partitions selected under pressure. |
-| `--max-evidence-age-days` | 14 | Maximum age of terminal evidence and immutable log generations. |
+| `--max-evidence-age-days` | 14 | Maximum age of terminal evidence. |
 | `--keep-runs` | 10 | Number of newest terminal evidence runs always retained. |
 
 ---

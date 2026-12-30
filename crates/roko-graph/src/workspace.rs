@@ -456,13 +456,6 @@ pub mod fake {
             self
         }
 
-        /// Set the simulated base branch.
-        #[must_use]
-        pub fn with_base_branch(mut self, branch: impl Into<String>) -> Self {
-            self.base_branch = branch.into();
-            self
-        }
-
         /// Return all currently active leases.
         pub fn active_leases(&self) -> Vec<WorkspaceLease> {
             self.leases
@@ -471,11 +464,6 @@ pub mod fake {
                 .filter(|(_, state)| state.is_active())
                 .map(|(lease, _)| lease.clone())
                 .collect()
-        }
-
-        /// Return total number of tracked leases (including retained/released).
-        pub fn total_lease_count(&self) -> usize {
-            self.leases.lock().len()
         }
 
         fn allocate_lease_id(&self) -> String {

@@ -3404,6 +3404,65 @@ printf '%s\n' '{{"type":"result","session_id":"sess-m","model":"{main}","total_c
         assert!(row.get("priced_as").is_none(), "{row}");
     }
 
+    /// bug-eb55eb: the Claude CLI attempt of round v6 dogfood run 4, on
+    /// claude-sonnet-4-6 with the built-in price snapshot: 4 input, 4,334
+    /// output, 41,276 cache-read and 23,178 one-hour cache-write tokens, and
+    /// $0.2165 by the CLI's own count. Its verdict keeps the CLI's figure as
+    /// the vendor's, says where its usage came from, and prices its tokens at
+    /// the snapshot's row, cache writes at the 1-hour rate Claude Code's print
+    /// mode writes at: $0.2165, where a table without cache-write rates gave
+    /// $0.08. A model the snapshot does not list keeps its source too
+    /// (`cli_attempt_on_an_unlisted_model_keeps_its_cost_source`).
+    #[tokio::test]
+    async fn cli_attempt_cost_is_priced_and_sourced() {
+        let temp = tempdir().expect("tempdir");
+        let runs_dir = temp.path().join(".roko/runs");
+        let feedback = GraphFeedbackContext {
+            runs_dir: Some(runs_dir.clone()),
+            ..GraphFeedbackContext::default()
+        };
+        let script = r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"system","subtype":"init","claude_code_version":"2.1.250"}'
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"svf-output"}}'
+printf '%s\n' '{"type":"result","session_id":"sess-r4","model":"claude-sonnet-4-6","num_turns":3,"total_cost_usd":0.2165,"usage":{"input_tokens":4,"output_tokens":4334},"modelUsage":{"claude-sonnet-4-6":{"inputTokens":4,"outputTokens":4334,"cacheReadInputTokens":41276,"cacheCreationInputTokens":23178,"costBasis":"list"}}}'
+"#;
+        let (dispatcher, mut task) =
+            make_test_dispatcher(&temp, script, no_auto_fix, feedback).await;
+        task.verify = vec![verify_step("structural", "true")];
+        let ctx = CellContext::new().with_run_id(RUN.to_string());
+        dispatcher
+            .dispatch(&make_spec(&task), Vec::new(), &ctx)
+            .await
+            .expect("the verified attempt passes");
+        drop(dispatcher);
+
+        let attempts = jsonl_rows(&runs_dir.join(RUN).join("attempts.jsonl"), 2).await;
+        let cost = &attempts[1]["cost"];
+        assert_eq!(cost["source"], "cli_usage", "{cost}");
+        assert_eq!(cost["vendor_usd"], 0.2165, "{cost}");
+        let snapshot = roko_core::pricing_snapshot::PriceSnapshot::builtin().expect("built-in");
+        assert_eq!(cost["price_snapshot_id"], snapshot.id(), "{cost}");
+        let row = snapshot
+            .row("claude-sonnet-4-6")
+            .expect("the snapshot lists the model");
+        let expected = (4.0 * row.input
+            + 4_334.0 * row.output
+            + 41_276.0 * row.cache_read
+            + 23_178.0 * row.cache_write_1h)
+            / 1e6;
+        let priced = cost["api_equiv_usd"].as_f64().expect("api_equiv_usd");
+        assert!(
+            (priced - expected).abs() < 1e-9,
+            "{priced} for {expected}: {cost}"
+        );
+        assert!(
+            (priced - 0.2165).abs() < 5e-4,
+            "the CLI's own figure: {cost}"
+        );
+    }
+
     /// SL-02: a call on a model with no price is counted at the rates of the
     /// priciest model the price snapshot knows, Fable's, and its cost row says
     /// so (`priced_as`): an estimate, which counts, so every cap binds on it.

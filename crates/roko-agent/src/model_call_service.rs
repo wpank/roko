@@ -6,8 +6,13 @@
 use crate::cost_table::CostTable;
 use crate::multimodal::contains_images;
 use crate::observer::InferenceObserver;
-use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model_async};
+use crate::provider::{
+    AgentCreationError, AgentOptions, LocalToolRuntime, create_agent_for_model_async,
+    web_search_refusal,
+};
 use crate::rate_limit::ProviderRateLimiter;
+use crate::safety::contract::AgentContract;
+use crate::safety::role_network;
 use async_trait::async_trait;
 use roko_core::config::schema::RokoConfig;
 use roko_core::foundation::{
@@ -15,6 +20,7 @@ use roko_core::foundation::{
     ModelCallRequest, ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputMessage,
     TokenUsage, validate_model_input_messages, with_event_persist_publish_order,
 };
+use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::{
     Body, Context, EventConsumer, Kind, Result, RokoError, RuntimeEvent, Signal, ToolCallSummary,
     Usage,
@@ -99,7 +105,10 @@ pub struct ModelCallService {
     config: Arc<RokoConfig>,
     /// Pricing table for calculating cost from raw token usage: the
     /// config's `[models.*]` rates and the built-in ones, unless the caller
-    /// set one ([`Self::with_cost_table`]).
+    /// set one ([`Self::with_cost_table`]). Each call is priced by
+    /// [`CostTable::price`], with the workspace's price snapshot
+    /// ([`Self::price_snapshot`]): a model with no rate counts at the
+    /// snapshot's fallback rate, as on a plan run (gap-b8291a).
     cost_table: CostTable,
     /// Whether the caller set `cost_table`; until it does, the table
     /// follows [`Self::with_config`] (bug-4e5731).
@@ -168,6 +177,10 @@ pub struct ModelCallService {
     /// interactive permission prompts.  Mirrors
     /// `runner.dangerously_skip_permissions` in `roko.toml`.
     dangerously_skip_permissions: bool,
+    /// The contract of the role the service's calls run under, for the
+    /// network alone ([`Self::with_role_network`]); `None` for a caller with
+    /// no role.
+    role_contract: Option<AgentContract>,
 }
 
 impl ModelCallService {
@@ -200,7 +213,25 @@ impl ModelCallService {
             request_seq: AtomicU64::new(1),
             rate_limiter: None,
             dangerously_skip_permissions: false,
+            role_contract: None,
         }
+    }
+
+    /// Hold every call the service makes, its fallback models' too, to the
+    /// network of `contract`'s role ([`role_network`]: the researcher's
+    /// alone) for what a model does on its provider's side (gap-0bf6c2): a
+    /// model that searches the web there ([`crate::provider::searches_the_web`])
+    /// is refused before any request, as the agent factory refuses it for a
+    /// contract (a fallback model is passed over), and Gemini is asked for no
+    /// Google Search grounding. Only the network: the service's agents run
+    /// under no contract otherwise. ACP's sessions, which run under a role,
+    /// set it; a caller with no role (chat, serve's prompts, helper calls)
+    /// keeps each model's own search and grounding (Will's decision of
+    /// 2026-12-29).
+    #[must_use]
+    pub fn with_role_network(mut self, contract: AgentContract) -> Self {
+        self.role_contract = Some(contract);
+        self
     }
 
     /// Use an explicit Roko configuration for provider dispatch. Unless the
@@ -489,8 +520,30 @@ impl ModelCallService {
         }
     }
 
+    /// The config a call dispatches under: the service's, and for a role
+    /// kept off the network ([`Self::with_role_network`]) with no model
+    /// grounding in Google Search, which the Gemini adapter asks for by the
+    /// model's `supports_grounding` alone when no contract reaches it.
     fn config_for_model(&self, _model: &str) -> Arc<RokoConfig> {
-        Arc::clone(&self.config)
+        if self.role_contract.as_ref().is_none_or(role_network) {
+            return Arc::clone(&self.config);
+        }
+        let mut config = (*self.config).clone();
+        for profile in config.models.values_mut() {
+            profile.supports_grounding = false;
+        }
+        Arc::new(config)
+    }
+
+    /// The dated price snapshot the service's calls are priced from: its
+    /// workspace's, the immune root's else the working directory's, as
+    /// decision 2113 picks it (`[pricing] snapshot`, else the newest in
+    /// `config/prices/`, else the built-in copy). `None` for a service that
+    /// knows no workspace, or whose snapshot cannot be read: a model with no
+    /// rate then counts at the built-in snapshot's fallback rate.
+    fn price_snapshot(&self) -> Option<Arc<PriceSnapshot>> {
+        let root = self.immune_root.as_ref().or(self.working_dir.as_ref())?;
+        PriceSnapshot::shared(&self.config.pricing, root)
     }
 
     fn build_agent_options(
@@ -707,6 +760,7 @@ impl ModelCallService {
         error_class: Option<&str>,
         model_reported: Option<&str>,
         cache_hit: bool,
+        priced_as: Option<&str>,
     ) -> Result<()> {
         let Some(sink) = &self.feedback_sink else {
             tracing::debug!("feedback sink not configured for model call service; skipping");
@@ -734,6 +788,7 @@ impl ModelCallService {
             // chat, CLI), so no call it makes belongs to one.
             attempt_key: None,
             cache_hit,
+            priced_as: priced_as.map(ToOwned::to_owned),
         })
         .await
     }
@@ -1558,6 +1613,8 @@ struct CachedResponse {
     model: String,
     usage: TokenUsage,
     stop_reason: Option<String>,
+    /// The model whose rates estimated the cached call's cost (SL-02).
+    priced_as: Option<String>,
 }
 
 impl CacheCell {
@@ -1851,7 +1908,13 @@ fn similarity(a: &str, b: &str) -> f64 {
 /// Encapsulates a single provider execution attempt with fallback support.
 struct ProviderCallCell {
     config: Arc<RokoConfig>,
+    /// The contract of the role the call runs under, for the network alone
+    /// ([`ModelCallService::with_role_network`]).
+    role_contract: Option<AgentContract>,
     cost_table: CostTable,
+    /// The price snapshot a call's usage is priced from when the table has
+    /// no rate for its model ([`CostTable::price`]).
+    snapshot: Option<Arc<PriceSnapshot>>,
     /// Optional shared rate limiter acquired before every live LLM request.
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     /// Optional direct recorder for each live provider attempt.
@@ -1866,13 +1929,17 @@ struct ProviderCallCell {
 impl ProviderCallCell {
     fn new(
         config: Arc<RokoConfig>,
+        role_contract: Option<AgentContract>,
         cost_table: CostTable,
+        snapshot: Option<Arc<PriceSnapshot>>,
         rate_limiter: Option<Arc<ProviderRateLimiter>>,
         provider_outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     ) -> Self {
         Self {
             config,
+            role_contract,
             cost_table,
+            snapshot,
             rate_limiter,
             provider_outcome_recorder,
         }
@@ -1889,6 +1956,15 @@ impl ProviderCallCell {
 
         let message = output_text(&result.output);
         recorder.record_provider_failure(provider_id, provider_error_kind(&message));
+    }
+
+    /// The refusal of `model_key` for the call's role when its model searches
+    /// the web on its provider's side and the role may not reach the network
+    /// ([`web_search_refusal`]); `None` for a call with no role.
+    fn web_search_refusal(&self, model_key: &str) -> Option<AgentCreationError> {
+        let contract = self.role_contract.as_ref()?;
+        let resolved = roko_core::agent::resolve_model(&self.config, model_key);
+        web_search_refusal(&resolved, contract)
     }
 
     /// Resolve the provider ID for a model key using the cell's config.
@@ -1935,6 +2011,24 @@ impl ProviderCallCell {
             .chain(fallback_models.iter().map(String::as_str))
             .enumerate()
         {
+            // A role kept off the network runs no model that searches the
+            // web on its provider's side (gap-0bf6c2): the planned model is
+            // refused, as the agent factory refuses it, and a fallback model
+            // passed over.
+            if let Some(refusal) = self.web_search_refusal(attempt_model) {
+                if attempt_index == 0 {
+                    return Err(CellError::Construction {
+                        message: refusal.to_string(),
+                    });
+                }
+                tracing::debug!(
+                    model = %attempt_model,
+                    %refusal,
+                    "passed over a fallback model that searches the web"
+                );
+                continue;
+            }
+
             // On rate-limit errors, apply exponential backoff before the next
             // attempt so we don't hammer the provider in a tight loop.
             if attempt_index > 0
@@ -1988,14 +2082,18 @@ impl ProviderCallCell {
                     )
                     .await;
             }
-            let calculated_cost = self
+            // One rule for what a call cost, a model with no rate counted at
+            // the fallback rate as on a plan run (SL-02, gap-b8291a).
+            // An unknown cost is recorded as 0, which readers of a call's
+            // tokens count as unknown, not free.
+            let price = self
                 .cost_table
-                .calculate(pricing_slug(&self.config, attempt_model), &result.usage);
-            let cost_usd = if calculated_cost > 0.0 {
-                calculated_cost
-            } else {
-                f64::from(result.usage.cost_usd)
-            };
+                .price(
+                    pricing_slug(&self.config, attempt_model),
+                    &result.usage,
+                    self.snapshot.as_deref(),
+                )
+                .unwrap_or_default();
             let agent_traces = agent_trace_payloads(&result);
 
             if result.success {
@@ -2007,7 +2105,8 @@ impl ProviderCallCell {
                         .as_ref()
                         .and_then(|usage| usage.model.clone()),
                     usage: result.usage,
-                    cost_usd,
+                    cost_usd: price.cost_usd,
+                    priced_as: price.priced_as,
                     latency_ms: (total_start.elapsed().as_millis() as u64).max(1),
                     agent_traces,
                 });
@@ -2065,6 +2164,8 @@ struct CellOutput {
     model_reported: Option<String>,
     usage: Usage,
     cost_usd: f64,
+    /// The model whose rates estimated `cost_usd` (SL-02).
+    priced_as: Option<String>,
     latency_ms: u64,
     agent_traces: Vec<AgentTracePayload>,
 }
@@ -2194,6 +2295,7 @@ impl ModelCaller for ModelCallService {
                         None,
                         None,
                         true,
+                        cached.priced_as.as_deref(),
                     )
                     .await?;
                     self.emit_call_metrics(
@@ -2218,6 +2320,7 @@ impl ModelCaller for ModelCallService {
                         usage: cached.usage,
                         stop_reason: cached.stop_reason,
                         request_id: Some(request_id),
+                        priced_as: cached.priced_as,
                     });
                 }
             }
@@ -2369,7 +2472,9 @@ impl ModelCaller for ModelCallService {
             .collect::<Vec<_>>();
         let cell = ProviderCallCell::new(
             config,
+            self.role_contract.clone(),
             self.cost_table.clone(),
+            self.price_snapshot(),
             self.rate_limiter.clone(),
             self.provider_outcome_recorder.clone(),
         );
@@ -2416,6 +2521,7 @@ impl ModelCaller for ModelCallService {
                     Some(provider_error_kind(&message)),
                     None,
                     false,
+                    None,
                 )
                 .await?;
                 let prov = provider.as_deref().unwrap_or("unknown");
@@ -2481,6 +2587,7 @@ impl ModelCaller for ModelCallService {
                 Some("convergence_failure"),
                 output.model_reported.as_deref(),
                 false,
+                output.priced_as.as_deref(),
             )
             .await?;
             let convergence_err = RokoError::from(error);
@@ -2506,6 +2613,7 @@ impl ModelCaller for ModelCallService {
                 model: output.model_used.clone(),
                 usage: usage.clone(),
                 stop_reason: Some("end_turn".to_string()),
+                priced_as: output.priced_as.clone(),
             },
         );
 
@@ -2541,6 +2649,7 @@ impl ModelCaller for ModelCallService {
             None,
             output.model_reported.as_deref(),
             false,
+            output.priced_as.as_deref(),
         )
         .await?;
         self.emit_call_metrics(
@@ -2557,6 +2666,7 @@ impl ModelCaller for ModelCallService {
             usage,
             stop_reason: Some("end_turn".to_string()),
             request_id: Some(request_id),
+            priced_as: output.priced_as,
         })
     }
 }
@@ -2835,6 +2945,7 @@ mod tests {
             usage: usage.clone(),
             stop_reason: Some("end_turn".to_string()),
             request_id: Some("req-1".to_string()),
+            priced_as: None,
         };
 
         let events = model_call_response_to_stream(response)
@@ -3822,6 +3933,233 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
         );
     }
 
+    /// gap-b8291a: a call on a model roko has no rate for, whose provider
+    /// reports no cost, counts at the fallback rate, the price snapshot's
+    /// priciest model's, as a plan run's call does (SL-02), and the response
+    /// and the call's cost row name the model whose rates estimated it. Its
+    /// cost used to be $0, which every spend cap read as unknown.
+    #[tokio::test]
+    async fn an_unpriced_model_call_counts_at_the_fallback_rate() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let script = tmp.path().join("cli-fake.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"hello"}}'
+printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"input_tokens":1000,"output_tokens":100}}'
+"#,
+        )
+        .expect("write script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.bare_mode = false;
+        config.providers.insert(
+            "fake_cli".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::ClaudeCli,
+                command: Some(script.display().to_string()),
+                timeout_ms: Some(10_000),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "house-model".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "house-model-without-a-price".to_string(),
+                ..Default::default()
+            },
+        );
+        let sink = Arc::new(RecordingFeedbackSink::default());
+        let svc = ModelCallService::new("house-model".into())
+            .with_config(config)
+            .with_working_dir(tmp.path())
+            .with_feedback_sink(Arc::clone(&sink) as Arc<dyn FeedbackSink>);
+
+        let response = svc
+            .call(user_request("house-model", "hello"))
+            .await
+            .expect("the fake CLI answers");
+        let fable = PriceSnapshot::builtin()
+            .expect("the built-in snapshot")
+            .fallback_row()
+            .cloned()
+            .expect("its priciest row");
+        let estimate = (1_000.0 * fable.input + 100.0 * fable.output) / 1e6;
+        assert!(
+            (response.usage.cost_usd - estimate).abs() < 1e-9,
+            "{:?} vs {estimate}",
+            response.usage
+        );
+        assert_eq!(response.priced_as.as_deref(), Some(fable.slug.as_str()));
+
+        let events = sink.events.lock();
+        let Some(FeedbackEvent::ModelCall {
+            cost_usd,
+            priced_as,
+            ..
+        }) = events.first()
+        else {
+            panic!("expected a model_call event, got {events:?}");
+        };
+        assert!((cost_usd - estimate).abs() < 1e-9, "{cost_usd}");
+        assert_eq!(priced_as.as_deref(), Some(fable.slug.as_str()));
+    }
+
+    /// A stand-in for Perplexity's API on a local port that counts the
+    /// connections made to it and answers none.
+    async fn counting_stand_in() -> (String, Arc<AtomicU64>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the stand-in");
+        let base_url = format!("http://{}", listener.local_addr().expect("its address"));
+        let connections = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (base_url, connections)
+    }
+
+    /// gap-0bf6c2: a service held to the network of a role kept off it (a
+    /// strategist ACP session's) runs no model that searches the web on its
+    /// provider's side: the planned one is refused before any request, as
+    /// the agent factory refuses it, naming the role, the provider and the
+    /// model; a fallback one is passed over; and no model grounds in Google
+    /// Search. A researcher's keeps them, and a service with no role (chat,
+    /// serve's prompts) is as it was.
+    #[tokio::test]
+    async fn a_service_held_to_a_role_off_the_network_runs_no_model_that_searches_the_web() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (base_url, connections) = counting_stand_in().await;
+        // A CLI the service plans on, which fails as a provider does when it
+        // is unavailable, so the service tries its fallbacks.
+        let script = tmp.path().join("cli-unavailable.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\necho 'service temporarily unavailable (503)' >&2\nexit 1\n",
+        )
+        .expect("write script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.bare_mode = false;
+        config.agent.fallback_model = None;
+        config.agent.tier_models.clear();
+        config.routing.fallback_models.clear();
+        config.providers.insert(
+            "perplexity".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::PerplexityApi,
+                base_url: Some(base_url),
+                // `PATH` is always set, standing in for the provider's key.
+                api_key_env: Some("PATH".to_string()),
+                timeout_ms: Some(5_000),
+                ..Default::default()
+            },
+        );
+        config.providers.insert(
+            "fake_cli".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::ClaudeCli,
+                command: Some(script.display().to_string()),
+                timeout_ms: Some(10_000),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "sonar-pro".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "perplexity".to_string(),
+                slug: "sonar-pro".to_string(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "house-model".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "house-model".to_string(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "gemini-grounded".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "gemini-2.5-pro".to_string(),
+                supports_grounding: true,
+                ..Default::default()
+            },
+        );
+        let service = |planned: &str, role: Option<&str>| {
+            let svc = ModelCallService::new(planned.to_string())
+                .with_config(config.clone())
+                .with_working_dir(tmp.path());
+            match role {
+                Some(role) => svc.with_role_network(AgentContract::load_or_restricted(role)),
+                None => svc,
+            }
+        };
+
+        // The planned model searches the web: refused before any request.
+        let refused = service("sonar-pro", Some("strategist"))
+            .call(user_request("sonar-pro", "what changed this week?"))
+            .await
+            .expect_err("a strategist's call on sonar-pro is refused");
+        let refusal = refused.to_string();
+        for named in ["strategist", "PerplexityApi", "sonar-pro", "network ban"] {
+            assert!(refusal.contains(named), "{refusal}");
+        }
+        // The planned model is unavailable and sonar-pro is among its
+        // fallbacks: passed over.
+        service("house-model", Some("implementer"))
+            .call(user_request("house-model", "hello"))
+            .await
+            .expect_err("the unavailable model fails, and no fallback runs");
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            0,
+            "a request reached sonar-pro"
+        );
+
+        // No model grounds for a role kept off the network; a researcher's
+        // and a role-less service's keep their grounding.
+        let grounds = |svc: &ModelCallService| {
+            svc.config_for_model("gemini-grounded").models["gemini-grounded"].supports_grounding
+        };
+        assert!(!grounds(&service("house-model", Some("strategist"))));
+        assert!(grounds(&service("house-model", Some("researcher"))));
+        assert!(grounds(&service("house-model", None)));
+
+        // A researcher's call on sonar-pro reaches it.
+        let _ = service("sonar-pro", Some("researcher"))
+            .call(user_request("sonar-pro", "what changed this week?"))
+            .await;
+        assert!(
+            connections.load(Ordering::SeqCst) > 0,
+            "the researcher's call ran"
+        );
+    }
+
     /// bug-dc1273: a service built from a config prices a Cerebras model's
     /// cache reads at its input rate, as Cerebras bills them, where the
     /// profile's own rates would price them at a tenth of it.
@@ -4051,6 +4389,7 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
             model: "model-a".to_string(),
             usage: TokenUsage::default(),
             stop_reason: Some("end_turn".to_string()),
+            priced_as: None,
         };
 
         cache.store(1, response("one"));
@@ -4356,7 +4695,9 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
 
         let cell = ProviderCallCell {
             config: Arc::new(config),
+            role_contract: None,
             cost_table: CostTable::default(),
+            snapshot: None,
             rate_limiter: Some(Arc::new(ProviderRateLimiter::new(60))),
             provider_outcome_recorder: None,
         };

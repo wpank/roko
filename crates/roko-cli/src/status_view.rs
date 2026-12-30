@@ -68,6 +68,12 @@ pub struct RunEntry {
     /// ([`crate::graph_checkpoint::CheckpointInspection::spent_usd`]), so a
     /// running run reads as `roko plan status` reads it.
     pub spent_usd: f64,
+    /// The models whose rates estimated some of its calls, on models roko
+    /// has no price for (`roko_learn::costs_log::run_priced_as`): its spend
+    /// includes estimates when this names any, which the text marks
+    /// (gap-fc9855).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub priced_as: Vec<String>,
     /// The plan's directory, as a person types it: what `roko run` takes.
     pub dir: String,
     /// The command that takes its delivered work into the checkout, while
@@ -200,6 +206,14 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
                 }
                 None => None,
             };
+        let priced_as = if run_id.is_empty() {
+            Vec::new()
+        } else {
+            roko_learn::costs_log::run_priced_as(
+                &roko_fs::RokoLayout::for_project(workdir).costs_path(),
+                run_id,
+            )
+        };
         runs.push(RunEntry {
             plan_id,
             name,
@@ -210,6 +224,7 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
                 .as_ref()
                 .and_then(crate::graph_checkpoint::CheckpointInspection::spent_usd)
                 .unwrap_or(0.0),
+            priced_as,
             dir,
             merge_command,
         });
@@ -235,6 +250,16 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
             .map(|(_, usd)| usd)
             .sum(),
         unpriced_calls,
+    }
+}
+
+/// `run`'s spend as its row shows it, marked `*` when it holds estimates.
+fn spent(run: &RunEntry) -> String {
+    let money = term_style::money(run.spent_usd);
+    if run.priced_as.is_empty() {
+        money
+    } else {
+        format!("{money}*")
     }
 }
 
@@ -284,6 +309,22 @@ pub fn next_step(status: &WorkspaceStatus) -> Option<String> {
         }
         RunState::Passed | RunState::NotChecked => run.merge_command.clone(),
         RunState::Running => None,
+    })
+}
+
+/// The note a spend that holds estimates gets (gap-fc9855): calls on a
+/// model roko has no price for, counted at the rates of `priced_as` (the
+/// fallback rate, SL-02). `None` when it holds none. `roko status`,
+/// `roko plan status` and `roko diagnose` say it beside SPENT, whose number
+/// it leaves as it is.
+#[must_use]
+pub fn estimate_note(priced_as: &[String]) -> Option<String> {
+    (!priced_as.is_empty()).then(|| {
+        format!(
+            "The spend includes estimates: calls on a model with no price, counted at the \
+             rates of {}.",
+            priced_as.join(" and ")
+        )
     })
 }
 
@@ -404,9 +445,19 @@ pub fn lines(status: &WorkspaceStatus, style: Style, now_ms: i64) -> Vec<String>
             term_style::pad(&term_style::truncate(&run.name, name_w), name_w),
             term_style::pad(when, when_w),
             term_style::pad(tasks, 9),
-            term_style::pad_left(&term_style::money(run.spent_usd), 6),
+            term_style::pad_left(&spent(run), 6),
         );
         out.push(line.trim_end().to_string());
+    }
+    // The runs whose spend holds estimates, marked `*` (gap-fc9855).
+    let mut estimated: Vec<String> = Vec::new();
+    for model in shown_runs.iter().flat_map(|run| &run.priced_as) {
+        if !estimated.contains(model) {
+            estimated.push(model.clone());
+        }
+    }
+    if let Some(note) = estimate_note(&estimated) {
+        out.push(format!("  {}", style.paint(Role::Dim, format!("* {note}"))));
     }
     if status.runs.len() > SHOWN_RUNS {
         out.push(format!(
@@ -443,9 +494,59 @@ mod tests {
             at_ms: NOW - minutes_ago * 60_000,
             tasks,
             spent_usd: usd,
+            priced_as: Vec::new(),
             dir: format!("plans/{name}"),
             merge_command: None,
         }
+    }
+
+    /// gap-fc9855: a run whose spend holds estimates, for calls on a model
+    /// roko has no price for, is marked `*` with its spend unchanged, and a
+    /// note under the runs names the rates once; `--json` names them on the
+    /// run. A run without estimates is as it was.
+    #[test]
+    fn status_marks_a_spend_that_holds_estimates() {
+        let mut estimated = run("local", RunState::Passed, 3, (2, 2), 0.25);
+        estimated.priced_as = vec!["claude-fable-5-1".into()];
+        let status = WorkspaceStatus {
+            project: "app".into(),
+            runs: vec![
+                estimated,
+                run("greeting", RunState::Passed, 4, (1, 1), 0.10),
+            ],
+            plans: 2,
+            today_usd: 0.35,
+            month_usd: 0.35,
+            unpriced_calls: 0,
+        };
+        let text = lines(&status, Style::plain(), NOW).join("\n");
+        let row = |name: &str| {
+            text.lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("no row for {name}: {text}"))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+        };
+        assert!(row("local").contains(&"$0.25*"), "{text}");
+        assert!(row("greeting").contains(&"$0.10"), "{text}");
+        let note = "* The spend includes estimates: calls on a model with no price, counted at \
+                    the rates of claude-fable-5-1.";
+        assert_eq!(text.matches(note).count(), 1, "{text}");
+
+        let json = serde_json::to_value(StatusReport::<()>::new(&status, None)).expect("json");
+        assert_eq!(
+            json["runs"][0]["priced_as"],
+            serde_json::json!(["claude-fable-5-1"])
+        );
+        assert!(json["runs"][1].get("priced_as").is_none(), "{json}");
+        assert_eq!(json["runs"][0]["spent_usd"], 0.25, "{json}");
+
+        let plain = WorkspaceStatus {
+            runs: vec![run("greeting", RunState::Passed, 4, (1, 1), 0.10)],
+            ..status
+        };
+        let text = lines(&plain, Style::plain(), NOW).join("\n");
+        assert!(!text.contains("estimates"), "{text}");
     }
 
     #[test]

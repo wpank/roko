@@ -1121,6 +1121,11 @@ impl ClaudeCliAgent {
         if self.dangerously_skip_permissions {
             cmd.arg("--dangerously-skip-permissions");
         }
+        // Claude Code 2.1.282 (checked 2026-12-30, q-72dc33) leaves `--max-turns` out of
+        // `--help` but still takes it: it registers the option hidden, refuses a value that is
+        // not a number, and ends a run at the cap with `error_max_turns`. It refuses an option
+        // it does not know before the run starts (`error: unknown option`, exit 1), so a CLI
+        // that dropped this flag would fail every run, never run one uncapped.
         if let Some(max_turns) = self.max_turns {
             cmd.arg("--max-turns").arg(max_turns.to_string());
         }

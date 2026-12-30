@@ -31,7 +31,6 @@ import type {
   WireTaskDiff,
   WireReviewDecision,
   WireRunDiff,
-  WireRunResult,
   WireRunSummary,
 } from '@/api/contracts';
 
@@ -342,19 +341,19 @@ export function usePlanDetail(id: string, stamp: string, enabled = true) {
 const RESULT_READS = 15;
 
 /**
- * Where run `runId`'s work went (its summary's `result`), or null when it has none. `stamp` is the plan's
- * detailStamp, so the summary is read again when the plan and its run end; a result lands a moment after the run's
- * end, so while it names none the summary is read again each second, RESULT_READS times at most.
+ * Run `runId`'s summary: where its work went (`result`, null when it has none) and whose rates estimated its spend
+ * (`cost_priced_as`). `stamp` is the plan's detailStamp, so the summary is read again when the plan and its run end; a
+ * result lands a moment after the run's end, so while it names none the summary is read again each second,
+ * RESULT_READS times at most.
  */
-export function useRunResult(runId: string | null, stamp: string) {
-  return useQuery<WireRunResult | null>({
+export function useRunSummary(runId: string | null, stamp: string) {
+  return useQuery<WireRunSummary>({
     queryKey: queryKeys.runSummary(runId ?? '', stamp),
-    queryFn: () =>
-      api.get<WireRunSummary>(`/api/runs/${encodeURIComponent(runId!)}/summary`).then((s) => s.result ?? null),
+    queryFn: () => api.get<WireRunSummary>(`/api/runs/${encodeURIComponent(runId!)}/summary`),
     enabled: runId !== null,
     retry: false,
     refetchInterval: (query) =>
-      query.state.data === null && query.state.dataUpdateCount < RESULT_READS ? 1_000 : false,
+      (query.state.data?.result ?? null) === null && query.state.dataUpdateCount < RESULT_READS ? 1_000 : false,
   });
 }
 

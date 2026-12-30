@@ -111,7 +111,7 @@ pub mod usage;
 pub use agent::{Agent, AgentResult};
 pub use chat_types::{ChatRequest, RequestOptions, ResponseFormat, ToolChoice};
 pub use claude_cli_agent::ClaudeCliAgent;
-pub use cost_table::{CostTable, ModelPricing};
+pub use cost_table::{CallPrice, CostTable, ModelPricing};
 pub use error::AgentError;
 pub use exec::{CodexOperationPolicy, CodexOperationType, ExecAgent};
 pub use gemini::{

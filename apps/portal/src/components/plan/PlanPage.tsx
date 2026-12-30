@@ -24,7 +24,7 @@ import {
   usePlanDetail,
   useRunFacts,
   usePlanTasks,
-  useRunResult,
+  useRunSummary,
   useValidation,
   useWorkspace,
 } from '@/api/queries';
@@ -46,7 +46,14 @@ import { digestOutput } from '@/lib/checks';
 import { detailStamp, runFactsStamp, runFinishing, waitReason } from '@/lib/planSet';
 import { planProblems } from '@/lib/planProblems';
 import { failureReason } from '@/lib/reason';
-import { AWAITING_APPROVAL, becauseOf, buildCard, checkWord, planCheckVerdict } from '@/lib/runCard';
+import {
+  AWAITING_APPROVAL,
+  becauseOf,
+  buildCard,
+  checkWord,
+  planCheckVerdict,
+  withSpendEstimate,
+} from '@/lib/runCard';
 import type { Card, NowLine } from '@/lib/runCard';
 import type { RunState } from '@/lib/runState';
 import { taskKey } from '@/lib/runState';
@@ -126,7 +133,10 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
   const runId = lastRun?.run_id ?? null;
   const lastPassed = card.state === 'ready' && !run.plans[plan.id] && lastRun?.status === 'succeeded';
   const ranToEnd = card.state === 'passed' || card.state === 'not-checked' || lastPassed;
-  const { data: result } = useRunResult(ranToEnd || card.state === 'failed' ? runId : null, stamp);
+  const { data: summary } = useRunSummary(ranToEnd || card.state === 'failed' ? runId : null, stamp);
+  const result = summary?.result ?? null;
+  // SPENT says when it holds estimates, for calls on a model roko has no price for (gap-fc9855).
+  const readings = withSpendEstimate(card, summary?.cost_priced_as ?? []).readings;
   const { data: workspace } = useWorkspace();
   // A run that ran to its end has one key, the orange review (§4.8): the plan's own keys, revise and run again, wait
   // in the details fold. A merged run has no key; a failed run with delivered work adds a plain review.
@@ -255,7 +265,7 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
               <Problems problems={problemLines} onShow={(id) => onSelectTask(id)} />
             </div>
           ) : (
-            <Readout readings={card.readings} />
+            <Readout readings={readings} />
           )}
           {card.steps.length > 0 && (
             <Sequencer steps={card.steps} edges={card.edges} selectedId={selectedTaskId} onSelect={toggleTask} />

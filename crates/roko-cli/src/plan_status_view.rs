@@ -250,6 +250,15 @@ pub fn lines(status: &PlanStatus, style: Style, now_ms: i64) -> Vec<String> {
     // (gap-9bfb4e).
     if let Some(readings) = status.readings(style) {
         out.insert(2, format!("  {readings}"));
+        // A spend that holds estimates says so; its number is SPENT's
+        // (gap-fc9855).
+        if let Some(note) = status
+            .run
+            .as_ref()
+            .and_then(|run| crate::status_view::estimate_note(&run.spent_priced_as))
+        {
+            out.insert(3, format!("  {}", style.paint(Role::Dim, note)));
+        }
     }
     let now = Instant::now();
     out.extend(run_view::table_lines(
@@ -664,6 +673,58 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
     /// run's cap; and CHECKS, every check the plan has, fixed from the start,
     /// of which those passed. Once the run ends, TIME is its
     /// `run_completed.duration_ms`.
+    /// gap-fc9855: a run some of whose calls were on a model roko has no
+    /// price for, counted at the fallback rate, says so wherever its SPENT
+    /// shows, and every surface reads the same number as without the
+    /// estimate: `roko plan status` under its readings, `roko status` with a
+    /// mark on the run's spend, and `roko diagnose` in its JSON.
+    #[tokio::test]
+    async fn every_view_marks_a_spend_that_holds_estimates() {
+        let (workspace, run_id, _lock) = run_of(&["T1"], GraphCheckpointStatus::Succeeded);
+        let root = workspace.path();
+        let before = text_of(&status_of(root).await);
+        let readings = before
+            .lines()
+            .nth(2)
+            .expect("the readings line")
+            .to_string();
+        let note = "The spend includes estimates: calls on a model with no price, counted at \
+                    the rates of claude-fable-5-1.";
+        assert!(!before.contains(note), "{before}");
+
+        let row = serde_json::json!({
+            "attempt_key": format!("{run_id}:demo:T1:1"),
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "model": "local-model", "provider": "local", "role": "implementer",
+            "plan_id": "demo", "task_id": "T1", "complexity_band": "focused",
+            "input_tokens": 1000, "output_tokens": 500, "cached_tokens": 0,
+            "cost_usd": 0.035, "duration_ms": 1000, "success": true, "session_id": "",
+            "priced": true, "priced_as": "claude-fable-5-1",
+        });
+        roko_core::io::append_jsonl(&RokoLayout::for_project(root).costs_path(), &row)
+            .expect("the cost row");
+
+        let text = text_of(&status_of(root).await);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[2], readings, "SPENT is the same number: {text}");
+        assert_eq!(lines[3], format!("  {note}"), "{text}");
+
+        let listed = crate::status_view::collect(root).await;
+        let run = listed
+            .runs
+            .iter()
+            .find(|run| run.plan_id == "demo")
+            .expect("roko status lists the run");
+        assert_eq!(run.priced_as, ["claude-fable-5-1"]);
+        let shown = crate::status_view::lines(&listed, Style::plain(), 0).join("\n");
+        let spent = format!("{}*", term_style::money(run.spent_usd));
+        assert!(shown.contains(&spent), "{shown}");
+
+        let report =
+            crate::commands::diagnose::build_report(root, "demo", false).expect("diagnose report");
+        assert_eq!(report.spent_priced_as, ["claude-fable-5-1"]);
+    }
+
     #[tokio::test]
     async fn plan_status_reads_like_the_glass() {
         let (workspace, run_id, _lock, ledger) =

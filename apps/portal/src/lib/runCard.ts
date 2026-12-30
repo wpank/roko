@@ -268,6 +268,28 @@ const hhmm = (ms: number) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
+/**
+ * `card` with its SPENT marked as holding estimates (gap-fc9855): some of the run's calls were on a model roko has no
+ * price for, counted at the rates of `pricedAs` (the run summary's `cost_priced_as`, roko's fallback rate). The number
+ * stays as it is, SPENT's one definition (§4.8): only its note and its label say so.
+ */
+export function withSpendEstimate(card: Card, pricedAs: readonly string[]): Card {
+  if (pricedAs.length === 0) return card;
+  const spent = card.readings.spent;
+  const rates = pricedAs.join(' and ');
+  return {
+    ...card,
+    readings: {
+      ...card.readings,
+      spent: {
+        ...spent,
+        note: spent.note ? `${spent.note} · estimate` : 'estimate',
+        label: `${spent.label}, with estimates: calls on a model with no price, counted at the rates of ${rates}`,
+      },
+    },
+  };
+}
+
 export function buildCard(input: CardInput): Card {
   const { plan, tasks, run, rungs, capUsd, nowMs } = input;
   const live = run.plans[plan.id];

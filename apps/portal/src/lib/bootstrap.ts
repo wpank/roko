@@ -2,9 +2,15 @@
  * bootstrap.ts — three-step portal startup: sign in, fetch snapshot, stream.
  *
  * Step 1: Exchange the launch token from the URL fragment for a session cookie.
+ *         The fragment leaves the address bar before the exchange is sent: the
+ *         token is serve's admin credential for its whole life.
  * Step 2: Fetch GET /api/statehub/snapshot to get the materialized state and
  *         its cursor (the next sequence number in hex).
  * Step 3: Open the SSE stream from lastEventId = cursor - 1 (decimal).
+ *
+ * A sign-in link pasted into the open tab changes only the fragment, which
+ * loads nothing, so the hook hands it to `signIn`: the same three steps again,
+ * under the new session.
  *
  * The cursor from the snapshot is the *next* sequence number in hex (e.g. "0x1f"
  * means events 0..30 are already included). `/api/events?lastEventId=N` replays
@@ -104,7 +110,7 @@ export interface LiveDeps {
   /** POST /api/auth/session — returns the HTTP status code. */
   postSession(token: string): Promise<number>;
 
-  /** Remove the `#token=…` fragment from the address bar. */
+  /** Remove the `#token=…` fragment from the address bar, before `postSession`. */
   dropFragment(): void;
 
   /** Called once the sign-in step resolves. */
@@ -151,15 +157,36 @@ export interface LiveDeps {
 const INITIAL_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 16_000;
 
+/** What `startLiveState` returns. */
+export interface LiveHandle {
+  /** Close the stream and prevent any further retries or reconnections. */
+  stop(): void;
+
+  /**
+   * Sign in with the link in `hash` (a fragment with `token=`), then fetch the
+   * snapshot and open the stream again under the new session: the three steps
+   * of a load, for a link pasted into the open tab. A fragment with no token
+   * changes nothing.
+   */
+  signIn(hash: string): void;
+}
+
 /**
  * Drive the three-step portal startup and the live-streaming loop.
  *
- * Returns a handle whose `stop()` method closes the stream and prevents any
- * further retries or reconnections.
+ * Returns a handle: `stop()` closes the stream and prevents any further
+ * retries or reconnections; `signIn(hash)` starts over with a sign-in link
+ * that arrived after the start.
  */
-export function startLiveState(deps: LiveDeps): { stop(): void } {
+export function startLiveState(deps: LiveDeps): LiveHandle {
   let stopped = false;
   let stream: { close(): void } | null = null;
+
+  // Each sign-in starts the steps over. Whatever an earlier start left going
+  // (a retry, a probe, the reports of the stream it opened) checks its own
+  // number against this one and drops out.
+  let epoch = 0;
+  const superseded = (at: number): boolean => stopped || at !== epoch;
 
   // While signed out, every status short of 'connected' reads 'unauthorized',
   // so retries keep asking for the sign-in link instead of flickering.
@@ -172,22 +199,26 @@ export function startLiveState(deps: LiveDeps): { stop(): void } {
     deps.setStatus(signedOut && status !== 'connected' ? 'unauthorized' : status);
   }
 
-  async function checkSession(): Promise<void> {
+  async function checkSession(at: number): Promise<void> {
     const code = await deps.probe().catch(() => 0);
-    if (stopped || latest === 'connected') return;
+    if (superseded(at) || latest === 'connected') return;
     signedOut = code === 401;
     report(latest);
   }
 
   // ── Step 1: session ────────────────────────────────────────────────────────
 
-  async function doSession(): Promise<void> {
-    const token = parseLaunchToken(deps.hash);
+  async function doSession(hash: string, at: number): Promise<void> {
+    const token = parseLaunchToken(hash);
 
     if (!token) {
       deps.setSession('none');
       return;
     }
+
+    // Out of the address bar before the exchange is sent, so a slow or hung
+    // exchange never leaves the token showing.
+    deps.dropFragment();
 
     let result: SessionResult;
     try {
@@ -203,44 +234,40 @@ export function startLiveState(deps: LiveDeps): { stop(): void } {
       result = 'rejected';
     }
 
-    // Drop the fragment from the address bar regardless of outcome.
-    deps.dropFragment();
-    deps.setSession(result);
+    if (!superseded(at)) deps.setSession(result);
   }
 
   // ── Steps 2+3: fetch snapshot then open stream (with retry backoff) ────────
 
-  async function fetchAndOpen(retryDelayMs: number): Promise<void> {
-    if (stopped) return;
+  async function fetchAndOpen(retryDelayMs: number, at: number): Promise<void> {
+    if (superseded(at)) return;
 
     let resp: WireStateHubSnapshotResponse;
     try {
       resp = await deps.fetchSnapshot();
     } catch (err) {
-      if (stopped) return;
+      if (superseded(at)) return;
       signedOut = err instanceof ApiError && err.status === 401;
       report('error');
       await deps.sleep(retryDelayMs);
-      if (!stopped) {
-        await fetchAndOpen(Math.min(retryDelayMs * 2, MAX_RETRY_MS));
-      }
+      await fetchAndOpen(Math.min(retryDelayMs * 2, MAX_RETRY_MS), at);
       return;
     }
 
-    if (stopped) return;
+    if (superseded(at)) return;
     signedOut = false;
 
     // Install the snapshot BEFORE opening the stream.
     deps.replace(resp.state);
 
-    if (stopped) return;
+    if (superseded(at)) return;
 
     const lastEventId = cursorToLastEventId(resp.cursor);
 
     stream = deps.openStream(
       lastEventId,
       (event: PortalStreamEvent) => {
-        if (stopped) return;
+        if (superseded(at)) return;
 
         if (event.type === 'snapshot') {
           // Synthetic gap-recovery event from the SSE client.
@@ -250,40 +277,49 @@ export function startLiveState(deps: LiveDeps): { stop(): void } {
           );
         } else if (event.type === 'snapshot_rebased') {
           // Server reset its ring — close and start over.
-          if (stream) {
-            stream.close();
-            stream = null;
-          }
-          void fetchAndOpen(INITIAL_RETRY_MS);
+          closeStream();
+          void fetchAndOpen(INITIAL_RETRY_MS, at);
         } else {
           deps.apply(event as WireDashboardEvent);
         }
       },
       (status: ConnectionStatus) => {
-        if (stopped) return;
+        if (superseded(at)) return;
         report(status);
-        if (status === 'disconnected' || status === 'error') void checkSession();
+        if (status === 'disconnected' || status === 'error') void checkSession(at);
       },
     );
   }
 
   // ── Entry point ────────────────────────────────────────────────────────────
 
-  async function run(): Promise<void> {
-    await doSession();
-    if (stopped) return;
-    await fetchAndOpen(INITIAL_RETRY_MS);
+  async function run(hash: string): Promise<void> {
+    const at = epoch;
+    await doSession(hash, at);
+    await fetchAndOpen(INITIAL_RETRY_MS, at);
   }
 
-  void run();
+  function closeStream(): void {
+    if (stream) {
+      stream.close();
+      stream = null;
+    }
+  }
+
+  void run(deps.hash);
 
   return {
     stop(): void {
       stopped = true;
-      if (stream) {
-        stream.close();
-        stream = null;
-      }
+      closeStream();
+    },
+
+    signIn(hash: string): void {
+      if (stopped || parseLaunchToken(hash) === null) return;
+      // Bump first: the stream closing below reports 'disconnected' as it goes.
+      epoch += 1;
+      closeStream();
+      void run(hash);
     },
   };
 }

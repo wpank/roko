@@ -85,7 +85,7 @@ impl Agent<Validated> {
 }
 
 // Each impl block gates its methods to the correct stage.
-// Agent<Ready>::start_cognitive_loop() is the only entry to the running loop.
+// Only Agent<Ready> hands out the ready manifest and provisioning state.
 ```
 
 The PhantomData marker carries zero runtime cost. The type system enforces

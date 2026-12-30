@@ -51,27 +51,6 @@ impl CustodyTaint {
     pub const fn is_active(&self) -> bool {
         !matches!(self, Self::None)
     }
-
-    /// Convert to the canonical `roko_core::Taint` for signal-level tracking.
-    ///
-    /// This bridges the custody layer to the provenance layer when a custody
-    /// event needs to propagate taint information into the signal graph.
-    #[must_use]
-    pub fn to_signal_taint(&self) -> roko_core::Taint {
-        match self {
-            Self::None => roko_core::Taint::Clean,
-            Self::UserInput => roko_core::Taint::UserInput {
-                detail: "custody: user input".into(),
-            },
-            Self::ExternalFetch(url) => roko_core::Taint::UnverifiedSource {
-                detail: format!("custody: external fetch from {url}"),
-            },
-            Self::ThirdPartyPlugin(name) => roko_core::Taint::UnverifiedSource {
-                detail: format!("custody: third-party plugin {name}"),
-            },
-            Self::LegacyImport => roko_core::Taint::Custom("custody: legacy import".into()),
-        }
-    }
 }
 
 /// Assurance tier for an audited record.

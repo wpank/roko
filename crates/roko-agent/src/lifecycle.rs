@@ -10,11 +10,10 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     marker::PhantomData,
-    path::Path,
     time::Instant,
 };
 
-use roko_core::{Attestation, config::AgentMode};
+use roko_core::config::AgentMode;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -723,18 +722,6 @@ impl ProvisioningAgent<ProvisioningReady> {
     pub const fn state(&self) -> &AgentProvisioningState {
         &self.state
     }
-
-    /// Start the cognitive loop.
-    ///
-    /// The concrete loop runner lives above `roko-agent`; this returns a
-    /// serializable running-agent record that callers can hand to that layer.
-    pub fn start_cognitive_loop(self) -> RunningAgent {
-        RunningAgent {
-            name: self.manifest.name.unwrap_or_else(|| "agent".into()),
-            state: self.state,
-            started_at: now_secs(),
-        }
-    }
 }
 
 impl<S> ProvisioningAgent<S> {
@@ -1017,17 +1004,6 @@ pub enum DrainReason {
     Shutdown,
     /// A caller-defined reason.
     Other(String),
-}
-
-/// P3-29: Pending successor proposal generated during drain.
-#[derive(Debug, Clone)]
-pub struct SuccessorProposal {
-    /// The parent agent's core manifest.
-    pub parent_manifest: AgentCoreManifest,
-    /// Human-readable reason for the succession.
-    pub reason: String,
-    /// When the proposal was generated.
-    pub proposed_at: Instant,
 }
 
 /// Ordered shutdown steps performed during a graceful drain.
@@ -1419,25 +1395,6 @@ impl Draining {
         self.progress.completed_steps()
     }
 
-    /// P3-29: Generate a successor proposal before completing the drain.
-    ///
-    /// When the drain reason is budget exhaustion or tick limit, this
-    /// produces a pending successor manifest that the orchestrator can
-    /// activate later.
-    #[must_use]
-    pub fn successor_proposal(&self) -> Option<SuccessorProposal> {
-        let reason_tag = match &self.reason {
-            DrainReason::BudgetExhausted => "budget_exhaustion",
-            DrainReason::OperatorRequest => return None,
-            _ => "other",
-        };
-        Some(SuccessorProposal {
-            parent_manifest: self.manifest.clone(),
-            reason: reason_tag.to_string(),
-            proposed_at: std::time::Instant::now(),
-        })
-    }
-
     /// Complete the drain with an optional durable backup reference.
     ///
     /// Returns `Err` if any shutdown steps remain incomplete.
@@ -1719,48 +1676,6 @@ pub enum CognitiveTier {
     Delta,
 }
 
-/// Daily cost aggregation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DailyCostSummary {
-    /// Date in `YYYY-MM-DD` form.
-    pub date: String,
-    /// Total inference cost.
-    pub inference_cost_usd: f64,
-    /// Total hosted compute cost.
-    pub compute_cost_usd: f64,
-    /// Total chain gas cost.
-    pub gas_cost_usd: f64,
-    /// Total turns executed.
-    pub total_turns: u64,
-    /// Turns suppressed by zero-LLM probes.
-    pub t0_suppressed_turns: u64,
-    /// Suppression rate.
-    pub t0_suppression_rate: f64,
-    /// Mean cost per turn.
-    pub cost_per_turn_usd: f64,
-    /// Fraction of turns by model.
-    pub model_distribution: HashMap<String, f64>,
-}
-
-/// Lifetime cost tracking.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LifetimeCosts {
-    /// Total inference cost.
-    pub total_inference_usd: f64,
-    /// Total hosted compute cost.
-    pub total_compute_usd: f64,
-    /// Total chain gas cost.
-    pub total_gas_usd: f64,
-    /// Total all-in cost.
-    pub total_cost_usd: f64,
-    /// Days active.
-    pub days_active: u32,
-    /// Average daily cost.
-    pub average_daily_cost_usd: f64,
-    /// Projected monthly cost.
-    pub projected_monthly_cost_usd: f64,
-}
-
 /// Signal as stored in a lifecycle backup archive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackupSignal {
@@ -1984,85 +1899,6 @@ pub struct BackupArchive {
     pub checksum: Option<String>,
 }
 
-/// Backup verification or parsing error.
-#[derive(Debug, Error)]
-pub enum BackupError {
-    /// Archive integrity verification failed.
-    #[error("backup integrity check failed: expected {expected}, computed {computed}")]
-    IntegrityCheckFailed {
-        /// Expected checksum.
-        expected: String,
-        /// Computed checksum.
-        computed: String,
-    },
-    /// Archive I/O failed.
-    #[error("backup I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    /// Archive decoding failed.
-    #[error("backup decode error: {0}")]
-    Decode(String),
-}
-
-/// Verify backup integrity before restore.
-///
-/// Reads the backup archive from `path`, deserializes it, and validates:
-///
-/// 1. **Parse**: the file must be valid JSON conforming to [`BackupArchive`].
-/// 2. **Integrity**: when the archive carries a `checksum` field, the
-///    computed checksum of the serialized manifest + signals must match.
-/// 3. **Schema**: the manifest `version` must be 1 (forward-compatible
-///    callers can extend this check later).
-///
-/// Returns the parsed [`BackupManifest`] on success so callers can inspect
-/// it before committing to a full restore.
-pub fn verify_backup(path: &Path) -> Result<BackupManifest, BackupError> {
-    let raw = std::fs::read_to_string(path)?;
-    let archive: BackupArchive =
-        serde_json::from_str(&raw).map_err(|e| BackupError::Decode(e.to_string()))?;
-
-    // When a checksum is present, recompute and verify.
-    if let Some(expected) = &archive.checksum {
-        // The checksum covers the canonical JSON of manifest + signals
-        // (excluding the checksum field itself) so that the archive is
-        // self-verifiable.
-        let canonical = serde_json::json!({
-            "manifest": archive.manifest,
-            "signals": archive.signals,
-            "playbook_md": archive.playbook_md,
-        });
-        let computed = fnv1a_hex(canonical.to_string().as_bytes());
-        if &computed != expected {
-            return Err(BackupError::IntegrityCheckFailed {
-                expected: expected.clone(),
-                computed,
-            });
-        }
-    }
-
-    // Basic schema check: only version 1 is supported today.
-    if archive.manifest.version == 0 {
-        return Err(BackupError::Decode(
-            "unsupported backup version 0".to_string(),
-        ));
-    }
-
-    Ok(archive.manifest)
-}
-
-/// Compute a 64-bit FNV-1a hash and return it as a hex string.
-///
-/// This is a fast, non-cryptographic hash used for backup integrity
-/// verification. It catches accidental corruption (truncation, encoding
-/// errors) without requiring a heavy-weight hashing crate.
-fn fnv1a_hex(data: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV offset basis
-    for &byte in data {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3); // FNV prime
-    }
-    format!("{hash:016x}")
-}
-
 /// Restore filtering and confidence-decay configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RestoreConfig {
@@ -2270,36 +2106,6 @@ pub fn tier_from_confidence(confidence: f64) -> KnowledgeTier {
     } else {
         KnowledgeTier::Transient
     }
-}
-
-/// Retrieval context used by the testing-effect update.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct RetrievalContext {
-    /// Whether the turn using this Signal passed gates.
-    pub gate_passed: bool,
-    /// Diversity score for task/Daimon/context variation.
-    pub context_diversity: f64,
-    /// Retrieval timestamp.
-    pub timestamp: u64,
-}
-
-/// Update Signal strength after successful retrieval.
-pub fn apply_testing_effect(signal: &mut BackupSignal, retrieval_context: &RetrievalContext) {
-    let base_increase = 0.05;
-    let gate_bonus = if retrieval_context.gate_passed {
-        0.03
-    } else {
-        0.0
-    };
-    let diversity_bonus = retrieval_context.context_diversity.clamp(0.0, 1.0) * 0.02;
-    let total_increase = base_increase + gate_bonus + diversity_bonus;
-
-    if let DecayModel::Ebbinghaus { strength, .. } = &mut signal.decay.model {
-        *strength = (*strength + total_increase).min(10.0);
-    }
-    signal.decay.ticks_since_access = 0;
-    signal.retrieval_count = signal.retrieval_count.saturating_add(1);
-    signal.last_accessed_at = retrieval_context.timestamp;
 }
 
 /// Compute current retention under Ebbinghaus decay.
@@ -2523,39 +2329,6 @@ impl Default for DemurrageCalibration {
     }
 }
 
-/// Version vector for Mesh delta sync.
-pub type VersionVector = HashMap<String, u64>;
-
-/// Sync delta containing Signals a peer has not seen.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SyncDelta {
-    /// Source agent ID.
-    pub source_agent: String,
-    /// Signals to sync.
-    #[serde(alias = "engrams")]
-    pub signals: Vec<SharedSignal>,
-    /// Source agent version vector.
-    pub version_vector: VersionVector,
-    /// Sync timestamp.
-    pub timestamp: u64,
-}
-
-/// Signal packaged for sharing across the Mesh.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SharedSignal {
-    /// Signal content and metadata.
-    #[serde(alias = "engram")]
-    pub signal: BackupSignal,
-    /// Monotonic sequence number per source agent.
-    pub seq: u64,
-    /// Agent that shared this Signal.
-    pub shared_by: String,
-    /// Share timestamp.
-    pub shared_at: u64,
-    /// Optional cryptographic attestation.
-    pub attestation: Option<Attestation>,
-}
-
 /// PAD vector used to modulate knowledge sharing.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PADVector {
@@ -2596,66 +2369,6 @@ impl Default for MeshReceiveConfig {
             collective_id: None,
         }
     }
-}
-
-/// Report from processing incoming Mesh Signals.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct MeshReceiveReport {
-    /// Signals received during the current hour.
-    pub received_this_hour: u32,
-    /// Signals dropped by rate limiting.
-    pub rate_limited: u32,
-    /// Signals dropped because attestation failed.
-    pub attestation_failed: u32,
-    /// Signals dropped by reputation filtering.
-    pub reputation_filtered: u32,
-    /// Signals rejected by validation.
-    pub rejected: u32,
-    /// Signals adopted.
-    pub adopted: u32,
-}
-
-/// Process incoming Mesh Signals through rate-limit, discount, and adoption.
-pub fn process_mesh_signals(
-    neuro: &mut NeuroStore,
-    incoming: Vec<SharedSignal>,
-    config: &MeshReceiveConfig,
-) -> MeshReceiveReport {
-    let mut report = MeshReceiveReport::default();
-
-    for shared in incoming {
-        if report.received_this_hour >= config.max_received_per_hour {
-            report.rate_limited = report.rate_limited.saturating_add(1);
-            continue;
-        }
-
-        report.received_this_hour = report.received_this_hour.saturating_add(1);
-        let mut signal = shared.signal;
-        signal.score.confidence =
-            (signal.score.confidence * config.received_confidence_discount).clamp(0.0, 1.0);
-        signal.provenance.push(ProvenanceEntry::MeshReceived {
-            from_agent: shared.shared_by,
-            via_collective: config.collective_id.clone(),
-            timestamp: shared.shared_at,
-        });
-        neuro.insert(signal);
-        report.adopted = report.adopted.saturating_add(1);
-    }
-
-    report
-}
-
-/// Request specific knowledge from a peer agent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct KnowledgeRequest {
-    /// Target agent ID.
-    pub target_agent: String,
-    /// Knowledge query.
-    pub query: KnowledgeQuery,
-    /// Maximum Signals to receive.
-    pub max_results: u32,
-    /// Optional Signal hashes offered in return.
-    pub offer: Option<Vec<String>>,
 }
 
 /// Mesh knowledge query.
@@ -2766,25 +2479,6 @@ impl BudgetTracker {
             BudgetStatus::Warning
         } else {
             BudgetStatus::Ok
-        }
-    }
-
-    /// Return the degradation mode configured for this budget.
-    pub fn degradation_mode(&self) -> BudgetDegradationMode {
-        self.config.degradation
-    }
-
-    /// Remaining daily budget in USD.
-    pub fn remaining_daily_usd(&self) -> f64 {
-        (self.config.max_daily_inference_usd - self.daily_cost_usd).max(0.0)
-    }
-
-    /// Daily utilization as a fraction (0.0 to 1.0+).
-    pub fn daily_utilization(&self) -> f64 {
-        if self.config.max_daily_inference_usd > 0.0 {
-            self.daily_cost_usd / self.config.max_daily_inference_usd
-        } else {
-            0.0
         }
     }
 }

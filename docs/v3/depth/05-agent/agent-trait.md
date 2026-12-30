@@ -135,14 +135,11 @@ many consumers of the flat `Usage` struct, and migration is incremental.
 
 ## 4. Lineage Helpers
 
-Two free functions assist with signal lineage propagation:
+One free function assists with signal lineage propagation:
 
 ```rust
 /// Build an output signal that keeps the full upstream lineage from `input`.
 pub fn derived_output(input: &Signal, kind: Kind, body: Body) -> SignalBuilder;
-
-/// Return the full upstream lineage for `input`, including the input hash.
-pub fn full_lineage(input: &Signal) -> impl Iterator<Item = ContentHash> + '_;
 ```
 
 `derived_output` centralizes the "input lineage + direct parent" rule: the

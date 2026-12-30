@@ -86,7 +86,6 @@ pub mod gemini_cli;
 pub mod hermes;
 pub mod openai_compat;
 pub mod openclaw;
-pub mod openrouter_meta;
 pub mod pre_flight;
 
 pub use anthropic_api::AnthropicApiAdapter;
@@ -101,7 +100,6 @@ pub use gemini_cli::GeminiCliAdapter;
 pub use hermes::HermesProviderAdapter;
 pub use openai_compat::OpenAiCompatAdapter;
 pub use openclaw::OpenClawProviderAdapter;
-pub use openrouter_meta::fetch_model_metadata;
 pub use pre_flight::{ProviderReadinessIssue, check_provider_readiness, report_readiness_issues};
 
 use crate::perplexity::{PerplexityAdapter, SearchOptions};

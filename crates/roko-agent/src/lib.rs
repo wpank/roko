@@ -78,7 +78,6 @@ pub mod http;
 /// Automatic immune screening at the canonical provider final-output boundary.
 pub mod immune_boundary;
 mod immune_evidence;
-pub mod introspection;
 pub mod lifecycle;
 /// Live agent event types and the tool-step target projection (§03c T15).
 pub mod live_output;
@@ -131,17 +130,16 @@ pub use hermes::{
     CrashRecoveryConfig, HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesFlavor,
     HermesGatewayService, HermesHttpAgent, HermesOneShotAgent, HermesOneShotConfig, probe_hermes,
 };
-pub use http::{HttpPoster, ReqwestPoster, shared_http_client, shared_http_client_from};
+pub use http::{HttpPoster, ReqwestPoster, shared_http_client};
 pub use immune_boundary::{
     AgentIsolationControl, ImmuneScreenedAgent, ProviderBoundaryRecord,
-    detect_provider_output_anomaly, quarantine_store_path,
+    detect_provider_output_anomaly,
 };
 pub use immune_evidence::{
     AgentControlEntry, PrincipalSource, ReleaseChannel, ReleaseOrigin, ReleasedControl,
     agent_control_releases_path, agent_controls_path, isolate_agent, list_agent_controls,
     release_agent_control,
 };
-pub use introspection::{AgentIdentity, Intervention, MetacognitiveMonitor, Turn};
 pub use lifecycle::*;
 pub use mock::MockAgent;
 pub use model_call_service::ModelCallService;
@@ -149,8 +147,8 @@ pub use observer::{InferenceObserver, NoopInferenceObserver};
 pub use openai_compat_backend::OpenAiCompatLlmBackend;
 pub use openclaw::{
     ConfigError as OpenClawConfigError, InferEnvelope, InferError, InferEventParser, InferOutput,
-    OpenClawAcpAgent, OpenClawAcpConfig, OpenClawConfig, OpenClawGatewayService,
-    OpenClawInferAgent, OpenClawInferConfig, TransportHint, probe_openclaw_infer,
+    OpenClawAcpAgent, OpenClawAcpConfig, OpenClawGatewayService, OpenClawInferAgent,
+    OpenClawInferConfig, TransportHint, probe_openclaw_infer,
 };
 pub use parity_matrix::{
     Capability as ParityCapability, CapabilityState, ProviderCapabilityMatrix,

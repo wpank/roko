@@ -40,15 +40,12 @@ use super::hook_chain::SafetyHookChain;
 ///
 /// These are constant strings embedded in denial records so that downstream
 /// consumers can match on stage identity without parsing human-readable text.
+/// Only the hook-chain stages (5-7) carry one: stages 1-4 deny inside
+/// `SafetyLayer`, and stage 9 filters rather than denies.
 pub mod stage_id {
-    pub const SANDBOX_ROLE_ALLOW_DENY: &str = "stage:1:sandbox_role";
-    pub const TOOL_DEFINITION_MCP_TIER: &str = "stage:2:tool_def_tier";
-    pub const RATE_BUDGET: &str = "stage:3:rate_budget";
-    pub const BASH_GIT_NETWORK_PATH: &str = "stage:4:policy_checks";
     pub const KNOWN_TOOL_SANITY: &str = "stage:5:known_tool_sanity";
     pub const TAINT_CEILING: &str = "stage:6:taint_ceiling";
     pub const CORRIGIBILITY: &str = "stage:7:corrigibility";
-    pub const RESULT_FILTER: &str = "stage:9:result_filter";
 }
 
 /// Non-optional production safety chain that every production dispatcher must hold.

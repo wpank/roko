@@ -92,12 +92,6 @@ impl TaintedString {
             }
         }
     }
-
-    /// Return `true` if the value carries `label`.
-    #[must_use]
-    pub fn has_label(&self, label: TaintLabel) -> bool {
-        self.labels.contains(&label)
-    }
 }
 
 impl fmt::Debug for TaintedString {

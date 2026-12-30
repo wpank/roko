@@ -41,15 +41,6 @@ impl AuthorizationEvidence {
         }
     }
 
-    /// Create evidence describing session-scoped approval.
-    #[must_use]
-    pub fn session_approval(detail: impl Into<String>) -> Self {
-        Self {
-            source: AuthorizationSource::SessionApproval,
-            detail: detail.into(),
-        }
-    }
-
     /// Create evidence describing a one-shot human approval.
     #[must_use]
     pub fn one_shot_approval(detail: impl Into<String>) -> Self {

@@ -19,8 +19,8 @@ pub mod to_tool_def;
 
 pub use bridge::{
     McpBridgeError, McpLifecycleState, McpRuntime, McpRuntimeClient, McpRuntimeTransport,
-    McpTestReport, McpTestStageResult, McpTestStatus, discover_mcp_runtime, discover_mcp_tools,
-    list_mcp_server_tools, test_mcp_server,
+    McpTestReport, McpTestStageResult, McpTestStatus, discover_mcp_runtime, list_mcp_server_tools,
+    test_mcp_server,
 };
 pub use client::{
     EffectiveHints, MCP_PROTOCOL_VERSION, McpClient, McpRequest, McpResponse, McpToolAnnotations,
@@ -33,7 +33,7 @@ pub use config::{
     workspace_mcp_config,
 };
 pub use dedup::dedup_tools;
-pub use dynamic_registry::{DynamicToolRegistry, MergedToolRegistry};
+pub use dynamic_registry::DynamicToolRegistry;
 pub use error_accumulator::{McpErrorAccumulator, McpErrorRecord};
 pub use handler::{McpHandlerResolver, McpToolHandler};
 pub use to_tool_def::mcp_to_tool_def;

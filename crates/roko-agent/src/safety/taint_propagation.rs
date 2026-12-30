@@ -125,15 +125,6 @@ pub struct TaintTracker {
     state: Mutex<TrackerState>,
 }
 
-/// Join all input trust-origin levels. Empty input is trusted.
-#[must_use]
-pub fn propagate_taint(inputs: &[TaintLevel]) -> TaintLevel {
-    inputs
-        .iter()
-        .copied()
-        .fold(TaintLevel::Trusted, TaintLevel::join)
-}
-
 impl TaintTracker {
     #[must_use]
     pub fn new() -> Self {

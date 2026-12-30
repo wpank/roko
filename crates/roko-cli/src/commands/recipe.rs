@@ -52,21 +52,34 @@ pub(crate) fn cmd_recipe(cli: &Cli, command: RecipeCmd) -> Result<i32> {
                 println!("{}", toml::to_string_pretty(&recipe)?);
             }
         }
+        // The report every `validate` command prints: the findings, as text
+        // or as `{"valid", "errors", "warnings"}`, exit 1 when there are any.
+        // A recipe that does not parse is not valid; one that cannot be read
+        // is an error.
         RecipeCmd::Validate { id } => {
-            let recipe = store
-                .load(&id)
-                .with_context(|| format!("load recipe '{id}'"))?;
-            let errors = recipe.validate();
+            let errors = match store.load(&id) {
+                Ok(recipe) => recipe.validate(),
+                Err(roko_core::RokoError::Invalid(message)) => vec![message],
+                Err(error) => {
+                    return Err(anyhow::Error::from(error).context(format!("load recipe '{id}'")));
+                }
+            };
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::json!({"id": id, "valid": errors.is_empty(), "errors": errors})
+                    serde_json::json!({
+                        "id": id,
+                        "valid": errors.is_empty(),
+                        "errors": errors,
+                        "warnings": [],
+                    })
                 );
             } else if errors.is_empty() {
                 println!("recipe '{id}' is valid");
             } else {
+                println!("recipe '{id}' has {} issue(s):", errors.len());
                 for error in &errors {
-                    tracing::error!(recipe_id = %id, %error, "recipe validation error");
+                    println!("  - {error}");
                 }
             }
             if !errors.is_empty() {

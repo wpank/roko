@@ -210,9 +210,27 @@ So a pipe, a file or CI gets plain text unless `--color always` or `CLICOLOR_FOR
 
 | Code | Constant | Meaning |
 |---|---|---|
-| `0` | `EXIT_SUCCESS` | Successful execution. |
-| `1` | `EXIT_AGENT_FAILURE` | Agent or gate failure (logical error in the build). |
-| `2` | `EXIT_SYSTEM_ERROR` | System error (I/O, config, infrastructure). |
+| `0` | `EXIT_SUCCESS` | The command did what it was asked, or a view showed what there is, nothing included. |
+| `1` | `EXIT_FAILURE` | The command ran and its answer is a failure: a run, gate, check or validation failed, what it was asked about is not there, or it refused the request. |
+| `2` | `EXIT_SYSTEM_ERROR` | Something outside the request stopped the command: I/O, config or infrastructure, such as a roko serve that is not running. An error a command does not classify exits 2, as clap does on a command line it cannot parse. |
+
+A failure always says so on stderr: `error: <what failed>`, then `hint: <what to do>` when there is one. Under
+`--json` the same failure is also one line on stdout, the error document
+(`crates/roko-cli/src/cli_output.rs`):
+
+```json
+{"error": "trigger 'nightly' not found", "hint": "run `roko trigger list` to see the triggers", "code": "not_found"}
+```
+
+`error` is always there; `hint`, `code` (a stable name a script can match, such as `not_found`, `disabled`,
+`lease_held` or `serve_not_running`) and `details` (structured context, such as a job's id) appear when the failure
+has them. `roko serve --detach|status|stop|restart --json` keep their own document, `{"ok": false, "error": {"code":
+…, "message": …}}`, which the Hermes plugin reads.
+
+The `validate` commands (`config`, `plan`, `plan queue`, `recipe` and `graph`) answer "is this valid?" alike: they
+print their report, and exit 0 when the input is valid and 1 when it is not, a file that does not parse included.
+Under `--json` the report has `valid` and the findings, as `errors` and `warnings` (`plan validate` lists them per plan
+under `plans`). An input they cannot find or read is an error (exit 2).
 
 ---
 
@@ -2010,7 +2028,8 @@ roko config set serve.auth.api_key <key>   # stored in .roko/.env
 roko's one config health check: `roko.toml`'s syntax, schema and the loader's invariants,
 provider and model references, unset API key variables, the settings `plan run` ignores, and
 whether each provider's base URL answers. `--quick` leaves out that network probe; every other
-check is offline. It exits non-zero on an error. `roko config doctor` (as `--quick`) and
+check is offline. It exits 1 when the file is not valid, and `--json` prints its report as
+`{"valid", "path", "errors", "warnings"}` (see [Exit codes](#exit-codes)). `roko config doctor` (as `--quick`) and
 `roko config providers validate` still run it for one release, as hidden aliases that print
 this command.
 

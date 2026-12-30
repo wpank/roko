@@ -866,59 +866,40 @@ fn plan_list(cli: &Cli, waves: bool) -> Result<i32> {
     };
 
     if waves {
-        // Load plans via runner plan_loader for cross-plan DAG analysis.
-        let plans_dir = wd.join("plans");
-        match roko_cli::runner::plan_loader::load_plans(&plans_dir) {
-            Ok(loaded_plans) => {
-                match roko_cli::runner::plan_dag::CrossPlanDag::compute(&loaded_plans) {
-                    Ok(dag) => {
-                        if cli.json {
-                            let dag_summary = dag.summary();
-                            println!("{}", serde_json::to_string_pretty(&dag_summary)?);
-                        } else {
-                            for (wave_idx, wave_plans) in dag.waves.iter().enumerate() {
-                                let plan_count = wave_plans.len();
-                                println!(
-                                    "\nWave {wave_idx} ({plan_count} plan{}):",
-                                    if plan_count == 1 { "" } else { "s" }
-                                );
-                                for plan_id in wave_plans {
-                                    let summary_info = summaries.iter().find(|s| s.id == *plan_id);
-                                    let progress = summary_info.map_or_else(
-                                        || "?/?".to_string(),
-                                        |s| format!("{}/{}", s.tasks_done, s.task_count),
-                                    );
-                                    let status = summary_info.map_or_else(
-                                        || "unknown".to_string(),
-                                        |s| s.status_label().to_string(),
-                                    );
-                                    println!("  {:<16} {:<12} {}", plan_id, progress, status);
-                                }
-                            }
-                            if !dag.critical_path.is_empty() {
-                                println!(
-                                    "\nCritical path: {} (est. {} min)",
-                                    dag.critical_path.join(" -> "),
-                                    dag.critical_path_minutes,
-                                );
-                            }
-                            for overlap in &dag.crate_overlaps {
-                                println!("warning: {overlap}");
-                            }
-                            for dangling in &dag.dangling_refs {
-                                println!("warning: {dangling}");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "DAG error");
-                        return Ok(EXIT_FAILURE);
-                    }
+        let dag = plans_dag(&wd.join("plans"))?;
+        if cli.json {
+            let dag_summary = dag.summary();
+            println!("{}", serde_json::to_string_pretty(&dag_summary)?);
+        } else {
+            for (wave_idx, wave_plans) in dag.waves.iter().enumerate() {
+                let plan_count = wave_plans.len();
+                println!(
+                    "\nWave {wave_idx} ({plan_count} plan{}):",
+                    if plan_count == 1 { "" } else { "s" }
+                );
+                for plan_id in wave_plans {
+                    let summary_info = summaries.iter().find(|s| s.id == *plan_id);
+                    let progress = summary_info.map_or_else(
+                        || "?/?".to_string(),
+                        |s| format!("{}/{}", s.tasks_done, s.task_count),
+                    );
+                    let status = summary_info
+                        .map_or_else(|| "unknown".to_string(), |s| s.status_label().to_string());
+                    println!("  {:<16} {:<12} {}", plan_id, progress, status);
                 }
             }
-            Err(e) => {
-                tracing::error!(error = %e, "failed to load plans for wave analysis");
-                return Ok(EXIT_FAILURE);
+            if !dag.critical_path.is_empty() {
+                println!(
+                    "\nCritical path: {} (est. {} min)",
+                    dag.critical_path.join(" -> "),
+                    dag.critical_path_minutes,
+                );
+            }
+            for overlap in &dag.crate_overlaps {
+                println!("warning: {overlap}");
+            }
+            for dangling in &dag.dangling_refs {
+                println!("warning: {dangling}");
             }
         }
         return Ok(EXIT_SUCCESS);
@@ -1246,8 +1227,17 @@ async fn plan_generate_from_notes(
     let notes_dir = roko_fs::RokoLayout::for_project(workdir).notes_dir();
     let notes = roko_cli::note_cluster::load_notes(&notes_dir, tag);
     if notes.is_empty() {
-        tracing::warn!(path = %notes_dir.display(), "no notes found");
-        return Ok(1);
+        let which = tag.map_or_else(
+            || "no notes".to_string(),
+            |tag| format!("no notes tagged '{tag}'"),
+        );
+        return Err(roko_cli::cli_output::CommandFailure::new(format!(
+            "{which} in {}: there is nothing to plan from",
+            notes_dir.display()
+        ))
+        .with_hint("capture one with `roko note \"<text>\"`")
+        .with_code("no_notes")
+        .into());
     }
     let clusters = roko_cli::note_cluster::cluster_notes(notes);
     tracing::info!(count = clusters.len(), "found note clusters");
@@ -1627,23 +1617,17 @@ async fn cmd_plan_dir_status(
     Ok(EXIT_SUCCESS)
 }
 
-/// `roko plan status`'s answer for a directory with no `tasks.toml`, on
-/// stderr, or as JSON on stdout.
+/// `roko plan status`'s answer for a directory with no `tasks.toml`,
+/// reported as every command's failure is
+/// ([`roko_cli::cli_output::report_error`]); its caller exits 1.
 fn report_missing_tasks_toml(json: bool, plan_dir: &std::path::Path) {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "error": format!("no tasks.toml found in {}", plan_dir.display()),
-                "hint": "run `roko plan list` to see available plans"
-            })
-        );
-    } else {
-        eprintln!(
-            "error: no tasks.toml found in {}\n  hint: run `roko plan list` to see available plans",
-            plan_dir.display()
-        );
-    }
+    let failure = roko_cli::cli_output::CommandFailure::new(format!(
+        "no tasks.toml found in {}",
+        plan_dir.display()
+    ))
+    .with_hint("run `roko plan list` to see available plans")
+    .with_code("not_found");
+    roko_cli::cli_output::report_error(&failure.into(), json);
 }
 
 /// How many of a plan's `total` tasks are done: those `tasks.toml` marks
@@ -1749,37 +1733,63 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
             } else {
                 wd.join(file)
             };
-            let manifest =
-                roko_cli::runner::queue_manifest::QueueManifest::from_file(&manifest_path)?;
+            let text = std::fs::read_to_string(&manifest_path)
+                .with_context(|| format!("read queue manifest: {}", manifest_path.display()))?;
 
-            // Collect available plan IDs from disk.
-            let available: std::collections::HashSet<String> =
-                roko_cli::plan::summarize_discovered_plans(&wd)
-                    .map_err(|e| anyhow!("{e}"))?
-                    .into_iter()
-                    .map(|s| s.id)
-                    .collect();
-
-            let issues = manifest.validate(Some(&available));
-            if issues.is_empty() {
-                if !cli.quiet {
-                    println!(
-                        "queue manifest valid: {} milestone(s), {} plan(s)",
-                        manifest.milestones.len(),
-                        manifest
-                            .milestones
+            // The report every `validate` command prints: its findings, as
+            // text or as `{"valid", "path", "errors", "warnings"}`, and exit 1
+            // when the manifest is not valid, as when it does not parse.
+            let (issues, milestones, plans): (Vec<String>, usize, usize) =
+                match roko_cli::runner::queue_manifest::QueueManifest::from_str(&text) {
+                    Ok(manifest) => {
+                        // Collect available plan IDs from disk.
+                        let available: std::collections::HashSet<String> =
+                            roko_cli::plan::summarize_discovered_plans(&wd)
+                                .map_err(|e| anyhow!("{e}"))?
+                                .into_iter()
+                                .map(|s| s.id)
+                                .collect();
+                        let issues = manifest
+                            .validate(Some(&available))
                             .iter()
-                            .map(|m| m.plans.len())
-                            .sum::<usize>()
-                    );
+                            .map(ToString::to_string)
+                            .collect();
+                        let plans = manifest.milestones.iter().map(|m| m.plans.len()).sum();
+                        (issues, manifest.milestones.len(), plans)
+                    }
+                    Err(error) => (vec![format!("{error:#}")], 0, 0),
+                };
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "valid": issues.is_empty(),
+                        "path": manifest_path.display().to_string(),
+                        "errors": issues,
+                        "warnings": [],
+                        "milestones": milestones,
+                        "plans": plans,
+                    })
+                );
+            } else if issues.is_empty() {
+                if !cli.quiet {
+                    println!("queue manifest valid: {milestones} milestone(s), {plans} plan(s)");
                 }
-                Ok(EXIT_SUCCESS)
             } else {
+                println!(
+                    "queue manifest {} has {} issue(s):",
+                    manifest_path.display(),
+                    issues.len()
+                );
                 for issue in &issues {
-                    tracing::error!(issue = %issue, "queue manifest validation error");
+                    println!("  - {issue}");
                 }
-                Ok(EXIT_FAILURE)
             }
+            Ok(if issues.is_empty() {
+                EXIT_SUCCESS
+            } else {
+                EXIT_FAILURE
+            })
         }
         QueueCmd::Init { output } => {
             let wd = resolve_workdir(cli);
@@ -2237,13 +2247,14 @@ fn print_plan_diff(diff: &roko_cli::plan_authoring::PlanDiff, json: bool) -> Res
 /// since the engine runs them one after the other), is shown with a refusal
 /// and stops nothing.
 ///
-/// Returns `Some(exit_code)` when validation fails, or `None` when the plan
-/// set is valid enough to continue.
-fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Option<i32> {
+/// Returns `Some(exit_code)` when validation fails, `None` when the plan
+/// set is valid enough to continue, and the error when the plans cannot be
+/// checked at all.
+fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Result<Option<i32>> {
     // If the plans directory doesn't exist yet (e.g. before `plan generate` runs),
     // skip pre-flight validation — the run path will report "No plans found".
     if !plans_dir.exists() {
-        return None;
+        return Ok(None);
     }
 
     let config_path = workdir.join("roko.toml");
@@ -2256,22 +2267,14 @@ fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Op
         None
     };
 
-    let report = match plan_validate::validate_plans_dir_with_workdir(
-        plans_dir,
-        models.as_ref(),
-        Some(workdir),
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            tracing::error!(error = %error, "plan validation failed");
-            return Some(1);
-        }
-    };
+    let report =
+        plan_validate::validate_plans_dir_with_workdir(plans_dir, models.as_ref(), Some(workdir))
+            .context("validate the plans before the run")?;
 
     // If no tasks.toml files were found, skip validation — the run path will
     // report "No plans found" with better context.
     if report.totals.plans_checked == 0 {
-        return None;
+        return Ok(None);
     }
 
     let refusal = report.as_refusal();
@@ -2305,7 +2308,7 @@ fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Op
         }
         eprintln!("{}", lines.join("\n"));
         tracing::error!(report = %plan_validate::render_text(&refusal), "plan validation failed — fix the errors above before running");
-        Some(1)
+        Ok(Some(1))
     }
 }
 
@@ -2345,8 +2348,8 @@ fn validate_view<'a>(
 /// task out, as in the plan-load gate (gap-29fe0a). The self-model's refine
 /// requests apply as they do there (gap-c0d709). Logs each finding with its
 /// task, rule and detail, and returns `Some(1)` when a task is blocked,
-/// before any agent starts.
-fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Option<i32> {
+/// before any agent starts, and the error when it cannot list the plans.
+fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Result<Option<i32>> {
     let mut config = std::fs::read_to_string(workdir.join("roko.toml"))
         .ok()
         .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
@@ -2358,13 +2361,8 @@ fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> O
         false,
     );
     let config = config.spec_quality;
-    let files = match plan_validate::collect_tasks_files(plans_dir) {
-        Ok(files) => files,
-        Err(error) => {
-            tracing::error!(error = %error, "spec gate: cannot list the plans to check");
-            return Some(1);
-        }
-    };
+    let files = plan_validate::collect_tasks_files(plans_dir)
+        .context("spec gate: list the plans to check")?;
     // A vacuous check (HF2) is refused here, before the run starts. The
     // red-on-base check (gap-0ee70b) runs once, in the plan-load gate every
     // run passes before its first dispatch (3231), so it is not repeated.
@@ -2385,9 +2383,9 @@ fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> O
         // On stderr as well as in the log: without `--verbose` an operator
         // sees no tracing output.
         roko_cli::spec_gate::log_blocked(&report);
-        Some(1)
+        Ok(Some(1))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -2395,6 +2393,9 @@ fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> O
 /// report when asked for and the workspace rungs when there are any.
 #[derive(serde::Serialize)]
 struct ValidateJson<'a> {
+    /// Whether the plans pass, as the exit code says (0 when they do): the
+    /// key every `validate` command's report has.
+    valid: bool,
     #[serde(flatten)]
     report: &'a plan_validate::ValidationReport,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2580,8 +2581,15 @@ pub(crate) fn cmd_plan_validate(
         .transpose()?
         .filter(|rungs| !rungs.rungs.is_empty());
 
+    // A hard fail fails the run only under --strict; a low score never does.
+    let spec_exit = spec_report
+        .as_ref()
+        .map_or(0, |spec_quality| spec_quality.exit_code(strict));
+    let exit = report.exit_code(strict).max(spec_exit);
+
     if json_output {
         let output = ValidateJson {
+            valid: exit == 0,
             report: &report,
             spec_quality: spec_report.as_ref(),
             red_on_base: red_on_base.as_ref(),
@@ -2611,8 +2619,8 @@ pub(crate) fn cmd_plan_validate(
         if let Some(red_on_base) = &red_on_base {
             println!("\n{}", red_on_base.render_text());
         }
-        if dag && let Some(exit) = print_dag_analysis(dir, false)? {
-            return Ok(exit);
+        if dag {
+            print_dag_analysis(dir, false)?;
         }
         if let Some(next) = plan_validate::next_command(&report, &view) {
             println!(
@@ -2621,83 +2629,78 @@ pub(crate) fn cmd_plan_validate(
             );
         }
     }
-    if json_output
-        && dag
-        && let Some(exit) = print_dag_analysis(dir, true)?
-    {
-        return Ok(exit);
+    if json_output && dag {
+        print_dag_analysis(dir, true)?;
     }
-    // A hard fail fails the run only under --strict; a low score never does.
-    let spec_exit = spec_report
-        .as_ref()
-        .map_or(0, |spec_quality| spec_quality.exit_code(strict));
-    Ok(report.exit_code(strict).max(spec_exit))
+    Ok(exit)
 }
 
 /// `plan validate --dag`: the plans' DAG, waves and critical path, after
-/// the lint output, as text or JSON. `Some(exit)` when it cannot load or
-/// order the plans.
-fn print_dag_analysis(dag_dir: &Path, json: bool) -> Result<Option<i32>> {
-    match roko_cli::runner::plan_loader::load_plans(dag_dir) {
-        Ok(loaded_plans) => {
-            match roko_cli::runner::plan_dag::CrossPlanDag::compute(&loaded_plans) {
-                Ok(plan_dag) => {
-                    let dag_summary = plan_dag.summary();
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&dag_summary)?);
-                    } else {
-                        println!("\nDAG Analysis");
-                        println!("============");
-                        println!(
-                            "Plans: {}   Tasks: {}   Edges: {}",
-                            dag_summary.total_plans,
-                            dag_summary.total_tasks,
-                            dag_summary.total_edges,
-                        );
-                        println!();
-                        for wave in &dag_summary.waves {
-                            println!(
-                                "Wave {} ({} plan{}, {} task{}):  {}",
-                                wave.index,
-                                wave.parallelism_width,
-                                if wave.parallelism_width == 1 { "" } else { "s" },
-                                wave.total_tasks,
-                                if wave.total_tasks == 1 { "" } else { "s" },
-                                wave.plan_ids.join(", "),
-                            );
-                        }
-                        if !dag_summary.critical_path.is_empty() {
-                            println!(
-                                "\nCritical path: {} (est. {} min)",
-                                dag_summary.critical_path.join(" -> "),
-                                dag_summary.critical_path_minutes,
-                            );
-                        }
-                        if !dag_summary.dangling_refs.is_empty()
-                            || !dag_summary.crate_overlaps.is_empty()
-                        {
-                            println!("\nWarnings:");
-                            for dangling in &dag_summary.dangling_refs {
-                                println!("  - {dangling}");
-                            }
-                            for overlap in &dag_summary.crate_overlaps {
-                                println!("  - {overlap}");
-                            }
-                        }
-                    }
-                    Ok(None)
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "DAG error");
-                    Ok(Some(EXIT_FAILURE))
-                }
+/// the lint output, as text or JSON. Plans it cannot load or order are the
+/// command's failure ([`plans_dag`]).
+fn print_dag_analysis(dag_dir: &Path, json: bool) -> Result<()> {
+    let dag_summary = plans_dag(dag_dir)?.summary();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&dag_summary)?);
+    } else {
+        println!("\nDAG Analysis");
+        println!("============");
+        println!(
+            "Plans: {}   Tasks: {}   Edges: {}",
+            dag_summary.total_plans, dag_summary.total_tasks, dag_summary.total_edges,
+        );
+        println!();
+        for wave in &dag_summary.waves {
+            println!(
+                "Wave {} ({} plan{}, {} task{}):  {}",
+                wave.index,
+                wave.parallelism_width,
+                if wave.parallelism_width == 1 { "" } else { "s" },
+                wave.total_tasks,
+                if wave.total_tasks == 1 { "" } else { "s" },
+                wave.plan_ids.join(", "),
+            );
+        }
+        if !dag_summary.critical_path.is_empty() {
+            println!(
+                "\nCritical path: {} (est. {} min)",
+                dag_summary.critical_path.join(" -> "),
+                dag_summary.critical_path_minutes,
+            );
+        }
+        if !dag_summary.dangling_refs.is_empty() || !dag_summary.crate_overlaps.is_empty() {
+            println!("\nWarnings:");
+            for dangling in &dag_summary.dangling_refs {
+                println!("  - {dangling}");
+            }
+            for overlap in &dag_summary.crate_overlaps {
+                println!("  - {overlap}");
             }
         }
-        Err(e) => {
-            tracing::error!(error = %e, "failed to load plans for DAG analysis");
-            Ok(Some(EXIT_FAILURE))
-        }
     }
+    Ok(())
+}
+
+/// The plans under `dir` and the cross-plan DAG they form, for `plan list
+/// --waves` and `plan validate --dag`. Plans that do not load, or that
+/// depend on each other in a cycle, are the command's failure.
+fn plans_dag(dir: &Path) -> Result<roko_cli::runner::plan_dag::CrossPlanDag> {
+    use roko_cli::cli_output::CommandFailure;
+
+    let plans = roko_cli::runner::plan_loader::load_plans(dir).map_err(|error| {
+        CommandFailure::new(format!(
+            "cannot load the plans in {}: {error:#}",
+            dir.display()
+        ))
+    })?;
+    let dag = roko_cli::runner::plan_dag::CrossPlanDag::compute(&plans).map_err(|error| {
+        CommandFailure::new(format!(
+            "the plans in {} cannot be ordered: {error}",
+            dir.display()
+        ))
+        .with_code("plan_cycle")
+    })?;
+    Ok(dag)
 }
 
 /// Format validation diagnostics for a tasks.toml file into a string context
@@ -2855,7 +2858,7 @@ async fn cmd_plan_run(cli: &Cli, args: PlanRunArgs) -> Result<i32> {
 
     // ── Mandatory validation: reject malformed plans before execution ──
     // Runs in both normal and `--dry-run` mode.
-    if let Some(exit_code) = validate_before_run(&resolved_plans_dir, &wd, args.no_holdout) {
+    if let Some(exit_code) = validate_before_run(&resolved_plans_dir, &wd, args.no_holdout)? {
         return Ok(exit_code);
     }
 
@@ -3374,12 +3377,15 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
             "the question is printed under the message: {text}"
         );
         assert_eq!(
-            validate_before_run(&plans, workspace.path(), false),
+            validate_before_run(&plans, workspace.path(), false).unwrap(),
             Some(1)
         );
 
         write_plan("");
-        assert_eq!(validate_before_run(&plans, workspace.path(), false), None);
+        assert_eq!(
+            validate_before_run(&plans, workspace.path(), false).unwrap(),
+            None
+        );
     }
 
     /// gap-9310eb: `plan run` refuses a plan before any agent starts on every
@@ -3431,15 +3437,21 @@ command = "grep -q '///' src/parser.rs"
             1,
         );
         assert_eq!(
-            validate_before_run(&reads, workspace.path(), false),
+            validate_before_run(&reads, workspace.path(), false).unwrap(),
             Some(1)
         );
         std::fs::create_dir_all(workspace.path().join("docs")).expect("docs dir");
         std::fs::write(workspace.path().join("docs/grammar.md"), "# Grammar\n").expect("doc");
-        assert_eq!(validate_before_run(&reads, workspace.path(), false), None);
+        assert_eq!(
+            validate_before_run(&reads, workspace.path(), false).unwrap(),
+            None
+        );
 
         let overlap = write_plan("overlap", "", 2);
-        assert_eq!(validate_before_run(&overlap, workspace.path(), false), None);
+        assert_eq!(
+            validate_before_run(&overlap, workspace.path(), false).unwrap(),
+            None
+        );
     }
 
     /// 3211: `plan run` refuses a plan whose verify step can never fail
@@ -3471,18 +3483,24 @@ verify = [{{ phase = "compile", command = "{command}" }}]
 
         write_plan("cargo check -p x || true");
         assert_eq!(
-            validate_before_run(&plans, workspace.path(), false),
+            validate_before_run(&plans, workspace.path(), false).unwrap(),
             Some(1)
         );
 
         let config = workspace.path().join("roko.toml");
         std::fs::write(&config, "[spec_quality]\nmode = \"off\"\n").expect("write roko.toml");
-        assert_eq!(validate_before_run(&plans, workspace.path(), false), None);
+        assert_eq!(
+            validate_before_run(&plans, workspace.path(), false).unwrap(),
+            None
+        );
         std::fs::remove_file(&config).expect("remove roko.toml");
 
         // Scores advise: a vague but checkable task still runs.
         write_plan("cargo test -p x --lib retry");
-        assert_eq!(validate_before_run(&plans, workspace.path(), false), None);
+        assert_eq!(
+            validate_before_run(&plans, workspace.path(), false).unwrap(),
+            None
+        );
     }
 
     /// gap-c0d709: `plan run`'s early spec check applies the self-model's
@@ -3529,7 +3547,10 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
         };
         write_plan("");
         set_mode("enforce");
-        assert_eq!(spec_gate_before_run(&plans, workspace.path(), false), None);
+        assert_eq!(
+            spec_gate_before_run(&plans, workspace.path(), false).unwrap(),
+            None
+        );
 
         // An earlier run's ledger: the plan-load gate's record, its
         // red-on-base check run, then the self-model's request.
@@ -3557,11 +3578,14 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
         std::fs::write(&ledger, format!("{records}{request}\n")).expect("add the request");
 
         assert_eq!(
-            spec_gate_before_run(&plans, workspace.path(), false),
+            spec_gate_before_run(&plans, workspace.path(), false).unwrap(),
             Some(1)
         );
         set_mode("advise");
-        assert_eq!(spec_gate_before_run(&plans, workspace.path(), false), None);
+        assert_eq!(
+            spec_gate_before_run(&plans, workspace.path(), false).unwrap(),
+            None
+        );
 
         // A non-goal refines the spec, which still scores below the record
         // the request was made on.
@@ -3570,6 +3594,9 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
         let early = check_plans(&[tasks.clone()], workspace.path(), &settings, &none);
         assert!(early.decisions[0].score < at_load.decisions[0].score);
         set_mode("enforce");
-        assert_eq!(spec_gate_before_run(&plans, workspace.path(), false), None);
+        assert_eq!(
+            spec_gate_before_run(&plans, workspace.path(), false).unwrap(),
+            None
+        );
     }
 }

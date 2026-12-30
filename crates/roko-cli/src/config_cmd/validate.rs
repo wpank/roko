@@ -20,13 +20,108 @@ use std::time::Duration;
 
 const VALIDATION_REACHABILITY_TIMEOUT_SECS: u64 = 2;
 
+/// What `roko config validate` found in a `roko.toml`: under `--json`, the
+/// report every `validate` command prints, `{"valid", "path", "errors",
+/// "warnings"}`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConfigValidation {
+    /// Whether the file passes: no phase failed, and the semantic phase
+    /// found no error. Warnings do not fail it.
+    pub valid: bool,
+    /// The file checked.
+    pub path: String,
+    /// What fails it: the failed phase's errors, or the semantic errors.
+    pub errors: Vec<String>,
+    /// The warnings of the semantic phase, the settings `plan run` ignores
+    /// included, as the text's `Result:` line counts them.
+    pub warnings: Vec<String>,
+}
+
+/// `roko config validate`: check the active `roko.toml`
+/// ([`validate_config`]) and print the report, as text line by line or,
+/// with `json`, as a [`ConfigValidation`] at the end. Returns the exit code:
+/// 0 when the file is valid, 1 when it is not. A file that cannot be found
+/// or read is an error.
+pub async fn cmd_validate(workdir: &Path, quick: bool, json: bool) -> Result<i32> {
+    let validation = validate_config(workdir, quick, !json).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&validation)?);
+    }
+    Ok(if validation.valid {
+        crate::exit_codes::EXIT_SUCCESS
+    } else {
+        crate::exit_codes::EXIT_FAILURE
+    })
+}
+
+/// Where the phase report goes: printed line by line as the check runs, or
+/// left out when the caller prints the [`ConfigValidation`] instead.
+struct PhaseReport {
+    print: bool,
+}
+
+impl PhaseReport {
+    fn line(&self, line: impl std::fmt::Display) {
+        if self.print {
+            println!("{line}");
+        }
+    }
+
+    fn phase(&self, label: &str, ok: bool) {
+        let symbol = if ok { "✓" } else { "✗" };
+        self.line(format_args!("{label:.<32} {symbol}"));
+    }
+
+    /// A phase that failed: its errors, and the result line.
+    fn failed(&self, label: &str, path: &Path, errors: Vec<String>) -> ConfigValidation {
+        self.phase(label, false);
+        for error in &errors {
+            self.line(format_args!("  ✗ {error}"));
+        }
+        self.line("");
+        if errors.len() == 1 {
+            self.line("Result: 0 warnings, 1 error");
+        } else {
+            self.line(format_args!("Result: 0 warnings, {} errors", errors.len()));
+        }
+        ConfigValidation {
+            valid: false,
+            path: path.display().to_string(),
+            errors,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn warning_section(&self, label: &str, warnings: &[String]) {
+        if warnings.is_empty() {
+            return;
+        }
+        self.line(format_args!("  {label}:"));
+        for warning in warnings {
+            self.line(format_args!("    ⚠ {warning}"));
+        }
+    }
+
+    fn semantic_result(&self, label: &str, errors: &[String]) {
+        if errors.is_empty() {
+            self.line(format_args!("  ✓ {label}"));
+            return;
+        }
+        for error in errors {
+            self.line(format_args!("  ✗ {error}"));
+        }
+    }
+}
+
 /// Validate the active `roko.toml` in phases: syntax, config paths, secrets,
 /// schema, the core loader's invariants, and semantics, which include the
 /// settings `plan run` ignores. It is roko's one config health check
 /// (find-026cb8): `roko config doctor` and `roko config providers validate`
 /// run it too. `quick` leaves out the network probes of the providers' base
-/// URLs, the only part that is not offline.
-pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
+/// URLs, the only part that is not offline. With `print`, each phase's
+/// report is printed as it ends.
+pub async fn validate_config(workdir: &Path, quick: bool, print: bool) -> Result<ConfigValidation> {
+    let out = PhaseReport { print };
     let paths = resolve_paths(workdir);
     let config_path = validate_config_path(&paths, workdir)?;
     let text = match fs::read_to_string(&config_path) {
@@ -44,52 +139,42 @@ pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
     let parsed_value = match toml::from_str::<toml::Value>(&text) {
         Ok(v) => v,
         Err(err) => {
-            print_phase_status("Phase 1: TOML syntax", false);
-            println!("  ✗ {err}");
-            println!();
-            println!("Result: 0 warnings, 1 error");
-            return Err(anyhow!("config validation failed"));
+            return Ok(out.failed("Phase 1: TOML syntax", &config_path, vec![err.to_string()]));
         }
     };
-    print_phase_status("Phase 1: TOML syntax", true);
+    out.phase("Phase 1: TOML syntax", true);
 
     // Phase 1b: validate all TOML paths against the RokoConfig schema.
     // Unknown paths are errors in `roko config validate`.
     let path_diagnostics = roko_core::config::loader::validate_known_config_paths(&parsed_value);
     if !path_diagnostics.is_empty() {
-        print_phase_status("Phase 1b: Config path validation", false);
-        for diag in &path_diagnostics {
-            println!("  ✗ {}: {}", config_path.display(), diag.message);
-        }
-        println!();
-        println!("Result: 0 warnings, {} errors", path_diagnostics.len());
-        return Err(anyhow!("config validation failed"));
+        let errors = path_diagnostics
+            .iter()
+            .map(|diag| format!("{}: {}", config_path.display(), diag.message))
+            .collect();
+        return Ok(out.failed("Phase 1b: Config path validation", &config_path, errors));
     }
-    print_phase_status("Phase 1b: Config path validation", true);
+    out.phase("Phase 1b: Config path validation", true);
 
     // Phase 1c: the loader refuses a config file agents can read while it
     // holds a secret, so validation does too.
     let secrets = roko_core::config::loader::refuse_readable_secrets(&config_path, &parsed_value);
     if let Err(err) = secrets {
-        print_phase_status("Phase 1c: Secrets", false);
-        println!("  ✗ {err}");
-        println!();
-        println!("Result: 0 warnings, 1 error");
-        return Err(anyhow!("config validation failed"));
+        return Ok(out.failed("Phase 1c: Secrets", &config_path, vec![err.to_string()]));
     }
-    print_phase_status("Phase 1c: Secrets", true);
+    out.phase("Phase 1c: Secrets", true);
 
     let config = match toml::from_str::<RokoConfig>(&text) {
         Ok(config) => config,
         Err(err) => {
-            print_phase_status("Phase 2: Schema validation", false);
-            println!("  ✗ {err}");
-            println!();
-            println!("Result: 0 warnings, 1 error");
-            return Err(anyhow!("config validation failed"));
+            return Ok(out.failed(
+                "Phase 2: Schema validation",
+                &config_path,
+                vec![err.to_string()],
+            ));
         }
     };
-    print_phase_status("Phase 2: Schema validation", true);
+    out.phase("Phase 2: Schema validation", true);
 
     // Phase 2b: the core loader, which every command loads roko.toml
     // through. It merges the global config and env overrides and then
@@ -98,15 +183,15 @@ pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
     let effective = match load_like_commands(&config_path, config.clone()) {
         Ok(effective) => effective,
         Err(err) => {
-            print_phase_status("Phase 2b: Loader invariants", false);
-            println!("  ✗ {err:#}");
-            println!();
-            println!("Result: 0 warnings, 1 error");
-            return Err(anyhow!("config validation failed"));
+            return Ok(out.failed(
+                "Phase 2b: Loader invariants",
+                &config_path,
+                vec![format!("{err:#}")],
+            ));
         }
     };
-    print_phase_status("Phase 2b: Loader invariants", true);
-    println!(
+    out.phase("Phase 2b: Loader invariants", true);
+    out.line(format_args!(
         "  {}: config_version {} (roko reads up to {CURRENT_CONFIG_VERSION}), schema_version {} \
          (up to {CURRENT_SCHEMA_VERSION}); with the global config, {} providers and {} models",
         config_path.display(),
@@ -114,7 +199,7 @@ pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
         config.schema_version,
         effective.effective_providers().len(),
         effective.effective_models().len(),
-    );
+    ));
 
     let client = if quick {
         None
@@ -143,18 +228,18 @@ pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
         .collect();
 
     if quick {
-        println!("Phase 3: Semantic validation (offline: no provider is probed):");
+        out.line("Phase 3: Semantic validation (offline: no provider is probed):");
     } else {
-        println!("Phase 3: Semantic validation:");
+        out.line("Phase 3: Semantic validation:");
     }
-    print_warning_section("Schema warnings", &report.schema_warnings);
-    print_warning_section("Field warnings", &report.field_warnings);
-    print_warning_section("Migration warnings", &report.migration_warnings);
-    print_warning_section("Settings `plan run` ignores", &report.ignored_settings);
-    print_semantic_result("API key env vars are set", &report.api_key_errors);
+    out.warning_section("Schema warnings", &report.schema_warnings);
+    out.warning_section("Field warnings", &report.field_warnings);
+    out.warning_section("Migration warnings", &report.migration_warnings);
+    out.warning_section("Settings `plan run` ignores", &report.ignored_settings);
+    out.semantic_result("API key env vars are set", &report.api_key_errors);
 
-    println!();
-    println!(
+    out.line("");
+    out.line(format_args!(
         "Summary: schema {} warnings, field {} warnings, migration {} warnings, {} ignored \
          settings, {} errors",
         report.schema_warning_count(),
@@ -162,18 +247,26 @@ pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
         report.migration_warning_count(),
         report.ignored_settings.len(),
         report.error_count()
-    );
-    println!(
+    ));
+    out.line(format_args!(
         "Result: {} warnings, {} errors",
         report.warning_count(),
         report.error_count()
-    );
+    ));
 
-    if report.error_count() == 0 {
-        Ok(())
-    } else {
-        Err(anyhow!("config validation failed"))
-    }
+    Ok(ConfigValidation {
+        valid: report.error_count() == 0,
+        path: config_path.display().to_string(),
+        warnings: report
+            .schema_warnings
+            .iter()
+            .chain(&report.field_warnings)
+            .chain(&report.migration_warnings)
+            .chain(&report.ignored_settings)
+            .cloned()
+            .collect(),
+        errors: report.api_key_errors,
+    })
 }
 
 /// Check prospective `roko.toml` text before a command writes it to `path`.
@@ -252,33 +345,6 @@ pub(super) fn validate_config_path(paths: &ConfigPaths, workdir: &Path) -> Resul
     }
 
     Err(anyhow!("no roko.toml found to validate"))
-}
-
-fn print_phase_status(label: &str, ok: bool) {
-    let symbol = if ok { "✓" } else { "✗" };
-    println!("{label:.<32} {symbol}");
-}
-
-fn print_warning_section(label: &str, warnings: &[String]) {
-    if warnings.is_empty() {
-        return;
-    }
-
-    println!("  {label}:");
-    for warning in warnings {
-        println!("    ⚠ {warning}");
-    }
-}
-
-fn print_semantic_result(label: &str, errors: &[String]) {
-    if errors.is_empty() {
-        println!("  ✓ {label}");
-        return;
-    }
-
-    for error in errors {
-        println!("  ✗ {error}");
-    }
 }
 
 fn legacy_layout_warning(config: &RokoConfig) -> Option<String> {
@@ -615,9 +681,14 @@ scheduled_cron = "invalid cron"
         )
         .unwrap();
 
-        let err = cmd_validate(dir.path(), false).await.unwrap_err();
+        let validation = validate_config(dir.path(), false, false).await.unwrap();
 
-        assert_eq!(err.to_string(), "config validation failed");
+        assert!(!validation.valid, "{validation:?}");
+        assert_eq!(validation.errors.len(), 1, "{validation:?}");
+        assert_eq!(
+            cmd_validate(dir.path(), false, true).await.unwrap(),
+            crate::exit_codes::EXIT_FAILURE
+        );
     }
 
     /// bug-8465a2: `config validate` passed budget tables the core loader
@@ -647,10 +718,9 @@ scheduled_cron = "invalid cron"
 
             let loaded = roko_core::config::loader::load_config_file(&path, &loader_options);
             assert_eq!(loaded.is_ok(), valid, "loader on {budget:?}: {loaded:?}");
-            let validated = cmd_validate(dir.path(), false).await;
+            let validated = validate_config(dir.path(), false, false).await.unwrap();
             assert_eq!(
-                validated.is_ok(),
-                valid,
+                validated.valid, valid,
                 "config validate on {budget:?}: {validated:?}"
             );
         }

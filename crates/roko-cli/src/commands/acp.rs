@@ -66,7 +66,9 @@ pub(crate) fn run_and_exit(cli: &Cli, args: &AcpArgs) -> ! {
         {
             Ok(rt) => rt,
             Err(e) => {
-                tracing::error!(%e, "failed to build Tokio runtime for ACP");
+                // No tracing subscriber is installed yet: stderr is the only
+                // place this can be seen.
+                eprintln!("error: build the Tokio runtime for ACP: {e}");
                 std::process::exit(EXIT_FAILURE);
             }
         };

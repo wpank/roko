@@ -89,16 +89,13 @@ pub(crate) async fn cmd_replay(cli: &Cli, args: ReplayArgs) -> Result<i32> {
             Ok(REPLAY_EXIT_SUCCESS)
         }
         ReplayResult::Err(err) => {
-            let exit_code = err.exit_code();
-            match output_format {
-                ReplayFormat::Json => {
-                    println!("{}", err.to_json());
-                }
-                ReplayFormat::Tree => {
-                    tracing::error!(error = %err.to_text(), "replay error");
-                }
+            let failure = anyhow::Error::from(roko_cli::cli_output::CommandFailure::from(err));
+            // `--format json` asks for JSON as `--json` does, and `main`
+            // knows only `--json`: report the failure as JSON here.
+            if matches!(output_format, ReplayFormat::Json) && !cli.json {
+                return Ok(roko_cli::cli_output::report_error(&failure, true));
             }
-            Ok(exit_code)
+            Err(failure)
         }
     }
 }

@@ -169,9 +169,8 @@ pub use rate_limit::{
     RateLimitError,
 };
 pub use roko_core::{
-    BUILTIN_ROLE_POLICY_MANIFEST_PATH, BUILTIN_ROLE_POLICY_MANIFEST_TOML,
-    MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy, RolePolicyManifest,
-    RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
+    BUILTIN_ROLE_POLICY_MANIFEST_TOML, MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy,
+    RolePolicyManifest, RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
 };
 pub use runtime_events::AgentRuntimeEvent;
 pub use safety::{

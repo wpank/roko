@@ -3,9 +3,11 @@
 //! an agent works in.
 //!
 //! The vault root is `$ROKO_AUDIT_HOME`, else `~/.roko/audit`. It holds one
-//! `<workspace_id>/` directory per workspace, mode 0700, with the subpaths
-//! [`VAULT_SUBDIRS`]. It is not the workspace's agent-readable `.roko/audit/`
-//! log (roko-runtime's `messages.jsonl` and the redacted audit mirror), so
+//! `<workspace_id>/` directory per workspace, mode 0700, with the
+//! subdirectories `keys/`, `ledger/`, `hidden/`, `incidents/` and
+//! `worktrees/` ([`AuditVault::keys_dir`] and its siblings). It is not the
+//! workspace's agent-readable `.roko/audit/` log (roko-runtime's
+//! `messages.jsonl` and the redacted audit mirror), so
 //! [`AuditVault::resolve`] refuses a vault inside the workspace root (its
 //! `.roko/worktrees` included) and one under a `HOME` that is the workdir,
 //! where `~/.roko/audit` is the workspace's own `.roko/audit` (the case
@@ -18,9 +20,6 @@ use std::path::{Component, Path, PathBuf};
 
 /// The environment variable that names the vault root.
 pub const AUDIT_HOME_ENV: &str = "ROKO_AUDIT_HOME";
-
-/// The subdirectories of a workspace's vault directory.
-pub const VAULT_SUBDIRS: [&str; 5] = ["keys", "ledger", "hidden", "incidents", "worktrees"];
 
 /// Why the vault cannot be used.
 #[derive(Debug, thiserror::Error)]

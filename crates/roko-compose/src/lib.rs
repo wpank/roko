@@ -80,8 +80,8 @@ pub use dreams_functor::{DreamConsumptionReport, DreamOutputConsumer, DreamsFunc
 #[cfg(feature = "cross-cut-functors")]
 pub use error::ComposeError;
 pub use foraging::{
-    MultiPatchForager, RetrievalSignal, SourceForagingProfile, estimate_context_sufficiency,
-    should_stop_searching, social_foraging_boost,
+    MultiPatchForager, RetrievalSignal, SourceForagingProfile, should_stop_searching,
+    social_foraging_boost,
 };
 pub use gate_feedback::{GateFeedback, MAX_GATE_FEEDBACK_LINES};
 #[cfg(feature = "cross-cut-functors")]
@@ -107,7 +107,7 @@ pub use role_prompts::{
 };
 #[cfg(feature = "cross-cut-functors")]
 pub use safety_functor::SafetyFunctor;
-pub use scorer::{ActiveInferenceScorer, GoalDirectedHeuristicScorer, SectionScorer};
+pub use scorer::{GoalDirectedHeuristicScorer, SectionScorer};
 pub use strategy::CompositionStrategy;
 pub use system_prompt_builder::{FILE_CONTEXT_HEADING, SystemPromptBuilder};
 pub use token_counter::TokenCounter;

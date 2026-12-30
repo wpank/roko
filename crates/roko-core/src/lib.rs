@@ -217,8 +217,6 @@ pub mod traits;
 pub mod trigger;
 pub mod usage;
 pub mod verdict;
-/// P4-15: Webhook alerting for critical Inbox items.
-pub mod webhook_alert;
 /// Relay envelopes, room names, recovery, and backpressure contracts.
 pub mod wire_protocol;
 
@@ -301,13 +299,12 @@ pub use foundation::{
 pub use groups::{
     AssignmentStrategy, CoordinationMode, Group, GroupConfig, GroupContextBidder, GroupEvent,
     GroupId, GroupInvitation, GroupMember, GroupPheromone, InvitationId, InvitationStatus,
-    InviteRequest, InviteResponse, KnowledgePolicy, LeaderConfig, MemberPermissions, MemberRole,
-    PheromoneDeposit, PheromoneFieldSummary, PheromoneQuery, TaskAssignment, TaskCompletion,
+    InviteRequest, InviteResponse, KnowledgePolicy, MemberPermissions, MemberRole, TaskCompletion,
 };
 pub use hash::ContentHash;
 pub use heartbeat::{
     AgentEndpoints, DEFAULT_HEARTBEAT_INTERVAL_SECS, HEARTBEAT_RING_CAPACITY, HeartbeatPayload,
-    NetworkStats, SenderInfo,
+    NetworkStats,
 };
 pub use immune::{
     AnomalyScore, DEFAULT_QUARANTINE_VAULT_CAPACITY, ImmuneAssessment, ImmuneContainment,
@@ -315,7 +312,7 @@ pub use immune::{
     IncidentLink, IncidentRelation, MAX_QUARANTINE_VAULT_BYTES, QuarantineDecision,
     QuarantineEntry, QuarantineStatus, QuarantineVault, ResponseAction, ThreatSeverity,
 };
-pub use kind::{Kind, KindEntry, KindRegistry};
+pub use kind::Kind;
 pub use language::{Import, ImportKind, LanguageProvider, Symbol, SymbolKind, Visibility};
 pub use layout::{LayoutVersion, RokoLayout};
 pub use metric::{ConfigHash, Headlines, TaskMetric, compute_headlines};
@@ -323,29 +320,28 @@ pub use operating_frequency::{
     OperatingFrequency, OperatingFrequencyAffect, OperatingFrequencyScheduleContext,
     OperatingFrequencyScheduler,
 };
-pub use phase::{FailureKind, PhaseKind, PlanPhase, is_monotonic_progression, valid_transitions};
+pub use phase::{FailureKind, PhaseKind, PlanPhase, valid_transitions};
 pub use plan_mutation::{
     MutablePlanV1, MutableTaskV1, MutationAuthorKind, MutationAuthorV1, MutationEvidenceV1,
     PlanMutationErrorV1, PlanMutationOpV1, PlanMutationResultV1, PlanMutationV1, apply_mutation,
     canonical_fingerprint,
 };
 pub use policy_manifest::{
-    BUILTIN_ROLE_POLICY_MANIFEST_PATH, BUILTIN_ROLE_POLICY_MANIFEST_TOML,
-    CURRENT_POLICY_MANIFEST_SCHEMA_VERSION, CapabilityDeclaration, ContextPolicyRef,
-    EffectiveCapabilities, FallbackBehavior, GateExpectation, InclusionMode, InclusionRule,
-    MANIFEST_BACKED_BUILTIN_ROLE_IDS, ManifestError, ManifestLookupError, ManifestValidationError,
-    OutputFormat, OutputSchemaExpectation, PolicyProvenance, PromptBudgetPolicy, PromptPolicy,
-    PromptPolicySection, PromptSectionSource, RolePolicyManifest, RoleProfile, RoleSafetyPolicy,
-    SectionBudget, ToolCapabilityPolicy, intersect_capabilities,
+    BUILTIN_ROLE_POLICY_MANIFEST_TOML, CURRENT_POLICY_MANIFEST_SCHEMA_VERSION,
+    CapabilityDeclaration, ContextPolicyRef, EffectiveCapabilities, FallbackBehavior,
+    GateExpectation, InclusionMode, InclusionRule, MANIFEST_BACKED_BUILTIN_ROLE_IDS, ManifestError,
+    ManifestLookupError, ManifestValidationError, OutputFormat, OutputSchemaExpectation,
+    PolicyProvenance, PromptBudgetPolicy, PromptPolicy, PromptPolicySection, PromptSectionSource,
+    RolePolicyManifest, RoleProfile, RoleSafetyPolicy, SectionBudget, ToolCapabilityPolicy,
+    intersect_capabilities,
 };
 pub use prediction::{
-    AccuracyStats, CalibrationStats, CalibrationTracker, ChainCondition, ChainMetric,
-    ChainQueryPayload, ChainTarget, ChangeContext, CodingMetric, CodingQueryPayload, CodingScope,
-    ExponentialMovingAverage, OperationsMetric, OperationsQueryPayload, Oracle, OracleDomain,
-    OracleQuery, PredictedValue, Prediction, PredictionAccuracy, PredictionCalibrationSource,
-    PredictionCalibrationSummary, PredictionInterval, PredictionOutcome, PredictionPolicy,
-    PredictionProvenance, PredictionStore, PredictiveScorer, QueryPayload, ResearchMetric,
-    ResearchQueryPayload, ResidualCorrector, SourceReference,
+    ChainCondition, ChainMetric, ChainQueryPayload, ChainTarget, ChangeContext, CodingMetric,
+    CodingQueryPayload, CodingScope, OperationsMetric, OperationsQueryPayload, Oracle,
+    OracleDomain, OracleQuery, PredictedValue, Prediction, PredictionAccuracy,
+    PredictionCalibrationSource, PredictionCalibrationSummary, PredictionInterval,
+    PredictionOutcome, PredictionPolicy, PredictionProvenance, PredictiveScorer, QueryPayload,
+    ResearchMetric, ResearchQueryPayload, SourceReference,
 };
 pub use project::{
     DetectedBuildSystem, Language, ProjectInfo, detect_from_files,
@@ -385,9 +381,9 @@ pub use dashboard_snapshot::{
     SnapshotStats, TrendBucket, TrendBuckets,
 };
 pub use job::{
-    CreateJobRequest, FileJobStore, JobError, JobEvaluation, JobExecutionMode, JobExecutionService,
-    JobFilter, JobGateResult, JobPriority, JobProgressEntry, JobStats, JobStatus, JobSubmission,
-    JobTransitionReceipt, JobType, LegacyMigrationDiagnostic, MalformedJobFile, MarketplaceJob,
+    CreateJobRequest, FileJobStore, JobError, JobExecutionMode, JobExecutionService, JobFilter,
+    JobPriority, JobProgressEntry, JobStats, JobStatus, JobTransitionReceipt, JobType,
+    LegacyMigrationDiagnostic, MalformedJobFile, MarketplaceJob,
 };
 pub use lens_registry::{LensConfig, LensRegistration, LensRegistry, parse_scope};
 pub use namespace::{

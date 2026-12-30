@@ -202,17 +202,6 @@ impl DiagnosticReport {
             .any(|f| f.severity == DiagnosticSeverity::Error)
     }
 
-    /// Returns `true` if any finding has [`DiagnosticSeverity::Warning`] or higher.
-    #[must_use]
-    pub fn has_warnings_or_errors(&self) -> bool {
-        self.findings.iter().any(|f| {
-            matches!(
-                f.severity,
-                DiagnosticSeverity::Warning | DiagnosticSeverity::Error
-            )
-        })
-    }
-
     /// Count of findings at each severity level.
     #[must_use]
     pub fn severity_counts(&self) -> (usize, usize, usize) {

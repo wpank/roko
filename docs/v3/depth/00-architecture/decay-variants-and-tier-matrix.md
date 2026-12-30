@@ -83,7 +83,6 @@ smooth, continuous, and approaches zero asymptotically but never reaches it.
 | Constant | Half-life | Use |
 |---|---|---|
 | `Decay::THREAT` | 2 hours (7,200,000 ms) | Threat pheromone |
-| `Decay::OPPORTUNITY` | 4 hours (14,400,000 ms) | Opportunity pheromone |
 | `Decay::WISDOM` | 24 hours (86,400,000 ms) | Wisdom pheromone |
 | `Decay::GATE_VERDICT` | 24 hours (86,400,000 ms) | Verdict signals |
 

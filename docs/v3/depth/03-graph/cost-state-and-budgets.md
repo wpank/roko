@@ -100,7 +100,6 @@ in a `Mutex<Vec<NodeCost>>` for reporting.
 | `cost_usd()` | Total cost in USD (converted from microdollars) |
 | `elapsed()` | Wall-clock time since `start_time` |
 | `remaining_cost_usd()` | `max_cost_usd - cost_usd()`, if limit configured |
-| `remaining_time()` | `deadline - elapsed()`, if deadline configured |
 | `breakdown()` | `Vec<NodeCost>` with per-node token/cost/duration |
 
 ### No Limits

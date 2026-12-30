@@ -17,10 +17,6 @@ use crate::agent::{AgentRole, ToolPermissions};
 /// Current role/prompt manifest schema version.
 pub const CURRENT_POLICY_MANIFEST_SCHEMA_VERSION: u32 = 1;
 
-/// Repository path for the built-in role manifest shipped with this runtime.
-pub const BUILTIN_ROLE_POLICY_MANIFEST_PATH: &str =
-    "crates/roko-core/src/builtin_roles/core_roles.toml";
-
 /// Built-in manifest-backed roles used by self-hosting flows.
 pub const MANIFEST_BACKED_BUILTIN_ROLE_IDS: [&str; 6] = [
     "strategist",

@@ -33,7 +33,7 @@ name in the source code. `Engram` is a re-export alias retained so that existing
 | Backward-compat re-export | `crates/roko-core/src/engram.rs` | `pub use crate::signal::*` |
 | Pulse and graduation | `crates/roko-core/src/pulse.rs` | Transport record, `Pulse::graduate` path, `TopicFilter`, `PolicyOutputs` |
 | Score | `crates/roko-core/src/score.rs` | 7-axis Score struct with 6-factor effective formula |
-| Kind | `crates/roko-core/src/kind.rs` | 28 built-in variants + `Compound` + `Custom`, `KindRegistry` |
+| Kind | `crates/roko-core/src/kind.rs` | 28 built-in variants + `Compound` + `Custom` |
 | Decay | `crates/roko-core/src/decay.rs` | 4 variants: None, HalfLife, Ttl, Ebbinghaus |
 | Provenance | `crates/roko-core/src/provenance.rs` | Typed `Taint` enum, `TaintLevel` lattice, `TrustOriginTaintLevel`, coherence checks |
 | Body | `crates/roko-core/src/body.rs` | 4 variants: Empty, Text, Json, Bytes (base64 serde) |
@@ -447,8 +447,7 @@ pub enum Kind {
 The enum is `#[non_exhaustive]`, meaning new variants can be added without breaking
 downstream implementations. For domain-specific kinds that do not belong in the core
 enum, use `Kind::Custom("com.example.widget".into())` with reverse-DNS prefixes to
-avoid collisions. Custom kinds can be validated and given parent-child hierarchy
-through the `KindRegistry`.
+avoid collisions.
 
 ### 5.2 Compound Kinds
 
@@ -698,7 +697,6 @@ by `Store::prune()`.
 | Constant | Value | Duration |
 |----------|-------|----------|
 | `Decay::THREAT` | 7,200,000 ms | 2 hours |
-| `Decay::OPPORTUNITY` | 14,400,000 ms | 4 hours |
 | `Decay::WISDOM` | 86,400,000 ms | 24 hours |
 | `Decay::GATE_VERDICT` | 86,400,000 ms | 24 hours |
 
@@ -1331,7 +1329,7 @@ Detailed sub-topics are organized under `docs/v3/depth/01-signal/`:
 | File | Topic |
 |------|-------|
 | `01-content-hash.md` | ContentHash internals, BLAKE3 choice, comparison with IPFS CIDs and Git objects |
-| `02-kind-system.md` | Kind enum, KindRegistry, Compound kinds, extensibility |
+| `02-kind-system.md` | Kind enum, Compound kinds, extensibility |
 | `03-score-7-axis.md` | Full Score specification, effective formula derivation, algebra |
 | `04-decay-variants.md` | Decay enum, mathematical models, pheromone constants |
 | `05-provenance.md` | Provenance, Taint, TaintLevel lattice, TrustOriginTaintLevel, IFC |

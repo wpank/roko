@@ -193,7 +193,6 @@ pub use compile_errors::{
 pub use diff_gate::{DiffAnalysis, DiffGate, DiffPayload, analyze_diff};
 pub use error_patterns::{
     FailurePatternRecord, error_key, extract_error_digest, records_from_classification,
-    records_from_parsed_review_verdict,
 };
 pub use fact_check::{FactCheckGate, SearchHit, SearchOracle};
 pub use feedback::{FeedbackItem, GateFeedback, Severity, feedback_for_agent};

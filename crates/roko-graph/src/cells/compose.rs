@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Node, NodeOutput};
+use crate::types::NodeOutput;
 
 /// Configuration for a ComposeCell.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -69,12 +69,6 @@ impl ComposeCell {
     /// Create a new ComposeCell with the given config.
     pub fn new(config: ComposeCellConfig) -> Self {
         Self { config }
-    }
-
-    /// Create from a graph Node definition.
-    pub fn from_node(node: &Node) -> Self {
-        let config = ComposeCellConfig::from_node_config(&node.config);
-        Self::new(config)
     }
 
     /// Execute this cell: substitute variables into template, return assembled text.

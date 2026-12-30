@@ -140,13 +140,6 @@ impl MemberPermissions {
         write: true,
         execute: true,
     };
-
-    /// Read-only observer permissions.
-    pub const READ_ONLY: Self = Self {
-        read: true,
-        write: false,
-        execute: false,
-    };
 }
 
 impl Default for MemberPermissions {
@@ -280,14 +273,6 @@ pub struct InviteResponse {
     pub group_id: GroupId,
 }
 
-/// Leader-follower assignment configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LeaderConfig {
-    pub leader_agent: String,
-    pub assignment_strategy: AssignmentStrategy,
-    pub max_concurrent_tasks: usize,
-}
-
 /// Built-in leader assignment strategy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -318,17 +303,6 @@ impl FromStr for AssignmentStrategy {
     }
 }
 
-/// Task assignment published to the coordination room.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskAssignment {
-    pub task_id: String,
-    pub assigned_to: String,
-    pub assigned_by: String,
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<DateTime<Utc>>,
-}
-
 /// Task completion published to the coordination room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCompletion {
@@ -350,33 +324,6 @@ pub struct GroupPheromone {
     #[serde(default)]
     pub metadata: serde_json::Value,
     pub deposited_at: DateTime<Utc>,
-}
-
-/// Request to deposit a group pheromone.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PheromoneDeposit {
-    pub group_id: GroupId,
-    pub signal_type: String,
-    #[serde(default)]
-    pub metadata: serde_json::Value,
-}
-
-/// Filter for querying a pheromone field.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PheromoneQuery {
-    pub group_id: GroupId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signal_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_balance: Option<f64>,
-}
-
-/// Summary of the active pheromone field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PheromoneFieldSummary {
-    pub group_id: GroupId,
-    pub count: usize,
-    pub types: Vec<String>,
 }
 
 /// Bid weights used when group context competes for prompt space.

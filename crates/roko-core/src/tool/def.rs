@@ -146,18 +146,6 @@ impl ToolPermission {
         }
     }
 
-    /// A tool that needs read + write + exec (e.g. `multi_edit` + post-hook).
-    #[must_use]
-    pub const fn writes_and_executes() -> Self {
-        Self {
-            read: true,
-            write: true,
-            exec: true,
-            git: false,
-            network: false,
-        }
-    }
-
     /// A tool that needs git (e.g. branch protection, merge-resolver).
     #[must_use]
     pub const fn git_ops() -> Self {

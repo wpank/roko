@@ -108,9 +108,9 @@ pub use workspace::{
 
 // Re-export approval, control, and cancellation ports (#255).
 pub use control::{
-    ApprovalRequestV1, ApprovalResolution, CONTROL_EXTENSION_NAME, CONTROL_EXTENSION_VERSION,
-    ControlCommandKind, ControlEffect, ControlReceiptV1, ControlSnapshot, ExecutionControlService,
-    FinalizationIntent, ReceiptStatus, build_approval_request,
+    ApprovalRequestV1, ApprovalResolution, ControlCommandKind, ControlEffect, ControlReceiptV1,
+    ControlSnapshot, ExecutionControlService, FinalizationIntent, ReceiptStatus,
+    build_approval_request,
 };
 
 // Re-export graph-layer replan mutation adapter (#252).

@@ -14,6 +14,9 @@ last_verified = 2026-12-28
 source = "found while fixing flaky-tests FLK-04 (refactor round 3, 2026-12-28)"
 anchors = ["crates/roko-cli/tests/serve_lifecycle.rs::free_port", "crates/roko-cli/src/serve_lifecycle.rs::free_test_port"]
 links = { depends_on = [], blocks = [], related = ["bug-90043a"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -qF -e 'fn free_port(' -e 'fn free_test_port(' crates/roko-cli/tests/serve_lifecycle.rs crates/roko-cli/src/serve_lifecycle.rs && grep -q 'struct ClaimedPort' crates/roko-cli/tests/serve_lifecycle.rs && cargo test -p roko-cli --test serve_lifecycle && cargo test -p roko-cli --lib -- serve_lifecycle::tests::restart_keeps"
 +++
 
 ## Problem

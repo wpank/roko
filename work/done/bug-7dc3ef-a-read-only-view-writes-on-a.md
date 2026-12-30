@@ -2,16 +2,16 @@
 id = "bug-7dc3ef"
 kind = "bug"
 title = "A read-only view writes on a fresh day: roko's daily file log creates .roko/roko.log.<date> at startup for every command, roko plan status included"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-11-13
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "4f7b82cd8"
 source = "round v8 guide-v8's read-only check of roko-item10a on a clone"
 discovered_from = "agent:guide-v8 (round v8)"
 anchors = ["crates/roko-cli/src/main.rs::init_tracing"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-399240", "bug-62760a"], 
 
 [[verify]]
 command = "grep -rqw 'fn a_read_only_view_creates_no_day_log_file' crates/roko-cli/ && cargo test -p roko-cli a_read_only_view_creates_no_day_log_file"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:10:40Z"
+commit = "610d7c20c"
+forced = false
+evidence = "610d7c20c: the CLI file log (roko_cli::file_log::DailyFileLog behind init_tracing) opens the day file, and creates a missing .roko private, on the first line logged, not at startup, and drops lines instead of panicking when it cannot open the file. Red first on the old binary: cli_fallback a_read_only_view_creates_no_day_log_file found roko.log.2026-12-30 after the views ran in a workspace without it; it passes now for roko status, plan list, show and learn all (file_log unit test a_log_nothing_is_written_to_creates_nothing too). A view that logs a line still opens the file to hold it: roko plan status with no run logs a warning on main, which work/r4-cli-status replaces with printed output. Filed bug-1f4ca6: a view in a directory without .roko still creates .roko/runtime/roko.lock through its shared workspace lock."
 +++
 
 ## Problem

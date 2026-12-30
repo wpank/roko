@@ -2,14 +2,16 @@
 id = "bug-a40f30"
 kind = "bug"
 title = "roko serve's retention rewrites live JSONL logs in place without their appenders' lock, so a row appended meanwhile is lost and a crash can truncate the log, and a serve plan run's gate results, read from a byte offset into events.jsonl, go missing after any rotation"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/serve_runtime"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "4f7b82cd8"
 source = "tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-04"
 discovered_from = "audit:r4/performance.md PERF-04"
 anchors = ["crates/roko-serve/src/retention.rs::apply_retention", "crates/roko-cli/src/serve_runtime.rs::collect_runner_gate_results"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn a_row_appended_during_retention_is_kept' crates/roko-serve/src/retention.rs && grep -qw 'fn serve_gate_evidence_survives_a_rotation_of_the_event_log' crates/roko-cli/src/serve_runtime.rs && cargo test -p roko-serve --lib a_row_appended_during_retention_is_kept && cargo test -p roko-cli --lib serve_gate_evidence_survives_a_rotation_of_the_event_log"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:10:22Z"
+commit = "fdadc1fef"
+forced = false
+evidence = "fdadc1fef (and e1676106d, its clippy follow-up): roko serve retention rotates its four JSONL logs (episodes, events, learn/efficiency, learn/c-factor) through roko_fs::log_rotation::rotate_if_needed_sync, the locked rename-rotation the appenders use, once a live file reaches the policy size, and never rewrites a live log; it then deletes the log archive generations older than the policy age, the newest kept, by roko_fs::log_rotation::expired_generations, which roko cache prune now shares (characterization test old_log_archives_but_each_logs_newest_are_candidates passed before and after). TailKeep and tail_keep_file are gone; the age no longer trims an idle live log; state/*.bak.* is a SweepBackups strategy; the dead roko.log, chain-watcher.log and engrams.jsonl policies are gone; check_retention and apply_retention share one decision; serve runs retention on the blocking pool. A serve plan run reads its gate results from its own event index (.roko/events-by-run/<sha256(run id)>.jsonl, flushed before the run returns, never rotated) instead of a byte offset into events.jsonl. Red first: a_row_appended_during_retention_is_kept read the appended row as two broken lines, serve_gate_evidence_survives_a_rotation_of_the_event_log read no gate results; both pass. Final run on the branch: roko-serve lib 975, roko-fs lib 155, roko-core lib 1919, roko-cli lib serve_runtime and cli_fallback pass; clippy -D warnings on the six touched crates and nightly fmt clean."
 +++
 
 ## Problem

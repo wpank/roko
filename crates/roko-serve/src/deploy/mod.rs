@@ -132,6 +132,13 @@ pub struct Deployment {
     pub url: Option<String>,
     /// When the deployment was created.
     pub created_at: DateTime<Utc>,
+    /// The provider's service the deployment runs in, when its backend has
+    /// one: the Railway service `serviceCreate` made, which tearing the
+    /// deployment down deletes (bug-d42109). `None` for a backend without
+    /// services, and in a record written without it, whose service the
+    /// Railway backend looks up from the deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_id: Option<String>,
     /// Opaque control-plane ID used by the worker callback URL.
     ///
     /// This is generated before the backend starts the worker, unlike `id`,
@@ -201,8 +208,8 @@ pub trait DeployBackend: Send + Sync {
     /// Check the current status of a deployment.
     async fn status(&self, deployment_id: &str) -> Result<DeploymentStatus>;
 
-    /// Tear down (delete) a deployment.
-    async fn teardown(&self, deployment_id: &str) -> Result<()>;
+    /// Tear down (delete) a deployment, given its record as serve keeps it.
+    async fn teardown(&self, deployment: &Deployment) -> Result<()>;
 
     /// Fetch recent logs from a deployment.
     async fn logs(&self, deployment_id: &str, tail: usize) -> Result<Vec<String>>;
@@ -290,6 +297,36 @@ mod tests {
         );
         assert!(create_backend("manual", None, None, None).is_ok());
         assert!(create_backend("railway-api", Some("token"), Some("p"), Some("e")).is_ok());
+    }
+
+    /// bug-d42109: a deployment's record in `.roko/deployments.json` keeps
+    /// the service it runs in, and a record without one still loads.
+    #[test]
+    fn a_deployment_record_keeps_its_service() {
+        let record = serde_json::json!({
+            "id": "dep-1",
+            "name": "roko-worker-reviewer",
+            "status": { "state": "creating" },
+            "url": null,
+            "created_at": "2026-12-30T09:00:00Z",
+        });
+        let without: Deployment = serde_json::from_value(record.clone()).expect("an older record");
+        assert_eq!(without.service_id, None);
+        assert!(
+            serde_json::to_value(&without)
+                .expect("serialize")
+                .get("service_id")
+                .is_none(),
+            "no field for a record without a service"
+        );
+
+        let mut with = record;
+        with["service_id"] = serde_json::json!("svc-1");
+        let with: Deployment = serde_json::from_value(with).expect("a record with its service");
+        let written = serde_json::to_value(&with).expect("serialize");
+        assert_eq!(written["service_id"], "svc-1");
+        let read: Deployment = serde_json::from_value(written).expect("read back");
+        assert_eq!(read.service_id.as_deref(), Some("svc-1"));
     }
 
     #[test]

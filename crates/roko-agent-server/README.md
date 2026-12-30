@@ -9,8 +9,10 @@ A layer 4 library over roko-core, roko-agent, roko-fs, roko-learn, roko-neuro an
 only under its `chain` feature. roko-cli and roko-serve depend on it, both with default features off.
 
 - `roko agent serve` (`crates/roko-cli/src/agent_serve.rs`) runs a sidecar with messaging and predictions, a
-  dispatcher built from the agent's model, and bearer auth when a token is given. On start it registers at roko
-  serve's `POST /api/agents/register` and then posts heartbeats to `POST /api/heartbeats`.
+  dispatcher built from the agent's model, and bearer auth when a token is given. On start it records its URL in
+  `.roko/runtime/agents.json` and serves; beside its routes it registers at roko serve's
+  `POST /api/agents/register` (three tries, which never hold the routes) and posts heartbeats to
+  `POST /api/heartbeats`.
 - roko serve starts sidecars with `POST /api/agents/{id}/start`, which spawns `roko agent serve` under its
   `ProcessSupervisor` (`crates/roko-serve/src/routes/agents.rs`). Its aggregation routes
   (`crates/roko-serve/src/routes/aggregator.rs`: `GET /api/agents`, `/api/agents/topology`,

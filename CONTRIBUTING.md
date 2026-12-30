@@ -341,7 +341,9 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   Bind `127.0.0.1:0` and hand the listener to the server (`roko_serve::run_server_with_state` takes one), or
   start the server on port 0 and read the port it reports: `roko serve --port 0` records it in `serve.json`,
   `roko agent serve --bind 127.0.0.1:0` in `agents.json` (`spawn_roko_serve_on_random_port` in roko-cli's test
-  helpers). A URL that must not answer names port 0, where nothing can listen.
+  helpers). A URL that must not answer names port 0, where nothing can listen. A test about a configured port,
+  whose number is in the config before the serve starts, claims one of 6800–6849, below every system's ephemeral
+  ports, so that no other copy of the suite takes it (`ClaimedPort` in roko-cli's `tests/serve_lifecycle.rs`).
 - **Git.** On unix, cargo starts every test binary through `tools/cargo_runner.sh` (the runner in
   `.cargo/config.toml`). It runs the tests with no global or system git config and none of the repository
   variables a git hook exports, as on CI, so a person's `core.hooksPath` or `commit.gpgsign` never reaches the

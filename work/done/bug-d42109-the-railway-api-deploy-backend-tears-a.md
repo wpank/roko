@@ -2,14 +2,15 @@
 id = "bug-d42109"
 kind = "bug"
 title = "The Railway API deploy backend tears a worker down with serviceDelete of its deployment id, so DELETE /api/deployments/{id} deletes no service and the worker keeps running"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-serve/deploy"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "3b3a1d899"
 source = "found while fixing bug-3e387f (work/r3-small-followups, 2026-12-28)"
 discovered_from = "item:bug-3e387f"
 anchors = ["crates/roko-serve/src/deploy/railway_api.rs::teardown", "crates/roko-serve/src/deploy/railway_api.rs::trigger_deployment"]
@@ -17,6 +18,17 @@ links = { depends_on = [], blocks = [], related = ["bug-3e387f"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn railway_api_teardown_deletes_the_deployments_service' crates/roko-serve/src/deploy/railway_api.rs && cargo test -p roko-serve --lib railway_api_teardown_deletes_the_deployments_service"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:30:44Z"
+commit = "c5e39b67c"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-30T13:38:27Z"
+forced = false
+evidence = "c5e39b67c: a Deployment keeps the service it runs in (service_id, persisted in .roko/deployments.json and read with a default so older records load); the Railway backend records serviceCreate id at deploy and in deploy_roko_app. DeployBackend::teardown takes the stored Deployment, the route passes it, and the Railway teardown deletes the recorded service, or for a record without one the service Railway names for the deployment (deployment(id:) { serviceId }). The backend GraphQL URL is a field, so tests use a stand-in that answers as Railway does; no Railway calls. Red first: railway_api_teardown_deletes_the_deployments_service failed (serviceDelete failed: Service not found) and deleting_a_railway_deployment_deletes_its_service got 500 teardown failed; both pass after, with railway_api_teardown_looks_up_the_service_of_a_record_without_one and a_deployment_record_keeps_its_service. cargo test -p roko-serve --lib deploy: 29 passed. clippy (CI form) and nightly fmt clean. The verify static part passes."
 +++
 
 ## Problem

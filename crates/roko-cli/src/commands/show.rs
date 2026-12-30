@@ -201,18 +201,23 @@ struct GateVerdicts {
     passed: usize,
 }
 
-/// `roko show`'s options, as clap parses them.
+/// `roko show`'s options, as clap parses them. `--dashboard` and
+/// `--follow` show no subject, so they refuse one and `--since` rather than
+/// drop them.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ShowArgs {
     /// Open the interactive TUI dashboard.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["subject", "since"])]
     pub(crate) dashboard: bool,
-    /// Stream live events from a running roko serve instance via SSE.
-    #[arg(long, short = 'f')]
+    /// Stream the live events of this workspace's roko serve until Ctrl+C: a
+    /// line each on stderr, or with `--json` one JSON object per line on
+    /// stdout.
+    #[arg(long, short = 'f', conflicts_with_all = ["dashboard", "subject", "since"])]
     pub(crate) follow: bool,
-    /// URL of the roko serve instance for --follow (default: http://localhost:6677).
-    #[arg(long, default_value = "http://localhost:6677")]
-    pub(crate) serve_url: String,
+    /// The roko serve `--follow` streams from (default: the one serving this
+    /// workspace, else http://localhost:6677).
+    #[arg(long, value_name = "URL", requires = "follow")]
+    pub(crate) serve_url: Option<String>,
     /// One of: costs, agents, knowledge, plans, learning, history, or a work id.
     #[arg(value_name = "SUBCOMMAND_OR_WORK_ID")]
     pub(crate) subject: Option<String>,
@@ -233,26 +238,8 @@ pub(crate) async fn cmd_show(cli: &Cli, args: ShowArgs) -> Result<i32> {
     if live {
         return super::dashboard::cmd_dashboard(cli, None, false, false, None).await;
     }
-
-    // --follow: stream live SSE events from a running roko serve instance.
     if follow {
-        let color = cli.color.should_color();
-        let client = roko_cli::runner::SseStreamClient::new(&serve_url, color);
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let cancel_for_signal = cancel.clone();
-        tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            cancel_for_signal.cancel();
-        });
-        // User-facing progress output (streaming mode indicator)
-        eprintln!("Streaming events from {serve_url}/api/events (Ctrl+C to stop)...");
-        return match client.stream(cancel).await {
-            Ok(()) => Ok(EXIT_SUCCESS),
-            Err(err) => {
-                tracing::error!(error = %err, "SSE stream error");
-                Ok(1)
-            }
-        };
+        return follow_events(cli, serve_url).await;
     }
 
     let workdir = resolve_workdir(cli);
@@ -283,6 +270,61 @@ pub(crate) async fn cmd_show(cli: &Cli, args: ShowArgs) -> Result<i32> {
 
     print!("{output}");
     Ok(EXIT_SUCCESS)
+}
+
+/// `roko show --follow`: stream the live events of a roko serve until
+/// Ctrl+C, as text lines on stderr or, with `--json`, one JSON object per
+/// line on stdout. The serve is the one `--serve-url` names, else the one
+/// serving this workspace (the lookup `roko serve status` makes), else
+/// [`roko_cli::DEFAULT_SERVE_URL`]. Failing to reach it, or its refusal of
+/// every credential, is the command's error, which `main` prints.
+async fn follow_events(cli: &Cli, serve_url: Option<String>) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let workspace_serve =
+        roko_cli::serve_client::discover_workspace_server(&workdir).map(|served| served.url);
+    let url = serve_url
+        .or_else(|| workspace_serve.clone())
+        .unwrap_or_else(|| roko_cli::DEFAULT_SERVE_URL.to_string());
+    let credentials = follow_credentials(&url, workspace_serve.as_deref(), &workdir);
+    let client = roko_cli::runner::SseStreamClient::new(&url, cli.color.should_color())
+        .with_credentials(credentials)
+        .json_lines(cli.json);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel_for_signal = cancel.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        cancel_for_signal.cancel();
+    });
+    eprintln!(
+        "Streaming events from {}/api/events (Ctrl+C to stop)...",
+        url.trim_end_matches('/')
+    );
+    client.stream(cancel).await?;
+    Ok(EXIT_SUCCESS)
+}
+
+/// The credentials `--follow` sends to `url`: to this workspace's own serve
+/// (`workspace_serve`), those its clients send
+/// ([`roko_cli::serve_client::workspace_credentials`]: an API key, then the
+/// launch token); to any other server only the API key the CLI resolves
+/// (`ROKO_API_KEY`, `[serve.auth]`, `roko login`), so the workspace's launch
+/// token never goes to another server.
+fn follow_credentials(
+    url: &str,
+    workspace_serve: Option<&str>,
+    workdir: &Path,
+) -> Vec<reqwest::header::HeaderMap> {
+    let is_url = |served: &str| served.trim_end_matches('/') == url.trim_end_matches('/');
+    if workspace_serve.is_some_and(is_url) {
+        return roko_cli::serve_client::workspace_credentials(workdir);
+    }
+    let auth = roko_core::config::loader::load_config_unified(workdir)
+        .map(|config| config.serve.auth)
+        .unwrap_or_default();
+    roko_cli::auth::resolve_api_key(&auth, None)
+        .map(|key| key.headers())
+        .into_iter()
+        .collect()
 }
 
 async fn load_show_state(workdir: &Path, window: ActivityWindow) -> ShowState {
@@ -1654,6 +1696,65 @@ fn non_empty(value: &str, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CLI-06: `--follow` and `--dashboard` refuse what they would drop (a
+    /// subject, `--since`, each other), and `--serve-url` needs `--follow`.
+    #[test]
+    fn follow_refuses_what_it_would_drop() {
+        use clap::error::ErrorKind;
+
+        for args in [
+            &["roko", "show", "costs", "--follow"][..],
+            &["roko", "show", "--follow", "--since", "1d"][..],
+            &["roko", "show", "agents", "--dashboard"][..],
+            &["roko", "show", "--dashboard", "--since", "all"][..],
+            &["roko", "show", "--follow", "--dashboard"][..],
+            &["roko", "show", "--serve-url", "http://127.0.0.1:9"][..],
+        ] {
+            let error = crate::Cli::try_parse_from(args).expect_err("a usage error");
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::ArgumentConflict | ErrorKind::MissingRequiredArgument
+                ),
+                "{args:?}: {error}"
+            );
+        }
+        for args in [
+            &["roko", "show", "--follow"][..],
+            &["roko", "show", "-f", "--serve-url", "http://127.0.0.1:9"][..],
+            &["roko", "show", "costs", "--since", "1d"][..],
+            &["roko", "show", "--dashboard"][..],
+        ] {
+            crate::Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        }
+    }
+
+    /// CLI-06: `--follow` sends this workspace's launch token to the
+    /// workspace's own serve only, never to a server `--serve-url` names or
+    /// to the default URL when no serve of the workspace answered.
+    #[test]
+    fn follow_sends_the_launch_token_only_to_the_workspace_serve() {
+        let workdir = tempfile::tempdir().unwrap();
+        let runtime = RokoLayout::for_project(workdir.path()).runtime_dir();
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("serve.token"), "launch-token\n").unwrap();
+        let sends_token = |url: &str, served: Option<&str>| {
+            follow_credentials(url, served, workdir.path())
+                .iter()
+                .any(|headers| {
+                    headers
+                        .get(reqwest::header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        == Some("Bearer launch-token")
+                })
+        };
+
+        let served = Some("http://127.0.0.1:7001/");
+        assert!(sends_token("http://127.0.0.1:7001", served));
+        assert!(!sends_token("https://serve.example.com", served));
+        assert!(!sends_token(roko_cli::DEFAULT_SERVE_URL, None));
+    }
 
     /// bug-df0e79: `show plans` says the stop a plan's checkpoint records,
     /// interrupted with a task passed included, not a state its task counts

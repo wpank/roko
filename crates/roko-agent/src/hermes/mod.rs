@@ -8,7 +8,6 @@
 //! - `HermesAcpAgent` -- Tier 3, ACP over stdio via `hermes acp` (PR-5).
 
 pub mod config;
-pub mod gateway_service;
 pub mod http_adapter;
 pub mod probe;
 // Only http_adapter's fixture test uses the inspector: production drops
@@ -21,8 +20,7 @@ pub mod acp_agent;
 pub mod oneshot_agent;
 
 // Re-exports
-pub use config::{CrashRecoveryConfig, HermesConfig};
-pub use gateway_service::HermesGatewayService;
+pub use config::HermesConfig;
 pub use http_adapter::HermesHttpAgent;
 pub use probe::probe_hermes;
 

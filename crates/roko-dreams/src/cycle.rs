@@ -1702,6 +1702,7 @@ impl DreamDistillationCandidate {
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -1887,6 +1888,7 @@ fn build_regression_entry(cluster: &DreamCluster, created_at: DateTime<Utc>) -> 
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,
@@ -2043,6 +2045,7 @@ fn generate_cross_domain_strategy_hypotheses(
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -2340,6 +2343,7 @@ fn review_insights_from_heuristics(
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,

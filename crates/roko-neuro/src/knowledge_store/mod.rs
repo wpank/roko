@@ -32,6 +32,7 @@ pub mod pending;
 mod query;
 pub mod retire;
 pub(crate) mod scoring;
+mod snapshot;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
@@ -553,14 +554,16 @@ impl KnowledgeStore {
 
     /// Replace the store's file with `entries`, atomically, keeping after
     /// them every line of the file that does not parse, byte for byte (see
-    /// the module docs). The caller holds the write guard
+    /// the module docs). Each entry lists only its newest contexts
+    /// ([`KnowledgeEntry::trim_contexts`]). The caller holds the write guard
     /// ([`Self::lock_writes`]), so the file is the one it read; a file that
     /// cannot be read now is not replaced.
     pub(crate) fn rewrite_all(&self, entries: &[KnowledgeEntry]) -> Result<()> {
         let unreadable = self.read_file(false)?.unreadable;
         let mut text = String::new();
         for entry in entries {
-            let entry = normalize_entry_security(entry.clone());
+            let mut entry = normalize_entry_security(entry.clone());
+            entry.trim_contexts();
             text.push_str(&serde_json::to_string(&entry).context("serialize knowledge entry")?);
             text.push('\n');
         }
@@ -577,6 +580,7 @@ impl KnowledgeStore {
         roko_fs::atomic_write_bytes(&self.path, &bytes).with_context(|| {
             format!("atomically rewrite knowledge store {}", self.path.display())
         })?;
+        self.forget_snapshot();
         Ok(())
     }
 }

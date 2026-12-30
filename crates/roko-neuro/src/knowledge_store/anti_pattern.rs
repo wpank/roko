@@ -107,6 +107,7 @@ pub fn extract_anti_pattern_from_failure(
         hdc_vector: None,
         confirmation_count: 0,
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
         deprecated: false,
         balance: 1.0,
         frozen: false,
@@ -247,7 +248,7 @@ pub(crate) fn reinforce_anti_pattern(
                 .iter()
                 .any(|context| context.eq_ignore_ascii_case(task_tag))
         {
-            existing.distinct_contexts.push(task_tag.to_string());
+            existing.add_context(task_tag);
         }
     }
 

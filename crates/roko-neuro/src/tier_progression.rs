@@ -630,7 +630,7 @@ impl PromotionRule {
                 Some(KnowledgeTier::Working)
             }
             KnowledgeTier::Working
-                if entry.distinct_contexts.len() >= self.working_contexts as usize
+                if entry.context_count() >= self.working_contexts
                     && entry.confidence >= CONSOLIDATED_MIN_CONFIDENCE =>
             {
                 Some(KnowledgeTier::Consolidated)
@@ -650,7 +650,7 @@ impl PromotionRule {
             from_tier = ?entry.tier,
             to_tier = ?tier,
             confirmations = entry.confirmation_count,
-            distinct_contexts = entry.distinct_contexts.len(),
+            distinct_contexts = entry.context_count(),
             "knowledge tier progression"
         );
         entry.tier = tier;
@@ -1044,6 +1044,7 @@ impl From<&InsightRecord> for KnowledgeEntry {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -1090,6 +1091,7 @@ impl From<&HeuristicRule> for KnowledgeEntry {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -1142,6 +1144,7 @@ impl From<&PlaybookCompilation> for KnowledgeEntry {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -1572,6 +1575,7 @@ fn anti_knowledge_for_heuristic(heuristic: &Heuristic, created_at_ms: i64) -> Kn
         hdc_vector: None,
         confirmation_count: heuristic.observations,
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
         deprecated: false,
         balance: 1.0,
         frozen: false,

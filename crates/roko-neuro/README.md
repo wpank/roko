@@ -24,7 +24,8 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
   unchanged.
 - `NeuroStore` (`src/lib.rs`): the backend trait (`init`, `query`, `ingest`); `KnowledgeStore` implements it.
 - `KnowledgeStore` (`src/knowledge_store/mod.rs`): the file-backed store. `for_workdir` and `for_layout` open it;
-  `query` and `query_hits` rank entries (`src/knowledge_store/query.rs`); `ingest`, `add` and `reinforce` write
+  `query` and `query_hits` rank entries (`src/knowledge_store/query.rs`) over a snapshot that a process parses once
+  per version of the store's files (`src/knowledge_store/snapshot.rs`); `ingest`, `add` and `reinforce` write
   (`src/knowledge_store/crud.rs`); `decay`, `gc` and `compact` maintain (`src/knowledge_store/gc.rs`); `export` and
   `import` move entries with a Merkle root (`src/knowledge_store/backup.rs`).
 - Guarded commit (`src/knowledge_store/commit.rs`): `KnowledgeStore::with_commit_batch` tags a run's entries with
@@ -57,6 +58,15 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
   delivered every plan it set out to (`Delivery`); a rollback deletes the entries.
 - A retired entry stays retired whatever writes it back (a restore, an import, a sync, a rollback): every read applies
   the retirement ledger. Retrieval skips retired entries, and other runs' uncommitted ones.
+- A query reads the store's snapshot, the entries as a read gives them, which a process reuses while
+  `knowledge.jsonl` and the retirement ledger keep their stamps (device, inode, length, modification time). A
+  snapshot is kept only when both files were last written at least 3 seconds before the read, so that no later
+  write can leave a stamp as it was, and the store's own writes drop it. Write paths read the file under the write
+  lock.
+- An entry lists the newest 32 contexts that confirmed it (`RECENT_CONTEXTS`, `distinct_contexts`) and counts them
+  all (`distinct_context_count`, read through `context_count`); promotion reads the count. A line written before the
+  count was kept lists every context and reads with their number as its count; the store's next rewrite keeps the
+  newest 32.
 - Only an episode that passed a gate is distilled, unless `[learning] distill_ungated`; a frozen workspace distils none.
 - An entry enters the store at the tier it arrives with, from any source (a run-time lesson enters Transient); only
   `PromotionRule` moves it up, whatever raised its confidence (a confirmation, usage, a falsifier's immunity). Low
@@ -117,3 +127,9 @@ knowledge sits among the other learning sinks.
   decision of 2026-12-15). The demotion on low confidence stays, beside decay, which Will holds.
 - serve's periodic demurrage is parked behind roko-serve's `knowledge-decay` feature: it lowered every entry's
   confidence and balance whether or not the entry was used (gap-8752ce; the held bugs bug-dd5dca and bug-429315).
+- Queries share a snapshot because every one of them ranked the whole store, parsing `knowledge.jsonl` anew: MCP
+  `recall` on each chat turn of a Hermes host, `/api/knowledge`, the compose functors (PERF-07). Prompt assembly had
+  already stopped querying per task (bug-86117a).
+- The context list is bounded because it grew by a string per confirming context, forever: entries surfaced in
+  hundreds of passes made it nearly half of the store's bytes, which every read and rewrite paid for, while only
+  its length was read (PERF-08). It still stops one pass from confirming an entry twice, which happens moments apart.

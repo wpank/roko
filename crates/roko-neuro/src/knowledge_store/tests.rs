@@ -62,6 +62,7 @@ mod tests {
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -893,6 +894,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -1074,6 +1076,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -1144,6 +1147,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -1204,6 +1208,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -1246,6 +1251,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -1288,6 +1294,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -1770,6 +1777,7 @@ mod tests {
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -2063,6 +2071,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -2262,6 +2271,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -2301,6 +2311,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -2340,6 +2351,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -2392,6 +2404,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -2430,6 +2443,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -3080,6 +3094,45 @@ mod tests {
         assert_eq!(lines[0]["kind"], "future_kind");
         assert_eq!(lines[0]["tier"], "future_tier");
     }
+
+    /// PERF-08: an entry an older binary wrote lists every context that
+    /// confirmed it and keeps no count. It reads with all of them counted,
+    /// and a rewrite lists only the newest [`crate::RECENT_CONTEXTS`] and
+    /// keeps the count, which tier promotion reads.
+    #[test]
+    fn an_older_binary_s_long_context_list_reads_and_a_rewrite_bounds_it() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = KnowledgeStore::new(dir.path().join("knowledge.jsonl"));
+        let mut older = serde_json::to_value(entry(
+            KnowledgeKind::Insight,
+            "older",
+            "retry flaky network tests with backoff",
+            &["network"],
+            0.9,
+            &["ep-1"],
+            Utc::now(),
+        ))
+        .expect("to json");
+        let contexts: Vec<String> = (0..452).map(|n| format!("ep-run_{n:016x}")).collect();
+        older["distinct_contexts"] = contexts.clone().into();
+        older
+            .as_object_mut()
+            .expect("an object")
+            .remove("distinct_context_count");
+        std::fs::write(store.path(), format!("{older}\n")).expect("seed the store");
+
+        let read = store.read_all().expect("read");
+        assert_eq!(read[0].distinct_contexts.len(), 452);
+        assert_eq!(read[0].context_count(), 452);
+
+        store.decay().expect("a rewrite");
+        let text = std::fs::read_to_string(store.path()).expect("read the store");
+        let line: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
+        assert_eq!(line["distinct_context_count"], 452);
+        let newest = &contexts[contexts.len() - crate::RECENT_CONTEXTS..];
+        assert_eq!(line["distinct_contexts"], serde_json::json!(newest));
+        assert_eq!(store.read_all().expect("read")[0].context_count(), 452);
+    }
 }
 
 #[cfg(test)]
@@ -3207,6 +3260,7 @@ mod anti_pattern_tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,

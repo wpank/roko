@@ -704,6 +704,7 @@ impl RuntimeKnowledgeLifecycle {
                 candidate.tier = KnowledgeTier::Transient;
                 candidate.confirmation_count = 0;
                 candidate.distinct_contexts.clear();
+                candidate.distinct_context_count = 0;
                 candidate.balance = 1.0;
                 candidate.balance_depleted_at = None;
                 candidate.frozen = false;
@@ -854,6 +855,7 @@ fn build_runtime_entry(observation: &RuntimeEpisodeObservation) -> Option<Knowle
         hdc_vector: None,
         confirmation_count: u32::from(observation.gate_passed),
         distinct_contexts: distinct_contexts(observation),
+        distinct_context_count: 0,
         deprecated: false,
         balance: 1.0,
         frozen: false,
@@ -966,7 +968,7 @@ fn promote_runtime_entries(
                 entry.source_episodes.push(observation.episode_id.clone());
             }
             if !entry.distinct_contexts.contains(&context) {
-                entry.distinct_contexts.push(context.clone());
+                entry.add_context(context.as_str());
             }
             entry.confidence = (entry.confidence * 0.98).clamp(0.0, 1.0);
         }

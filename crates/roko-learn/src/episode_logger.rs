@@ -60,6 +60,10 @@ const METADATA_FINGERPRINT_KEY: &str = "metadata_fingerprint";
 const TEMPLATE_SUGGESTION_MIN_SIMILARITY: f64 = 0.7;
 const TEMPLATE_SUGGESTION_MAX_AGE_DAYS: i64 = 30;
 const TEMPLATE_SUGGESTION_MAX_CANDIDATES: usize = 256;
+/// How far, in hours, [`EpisodeLogger::read_since`] reads on past an episode
+/// older than its window: the most an episode is taken to be appended out of
+/// the order of the episodes' timestamps.
+const OUT_OF_ORDER_HOURS: i64 = 24;
 
 /// Errors that can occur while appending to or reading from an episode
 /// log.
@@ -1167,12 +1171,93 @@ impl EpisodeLogger {
         Ok(out)
     }
 
+    /// The newest `count` well-formed episodes of the log at `path`, rotated
+    /// archives included, in write order. The log is read from its end
+    /// ([`roko_fs::jsonl_tail`]), so what lies before them is never read
+    /// (PERF-09). A line that does not parse is skipped, as
+    /// [`Self::read_all_lossy`] skips it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoggerError::Io`] if the log cannot be read.
+    pub async fn read_newest(
+        path: impl AsRef<Path>,
+        count: usize,
+    ) -> Result<Vec<Episode>, LoggerError> {
+        Self::read_from_end(path.as_ref(), count, None).await
+    }
+
+    /// The well-formed episodes of the log at `path` whose `timestamp` is
+    /// `since` or later, rotated archives included, in write order.
+    ///
+    /// The log is read from its end ([`roko_fs::jsonl_tail`]), not whole
+    /// (PERF-09). Episodes are appended as their attempts end, so the log runs
+    /// in the order of their timestamps but for attempts that overlap: the
+    /// read goes on past an episode older than `since` and stops at the first
+    /// one more than a day older (`OUT_OF_ORDER_HOURS`). A line that does not
+    /// parse is skipped, as [`Self::read_all_lossy`] skips it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoggerError::Io`] if the log cannot be read.
+    pub async fn read_since(
+        path: impl AsRef<Path>,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<Episode>, LoggerError> {
+        Self::read_from_end(path.as_ref(), usize::MAX, Some(since)).await
+    }
+
+    /// [`Self::read_newest`] and [`Self::read_since`]: at most `count`
+    /// episodes from the log's end, and with `since`, only those of its
+    /// window.
+    async fn read_from_end(
+        path: &Path,
+        count: usize,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Episode>, LoggerError> {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || -> Result<Vec<Episode>, LoggerError> {
+            let stop = since.and_then(|since| {
+                since.checked_sub_signed(chrono::Duration::hours(OUT_OF_ORDER_HOURS))
+            });
+            let mut newest_first = Vec::new();
+            for line in roko_fs::jsonl_tail::lines_newest_first(&path)? {
+                if newest_first.len() >= count {
+                    break;
+                }
+                let line = line?;
+                let Ok(episode) = serde_json::from_str::<Episode>(&String::from_utf8_lossy(&line))
+                else {
+                    continue;
+                };
+                if stop.is_some_and(|stop| episode.timestamp < stop) {
+                    break;
+                }
+                if since.is_some_and(|since| episode.timestamp < since) {
+                    continue;
+                }
+                newest_first.push(episode);
+            }
+            newest_first.reverse();
+            Ok(newest_first)
+        })
+        .await
+        .map_err(|error| {
+            LoggerError::Io(std::io::Error::other(format!(
+                "episode read task failed: {error}"
+            )))
+        })?
+    }
+
     /// Suggest a template by comparing a signal against recent episode fingerprints.
     ///
     /// Exact subscription resolution happens upstream. This helper is a
-    /// fallback: it reads recent episodes from `path`, fingerprints the
-    /// incoming `signal`, and returns the most similar episode template when
-    /// the HDC similarity exceeds `0.7`.
+    /// fallback: it reads the log's newest episodes from its end
+    /// ([`Self::read_newest`]), which hold the 256 candidates it may suggest
+    /// and the history their importance is scored against, the 256 newest
+    /// episodes, as [`importance_tier`] caps it. It fingerprints the incoming
+    /// `signal` and returns the most similar episode template when the HDC
+    /// similarity exceeds `0.7`.
     ///
     /// # Errors
     ///
@@ -1181,7 +1266,8 @@ impl EpisodeLogger {
         path: impl AsRef<Path>,
         signal: &Signal,
     ) -> Result<Option<String>, LoggerError> {
-        let episodes = Self::read_all_lossy(path).await?;
+        let newest = TEMPLATE_SUGGESTION_MAX_CANDIDATES.max(IMPORTANCE_HISTORY_LIMIT);
+        let episodes = Self::read_newest(path, newest).await?;
         Ok(suggest_template_from_episodes(&episodes, signal))
     }
 }
@@ -1465,6 +1551,123 @@ mod tests {
             .await
             .expect("suggest template");
         assert!(suggestion.is_none());
+    }
+
+    /// PERF-09: a suggestion considers the 256 newest episodes, as it did
+    /// when it read the whole log: a match older than them is not suggested.
+    #[tokio::test]
+    async fn suggest_template_from_recent_episodes_reads_only_the_newest_episodes() {
+        let (_dir, path) = tmp_log();
+        let signal = suggestion_signal(Kind::Task, "implement similarity fallback");
+        // 257 episodes, oldest first. Only the one at `matched` carries a
+        // fingerprint, the signal's, and it is a failed attempt unlike the
+        // rest, so that it is suggested whenever it is a candidate.
+        let lines = |matched: usize| {
+            (0..=TEMPLATE_SUGGESTION_MAX_CANDIDATES)
+                .map(|n| {
+                    let episode = if n == matched {
+                        let mut episode =
+                            episode_for_signal("code-implementer", &signal, Utc::now());
+                        episode.model = "claude-opus-4-6".to_string();
+                        episode.success = false;
+                        episode
+                    } else {
+                        let mut filler = Episode::new("agent-b", "task-filler");
+                        filler.agent_template = "reviewer".to_string();
+                        filler.model = "filler-model".to_string();
+                        filler.success = true;
+                        filler
+                    };
+                    serde_json::to_string(&episode).expect("serialize episode") + "\n"
+                })
+                .collect::<String>()
+        };
+
+        tokio::fs::write(&path, lines(0)).await.expect("write");
+        let suggestion = EpisodeLogger::suggest_template_from_recent_episodes(&path, &signal)
+            .await
+            .expect("suggest template");
+        assert!(suggestion.is_none(), "{suggestion:?}");
+
+        tokio::fs::write(&path, lines(TEMPLATE_SUGGESTION_MAX_CANDIDATES))
+            .await
+            .expect("write");
+        let suggestion = EpisodeLogger::suggest_template_from_recent_episodes(&path, &signal)
+            .await
+            .expect("suggest template");
+        assert_eq!(suggestion.as_deref(), Some("code-implementer"));
+    }
+
+    /// PERF-09: `read_newest` gives the newest episodes in write order,
+    /// across a rotation, skipping lines that do not parse.
+    #[tokio::test]
+    async fn read_newest_reads_the_log_from_its_end() {
+        let (dir, path) = tmp_log();
+        let line = |task: &str| {
+            serde_json::to_string(&Episode::new("agent-a", task)).expect("serialize") + "\n"
+        };
+        let archive = dir.path().join("episodes.20261220T000000000000000Z.jsonl");
+        tokio::fs::write(&archive, line("a1") + &line("a2"))
+            .await
+            .expect("write the archive");
+        tokio::fs::write(&path, line("b1") + "{not an episode\n" + &line("b2"))
+            .await
+            .expect("write the live log");
+
+        let tasks = |episodes: Vec<Episode>| -> Vec<String> {
+            episodes
+                .into_iter()
+                .map(|episode| episode.task_id)
+                .collect()
+        };
+        let newest = EpisodeLogger::read_newest(&path, 3).await.expect("read");
+        assert_eq!(tasks(newest), ["a2", "b1", "b2"]);
+        let all = EpisodeLogger::read_newest(&path, usize::MAX)
+            .await
+            .expect("read");
+        assert_eq!(
+            tasks(all),
+            tasks(EpisodeLogger::read_all_lossy(&path).await.expect("read"))
+        );
+        assert!(
+            EpisodeLogger::read_newest(dir.path().join("none.jsonl"), 5)
+                .await
+                .expect("no log")
+                .is_empty()
+        );
+    }
+
+    /// PERF-09: `read_since` gives the episodes of its window in write order.
+    /// It reads past an episode appended out of order, up to a day older than
+    /// the window, and stops at the first one older than that: what lies
+    /// before it is not read.
+    #[tokio::test]
+    async fn read_since_reads_back_to_a_day_before_its_window() {
+        let (_dir, path) = tmp_log();
+        let now = Utc::now();
+        let line = |task: &str, hours_ago: i64| {
+            let mut episode = Episode::new("agent-a", task);
+            episode.timestamp = now - chrono::Duration::hours(hours_ago);
+            serde_json::to_string(&episode).expect("serialize") + "\n"
+        };
+        let log = [
+            line("before-the-stop", 0),
+            line("stop", 24 * 9),
+            line("in-window", 24 * 6),
+            line("late-append", 24 * 7 + 12),
+            line("newest", 1),
+        ]
+        .concat();
+        tokio::fs::write(&path, log).await.expect("write the log");
+
+        let since = now - chrono::Duration::days(7);
+        let tasks: Vec<String> = EpisodeLogger::read_since(&path, since)
+            .await
+            .expect("read")
+            .into_iter()
+            .map(|episode| episode.task_id)
+            .collect();
+        assert_eq!(tasks, ["in-window", "newest"]);
     }
 
     #[tokio::test]

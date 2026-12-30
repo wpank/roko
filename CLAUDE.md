@@ -134,8 +134,12 @@ cargo run -p roko-cli -- status
 ```
 
 `roko run --plan "<prompt>"` does steps 1 and 4 in one go: it writes the plan, shows it, and asks
-before running it (`--yes` skips the question). A small change needs no plan:
-`roko run "<prompt>"` sizes the prompt and runs a small one as one checked task. The PRD pipeline
+before running it. Only `--yes` runs it without asking (`--json` does not): with no terminal to ask
+on, as for an agent, a pipe or CI, it keeps the plan, prints the command that runs it
+(`roko run plans/<slug>`) and exits 2 without running anything. A small change needs no plan:
+`roko run "<prompt>"` sizes the prompt and runs a small one as one checked task. `roko run` refuses
+(exit 1) an option that the run it takes would not use, rather than drop it: `--effort` on a plan
+directory, `--context` on a prompt that runs as one task. The PRD pipeline
 (`roko prd`) and `roko do` were removed on 2026-10-02 (`tmp/workflow-audit/`), and their
 parse-and-exit stubs went on 2026-12-10 with `roko develop`, `dev`, `up`, `tune` and `layer-check`
 (find-8b5295). Every command takes the global `--workdir <dir>`, which wins over `--repo`.

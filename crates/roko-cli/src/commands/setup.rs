@@ -7,9 +7,7 @@
 //! - `--quick`: detect everything, write config, print summary — no prompts.
 //! - `--global`: the global-config wizard ([`setup_global`]): pick the agent
 //!   CLI, token budget and gates and write `~/.roko/config.toml`; its flags
-//!   answer the questions. `roko config init` (and `config wizard`), the
-//!   wizard's old spelling, runs it too, as a hidden alias that says so
-//!   (find-026cb8).
+//!   answer the questions.
 //!
 //! The workspace paths create `~/.roko/.env`, the file roko loads API keys
 //! from before any command runs, when it is missing. `roko init`, which they
@@ -78,7 +76,7 @@ pub(crate) struct SetupArgs {
 }
 
 /// The answers of the global-config wizard, from `roko setup --global`'s
-/// flags or from those of `roko config init`, its hidden old spelling.
+/// flags.
 #[derive(Debug, Default)]
 pub(crate) struct GlobalSetup {
     /// Write without asking to confirm.

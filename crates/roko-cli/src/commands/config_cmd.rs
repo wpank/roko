@@ -44,36 +44,6 @@ pub(crate) enum PluginCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCmd {
     // ── Core config management ──────────────────────────────────────
-    /// `roko setup --global`, the global-config wizard, under the names the
-    /// published guides use (`config init`, `config wizard`); it says so on
-    /// stderr. Hidden, and kept for one release (find-026cb8).
-    #[command(alias = "wizard", hide = true)]
-    Init {
-        /// Skip all confirmation prompts.
-        #[arg(long)]
-        yes: bool,
-        /// Pre-select agent command (skip picker).
-        #[arg(long)]
-        agent: Option<String>,
-        /// Pre-set model name (ollama-only convenience).
-        #[arg(long)]
-        model: Option<String>,
-        /// Pre-set token budget.
-        #[arg(long)]
-        budget: Option<usize>,
-        /// Ignored: no config key stores a role text any more.
-        #[arg(long)]
-        role: Option<String>,
-        /// Enable default compile+clippy gates.
-        #[arg(long)]
-        enable_gates: bool,
-        /// Write to this path instead of the resolved global path.
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// Non-interactive mode: skip all prompts, fail if any answer is missing.
-        #[arg(long)]
-        non_interactive: bool,
-    },
     /// Print the effective merged config with per-field source tags.
     Show {
         /// Print only this section of the fully-resolved config, as TOML: a
@@ -85,11 +55,6 @@ pub(crate) enum ConfigCmd {
     },
     /// Print the resolved global + project + env config paths.
     Path,
-    /// `roko config validate --quick`, under the name the published guides
-    /// use; it says so on stderr. Hidden, and kept for one release
-    /// (find-026cb8).
-    #[command(hide = true)]
-    Doctor,
     /// Open $EDITOR on the chosen config file.
     Edit {
         /// Open the global config file.
@@ -118,21 +83,6 @@ pub(crate) enum ConfigCmd {
         #[arg(long, conflicts_with = "project")]
         global: bool,
     },
-    /// `roko config secrets set NAME VALUE`, under the name the published
-    /// guides use; it says so on stderr. Hidden, and kept for one release
-    /// (find-026cb8).
-    #[command(hide = true)]
-    SetSecret {
-        /// The provider key's variable, such as `ANTHROPIC_API_KEY`.
-        name: String,
-        /// Its value.
-        value: String,
-    },
-    /// `roko config secrets check`, under the name the published guides
-    /// use; it says so on stderr. Hidden, and kept for one release
-    /// (find-026cb8).
-    #[command(hide = true)]
-    CheckSecrets,
     /// Check `roko.toml`, roko's one config health check: syntax, schema, the
     /// loader's invariants, provider and model references, unset API key
     /// variables, the settings `plan run` ignores, and whether each
@@ -264,11 +214,6 @@ pub(crate) enum ConfigProviderCmd {
     },
     /// Show all known providers from the built-in catalog with availability status.
     Catalog,
-    /// `roko config validate`, which checks the providers and models with
-    /// the rest of the config; it says so on stderr. Hidden, and kept for
-    /// one release (find-026cb8).
-    #[command(hide = true)]
-    Validate,
 }
 
 #[derive(Debug, Subcommand)]
@@ -355,29 +300,6 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             roko_cli::secrets::dispatch_secrets(&cmd, scope, &resolve_workdir(cli)).await
         }
         ConfigCmd::Mcp { cmd } => super::mcp::dispatch_mcp_cmd(&cmd, &resolve_workdir(cli)).await,
-        ConfigCmd::Init {
-            yes,
-            agent,
-            model,
-            budget,
-            role,
-            enable_gates,
-            path,
-            non_interactive,
-        } => {
-            renamed("config init", "setup --global");
-            super::setup::setup_global(super::setup::GlobalSetup {
-                yes,
-                agent,
-                // The alias's own `--model` shadows the global one.
-                model,
-                budget,
-                role,
-                enable_gates,
-                path,
-                non_interactive,
-            })
-        }
         ConfigCmd::Show { section, effective } => {
             let wd = resolve_workdir(cli);
             if let Some(section) = section {
@@ -392,10 +314,6 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             let wd = resolve_workdir(cli);
             config_cmd::cmd_path(&wd)
         }
-        ConfigCmd::Doctor => {
-            renamed("config doctor", "config validate --quick");
-            config_cmd::cmd_validate(&resolve_workdir(cli), true).await
-        }
         ConfigCmd::Edit { global, project } => {
             let wd = resolve_workdir(cli);
             let target = edit_target(global, project);
@@ -409,19 +327,6 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         } => {
             let wd = resolve_workdir(cli);
             config_cmd::cmd_set(&wd, config_set_target(project), &key, &value)
-        }
-        ConfigCmd::SetSecret { name, value } => {
-            renamed("config set-secret", "config secrets set");
-            let set = SecretsCmd::Set {
-                name,
-                value: Some(value),
-            };
-            roko_cli::secrets::dispatch_secrets(&set, SecretScope::User, &resolve_workdir(cli))
-                .await
-        }
-        ConfigCmd::CheckSecrets => {
-            renamed("config check-secrets", "config secrets check");
-            roko_cli::secrets::check_config_secrets(&resolve_workdir(cli)).await
         }
         ConfigCmd::Export { env, output } => {
             let wd = resolve_workdir(cli);
@@ -451,13 +356,6 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         }
     };
     done.map(|()| EXIT_SUCCESS)
-}
-
-/// Say on stderr, in one line, that `roko <old>` runs `roko <new>`, under
-/// which the help lists it; the old spelling stays one release for the
-/// guides that name it (find-026cb8).
-fn renamed(old: &str, new: &str) {
-    eprintln!("note: `roko {old}` is `roko {new}` now; the old spelling goes in a later release");
 }
 
 /// Ask for the value a `set` or `rotate` was given no value for, without
@@ -534,10 +432,6 @@ async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
             let wd = resolve_workdir(cli);
             cmd_provider_catalog(&wd);
             Ok(())
-        }
-        ConfigProviderCmd::Validate => {
-            renamed("config providers validate", "config validate");
-            config_cmd::cmd_validate(&resolve_workdir(cli), false).await
         }
     }
 }

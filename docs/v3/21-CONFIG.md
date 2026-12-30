@@ -383,9 +383,8 @@ pub struct ConfigFreshness {
 ### 7.2 Doctor Diagnostics
 
 `roko config validate` is the one config health check (`--quick` leaves out its
-network probe of each provider's base URL; `roko config doctor` and `roko config
-providers validate` are hidden aliases for one release), and `roko doctor` checks
-the whole workspace. Neither modifies files. They surface:
+network probe of each provider's base URL), and `roko doctor` checks the whole
+workspace. Neither modifies files. They surface:
 
 - Schema version currency (is migration needed?)
 - Provider credential availability (are API keys set?)
@@ -420,8 +419,6 @@ triggers read (`secret = { kind = "store", key = "webhook.github" }`). Neither i
 written to `roko.toml`. `get` shows a provider key only by its last four
 characters, `list` shows names only, and `rotate` replaces a value, records it
 in `~/.roko/secrets/audit.jsonl` and asks a running daemon to reload.
-`roko config set-secret NAME VALUE` still runs, as an alias that says so, for
-one release.
 
 ### 8.2 Checking Secrets
 
@@ -432,8 +429,7 @@ roko config secrets check
 Reads the `${VAR}` references of the active config file and reports which are
 set and which missing, without printing values; a `GITHUB_TOKEN` or
 `SLACK_BOT_TOKEN` is also checked against its API. It exits non-zero when one
-is missing or refused. `roko config check-secrets` still runs, as an alias,
-for one release.
+is missing or refused.
 
 ### 8.3 File-Based Secrets
 
@@ -520,7 +516,7 @@ emit warnings when read.
 
 | Command | What it does |
 |---------|-------------|
-| `roko setup --global` | Interactive wizard for the global config (`~/.roko/config.toml`): the agent CLI, token budget and gates; `roko config init` (alias `wizard`) runs it for one release, as a hidden alias that says so |
+| `roko setup --global` | Interactive wizard for the global config (`~/.roko/config.toml`): the agent CLI, token budget and gates |
 | `roko config show` | Print effective config (after all merge layers) |
 | `roko config show --effective` | Print effective config with explicit runtime layers applied |
 | `roko config path` | Print the resolved config file path |

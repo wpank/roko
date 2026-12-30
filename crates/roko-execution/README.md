@@ -6,7 +6,7 @@ The workspace diagnostics and the authored-graph controller that roko-cli's surf
 
 Layer 3. It depends on roko-core and roko-graph, and only roko-cli depends on it. It holds two things:
 
-- the diagnostic service behind `roko doctor`, `roko config doctor` and chat's `/doctor`;
+- the diagnostic service behind `roko doctor` and chat's `/doctor`;
 - the controller `roko graph run` drives a user-written graph through.
 
 The plan path does not go through it, and it holds no service bundle. Each surface assembles its own services

@@ -1910,21 +1910,6 @@ fn cli_parses_config_show_effective() {
     ));
 }
 
-/// find-026cb8: `config init` and `config wizard` still parse, hidden from
-/// the help, as the old spellings of `roko setup --global`.
-#[test]
-fn cli_parses_config_wizard_alias() {
-    for args in [["roko", "config", "wizard"], ["roko", "config", "init"]] {
-        let cli = Cli::try_parse_from(args).unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Command::Config {
-                cmd: ConfigCmd::Init { .. }
-            })
-        ));
-    }
-}
-
 /// find-026cb8: `roko setup --global` is the global-config wizard, its
 /// questions answered by its flags and the global `--model`; those flags
 /// need `--global`, which `--quick` cannot go with.
@@ -1978,31 +1963,6 @@ fn cli_parses_setup_global() {
     }
 }
 
-/// find-026cb8: `config check-secrets` and `config set-secret` still parse,
-/// hidden from the help, as aliases of `config secrets check` and `config
-/// secrets set`.
-#[test]
-fn cli_parses_check_secrets_subcommand() {
-    let cli = Cli::try_parse_from(["roko", "config", "check-secrets"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::CheckSecrets { .. }
-        })
-    ));
-}
-
-#[test]
-fn cli_parses_set_secret_subcommand() {
-    let cli = Cli::try_parse_from(["roko", "config", "set-secret", "TOKEN", "value"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::SetSecret { .. }
-        })
-    ));
-}
-
 #[test]
 fn cli_parses_config_secrets_subcommand() {
     let cli =
@@ -2045,10 +2005,11 @@ fn cli_parses_config_secrets_subcommand() {
     }
 }
 
-/// find-026cb8: the help lists `config secrets` and `config validate`, and
-/// not the spellings they replace, which still parse.
+/// find-026cb8, CLI-14: the help lists `config secrets` and `config
+/// validate`, and the spellings they replaced, kept one release as hidden
+/// aliases, are gone: each is a usage error.
 #[test]
-fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
+fn config_help_lists_secrets_and_validate_and_the_old_spellings_are_gone() {
     use clap::CommandFactory as _;
     let listed = |help: &str, name: &str| {
         help.lines()
@@ -2062,20 +2023,21 @@ fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
     for shown in ["secrets", "validate"] {
         assert!(listed(&help, shown), "{shown}: {help}");
     }
-    for hidden in ["set-secret", "check-secrets", "doctor", "init", "wizard"] {
-        assert!(!listed(&help, hidden), "{hidden}: {help}");
-    }
-    let providers = config
-        .find_subcommand_mut("providers")
-        .expect("config providers");
-    let help = providers.render_help().to_string();
-    assert!(!listed(&help, "validate"), "{help}");
 
     for args in [
-        &["roko", "config", "doctor"][..],
+        &["roko", "config", "init"][..],
+        &["roko", "config", "wizard"],
+        &["roko", "config", "doctor"],
+        &["roko", "config", "set-secret", "TOKEN", "value"],
+        &["roko", "config", "check-secrets"],
         &["roko", "config", "providers", "validate"],
     ] {
-        Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        let error = Cli::try_parse_from(args).expect_err("a removed spelling");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidSubcommand,
+            "{args:?}: {error}"
+        );
     }
     let cli = Cli::try_parse_from(["roko", "config", "validate", "--quick"]).unwrap();
     assert!(matches!(

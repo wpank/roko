@@ -247,8 +247,7 @@ roko's one onboarding command. In a workspace it detects the providers, stores a
 key in `~/.roko/.env`, runs `roko init` when there is no `roko.toml`, adds the detected
 providers to it and runs `roko doctor`. With `--global` it writes the user's global config
 (`~/.roko/config.toml`) instead: the agent CLI (picked from the LLM CLIs on `PATH`), the token
-budget and the default gates. `roko config init` (alias `wizard`), the global wizard's old
-spelling, still runs it for one release, as a hidden alias that prints this command.
+budget and the default gates.
 
 ```
 roko setup [--workdir <path>] [--yes | --quick]
@@ -1939,8 +1938,6 @@ roko job recover <id> [--workdir <path>]
 ### Core config management
 
 The global-config wizard is `roko setup --global` (see [`roko setup`](#roko-setup)).
-`roko config init` and `roko config wizard`, its old spellings, still run it for one release, as
-hidden aliases that print the new command.
 
 #### `roko config show`
 
@@ -1990,9 +1987,7 @@ roko config set serve.auth.api_key <key>   # stored in .roko/.env
 roko's one config health check: `roko.toml`'s syntax, schema and the loader's invariants,
 provider and model references, unset API key variables, the settings `plan run` ignores, and
 whether each provider's base URL answers. `--quick` leaves out that network probe; every other
-check is offline. It exits non-zero on an error. `roko config doctor` (as `--quick`) and
-`roko config providers validate` still run it for one release, as hidden aliases that print
-this command.
+check is offline. It exits non-zero on an error.
 
 ```
 roko config validate [--quick] [--workdir <path>]
@@ -2122,9 +2117,6 @@ a terminal, which keeps it out of shell history. `rotate` also records the rotat
 config file's `${VAR}` references and reports which are set and which missing (a
 `GITHUB_TOKEN` or `SLACK_BOT_TOKEN` is checked against its API too); it exits non-zero when
 one is missing or refused.
-
-`roko config set-secret <NAME> <VALUE>` and `roko config check-secrets` still run for one
-release, as hidden aliases that print the command replacing them.
 
 ### MCP servers
 

@@ -1,5 +1,4 @@
-//! `roko setup --global`: the global-config wizard, which `roko config
-//! init` (and `config wizard`) still runs under its old name.
+//! `roko setup --global`: the global-config wizard.
 //!
 //! It detects the LLM CLIs on `PATH`, asks for the agent command, the token
 //! budget and whether to write the default cargo gates (an answer given as a

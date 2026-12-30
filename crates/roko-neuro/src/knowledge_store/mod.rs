@@ -56,13 +56,11 @@ pub use anti_pattern::{classify_compilation_error, extract_anti_pattern_from_fai
 pub use backup::compute_merkle_root;
 #[cfg(feature = "hdc")]
 pub use memory_index::{MemoryHit, MemoryIndex};
-pub use scoring::is_dead;
 pub use types::{
-    AntiKnowledgeConflict, BackupHeader, ContextAssemblyWeights, DEATH_THRESHOLD,
-    DEFAULT_GC_MIN_CONFIDENCE, ExportBundle, ExportFilter, FalsifierOutcome, ImportOptions,
-    ImportResult, KNOWLEDGE_BACKUP_VERSION, KnowledgeConfirmationRecord, KnowledgeQueryBreakdown,
-    KnowledgeQueryHit, KnowledgeSimilarityHit, KnowledgeStats, QUERY_SCORE_FLOOR,
-    RESURRECTION_CONFIDENCE,
+    BackupHeader, ContextAssemblyWeights, DEFAULT_GC_MIN_CONFIDENCE, ExportFilter,
+    FalsifierOutcome, ImportOptions, ImportResult, KNOWLEDGE_BACKUP_VERSION,
+    KnowledgeConfirmationRecord, KnowledgeQueryBreakdown, KnowledgeQueryHit,
+    KnowledgeSimilarityHit, KnowledgeStats, QUERY_SCORE_FLOOR,
 };
 
 /// The batches this process's runs write (P21, 8137): every store in the

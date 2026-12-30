@@ -502,24 +502,6 @@ impl HeuristicStore {
         Ok(observations)
     }
 
-    /// Read append-only heuristic observation receipts.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the observation log exists but cannot be read.
-    pub fn read_observations(&self) -> Result<Vec<HeuristicObservation>> {
-        read_jsonl(&self.observations_path)
-    }
-
-    /// Read append-only heuristic demotion receipts.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the demotion log exists but cannot be read.
-    pub fn read_demotions(&self) -> Result<Vec<HeuristicDemotionRecord>> {
-        read_jsonl(&self.demotions_path)
-    }
-
     /// Convert heuristics below their demotion threshold into AntiKnowledge.
     ///
     /// Demotion is idempotent: heuristics already present in the demotion log
@@ -1030,27 +1012,6 @@ impl TierProgression {
             .collect();
         let markdown = render_playbook_markdown(&rules, heuristics.len(), insight_count);
         PlaybookCompilation { markdown, rules }
-    }
-
-    /// Analyze the episodes and write the compiled playbook to disk.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the directory cannot be created or the file
-    /// cannot be written.
-    pub fn write_playbook(
-        &self,
-        path: impl AsRef<Path>,
-        episodes: &[Episode],
-    ) -> io::Result<TierProgressionReport> {
-        let report = self.analyze(episodes);
-        if let Some(parent) = path.as_ref().parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, report.playbook.markdown.as_bytes())?;
-        Ok(report)
     }
 }
 

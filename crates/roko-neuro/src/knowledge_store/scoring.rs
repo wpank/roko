@@ -85,15 +85,6 @@ pub(crate) fn recency_factor(entry: &KnowledgeEntry, now: DateTime<Utc>) -> f64 
     base_decay * confirmation_adjustment
 }
 
-/// Check if an entry has decayed below the death threshold.
-///
-/// Returns true if the entry's recency factor is below 1% of initial weight,
-/// indicating it should enter the Death stage per the knowledge lifecycle spec.
-pub fn is_dead(entry: &KnowledgeEntry, now: DateTime<Utc>) -> bool {
-    let factor = recency_factor(entry, now);
-    factor < DEATH_THRESHOLD
-}
-
 pub(crate) fn effective_half_life_days(entry: &KnowledgeEntry) -> f64 {
     entry.effective_half_life_days()
 }
@@ -139,24 +130,6 @@ pub(crate) fn compare_hit_scores(
 
 pub(crate) fn emotional_retrieval_boost(entry: &KnowledgeEntry) -> f64 {
     entry.emotional_retrieval_boost()
-}
-
-/// P1-34: Compute PAD affinity between the current affect state and a
-/// knowledge entry's emotional provenance. Returns 0.0 if the entry
-/// has no emotional provenance. Returns a value in [0.0, 1.0] where
-/// 1.0 = identical PAD vectors.
-pub(crate) fn pad_affinity(current: &roko_core::affect::PadVector, entry: &KnowledgeEntry) -> f64 {
-    let Some(provenance) = entry.emotional_provenance.as_ref() else {
-        return 0.0;
-    };
-    let avg = &provenance.average_pad;
-    let dp = current.pleasure - avg.pleasure;
-    let da = current.arousal - avg.arousal;
-    let dd = current.dominance - avg.dominance;
-    let distance = (dp * dp + da * da + dd * dd).sqrt();
-    // Max possible distance is sqrt(12) ~ 3.46 (each dimension in [-1, 1]).
-    // Normalize to [0, 1] where 0 = max distance, 1 = identical.
-    (1.0 - distance / 3.46).clamp(0.0, 1.0)
 }
 
 pub(crate) fn knowledge_kind_label(kind: KnowledgeKind) -> &'static str {

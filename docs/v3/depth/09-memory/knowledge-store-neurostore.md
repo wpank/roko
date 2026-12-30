@@ -170,7 +170,6 @@ representatives are preserved.
 
 ```rust
 pub const DEMURRAGE_RATE_PER_HOUR: f64 = 0.005;
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 pub const THAW_STARTER_BALANCE: f64 = 0.3;
 pub const DEFAULT_GC_MIN_CONFIDENCE: f64 = 0.05;
 pub const CONFIRMATION_BOOST: f64 = 1.5;

@@ -1,6 +1,11 @@
 # 15% Contrarian Retrieval
 
 > Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/07-15-percent-contrarian-retrieval.md`
+>
+> **Status:** design only. No retrieval path injects contrarian entries: `DaimonState`
+> holds a `ContrarianTracker` that nothing consults, and the affect-biased knowledge
+> query the sketch below calls (`KnowledgeStore::query_with_affect`), which nothing
+> called, was deleted (find-29396b).
 
 ---
 

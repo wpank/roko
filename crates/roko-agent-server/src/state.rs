@@ -1265,12 +1265,6 @@ impl AgentSidecarState {
         })
     }
 
-    /// Whether a durable state store is attached (controls route availability).
-    #[must_use]
-    pub fn has_state_store(&self) -> bool {
-        self.state_store.is_some()
-    }
-
     /// Create a validated task entry with optional idempotency.
     ///
     /// If `client_request_id` is provided, repeated identical requests return

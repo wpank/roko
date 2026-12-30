@@ -4,7 +4,6 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -21,12 +20,6 @@ impl BearerAuth {
         Self {
             token_hash: hash(secret.as_ref()),
         }
-    }
-
-    /// Return the SHA-256 digest encoded for transport/storage comparisons.
-    #[must_use]
-    pub fn token_hash_base64(&self) -> String {
-        base64::engine::general_purpose::STANDARD_NO_PAD.encode(self.token_hash)
     }
 
     /// Verify a candidate bearer token.

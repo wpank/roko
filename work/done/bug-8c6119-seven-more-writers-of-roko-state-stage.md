@@ -2,15 +2,16 @@
 id = "bug-8c6119"
 kind = "bug"
 title = "Seven more writers of roko state stage through a fixed-name temp file that bug-c5c5c5's grep did not match, two of them for the same tasks.toml"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli", "roko-learn", "roko-gate", "roko-fs", "roko-core"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "c0efcc7a1"
 source = "found while fixing bug-c5c5c5 (work/r3-small-followups, 2026-12-28)"
 discovered_from = "item:bug-c5c5c5"
 anchors = ["crates/roko-cli/src/plan_authoring.rs::save_plan_source", "crates/roko-cli/src/task_parser.rs::write", "crates/roko-learn/src/efficiency.rs", "crates/roko-gate/src/audit/hidden.rs", "crates/roko-cli/src/state_hub_ipc.rs::write_owner_only", "crates/roko-fs/src/file_substrate.rs::compact", "crates/roko-core/src/layout.rs"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-c5c5c5", "bug-4d81e5"], 
 
 [[verify]]
 command = "! grep -rnE 'join\\(\"\\.tasks\\.toml\\.tmp\"\\)|with_extension\\(\"tmp\"\\)|\\.\\{META_FILE\\}\\.tmp|tmp\\.push\\(\"\\.tmp\"\\)' crates/ --include='*.rs'"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:49:48Z"
+commit = "c0efcc7a1"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-30T13:36:54Z"
+forced = false
+evidence = "93972cdbf to c0efcc7a1, one commit per crate (roko-core, roko-fs, roko-gate, roko-learn, roko-cli): the seven fixed-name staging writers go through roko_core::io, contents, paths and permissions unchanged: the plan editor save (save_plan_source) and TasksFile::write, which shared <plan>/.tasks.toml.tmp, through atomic_write_bytes; the hub token and socket pointer (state_hub_ipc write_owner_only, which deleted a fixed <file>.tmp first) through atomic_write_owner_only; a hidden suite meta.json through atomic_write_owner_only; the efficiency gate_passed patch pass (efficiency.tmp) through atomic_write_bytes; FileSubstrate::compact (signals.jsonl.tmp) and the layout migration (episodes.jsonl.v3.tmp, VERSION.tmp and the quarantine <file>.tmp) through atomic_write_bytes_async, since no lock makes either single-writer (compaction runs outside the writer mutex; ensure_dirs runs the migration from every LearningRecorder::open_for_project). Red first: saving_a_plan_leaves_another_writers_staging_file_alone, writing_leaves_another_writers_staging_file_alone and hub_token_write_leaves_another_writers_staging_file_alone failed on main (the planted stage consumed or deleted) and pass now; the verify grep found 5 lines on main and finds none now. rcargo test: roko-core, roko-fs, roko-neuro, roko-learn, roko-gate, roko-dreams 4360 passed 0 failed; roko-cli 4426 passed 0 failed 23 ignored; roko-serve 1170 passed 0 failed; clippy -D warnings and nightly fmt clean. Not moved: the hand copies that already stage under unique names (item plan step 2, left for the lead)."
 +++
 
 ## Problem

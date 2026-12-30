@@ -68,3 +68,14 @@ token. Still open: the per-user install in `$HOME` on 6677 (plan step 1), the sy
 plugin's second login item.
 
 2026-12-22 sweep (main 0fce7fe60): as the 2026-12-16 note says, serve.json and the health probe are fixed (2f549b6b1). Still open: daemon_install (daemon.rs:597) writes one per-user item, label dev.nunchi.roko (launchd.rs:5), WorkingDirectory = home, generate_plist takes only a port (launchd.rs:57); systemd.rs:64 still sets WatchdogSec=60 and nothing sends sd_notify; the plugin's own --launchd item (hermes-plugin-roko) is unchanged as far as this repo shows.
+
+2026-12-30 (work/r4-resume-time): `roko daemon install [--port]` installs per project, for the workspace it runs in
+(`--workdir`): launchd label `dev.nunchi.roko.serve.<id>` (`<id>`: the first 12 hex digits of the sha256 of the
+project's path), `roko --workdir <project> daemon start --foreground --port <port>` with the project as its working
+directory, logs in the project's `.roko/logs/`, the installing shell's PATH, loaded with `launchctl bootstrap
+gui/<uid>` and unloaded with `bootout`; the systemd unit is `roko-serve-<id>.service`, in the project, with the project
+writable. The port defaults to the project's `[server] port`, and a port another project's roko login item uses is
+refused. The daemon builds roko serve's own server, so it writes serve.json and the launch token. `WatchdogSec=60` is
+dropped: nothing sends `sd_notify`. The plugin's own `--launchd` item (plan step 4) is in the plugin repo: gap-77c7fb.
+The systemd module compiles only on Linux; its tests were run on macOS by compiling the module's own file in a scratch
+crate (3 passed). Nothing was installed on this machine.

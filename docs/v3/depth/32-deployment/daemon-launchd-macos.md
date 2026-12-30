@@ -5,7 +5,7 @@
 
 **Parent:** [32-DEPLOYMENT](../../32-DEPLOYMENT.md)
 
-**Source:** `crates/roko-cli/src/commands/daemon.rs`
+**Source:** `crates/roko-cli/src/daemon.rs`, `crates/roko-cli/src/daemon/launchd.rs`
 
 ---
 
@@ -31,8 +31,8 @@ On macOS, this uses launchd, the native service manager. The
 roko daemon [COMMAND]
 
 Commands:
-  install      Generate launchd plist and load it (starts on login)
-  uninstall    Unload and remove launchd plist
+  install      Install this project's login item and load it (starts on login)
+  uninstall    Unload and remove this project's login item
   start        Start the daemon (if installed but not running)
   stop         Stop the daemon
   restart      Stop and start the daemon
@@ -45,69 +45,69 @@ Commands:
 
 ## 3. launchd Plist
 
-The generated plist lives at
-`~/Library/LaunchAgents/dev.nunchi.roko.plist`. It uses the user-level
-LaunchAgents directory (no root required).
+The daemon serves one workspace, the one it runs in, so `roko daemon
+install` writes a login item per project (bug-6d651d):
+`~/Library/LaunchAgents/dev.nunchi.roko.serve.<id>.plist`, where `<id>` is
+the first 12 hex digits of the sha256 of the project's path
+(`daemon::project_service_id`). It uses the user-level LaunchAgents
+directory (no root required). Two projects get two items.
 
 Key configuration choices:
 
 | Setting | Value | Why |
 |---------|-------|-----|
+| `Label` | `dev.nunchi.roko.serve.<id>` | One login item per project |
+| `ProgramArguments` | `roko --workdir <project> daemon start --foreground --port <port>` | The project's daemon, on its port |
+| `WorkingDirectory` | the project | The workspace it serves |
 | `RunAtLoad` | `true` | Start on login |
-| `KeepAlive.SuccessfulExit` | `false` | Restart on crash only |
-| `ThrottleInterval` | `10` | Minimum 10s between restarts |
-| `Nice` | `5` | Lower priority than interactive processes |
-| `SoftResourceLimits.NumberOfFiles` | `4096` | File watcher headroom |
+| `KeepAlive` | `true` | Start again whenever it stops |
+| `StandardOutPath`, `StandardErrorPath` | the project's `.roko/logs/daemon.log`, `daemon.err` | Logs beside the workspace |
+| `EnvironmentVariables` | `RUST_LOG`, `PATH` | launchd's minimal environment |
 
 ### Dynamic Generation
 
-The install command generates the plist dynamically, substituting the
-current user's home directory, the resolved binary path, and config
-overrides:
-
-```rust
-fn generate_plist(config: &DaemonConfig) -> String {
-    let binary_path = std::env::current_exe()
-        .unwrap_or_else(|_| PathBuf::from("roko"));
-    let home = std::env::var("HOME")
-        .unwrap_or_else(|_| String::from("/tmp"));
-    let state_dir = format!("{}/.local/state/roko", home);
-    std::fs::create_dir_all(&state_dir).ok();
-    // ... XML plist template substitution ...
-}
-```
+`crates/roko-cli/src/daemon/launchd.rs::generate_plist(project, port)`
+writes the plist with this binary's path, the project's path, the port
+(`--port`, default the project's `[server] port`) and the installing
+shell's `PATH` after `~/.cargo/bin`.
 
 ### Plist Structure
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>dev.nunchi.roko</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/Users/USERNAME/.cargo/bin/roko</string>
-        <string>daemon</string>
-        <string>run</string>
-        <string>--socket</string>
-        <string>/tmp/roko-daemon.sock</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <dict>
-        <key>SuccessfulExit</key>
-        <false/>
-    </dict>
-    <key>ThrottleInterval</key>
-    <integer>10</integer>
-    <key>StandardOutPath</key>
-    <string>/Users/USERNAME/.local/state/roko/daemon.stdout.log</string>
-    <key>StandardErrorPath</key>
-    <string>/Users/USERNAME/.local/state/roko/daemon.stderr.log</string>
-    <key>Nice</key>
-    <integer>5</integer>
+  <key>Label</key>
+  <string>dev.nunchi.roko.serve.3f2a9c1e07b4</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USERNAME/.cargo/bin/roko</string>
+    <string>--workdir</string>
+    <string>/Users/USERNAME/work/my-project</string>
+    <string>daemon</string>
+    <string>start</string>
+    <string>--foreground</string>
+    <string>--port</string>
+    <string>6677</string>
+  </array>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>WorkingDirectory</key>
+  <string>/Users/USERNAME/work/my-project</string>
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/work/my-project/.roko/logs/daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/work/my-project/.roko/logs/daemon.err</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Users/USERNAME/.cargo/bin:/usr/bin:/bin</string>
+    <key>RUST_LOG</key>
+    <string>info</string>
+  </dict>
 </dict>
 </plist>
 ```
@@ -119,26 +119,20 @@ fn generate_plist(config: &DaemonConfig) -> String {
 ### Install
 
 ```bash
-$ roko daemon install
-
-[1/4] Generating launchd plist...
-[2/4] Writing to ~/Library/LaunchAgents/dev.nunchi.roko.plist
-[3/4] Loading plist (launchctl load)...
-[4/4] Verifying daemon started...
-
-Roko daemon installed and running.
-  PID:      12345
-  Socket:   /tmp/roko-daemon.sock
-  Logs:     ~/.local/state/roko/daemon.log
+$ cd ~/work/my-project
+$ roko daemon install            # or: roko daemon install --port 6680
 ```
 
-Uses `launchctl load -w` to load and persist the plist. Checks if already
-installed and prints a message rather than overwriting.
+Writes the project's plist and loads it with `launchctl bootstrap
+gui/<uid> <plist>`, after `launchctl bootout gui/<uid>/<label>`, so
+installing again replaces the project's item. It refuses a port another
+project's roko login item uses: two daemons on one port would fail to bind,
+and launchd would start the loser again and again.
 
 ### Uninstall
 
-Uses `launchctl unload -w` to stop and remove from startup, then deletes
-the plist file.
+`launchctl bootout gui/<uid>/<label>` stops the project's item and removes
+it from startup, then the plist file is deleted. Other projects' items stay.
 
 ### Status
 
@@ -243,7 +237,7 @@ When the daemon starts, it follows 13 initialization steps:
 
 ## 8. Graceful Shutdown
 
-On SIGTERM (from `launchctl unload` or `roko daemon stop`):
+On SIGTERM (from `launchctl bootout` or `roko daemon stop`):
 
 1. **Stop accepting**: Mark all subscriptions as paused
 2. **Drain**: Wait up to 30 seconds for in-progress plan runs
@@ -251,26 +245,23 @@ On SIGTERM (from `launchctl unload` or `roko daemon stop`):
 4. **Close IPC**: Clean up the socket file
 5. **Exit cleanly**: Exit code 0
 
-launchd will not restart after a clean exit (only after crash exits, per
-the `SuccessfulExit = false` KeepAlive). Force-kills happen if tasks do
-not complete within the 30-second drain period.
+`KeepAlive = true` starts the item again after any exit, so `roko daemon
+uninstall` (`launchctl bootout`) is how to keep it stopped. Force-kills
+happen if tasks do not complete within the 30-second drain period.
 
 ---
 
 ## 9. Environment Variables
 
 launchd runs daemons in a minimal environment -- no `~/.zshrc` or
-`~/.bashrc` sourcing. The `roko daemon install` command detects relevant
-env vars from the current shell and includes them in the plist:
+`~/.bashrc` sourcing. The plist keeps two variables of the installing
+shell:
 
-- `ANTHROPIC_API_KEY` -- if set, included
-- `OPENAI_API_KEY` -- if set, included
 - `RUST_LOG` -- always included (default: `info`)
-- `HOME` -- always included (launchd may not set it)
-- `PATH` -- always included with `~/.cargo/bin` appended
+- `PATH` -- always included, after `~/.cargo/bin`
 
-For sensitive keys, the daemon can read from the macOS Keychain at runtime
-via the `keyring` crate. See `secret-management.md`.
+It holds no API keys: the daemon reads them as any roko process does
+(`~/.roko/.env`, the project's config). See `secret-management.md`.
 
 ---
 

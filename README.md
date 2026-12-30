@@ -634,7 +634,7 @@ roko daemon start --port 9090    # start in the background
 roko daemon status
 roko daemon logs --follow
 roko daemon stop
-roko daemon install              # install as a launchd or systemd service
+roko daemon install              # keep this project's daemon running (launchd or systemd)
 roko worker --port 8080          # run as a deployed worker (needs ROKO_WORKER_TOKEN off loopback)
 roko deploy railway              # also: fly, docker
 ```

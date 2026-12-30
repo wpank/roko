@@ -1484,6 +1484,7 @@ fn cost_budget_accumulates_exact_efficiency_event_cost() {
         None,
         true,
         Some(0.375),
+        AcpPricing::builtin(),
     );
 
     session.record_prompt_cost(event.cost_usd, true);
@@ -2095,16 +2096,81 @@ fn resolved_acp_dispatch_rejects_an_unconfigured_cascade_key() {
     assert!(retained.is_none());
 }
 
-#[test]
-fn calculate_cost_for_model_slug_handles_known_and_unknown_models() {
-    let known = calculate_cost_for_model_slug("claude-sonnet-4-6", 1_000, 500, 250)
-        .expect("known pricing should exist");
-    assert!(known > 0.0);
+/// gap-b8291a: an ACP prompt on a model roko has no price for counts at
+/// the fallback rate, the price snapshot's priciest model's, as a plan
+/// run's call does: the session's spend binds on it, and its cost row names
+/// the model whose rates estimated it. A model with a rate is priced at it,
+/// its row naming none.
+#[tokio::test]
+async fn an_unpriced_acp_prompt_counts_at_the_fallback_rate() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = RokoConfig::default();
+    let pricing = AcpPricing::of(&config, tmp.path());
+    let fable = roko_core::pricing_snapshot::PriceSnapshot::builtin()
+        .expect("the built-in snapshot")
+        .fallback_row()
+        .cloned()
+        .expect("its priciest row");
+    let usage = UsageInfo {
+        total_tokens: 1_500,
+        input_tokens: 1_000,
+        output_tokens: 500,
+        thought_tokens: None,
+        cached_read_tokens: None,
+        cached_write_tokens: None,
+    };
+    let streamed = StreamResult {
+        prompt_result: SessionPromptResult {
+            stop_reason: StopReason::EndTurn,
+        },
+        assistant_text: "done".to_string(),
+        usage: Some(usage),
+    };
 
-    assert_eq!(
-        calculate_cost_for_model_slug("definitely-not-a-real-model", 1_000, 500, 250),
-        None
+    let mut session = test_session("mystery", "none");
+    session.cost_budget_usd = Some(1.0);
+    let resolved = resolve_model(&config, "definitely-not-a-real-model");
+    let price = prompt_price(&pricing, &resolved, Some(&streamed)).expect("a counted cost");
+    let estimate = (1_000.0 * fable.input + 500.0 * fable.output) / 1e6;
+    assert!((price.cost_usd - estimate).abs() < 1e-12, "{price:?}");
+    assert_eq!(price.priced_as.as_deref(), Some(fable.slug.as_str()));
+    let event = acp_efficiency_event(
+        &session.session_id,
+        &resolved,
+        Instant::now(),
+        Some(&streamed),
+        true,
+        None,
+        &pricing,
     );
+    assert!(
+        (event.cost_usd - estimate).abs() < 1e-12,
+        "{}",
+        event.cost_usd
+    );
+    session.record_prompt_cost(event.cost_usd, true);
+    assert_eq!(session.unpriced_prompts, 0);
+    let left = session.budget_status().budget_remaining_usd.expect("a cap");
+    assert!((left - (1.0 - estimate)).abs() < 1e-9, "{left}");
+    append_acp_cost_row(
+        tmp.path(),
+        &session.session_id,
+        &event,
+        true,
+        price.priced_as,
+    )
+    .await;
+    let rows =
+        std::fs::read_to_string(tmp.path().join(".roko/learn/costs.jsonl")).expect("the cost row");
+    let row: serde_json::Value =
+        serde_json::from_str(rows.lines().next().expect("a row")).expect("a cost row");
+    assert_eq!(row["priced"], true, "{row}");
+    assert_eq!(row["priced_as"], fable.slug.as_str(), "{row}");
+
+    let known = resolve_model(&config, "claude-sonnet-4-6");
+    let price = prompt_price(&pricing, &known, Some(&streamed)).expect("a rate");
+    assert!(price.cost_usd > 0.0, "{price:?}");
+    assert_eq!(price.priced_as, None);
 }
 
 #[test]

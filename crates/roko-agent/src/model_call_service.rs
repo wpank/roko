@@ -15,6 +15,7 @@ use roko_core::foundation::{
     ModelCallRequest, ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputMessage,
     TokenUsage, validate_model_input_messages, with_event_persist_publish_order,
 };
+use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::{
     Body, Context, EventConsumer, Kind, Result, RokoError, RuntimeEvent, Signal, ToolCallSummary,
     Usage,
@@ -99,7 +100,10 @@ pub struct ModelCallService {
     config: Arc<RokoConfig>,
     /// Pricing table for calculating cost from raw token usage: the
     /// config's `[models.*]` rates and the built-in ones, unless the caller
-    /// set one ([`Self::with_cost_table`]).
+    /// set one ([`Self::with_cost_table`]). Each call is priced by
+    /// [`CostTable::price`], with the workspace's price snapshot
+    /// ([`Self::price_snapshot`]): a model with no rate counts at the
+    /// snapshot's fallback rate, as on a plan run (gap-b8291a).
     cost_table: CostTable,
     /// Whether the caller set `cost_table`; until it does, the table
     /// follows [`Self::with_config`] (bug-4e5731).
@@ -493,6 +497,17 @@ impl ModelCallService {
         Arc::clone(&self.config)
     }
 
+    /// The dated price snapshot the service's calls are priced from: its
+    /// workspace's, the immune root's else the working directory's, as
+    /// decision 2113 picks it (`[pricing] snapshot`, else the newest in
+    /// `config/prices/`, else the built-in copy). `None` for a service that
+    /// knows no workspace, or whose snapshot cannot be read: a model with no
+    /// rate then counts at the built-in snapshot's fallback rate.
+    fn price_snapshot(&self) -> Option<Arc<PriceSnapshot>> {
+        let root = self.immune_root.as_ref().or(self.working_dir.as_ref())?;
+        PriceSnapshot::shared(&self.config.pricing, root)
+    }
+
     fn build_agent_options(
         &self,
         req: &ModelCallRequest,
@@ -707,6 +722,7 @@ impl ModelCallService {
         error_class: Option<&str>,
         model_reported: Option<&str>,
         cache_hit: bool,
+        priced_as: Option<&str>,
     ) -> Result<()> {
         let Some(sink) = &self.feedback_sink else {
             tracing::debug!("feedback sink not configured for model call service; skipping");
@@ -734,6 +750,7 @@ impl ModelCallService {
             // chat, CLI), so no call it makes belongs to one.
             attempt_key: None,
             cache_hit,
+            priced_as: priced_as.map(ToOwned::to_owned),
         })
         .await
     }
@@ -1558,6 +1575,8 @@ struct CachedResponse {
     model: String,
     usage: TokenUsage,
     stop_reason: Option<String>,
+    /// The model whose rates estimated the cached call's cost (SL-02).
+    priced_as: Option<String>,
 }
 
 impl CacheCell {
@@ -1852,6 +1871,9 @@ fn similarity(a: &str, b: &str) -> f64 {
 struct ProviderCallCell {
     config: Arc<RokoConfig>,
     cost_table: CostTable,
+    /// The price snapshot a call's usage is priced from when the table has
+    /// no rate for its model ([`CostTable::price`]).
+    snapshot: Option<Arc<PriceSnapshot>>,
     /// Optional shared rate limiter acquired before every live LLM request.
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     /// Optional direct recorder for each live provider attempt.
@@ -1867,12 +1889,14 @@ impl ProviderCallCell {
     fn new(
         config: Arc<RokoConfig>,
         cost_table: CostTable,
+        snapshot: Option<Arc<PriceSnapshot>>,
         rate_limiter: Option<Arc<ProviderRateLimiter>>,
         provider_outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     ) -> Self {
         Self {
             config,
             cost_table,
+            snapshot,
             rate_limiter,
             provider_outcome_recorder,
         }
@@ -1988,14 +2012,18 @@ impl ProviderCallCell {
                     )
                     .await;
             }
-            let calculated_cost = self
+            // One rule for what a call cost, a model with no rate counted at
+            // the fallback rate as on a plan run (SL-02, gap-b8291a).
+            // An unknown cost is recorded as 0, which readers of a call's
+            // tokens count as unknown, not free.
+            let price = self
                 .cost_table
-                .calculate(pricing_slug(&self.config, attempt_model), &result.usage);
-            let cost_usd = if calculated_cost > 0.0 {
-                calculated_cost
-            } else {
-                f64::from(result.usage.cost_usd)
-            };
+                .price(
+                    pricing_slug(&self.config, attempt_model),
+                    &result.usage,
+                    self.snapshot.as_deref(),
+                )
+                .unwrap_or_default();
             let agent_traces = agent_trace_payloads(&result);
 
             if result.success {
@@ -2007,7 +2035,8 @@ impl ProviderCallCell {
                         .as_ref()
                         .and_then(|usage| usage.model.clone()),
                     usage: result.usage,
-                    cost_usd,
+                    cost_usd: price.cost_usd,
+                    priced_as: price.priced_as,
                     latency_ms: (total_start.elapsed().as_millis() as u64).max(1),
                     agent_traces,
                 });
@@ -2065,6 +2094,8 @@ struct CellOutput {
     model_reported: Option<String>,
     usage: Usage,
     cost_usd: f64,
+    /// The model whose rates estimated `cost_usd` (SL-02).
+    priced_as: Option<String>,
     latency_ms: u64,
     agent_traces: Vec<AgentTracePayload>,
 }
@@ -2194,6 +2225,7 @@ impl ModelCaller for ModelCallService {
                         None,
                         None,
                         true,
+                        cached.priced_as.as_deref(),
                     )
                     .await?;
                     self.emit_call_metrics(
@@ -2218,6 +2250,7 @@ impl ModelCaller for ModelCallService {
                         usage: cached.usage,
                         stop_reason: cached.stop_reason,
                         request_id: Some(request_id),
+                        priced_as: cached.priced_as,
                     });
                 }
             }
@@ -2370,6 +2403,7 @@ impl ModelCaller for ModelCallService {
         let cell = ProviderCallCell::new(
             config,
             self.cost_table.clone(),
+            self.price_snapshot(),
             self.rate_limiter.clone(),
             self.provider_outcome_recorder.clone(),
         );
@@ -2416,6 +2450,7 @@ impl ModelCaller for ModelCallService {
                     Some(provider_error_kind(&message)),
                     None,
                     false,
+                    None,
                 )
                 .await?;
                 let prov = provider.as_deref().unwrap_or("unknown");
@@ -2481,6 +2516,7 @@ impl ModelCaller for ModelCallService {
                 Some("convergence_failure"),
                 output.model_reported.as_deref(),
                 false,
+                output.priced_as.as_deref(),
             )
             .await?;
             let convergence_err = RokoError::from(error);
@@ -2506,6 +2542,7 @@ impl ModelCaller for ModelCallService {
                 model: output.model_used.clone(),
                 usage: usage.clone(),
                 stop_reason: Some("end_turn".to_string()),
+                priced_as: output.priced_as.clone(),
             },
         );
 
@@ -2541,6 +2578,7 @@ impl ModelCaller for ModelCallService {
             None,
             output.model_reported.as_deref(),
             false,
+            output.priced_as.as_deref(),
         )
         .await?;
         self.emit_call_metrics(
@@ -2557,6 +2595,7 @@ impl ModelCaller for ModelCallService {
             usage,
             stop_reason: Some("end_turn".to_string()),
             request_id: Some(request_id),
+            priced_as: output.priced_as,
         })
     }
 }
@@ -2835,6 +2874,7 @@ mod tests {
             usage: usage.clone(),
             stop_reason: Some("end_turn".to_string()),
             request_id: Some("req-1".to_string()),
+            priced_as: None,
         };
 
         let events = model_call_response_to_stream(response)
@@ -3822,6 +3862,88 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
         );
     }
 
+    /// gap-b8291a: a call on a model roko has no rate for, whose provider
+    /// reports no cost, counts at the fallback rate, the price snapshot's
+    /// priciest model's, as a plan run's call does (SL-02), and the response
+    /// and the call's cost row name the model whose rates estimated it. Its
+    /// cost used to be $0, which every spend cap read as unknown.
+    #[tokio::test]
+    async fn an_unpriced_model_call_counts_at_the_fallback_rate() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let script = tmp.path().join("cli-fake.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"hello"}}'
+printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"input_tokens":1000,"output_tokens":100}}'
+"#,
+        )
+        .expect("write script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.bare_mode = false;
+        config.providers.insert(
+            "fake_cli".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::ClaudeCli,
+                command: Some(script.display().to_string()),
+                timeout_ms: Some(10_000),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "house-model".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "house-model-without-a-price".to_string(),
+                ..Default::default()
+            },
+        );
+        let sink = Arc::new(RecordingFeedbackSink::default());
+        let svc = ModelCallService::new("house-model".into())
+            .with_config(config)
+            .with_working_dir(tmp.path())
+            .with_feedback_sink(Arc::clone(&sink) as Arc<dyn FeedbackSink>);
+
+        let response = svc
+            .call(user_request("house-model", "hello"))
+            .await
+            .expect("the fake CLI answers");
+        let fable = PriceSnapshot::builtin()
+            .expect("the built-in snapshot")
+            .fallback_row()
+            .cloned()
+            .expect("its priciest row");
+        let estimate = (1_000.0 * fable.input + 100.0 * fable.output) / 1e6;
+        assert!(
+            (response.usage.cost_usd - estimate).abs() < 1e-9,
+            "{:?} vs {estimate}",
+            response.usage
+        );
+        assert_eq!(response.priced_as.as_deref(), Some(fable.slug.as_str()));
+
+        let events = sink.events.lock();
+        let Some(FeedbackEvent::ModelCall {
+            cost_usd,
+            priced_as,
+            ..
+        }) = events.first()
+        else {
+            panic!("expected a model_call event, got {events:?}");
+        };
+        assert!((cost_usd - estimate).abs() < 1e-9, "{cost_usd}");
+        assert_eq!(priced_as.as_deref(), Some(fable.slug.as_str()));
+    }
+
     /// bug-dc1273: a service built from a config prices a Cerebras model's
     /// cache reads at its input rate, as Cerebras bills them, where the
     /// profile's own rates would price them at a tenth of it.
@@ -4051,6 +4173,7 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
             model: "model-a".to_string(),
             usage: TokenUsage::default(),
             stop_reason: Some("end_turn".to_string()),
+            priced_as: None,
         };
 
         cache.store(1, response("one"));
@@ -4357,6 +4480,7 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
         let cell = ProviderCallCell {
             config: Arc::new(config),
             cost_table: CostTable::default(),
+            snapshot: None,
             rate_limiter: Some(Arc::new(ProviderRateLimiter::new(60))),
             provider_outcome_recorder: None,
         };

@@ -2034,6 +2034,7 @@ mod tests {
                 },
                 stop_reason: Some("end_turn".to_string()),
                 request_id: None,
+                priced_as: None,
             })
         }
     }
@@ -2558,6 +2559,7 @@ mod tests {
                 },
                 stop_reason: None,
                 request_id: None,
+                priced_as: None,
             })
         }
     }

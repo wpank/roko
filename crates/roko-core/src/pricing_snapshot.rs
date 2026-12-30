@@ -102,6 +102,22 @@ pub struct TokenCounts {
     pub reasoning: u64,
 }
 
+impl TokenCounts {
+    /// `usage` in a snapshot's token classes. Cache writes count at the 5-minute TTL, the API
+    /// default; reasoning is inside the output.
+    #[must_use]
+    pub fn of_usage(usage: &crate::Usage) -> Self {
+        Self {
+            input: u64::from(usage.input_tokens),
+            cache_read: u64::from(usage.cache_read_tokens),
+            cache_write_5m: u64::from(usage.cache_create_tokens),
+            cache_write_1h: 0,
+            output: u64::from(usage.output_tokens),
+            reasoning: u64::from(usage.reasoning_tokens),
+        }
+    }
+}
+
 /// What a usage costs at one snapshot row's rates, in USD.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PricedUsage {
@@ -376,6 +392,20 @@ impl PriceSnapshot {
             }
         })
     }
+}
+
+/// The snapshot built into the binary, read once: the fallback rate's snapshot for a caller
+/// whose own snapshot cannot be read.
+static BUILTIN_SNAPSHOT: LazyLock<Option<PriceSnapshot>> =
+    LazyLock::new(|| PriceSnapshot::builtin().ok());
+
+/// The rates every path counts a call on a model roko has no rate for at (SL-02): `snapshot`'s
+/// priciest row ([`PriceSnapshot::fallback_row`]), else the built-in snapshot's, for a
+/// workspace whose configured snapshot cannot be read. Plan runs, chat, ACP and the model call
+/// service all count such a call here, so one rule holds for unknown cost.
+#[must_use]
+pub fn fallback_row(snapshot: Option<&PriceSnapshot>) -> Option<&PriceRow> {
+    snapshot.or(BUILTIN_SNAPSHOT.as_ref())?.fallback_row()
 }
 
 /// Why a price snapshot could not be read.

@@ -172,7 +172,7 @@ impl SideCall {
         let provider_id = profile.map_or("unknown", |profile| profile.provider.as_str());
         // The check's tokens at the snapshot's row for its model (gap-546e8a).
         let priced_at = snapshot.and_then(|snapshot| {
-            let tokens = crate::dispatch::pricing::usage_token_counts(&call.usage);
+            let tokens = roko_core::pricing_snapshot::TokenCounts::of_usage(&call.usage);
             let priced = snapshot.price(&call.model, &tokens)?;
             Some((priced.api_equiv_usd, snapshot.id().to_string()))
         });

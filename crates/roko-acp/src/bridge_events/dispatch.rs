@@ -37,7 +37,7 @@ use crate::session::CancelToken;
 use crate::types::{StopReason, UsageInfo};
 
 use super::{
-    BridgeEventsError, CognitiveEvent, Result,
+    AcpPricing, BridgeEventsError, CognitiveEvent, Result,
     context::model_input_messages_from_wire,
     emit_dispatch_failure, send_cognitive_event,
     tools::{
@@ -56,8 +56,9 @@ use roko_learn::spend_ceilings::SpendGuard;
 
 /// A prompt's spend guard as roko's tool loop asks it before each model
 /// call (bug-6e4288): each call is priced by the cost its usage reports,
-/// else by ACP's pricing row for `slug`, as the prompt's cost is; a call
-/// neither prices is unknown spend.
+/// else at the built-in rates for `slug`, else at the fallback rate for a
+/// model with no price ([`AcpPricing`], gap-b8291a); a call nothing prices is
+/// unknown spend.
 #[derive(Debug)]
 struct PromptSpend {
     guard: Arc<SpendGuard>,
@@ -70,19 +71,11 @@ impl TurnBudget for PromptSpend {
     }
 
     fn record_turn(&self, usage: &roko_agent::Usage) {
-        let (input, output, cached) = (
-            u64::from(usage.input_tokens),
-            u64::from(usage.output_tokens),
-            u64::from(usage.cache_read_tokens),
+        let price = AcpPricing::builtin().price(&self.slug, usage);
+        self.guard.record_call(
+            price.as_ref().map_or(0.0, |price| price.cost_usd),
+            price.is_some(),
         );
-        let cost = if usage.cost_usd > 0.0 {
-            Some(f64::from(usage.cost_usd))
-        } else if input + output + cached == 0 {
-            Some(0.0)
-        } else {
-            super::calculate_cost_for_model_slug(&self.slug, input, output, cached)
-        };
-        self.guard.record_call(cost.unwrap_or(0.0), cost.is_some());
     }
 }
 

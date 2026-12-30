@@ -9,12 +9,15 @@ goal = "core"
 size = "M"
 subsystem = ["roko-agent/model-call-service"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-30
 last_verified = 2026-12-28
 source = "work/r3-spend-pricing worker, 2026-12-28 (SL-02 follow-up)"
 discovered_from = "bug-8793bc"
 anchors = ["crates/roko-agent/src/cost_table.rs::calculate", "crates/roko-cli/src/chat_session.rs::send_turn_api"]
 links = { depends_on = [], blocks = [], related = ["bug-8793bc", "gap-ad0d39", "bug-6e4288"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn an_unpriced_model_call_counts_at_the_fallback_rate' crates/roko-agent/src && grep -rqw 'fn a_chat_api_turn_on_an_unpriced_model_counts_at_the_fallback_rate' crates/roko-cli/src && grep -rqw 'fn an_unpriced_acp_prompt_counts_at_the_fallback_rate' crates/roko-acp/src && grep -rqw 'fn a_distillation_row_names_the_rates_that_estimated_its_call' crates/roko-neuro/src && cargo test -p roko-agent --lib an_unpriced_model_call_counts_at_the_fallback_rate && cargo test -p roko-acp --lib an_unpriced_acp_prompt_counts_at_the_fallback_rate && cargo test -p roko-neuro --lib a_distillation_row_names_the_rates_that_estimated_its_call && cargo test -p roko-cli --lib a_chat_api_turn_on_an_unpriced_model_counts_at_the_fallback_rate"
 +++
 
 ## Problem

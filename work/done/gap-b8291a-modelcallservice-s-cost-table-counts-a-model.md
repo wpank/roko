@@ -2,7 +2,7 @@
 id = "gap-b8291a"
 kind = "gap"
 title = "ModelCallService's cost table counts a model with no price as unknown, not at the fallback rate, so chat's API turns, ACP and distillation refuse where a plan run binds"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -10,7 +10,8 @@ size = "M"
 subsystem = ["roko-agent/model-call-service"]
 created = 2026-12-28
 updated = 2026-12-30
-last_verified = 2026-12-28
+last_verified = 2026-12-30
+last_verified_rev = "69f573a43"
 source = "work/r3-spend-pricing worker, 2026-12-28 (SL-02 follow-up)"
 discovered_from = "bug-8793bc"
 anchors = ["crates/roko-agent/src/cost_table.rs::calculate", "crates/roko-cli/src/chat_session.rs::send_turn_api"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-8793bc", "gap-ad0d39", "
 
 [[verify]]
 command = "grep -rqw 'fn an_unpriced_model_call_counts_at_the_fallback_rate' crates/roko-agent/src && grep -rqw 'fn a_chat_api_turn_on_an_unpriced_model_counts_at_the_fallback_rate' crates/roko-cli/src && grep -rqw 'fn an_unpriced_acp_prompt_counts_at_the_fallback_rate' crates/roko-acp/src && grep -rqw 'fn a_distillation_row_names_the_rates_that_estimated_its_call' crates/roko-neuro/src && cargo test -p roko-agent --lib an_unpriced_model_call_counts_at_the_fallback_rate && cargo test -p roko-acp --lib an_unpriced_acp_prompt_counts_at_the_fallback_rate && cargo test -p roko-neuro --lib a_distillation_row_names_the_rates_that_estimated_its_call && cargo test -p roko-cli --lib a_chat_api_turn_on_an_unpriced_model_counts_at_the_fallback_rate"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:53:24Z"
+commit = "69f573a43"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+claimed_at = "2026-12-30T13:35:54Z"
+forced = false
+evidence = "69f573a43: one rule for unknown cost on the model-call paths. roko-core holds the fallback row (pricing_snapshot::fallback_row, the snapshot priciest row else the built-in one) and TokenCounts::of_usage, which roko-cli now uses too; ModelCallResponse and FeedbackEvent::ModelCall carry priced_as. roko-agent CostTable::price: table rate, else the provider figure, else free at a rate of 0, else the price snapshot row, else the fallback rate naming its model; ModelCallService prices every attempt with it against its workspace snapshot and its response, cache and feedback event say priced_as. The model-call cost row (roko-learn) and the distillation row (roko-neuro) name priced_as and are priced. ACP AcpPricing prices prompts by the same rule (usage figure first, then the workspace [models.*] and built-in rates, the snapshot, the fallback), its cost row names priced_as and the session counts the estimate; calculate_cost_for_model_slug and acp_cost_is_priced are gone. Tests (the added verify): an_unpriced_model_call_counts_at_the_fallback_rate, a_chat_api_turn_on_an_unpriced_model_counts_at_the_fallback_rate (the session cap counts the estimate and admits the next turn), an_unpriced_acp_prompt_counts_at_the_fallback_rate, a_distillation_row_names_the_rates_that_estimated_its_call, plus a_cost_row_names_the_rates_that_estimated_its_call. Suites: core, agent, learn, neuro, dreams, acp lib+integration 6100 passed (19 ignored); roko-cli lib 3644, bin 424; roko-serve lib 968; clippy -D warnings clean."
 +++
 
 ## Problem

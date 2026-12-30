@@ -13,16 +13,14 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum KnowledgeCmd {
-    /// Query the durable knowledge store for a topic.
+    /// Query the durable knowledge store for a topic. The global
+    /// `--verbose` prints each match in full instead of its first two lines.
     Query {
         /// Topic to search for.
         topic: Vec<String>,
         /// Maximum number of results to return (1-1000, default: 10).
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
-        /// Print each match in full instead of its first two lines.
-        #[arg(long)]
-        verbose: bool,
     },
     /// Show aggregate statistics for the durable knowledge store.
     Stats,
@@ -215,18 +213,14 @@ pub enum KnowledgeSyncDirection {
 /// `roko knowledge`: each subcommand runs its own function, with its flags.
 pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i32> {
     match cmd {
-        KnowledgeCmd::Query {
-            topic,
-            limit,
-            verbose,
-        } => {
+        KnowledgeCmd::Query { topic, limit } => {
             // Read-only search: shared lock so query can coexist with an
             // active plan runner.
             let wd = resolve_workdir(cli);
             let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
                 roko_fs::RokoLayout::for_project(&wd).root(),
             )?;
-            knowledge_query(cli, topic, limit, verbose)
+            knowledge_query(cli, topic, limit, cli.verbose)
         }
         KnowledgeCmd::Stats => {
             // Read-only stats: shared lock so stats can coexist with an

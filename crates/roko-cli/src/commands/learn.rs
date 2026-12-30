@@ -32,9 +32,6 @@ pub(crate) enum LearnCmd {
         /// Only include entries at or after this RFC 3339 timestamp.
         #[arg(long)]
         since: Option<String>,
-        /// Filter by model slug (substring match).
-        #[arg(long)]
-        model: Option<String>,
         /// Filter by plan ID (substring match).
         #[arg(long)]
         plan: Option<String>,
@@ -53,9 +50,6 @@ pub(crate) enum LearnCmd {
         /// Only include entries at or after this RFC 3339 timestamp.
         #[arg(long)]
         since: Option<String>,
-        /// Filter by model slug (substring match).
-        #[arg(long)]
-        model: Option<String>,
         /// Filter by plan ID (substring match).
         #[arg(long)]
         plan: Option<String>,
@@ -194,8 +188,15 @@ pub(crate) enum ProbesCmd {
     /// Remove a model's probe verdict, or every one with `--all`, so the next
     /// run probes those rungs again.
     Clear {
-        /// The model, as `roko learn probes` lists it.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        /// The model, as `roko learn probes` lists it. Its id is not
+        /// `model`, the global `--model`'s, which clap would give the same
+        /// value.
+        #[arg(
+            id = "probe_model",
+            value_name = "MODEL",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
         model: Option<String>,
         /// Clear every verdict.
         #[arg(long)]

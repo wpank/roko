@@ -227,7 +227,10 @@ pub(crate) enum ConfigModelCmd {
     },
     /// Show the current routing decision and optionally explain why it won.
     Route {
-        /// Model key or slug to explain.
+        /// Model key or slug to explain. Its id is not `model`, the global
+        /// `--model`'s, which clap would give the same value: a `--model`
+        /// given as well still wins the routing, as everywhere.
+        #[arg(id = "route_model", value_name = "MODEL")]
         model: String,
         /// Show the full routing trace instead of only the final decision.
         #[arg(long)]

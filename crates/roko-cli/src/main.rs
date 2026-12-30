@@ -9,11 +9,14 @@
 //! runtime), and `dispatch_subcommand` gives each command one arm.
 //!
 //! The flags every command shares are global (`global = true` on `Cli`):
-//! `--workdir`, `--repo`, `--json`, `--config`, `--model` and the rest are
-//! accepted before or after the subcommand, and no subcommand declares its
-//! own copy, so no command can read one differently or ignore it. A handler
-//! takes its workspace from [`resolve_workdir`] and its output mode from
-//! `cli.json`.
+//! `--workdir`, `--repo`, `--json`, `--config`, `--model`, `--verbose`,
+//! `--quiet` and the rest are accepted before or after the subcommand. No
+//! subcommand declares an arg with a global's id
+//! (`no_subcommand_declares_a_global_flag` checks): clap would parse that
+//! copy in its place there, with the copy's own help and shorts, and give
+//! both the one value. A handler takes its workspace from
+//! [`resolve_workdir`], its output mode from `cli.json`, its model from
+//! `cli.model` and its verbosity from `cli.verbose`.
 
 #![allow(missing_docs)]
 // Temporary broad allows matching lib.rs while the CLI crate is cleaned.
@@ -402,7 +405,7 @@ struct Cli {
     log_format: LogFormat,
 
     /// Suppress non-essential output.
-    #[arg(long, global = true)]
+    #[arg(long, short = 'q', global = true)]
     quiet: bool,
 
     /// Enable verbose tracing output to stderr. Without this, tracing goes only to .roko/roko.log.
@@ -724,6 +727,10 @@ Examples:
                                     The same with no questions")]
     Setup(commands::setup::SetupArgs),
     /// Diagnose why a plan failed: a readable report, or structured JSON with `--json`.
+    ///
+    /// The global `--verbose` also shows the tries of the tasks that passed;
+    /// `--json` then lists their attempts, verify failures and episodes too
+    /// (always listed for tasks that did not pass).
     #[command(after_help = "\
 Examples:
   roko diagnose my-plan             Show why a plan's last run failed, and what to do
@@ -732,11 +739,6 @@ Examples:
     Diagnose {
         /// Plan ID to diagnose.
         plan_id: String,
-        /// Also show the tries of the tasks that passed; `--json` then lists
-        /// their attempts, verify failures and episodes too (always listed
-        /// for tasks that did not pass).
-        #[arg(long)]
-        verbose: bool,
     },
 
     // ── Planning ────────────────────────────────────────────────────
@@ -1587,8 +1589,8 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Showcase { cmd } => commands::showcase::cmd_showcase(cmd),
         Command::Audit { cmd } => commands::audit::cmd_audit(cli, cmd),
         Command::Setup(args) => commands::setup::cmd_setup(cli, args).await,
-        Command::Diagnose { plan_id, verbose } => {
-            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, verbose, cli.json)
+        Command::Diagnose { plan_id } => {
+            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, cli.verbose, cli.json)
         }
         // ── Planning, agents, research, knowledge, learning ────────
         Command::Plan { cmd } => commands::plan::dispatch_plan(cli, cmd).await,
@@ -1613,7 +1615,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Config { cmd } => commands::config_cmd::dispatch_config(cli, cmd).await,
         Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
-            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
+            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json, cli.quiet).await
         }
         Command::Feed { cmd } => commands::feed::cmd_feed(cli, cmd).await,
         Command::Recipe { cmd } => commands::recipe::cmd_recipe(cli, cmd),

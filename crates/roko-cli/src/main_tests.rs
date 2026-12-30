@@ -90,6 +90,67 @@ fn parity_cli_fallbacks_are_commands_roko_parses() {
     }
 }
 
+/// CLI-04: the flags every command shares are declared once, global, on
+/// `Cli` (or on a group, as `research --resume`), and no subcommand below
+/// declares an arg of the same id. clap skips a global's definition in a
+/// subcommand that has its own (`_propagate_global_args`), so the copy is
+/// what parses there, with its own help and shorts (`roko diagnose p -v`
+/// was a usage error), and gives both the one value.
+#[test]
+fn no_subcommand_declares_a_global_flag() {
+    let globals_of = |cmd: &clap::Command| -> Vec<String> {
+        cmd.get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .map(|arg| arg.get_id().to_string())
+            .collect()
+    };
+    let root = Cli::command();
+    let mut pending: Vec<(String, &clap::Command, BTreeSet<String>)> = root
+        .get_subcommands()
+        .map(|sub| {
+            let inherited = globals_of(&root).into_iter().collect();
+            (sub.get_name().to_string(), sub, inherited)
+        })
+        .collect();
+    let mut shadows = Vec::new();
+    while let Some((path, cmd, inherited)) = pending.pop() {
+        shadows.extend(
+            cmd.get_arguments()
+                .filter(|arg| inherited.contains(arg.get_id().as_str()))
+                .map(|arg| format!("{path} --{}", arg.get_id())),
+        );
+        let mut globals = inherited;
+        globals.extend(globals_of(cmd));
+        pending.extend(cmd.get_subcommands().map(|sub| {
+            let path = format!("{path} {}", sub.get_name());
+            (path, sub, globals.clone())
+        }));
+    }
+    shadows.sort();
+    assert!(
+        shadows.is_empty(),
+        "subcommands declare their own copy of a global flag: {shadows:?}"
+    );
+}
+
+/// CLI-04: `roko diagnose` reads the global `--verbose`, so `-v` works too,
+/// before or after the subcommand.
+#[test]
+fn diagnose_takes_the_global_verbose() {
+    for args in [
+        &["roko", "diagnose", "p", "-v"][..],
+        &["roko", "diagnose", "p", "--verbose"][..],
+        &["roko", "-v", "diagnose", "p"][..],
+    ] {
+        let cli = try_parse_cli(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        assert!(cli.verbose, "{args:?}");
+        assert!(
+            matches!(&cli.command, Some(Command::Diagnose { plan_id, .. }) if plan_id == "p"),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn cli_parses_no_args() {
     // With no args and no subcommand, cli.prompt and cli.command are None.
@@ -880,14 +941,16 @@ fn cli_parses_acp_subcommand() {
         cli.command,
         Some(Command::Acp(AcpArgs {
             ref profile,
-            config: Some(ref config),
             global_config: Some(ref global_config),
             ref log_file,
         })) if profile == "editor"
-            && config == &PathBuf::from("/tmp/project/roko.toml")
             && global_config == &PathBuf::from("/tmp/global-roko.toml")
             && log_file == &PathBuf::from(".roko/editor-acp.log")
     ));
+    assert_eq!(
+        cli.config.as_deref(),
+        Some(Path::new("/tmp/project/roko.toml"))
+    );
     assert_eq!(
         commands::acp::acp_workdir(&cli),
         PathBuf::from("/tmp/project")

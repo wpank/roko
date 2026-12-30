@@ -310,7 +310,7 @@ fn take_inbound_message<R, W>(
 /// the workspace at once (bug-0e081d). The model-backed work the prompt
 /// starts, the episode's distillation and, when
 /// `learning.dreams.trigger_on_acp_episodes` is on, a dream, goes into the
-/// session's background work ([`AcpSession::background_work`]), which the
+/// session's [`BackgroundWork`](crate::background::BackgroundWork), which the
 /// server waits for at shutdown (gap-5f3c21). A prompt trains no cascade
 /// router and draws no prompt-experiment arm: it is a capture, and the router
 /// and the experiments learn from settled verdicts on Graph runs (find-e6f156,

@@ -603,22 +603,6 @@ impl RuntimeControlConfig {
         24 * 60 * 60
     }
 
-    /// Resolve the configured ledger path against a workspace root.
-    #[must_use]
-    pub fn process_session_ledger_path(&self, workdir: &Path) -> PathBuf {
-        if self.process_session_ledger.is_absolute() {
-            self.process_session_ledger.clone()
-        } else {
-            workdir.join(&self.process_session_ledger)
-        }
-    }
-
-    /// Return the resume staleness window in milliseconds.
-    #[must_use]
-    pub const fn resume_max_staleness_ms(&self) -> u64 {
-        self.resume_max_staleness_secs.saturating_mul(1_000)
-    }
-
     /// Validate runtime control-plane settings.
     pub fn validate(&self) -> Result<()> {
         if self.process_session_ledger.as_os_str().is_empty() {
@@ -1015,19 +999,6 @@ pub enum GateConfig {
         #[serde(default = "default_gate_timeout_long")]
         timeout_ms: u64,
     },
-}
-
-impl GateConfig {
-    /// A default `shell` gate that runs `true` (always passes). Useful as a
-    /// placeholder in `roko init` output.
-    #[must_use]
-    pub fn default_shell_true() -> Self {
-        Self::Shell {
-            program: "true".into(),
-            args: Vec::new(),
-            timeout_ms: default_gate_timeout(),
-        }
-    }
 }
 
 const fn default_gate_timeout() -> u64 {
@@ -2148,20 +2119,6 @@ pub struct ConfigPaths {
 #[must_use]
 pub fn global_config_path() -> Option<PathBuf> {
     roko_core::config::loader::global_config_path()
-}
-
-/// Merge providers and models from the global config into `config`.
-///
-/// Any provider/model in the global file that is *not* already in `config`
-/// gets inserted. This lets project `roko.toml` files override specific
-/// entries while inheriting the rest from `~/.roko/config.toml`.
-///
-/// Returns an error if the global config file exists but cannot be read or
-/// parsed. Callers should treat this as fatal before constructing providers.
-pub fn merge_global_providers(
-    config: &mut roko_core::config::schema::RokoConfig,
-) -> Result<(), roko_core::config::LoadConfigError> {
-    roko_core::config::loader::merge_global_into(config)
 }
 
 /// Walk up from `start` looking for `roko.toml`. Returns the first hit.

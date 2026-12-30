@@ -42,11 +42,6 @@ impl TuiState {
         self.log_auto_tail = true;
     }
 
-    /// Clamp the plan tree scroll offset to the current rendered maximum.
-    pub fn clamp_plan_scroll(&mut self, max: usize) {
-        self.plan_scroll_offset = self.plan_scroll_offset.min(max);
-    }
-
     /// Clamp the pinned agent-output scroll offset to the current rendered maximum.
     pub fn clamp_agent_scroll(&mut self, max: usize) {
         if let Some(scroll) = self.agent_scroll.as_mut() {
@@ -102,21 +97,6 @@ impl TuiState {
         self.agent_topology = roko_core::AgentTopology::default();
         self.agent_topology_status = AgentTopologyStatus::Error(message.into());
         self.agent_topology_scroll_offset = 0;
-    }
-
-    /// Clamp the right-panel scroll offset to the current rendered maximum.
-    pub fn clamp_diff_scroll(&mut self, max: usize) {
-        self.diff_scroll = self.diff_scroll.min(max);
-    }
-
-    /// Clamp the task list scroll offset to the current rendered maximum.
-    pub fn clamp_task_scroll(&mut self, max: usize) {
-        self.task_scroll = self.task_scroll.min(max);
-    }
-
-    /// Clamp the command-output scroll offset to the current rendered maximum.
-    pub fn clamp_command_output_scroll(&mut self, max: usize) {
-        self.command_output_scroll = self.command_output_scroll.min(max);
     }
 
     /// Clamp the git detail scroll offset to the current rendered maximum.

@@ -138,7 +138,6 @@ Episodes feed into multiple learning subsystems:
 | `CascadeRouter` | Model selection (LinUCB bandit) | `.roko/learn/cascade-router.json` |
 | `AdaptiveThresholds` | Per-gate-rung pass rates (EMA) | `.roko/learn/gate-thresholds.json` |
 | `PlaybookStore` | When/then patterns | `.roko/learn/playbooks.jsonl` |
-| `SkillLibrary` | Reusable task patterns | `.roko/learn/skills.jsonl` |
 | `KnowledgeStore` | Durable knowledge entries | `.roko/neuro/` |
 
 The cascade router uses gate outcomes as reward signals. Successful

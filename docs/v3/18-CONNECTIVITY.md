@@ -450,27 +450,7 @@ replays exactly what was missed.
 - `AppliedEquivalent` -- the snapshot is proven equivalent to replayed topic state
 - `ReconciliationRequired` -- durable reconciliation was recorded; automatic execution halts
 
-### 5.2 RelaySubscriber (High-Level API)
-
-`RelaySubscriber` in `crates/roko-agent-server/src/features/relay_subscriber.rs` wraps a
-`RelayHandle` with channel-based message delivery:
-
-```rust
-let (handler, mut rx) = RelaySubscriber::make_handler();
-// pass handler to relay_client::connect(...)
-let subscriber = RelaySubscriber::from_handle(relay_handle);
-subscriber.subscribe("agent:updates")?;
-while let Some(msg) = rx.recv().await {
-    println!("topic={} seq={}", msg.topic, msg.seq);
-    msg.commit()?;  // ACK only after this succeeds
-}
-```
-
-Each `TopicMessage` carries a `commit_tx` oneshot channel. Calling `msg.commit()` reports
-durable success to the relay client, which then emits the relay ACK. Calling `msg.reject()`
-causes the client to reconnect from its previous cursor.
-
-### 5.3 Delivery Worker
+### 5.2 Delivery Worker
 
 The delivery worker in the relay client runs as a dedicated tokio task, processing topic
 messages, snapshots, and replay checkpoints in FIFO order. The global cursor never advances
@@ -893,7 +873,6 @@ cargo test -p roko-serve --lib subscription_relay
 | Relay config | `crates/roko-core/src/config/chain.rs` (RelayConfig) |
 | Relay defaults | `crates/roko-core/src/defaults.rs` (DEFAULT_RELAY_*) |
 | Relay client (agent-side) | `crates/roko-agent-server/src/features/relay_client.rs` |
-| Relay subscriber (high-level API) | `crates/roko-agent-server/src/features/relay_subscriber.rs` |
 | Agent registration | `crates/roko-agent-server/src/registration.rs` |
 | Relay health (serve-side) | `crates/roko-serve/src/relay.rs` |
 | Subscription relay journal | `crates/roko-serve/src/subscription_relay.rs` |

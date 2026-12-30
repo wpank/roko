@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::github_ops::GitHubOps;
 use roko_agent::SafetyLayer;
@@ -13,9 +12,7 @@ use roko_core::config::TimeoutConfig;
 use roko_core::config::schema::RokoConfig;
 use roko_core::defaults::{
     DEFAULT_MAX_AUTO_FIX_ITERATIONS, DEFAULT_PLAN_TIMEOUT_SECS, DEFAULT_RUNNER_CONFIG_MAX_RETRIES,
-    DEFAULT_RUNNER_GATE_CONCURRENCY, DEFAULT_RUNNER_MAX_CONCURRENT_TASKS,
-    DEFAULT_RUNNER_RETRY_BACKOFF_MAX_SECS, DEFAULT_RUNNER_RETRY_BACKOFF_MULTIPLIER_FALLBACK,
-    DEFAULT_RUNNER_RETRY_BACKOFF_SHIFT_CAP, MODEL_FOCUSED,
+    DEFAULT_RUNNER_GATE_CONCURRENCY, DEFAULT_RUNNER_MAX_CONCURRENT_TASKS, MODEL_FOCUSED,
 };
 use roko_fs::RokoLayout;
 
@@ -50,12 +47,6 @@ pub fn effective_plan_timeout_secs(roko_config: &RokoConfig) -> u64 {
         timeout_secs
     }
 }
-
-// ─── Agent Events ───────────────────────────────────────────────────────
-
-// Events emitted by provider runtime adapters. Re-exporting the canonical
-// runtime event keeps runner code away from provider-specific stream schemas.
-pub use roko_agent::AgentRuntimeEvent as AgentEvent;
 
 // ─── Verify Completion ────────────────────────────────────────────────────
 
@@ -209,228 +200,6 @@ pub struct GateVerdictSummary {
     /// `None` for verify-step verdicts and sentinel gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rung_index: Option<u32>,
-}
-
-// ─── Stderr Classification ──────────────────────────────────────────────
-
-/// Severity classification for agent stderr lines, applied before persistence
-/// so that downstream consumers (TUI, HTTP, query index) can distinguish
-/// provider warnings, real errors, and informational/infra noise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StderrSeverity {
-    /// Provider/CLI warning that does not abort the task.
-    Warning,
-    /// Hard error (panic, failure, abort).
-    Error,
-    /// Informational / infra-level chatter (banners, INFO lines).
-    Infra,
-}
-
-impl StderrSeverity {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Warning => "warning",
-            Self::Error => "error",
-            Self::Infra => "infra",
-        }
-    }
-
-    /// Rule-based classification of a stderr line.
-    ///
-    /// Order matters: explicit "info"/"INFO" markers take precedence over
-    /// substrings that happen to live inside an info banner; explicit warning
-    /// markers beat error words inside an info banner; otherwise default to
-    /// `Error` so we never silently downgrade a hard failure.
-    pub fn from_message(message: &str) -> Self {
-        let trimmed = message.trim();
-        if trimmed.is_empty() {
-            return Self::Infra;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-
-        // Explicit info markers — provider banners, "INFO ..." log lines.
-        if message.contains("INFO")
-            || lower.starts_with("info ")
-            || lower.starts_with("info:")
-            || lower.starts_with("[info]")
-            || lower.contains(" info ")
-            || lower.contains("debug")
-            || lower.contains("trace")
-        {
-            // Promote to Error/Warning if the line *also* clearly indicates one.
-            if lower.contains("error") || lower.contains("panic") || lower.contains("failed") {
-                return Self::Error;
-            }
-            if lower.contains("warn") {
-                return Self::Warning;
-            }
-            return Self::Infra;
-        }
-
-        if lower.contains("warn") {
-            return Self::Warning;
-        }
-        if lower.contains("error") || lower.contains("failed") || lower.contains("panic") {
-            return Self::Error;
-        }
-
-        // Default: an unannotated stderr line is treated as an error so we
-        // never silently downgrade a real failure.
-        Self::Error
-    }
-}
-
-// ─── Normalized Event Category ──────────────────────────────────────────
-
-/// Provider-agnostic event category emitted by the projection layer.
-///
-/// Every runtime event flowing through [`projection::Projection`](super::projection::Projection)
-/// is mapped to exactly one `EventCategory` so that TUI / HTTP-SSE / non-TUI
-/// CLI subscribers can filter, route, and index events without parsing the
-/// nested provider-specific payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventCategory {
-    /// Run-level lifecycle (`run.started`, `run.completed`, `resume.marker`).
-    Run,
-    /// Plan-level lifecycle (`plan.started`, `plan.completed`).
-    Plan,
-    /// Task attempt lifecycle (`task.attempt.started`, `task.attempt.completed`).
-    Task,
-    /// Resume markers and recovery hints.
-    Resume,
-    /// Agent process lifecycle (`agent.started`, `agent.dispatch.completed`,
-    /// `agent.completed`, `agent.exited`, `agent.error`, `agent.system_init`).
-    AgentLifecycle,
-    /// Agent textual output (assistant deltas, structured messages).
-    AgentMessage,
-    /// Agent tool call start/finish.
-    AgentTool,
-    /// Per-turn token usage.
-    Token,
-    /// Authoritative cost updates.
-    Cost,
-    /// Gate dispatch and verdict events.
-    Gate,
-    /// Prompt assembly diagnostics.
-    Prompt,
-    /// Merge backend application and conflict evidence.
-    Merge,
-    /// Retry policy decisions.
-    Retry,
-    /// Dream / consolidation events.
-    Dream,
-    /// Fallback for unknown / coerced events.
-    Other,
-}
-
-impl EventCategory {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Run => "run",
-            Self::Plan => "plan",
-            Self::Task => "task",
-            Self::Resume => "resume",
-            Self::AgentLifecycle => "agent_lifecycle",
-            Self::AgentMessage => "agent_message",
-            Self::AgentTool => "agent_tool",
-            Self::Token => "token",
-            Self::Cost => "cost",
-            Self::Gate => "gate",
-            Self::Prompt => "prompt",
-            Self::Merge => "merge",
-            Self::Retry => "retry",
-            Self::Dream => "dream",
-            Self::Other => "other",
-        }
-    }
-
-    /// Map a `RunnerEvent` to its category. Stable mapping used by the
-    /// projection facade and the on-disk event index.
-    pub fn from_runner_event(event: &RunnerEvent) -> Self {
-        match event {
-            RunnerEvent::ResumeMarker { .. } => Self::Resume,
-            RunnerEvent::RunStarted { .. } | RunnerEvent::RunCompleted { .. } => Self::Run,
-            RunnerEvent::PlanStarted { .. } | RunnerEvent::PlanCompleted { .. } => Self::Plan,
-            RunnerEvent::TaskAttemptStarted { .. }
-            | RunnerEvent::TaskAttemptCompleted { .. }
-            | RunnerEvent::TaskAttemptCancellationRequested { .. }
-            | RunnerEvent::TaskAttemptCancellationFailed { .. } => Self::Task,
-            RunnerEvent::TimeoutRecorded { timeout, .. } => {
-                if timeout.attempt.is_some() {
-                    Self::Task
-                } else {
-                    Self::Run
-                }
-            }
-            RunnerEvent::TimeoutSalvagedToGate { .. } => Self::Task,
-            RunnerEvent::AgentDispatchStarted { .. }
-            | RunnerEvent::AgentDispatchCompleted { .. }
-            | RunnerEvent::AgentCompleted { .. } => Self::AgentLifecycle,
-            RunnerEvent::GateDispatchStarted { .. } | RunnerEvent::GateCompleted { .. } => {
-                Self::Gate
-            }
-            RunnerEvent::PromptAssembled { .. } => Self::Prompt,
-            RunnerEvent::MergeBackendCompleted { .. } => Self::Merge,
-            RunnerEvent::RetryDecision { .. } => Self::Retry,
-            RunnerEvent::BudgetExceeded { .. } => Self::Plan,
-            RunnerEvent::RunPaused { .. } | RunnerEvent::RunResumed { .. } => Self::Run,
-            RunnerEvent::BatchPause { .. } | RunnerEvent::BatchResume { .. } => Self::Run,
-            RunnerEvent::PlanCancelled { .. } => Self::Plan,
-            RunnerEvent::ConductorIntervention { .. } => Self::Run,
-        }
-    }
-
-    /// Map an `AgentEvent` to its category.
-    pub fn from_agent_event(event: &AgentEvent) -> Self {
-        match event {
-            AgentEvent::Started { .. }
-            | AgentEvent::SystemInit { .. }
-            | AgentEvent::Error { .. }
-            | AgentEvent::Exited { .. } => Self::AgentLifecycle,
-            AgentEvent::MessageDelta { .. } => Self::AgentMessage,
-            AgentEvent::ToolCall { .. } | AgentEvent::ToolOutput { .. } => Self::AgentTool,
-            AgentEvent::TokenUsage { .. } => Self::Token,
-            AgentEvent::TurnCompleted { .. } => Self::Cost,
-        }
-    }
-
-    /// Map a free-form event-type string to its category. Returns
-    /// `(category, coerced)` where `coerced = true` indicates the input did
-    /// not match any known prefix and was bucketed into `Other`.
-    pub fn from_event_type(event_type: &str) -> (Self, bool) {
-        let cat = if let Some(rest) = event_type.strip_prefix("agent.") {
-            match rest {
-                "message_delta" => Self::AgentMessage,
-                "tool_call" | "tool_output" => Self::AgentTool,
-                "token_usage" => Self::Token,
-                "turn_completed" => Self::Cost,
-                _ => Self::AgentLifecycle,
-            }
-        } else if event_type.starts_with("plan.") {
-            Self::Plan
-        } else if event_type.starts_with("task.") {
-            Self::Task
-        } else if event_type.starts_with("gate.") {
-            Self::Gate
-        } else if event_type.starts_with("prompt.") {
-            Self::Prompt
-        } else if event_type.starts_with("merge.") {
-            Self::Merge
-        } else if event_type.starts_with("retry.") {
-            Self::Retry
-        } else if event_type.starts_with("run.") {
-            Self::Run
-        } else if event_type.starts_with("resume.") {
-            Self::Resume
-        } else if event_type.starts_with("dream.") {
-            Self::Dream
-        } else {
-            return (Self::Other, true);
-        };
-        (cat, false)
-    }
 }
 
 // ─── Runtime Lifecycle Events ───────────────────────────────────────────
@@ -725,10 +494,6 @@ pub enum RetryAction {
     Replan,
 }
 
-/// Maximum number of replan attempts per task before falling through to
-/// [`RetryAction::Exhausted`].
-pub const MAX_REPLANS_PER_TASK: u32 = 3;
-
 /// Structural self-correction strategies applied when retries are exhausted
 /// and the failure suggests the task decomposition is wrong, not just the
 /// implementation.
@@ -793,35 +558,6 @@ impl ReplanLedger {
             .count() as u32
     }
 
-    /// Check if a specific strategy was already tried for a task.
-    pub fn strategy_tried(
-        &self,
-        plan_id: &str,
-        task_id: &str,
-        strategy: StructuralReplanStrategy,
-    ) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.plan_id == plan_id && e.task_id == task_id && e.strategy == strategy)
-    }
-
-    /// Select the next untried strategy for a task, returning `None` if all
-    /// have been tried or the replan cap is reached.
-    pub fn next_strategy(&self, plan_id: &str, task_id: &str) -> Option<StructuralReplanStrategy> {
-        if self.attempts_for_task(plan_id, task_id) >= MAX_REPLANS_PER_TASK {
-            return None;
-        }
-        let candidates = [
-            StructuralReplanStrategy::ChangeApproach,
-            StructuralReplanStrategy::SplitTask,
-            StructuralReplanStrategy::InsertPrecondition,
-            StructuralReplanStrategy::MergeWithNext,
-        ];
-        candidates
-            .into_iter()
-            .find(|&s| !self.strategy_tried(plan_id, task_id, s))
-    }
-
     /// Record a replan attempt.
     pub fn record(
         &mut self,
@@ -857,76 +593,12 @@ pub struct RetryDecision {
 }
 
 impl RetryDecision {
-    pub fn for_failure(
-        failure_kind: RunnerFailureKind,
-        current_attempt: u32,
-        retry_budget: u32,
-        reason: impl Into<String>,
-    ) -> Self {
-        let current_attempt = current_attempt.max(1);
-        let retryable = failure_kind.is_retryable();
-        let can_retry = retryable && current_attempt <= retry_budget;
-        let action = if can_retry {
-            RetryAction::RetryAfterBackoff
-        } else if retryable {
-            RetryAction::Exhausted
-        } else {
-            RetryAction::NotRetryable
-        };
-        let next_attempt = can_retry.then(|| current_attempt.saturating_add(1));
-        let cooldown_ms = if can_retry {
-            retry_delay(failure_kind, current_attempt).as_millis() as u64
-        } else {
-            0
-        };
-        Self {
-            action,
-            failure_kind,
-            current_attempt,
-            next_attempt,
-            cooldown_ms,
-            retryable,
-            exhausted: retryable && !can_retry,
-            reason: reason.into(),
-        }
-    }
-
     pub const fn should_retry(&self) -> bool {
         matches!(
             self.action,
             RetryAction::RetryAfterBackoff | RetryAction::Replan
         )
     }
-
-    pub const fn terminal_outcome(&self) -> Option<TaskAttemptOutcome> {
-        match self.action {
-            RetryAction::RetryAfterBackoff | RetryAction::Replan => None,
-            RetryAction::Exhausted => Some(TaskAttemptOutcome::Exhausted),
-            RetryAction::NotRetryable => Some(TaskAttemptOutcome::Failed),
-        }
-    }
-
-    pub const fn attempt_status(&self) -> TaskAttemptStatus {
-        match self.action {
-            RetryAction::RetryAfterBackoff | RetryAction::Replan => TaskAttemptStatus::Retrying,
-            RetryAction::Exhausted => TaskAttemptStatus::Exhausted,
-            RetryAction::NotRetryable => TaskAttemptStatus::Failed,
-        }
-    }
-}
-
-pub fn retry_delay(failure_kind: RunnerFailureKind, attempt: u32) -> Duration {
-    let base = failure_kind.retry_cooldown_secs();
-    if base == 0 {
-        return Duration::ZERO;
-    }
-    let multiplier = 1u64
-        .checked_shl(attempt.min(DEFAULT_RUNNER_RETRY_BACKOFF_SHIFT_CAP))
-        .unwrap_or(DEFAULT_RUNNER_RETRY_BACKOFF_MULTIPLIER_FALLBACK);
-    Duration::from_secs(
-        base.saturating_mul(multiplier)
-            .min(DEFAULT_RUNNER_RETRY_BACKOFF_MAX_SECS),
-    )
 }
 
 /// Snapshot/resume decision made before the event loop starts.
@@ -976,13 +648,6 @@ pub struct PlanRunSummary {
     /// Per-task classification details.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskRunSummary>,
-}
-
-/// Detail entry for a blocked or skipped task.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskStatusDetail {
-    pub task_id: String,
-    pub reason: String,
 }
 
 /// Mutually exclusive task outcome category for reporting.
@@ -1072,12 +737,6 @@ pub struct TaskLifecycle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_failure_kind: Option<RunnerFailureKind>,
 }
-
-/// The well-known task ID used for synthetic plan-verification operations.
-///
-/// Plan-verify entries live in `RunnerLifecycleProjection::plan_verification`,
-/// not in the executable `tasks` map, so they never inflate `total_tasks`.
-pub const PLAN_VERIFY_TASK_ID: &str = "plan-verify";
 
 /// Materialized lifecycle projection updated from typed runner events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1546,16 +1205,6 @@ impl RunnerEvent {
         )
     }
 
-    pub fn resume_marker(run_id: &str, marker: ResumeMarker) -> Self {
-        let stamp = EventStamp::now();
-        Self::ResumeMarker {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            marker,
-        }
-    }
-
     pub fn run_started(
         run_id: &str,
         plan_ids: Vec<String>,
@@ -1652,93 +1301,6 @@ impl RunnerEvent {
         }
     }
 
-    pub fn task_attempt_started(run_id: &str, attempt: TaskAttemptRef, title: &str) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptStarted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            title: title.to_string(),
-            status: TaskAttemptStatus::Started,
-        }
-    }
-
-    pub fn task_attempt_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        outcome: TaskAttemptOutcome,
-        failure_kind: Option<RunnerFailureKind>,
-        duration_ms: u64,
-        model: impl Into<String>,
-        provider: impl Into<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            outcome,
-            failure_kind,
-            duration_ms,
-            phase_durations: TaskPhaseDurations::default(),
-            model: model.into(),
-            provider: provider.into(),
-            prompt_experiment_observation_eligible: true,
-        }
-    }
-
-    pub fn task_attempt_completed_with_timing(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        outcome: TaskAttemptOutcome,
-        failure_kind: Option<RunnerFailureKind>,
-        phase_durations: TaskPhaseDurations,
-        model: impl Into<String>,
-        provider: impl Into<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            outcome,
-            failure_kind,
-            duration_ms: phase_durations.total_ms(),
-            phase_durations,
-            model: model.into(),
-            provider: provider.into(),
-            prompt_experiment_observation_eligible: true,
-        }
-    }
-
-    pub fn task_attempt_cancellation_requested(run_id: &str, attempt: TaskAttemptRef) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCancellationRequested {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-        }
-    }
-
-    pub fn task_attempt_cancellation_failed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        reason: impl Into<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCancellationFailed {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            reason: reason.into(),
-        }
-    }
-
     pub fn timeout_recorded(run_id: &str, timeout: TimeoutEvent) -> Self {
         let stamp = EventStamp::now();
         Self::TimeoutRecorded {
@@ -1749,27 +1311,6 @@ impl RunnerEvent {
             duration_ms: 0,
             phase_durations: TaskPhaseDurations::default(),
             agent_snapshot: TimeoutAgentSnapshot::default(),
-        }
-    }
-
-    pub fn timeout_salvaged_to_gate(
-        run_id: &str,
-        timeout: TimeoutEvent,
-        phase_durations: TaskPhaseDurations,
-        agent_snapshot: TimeoutAgentSnapshot,
-        input_fingerprint: String,
-        changed_paths: usize,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TimeoutSalvagedToGate {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            timeout,
-            phase_durations,
-            agent_snapshot,
-            input_fingerprint,
-            changed_paths,
         }
     }
 
@@ -1789,30 +1330,6 @@ impl RunnerEvent {
             agent_id: agent_id.to_string(),
             role: role.to_string(),
             requested_model: requested_model.to_string(),
-        }
-    }
-
-    pub fn agent_dispatch_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        agent_id: &str,
-        outcome: AgentDispatchOutcome,
-        model: Option<String>,
-        pid: Option<u32>,
-        message: Option<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::AgentDispatchCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            agent_id: agent_id.to_string(),
-            outcome,
-            provider: None,
-            model,
-            pid,
-            message,
         }
     }
 
@@ -1856,27 +1373,6 @@ impl RunnerEvent {
         }
     }
 
-    pub fn gate_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        completion: &GateCompletion,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::GateCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            kind: completion.kind,
-            rung: completion.rung,
-            passed: completion.passed,
-            failure_kind: completion.failure_kind,
-            duration_ms: completion.duration_ms,
-            output: completion.output.clone(),
-            verdicts: completion.verdicts.clone(),
-        }
-    }
-
     pub fn prompt_assembled(
         run_id: &str,
         attempt: TaskAttemptRef,
@@ -1902,29 +1398,6 @@ impl RunnerEvent {
             knowledge_ids: diagnostics.knowledge_ids,
             playbook_ids: diagnostics.playbook_ids,
             experiment_assignments: diagnostics.experiment_assignments,
-        }
-    }
-
-    pub fn merge_backend_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        completion: &GateCompletion,
-        branch_name: Option<String>,
-        conflict_paths: Vec<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::MergeBackendCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            branch_name,
-            passed: completion.passed,
-            failure_kind: completion.failure_kind,
-            duration_ms: completion.duration_ms,
-            output: completion.output.clone(),
-            conflict_paths,
-            verdicts: completion.verdicts.clone(),
         }
     }
 
@@ -2388,10 +1861,6 @@ pub struct RunConfig {
     /// out to the registered learning / knowledge / conductor / dream
     /// sinks. `None` means feedback is suppressed (tests, smoke runs).
     pub feedback_facade: Option<Arc<crate::runtime_feedback::FeedbackFacade>>,
-    /// Projection facade — receives every runner / agent event and
-    /// re-emits it as a normalized `ProjectionEvent` for TUI / HTTP / CLI
-    /// subscribers. `None` means events are not mirrored.
-    pub projection: Option<Arc<super::projection::Projection>>,
     /// Optional non-blocking HTTP sink for forwarding canonical RuntimeEvents
     /// to a running `roko serve` process.
     pub http_event_sink: Option<roko_runtime::HttpEventSink>,
@@ -2450,19 +1919,6 @@ impl RunConfig {
         Arc::new(Mutex::new(roko_daimon::DaimonState::load_or_new(
             crate::config_helpers::daimon_state_path(workdir.as_ref()),
         )))
-    }
-
-    /// Load Daimon state and apply the configured strategy-space definition.
-    #[must_use]
-    pub fn daimon_state_with_strategy(
-        workdir: impl AsRef<Path>,
-        strategy_space: roko_daimon::StrategySpaceDefinition,
-    ) -> Arc<Mutex<roko_daimon::DaimonState>> {
-        let mut state = roko_daimon::DaimonState::load_or_new(
-            crate::config_helpers::daimon_state_path(workdir.as_ref()),
-        );
-        let _ = state.configure_strategy_space(strategy_space);
-        Arc::new(Mutex::new(state))
     }
 
     /// Build a run's config from the effective project config.
@@ -2610,13 +2066,10 @@ impl RunConfig {
             connector_registry: Some(connector_registry),
             batch_size: None,
             warm_cache: true,
-            // The runner constructs feedback / projection facades at run
-            // start (`event_loop::run`) so they share their lifetime
-            // with the run id. `None` here is the safe default for
-            // callers that build a `RunConfig` directly without going
-            // through the full runner setup (tests, integration shims).
+            // `None` here is the safe default for callers that build a
+            // `RunConfig` directly without the full run setup (tests,
+            // integration shims).
             feedback_facade: None,
-            projection: None,
             http_event_sink: None,
             metrics: Some(metrics),
             safety_layer,
@@ -2698,7 +2151,6 @@ impl Default for RunConfig {
             daimon_state: None,
             connector_registry: None,
             feedback_facade: None,
-            projection: None,
             http_event_sink: None,
             batch_size: None,
             warm_cache: true,
@@ -2816,7 +2268,7 @@ mod tests {
 
     #[test]
     fn agent_event_type_is_normalized() {
-        let event = AgentEvent::Started {
+        let event = roko_agent::AgentRuntimeEvent::Started {
             agent_id: "plan/task".to_string(),
             provider: "codex-cli".to_string(),
             model: "gpt-5".to_string(),
@@ -2824,108 +2276,6 @@ mod tests {
         };
 
         assert_eq!(event.event_type(), "agent.started");
-    }
-
-    #[test]
-    fn stderr_severity_classifies_warning() {
-        assert_eq!(
-            StderrSeverity::from_message("warning: deprecated flag --foo"),
-            StderrSeverity::Warning
-        );
-    }
-
-    #[test]
-    fn stderr_severity_classifies_error() {
-        assert_eq!(
-            StderrSeverity::from_message("thread 'main' panicked at 'bad'"),
-            StderrSeverity::Error
-        );
-        assert_eq!(
-            StderrSeverity::from_message("error: bad happened"),
-            StderrSeverity::Error
-        );
-        assert_eq!(
-            StderrSeverity::from_message("plain stderr line"),
-            StderrSeverity::Error,
-            "unannotated stderr should default to Error"
-        );
-    }
-
-    #[test]
-    fn stderr_severity_classifies_infra() {
-        assert_eq!(
-            StderrSeverity::from_message("INFO ready to dispatch"),
-            StderrSeverity::Infra
-        );
-        assert_eq!(
-            StderrSeverity::from_message(""),
-            StderrSeverity::Infra,
-            "empty stderr is infra"
-        );
-        // Info banner that *also* contains an error word is promoted to Error.
-        assert_eq!(
-            StderrSeverity::from_message("INFO error during retry"),
-            StderrSeverity::Error
-        );
-    }
-
-    #[test]
-    fn event_category_runner_mapping() {
-        let event = RunnerEvent::plan_started("run-1", "plan-a");
-        assert_eq!(
-            EventCategory::from_runner_event(&event),
-            EventCategory::Plan
-        );
-
-        let event = RunnerEvent::resume_marker(
-            "run-1",
-            ResumeMarker {
-                outcome: ResumeOutcome::Fresh,
-                snapshot_path: String::new(),
-                snapshot_plan_ids: Vec::new(),
-                current_plan_ids: Vec::new(),
-                message: None,
-            },
-        );
-        assert_eq!(
-            EventCategory::from_runner_event(&event),
-            EventCategory::Resume
-        );
-    }
-
-    #[test]
-    fn event_category_agent_mapping() {
-        let token = AgentEvent::TokenUsage {
-            input_tokens: 1,
-            output_tokens: 1,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        };
-        assert_eq!(
-            EventCategory::from_agent_event(&token),
-            EventCategory::Token
-        );
-
-        let tool = AgentEvent::ToolCall {
-            id: "1".into(),
-            name: "Read".into(),
-        };
-        assert_eq!(
-            EventCategory::from_agent_event(&tool),
-            EventCategory::AgentTool
-        );
-    }
-
-    #[test]
-    fn event_category_string_coercion() {
-        let (cat, coerced) = EventCategory::from_event_type("agent.message_delta");
-        assert_eq!(cat, EventCategory::AgentMessage);
-        assert!(!coerced);
-
-        let (cat, coerced) = EventCategory::from_event_type("custom.weird.thing");
-        assert_eq!(cat, EventCategory::Other);
-        assert!(coerced);
     }
 
     #[test]

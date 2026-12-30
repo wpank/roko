@@ -13,8 +13,9 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 ## Key types and modules
 
 - `episode_logger` -- append-only JSONL record of agent turns (`.roko/episodes.jsonl`)
-- `playbook` / `playbook_rules` -- reusable patterns extracted from episodes
-- `skill_library` -- structured skills agents can invoke
+- `playbook` -- reusable step sequences written from verified attempts; `playbook_rules` -- the
+  playbook `Rule` type (no store holds rules)
+- `skill_library` -- the `Skill` type prompts can render, and `evolve_skills` (no store holds skills)
 - `cascade_router` -- cost/quality model cascade with tier routing
 - `model_router` -- the LinUCB contextual bandit the cascade router wraps
 - `bandits` -- the elastic weight consolidation regularizer LinUCB's arms carry

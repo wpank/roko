@@ -41,8 +41,6 @@ use crate::live_output::{LiveAgentEvent, LiveOutput, tool_step_target};
 use crate::tool_immune::update_vault;
 use crate::tool_loop::{StreamEvent, StreamEventKind};
 
-/// Relative workspace directory containing the quarantine Store.
-pub const QUARANTINE_STORE_RELATIVE_PATH: &str = ".roko/immune/quarantine";
 /// Signal kind for durable provider-boundary containment evidence.
 pub const PROVIDER_BOUNDARY_RECORD_KIND: &str = "roko.security.immune.provider_boundary_record";
 /// Signal kind for durable agent-isolation control state.
@@ -74,12 +72,6 @@ const PROVIDER_BOUNDARY_RECORD_SCHEMA_VERSION: u32 = 2;
 /// Text of the failed result a blank answer from an agent that did no tool
 /// work becomes.
 const EMPTY_RESPONSE_TEXT: &str = "provider returned an empty response (empty_response)";
-
-/// Resolve the dedicated quarantine Store beneath a workspace root.
-#[must_use]
-pub fn quarantine_store_path(workspace_root: &Path) -> PathBuf {
-    workspace_root.join(QUARANTINE_STORE_RELATIVE_PATH)
-}
 
 /// Effects this boundary will attempt after the decision Graph completes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

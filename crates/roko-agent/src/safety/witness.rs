@@ -226,15 +226,6 @@ impl WitnessDag {
     pub fn vertices_of_kind(&self, kind: VertexKind) -> Vec<&WitnessVertex> {
         self.vertices.values().filter(|v| v.kind == kind).collect()
     }
-
-    /// Return all vertices for a given agent.
-    #[must_use]
-    pub fn vertices_for_agent(&self, agent_id: &str) -> Vec<&WitnessVertex> {
-        self.vertices
-            .values()
-            .filter(|v| v.agent_id == agent_id)
-            .collect()
-    }
 }
 
 // ─── Persistence ────────────────────────────────────────────────────────

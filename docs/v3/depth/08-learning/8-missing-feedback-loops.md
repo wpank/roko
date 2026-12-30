@@ -17,7 +17,7 @@ Beer's Viable System Model (Beer 1972), Good Regulator Theorem
 **Source:** `crates/roko-learn/src/cascade_router.rs` (loops 1, 2, 6, 7),
 `crates/roko-learn/src/efficiency.rs` (loop 3),
 `crates/roko-cli/src/runner/` (loop 4),
-`crates/roko-learn/src/playbook_rules.rs` (loop 5),
+`crates/roko-learn/src/skill_library.rs` (loop 5),
 `crates/roko-learn/src/prompt_experiment.rs` (loop 8)
 
 ---
@@ -401,8 +401,9 @@ fn failure_to_replan_transform(seq: &FailureSequence) -> FailureAnalysis {
 **Mechanism:** When a new task matches a skill's trigger pattern (file paths,
 task category, tags), inject the skill's prompt template into the agent's
 system prompt.
-**Status:** Wired. Matching skills are rendered into a dedicated
-`skill-library` prompt section before composition.
+**Status:** Not wired. The prompt builder renders the skills a caller hands
+it (`relevant_techniques`), but no dispatch path hands it any, and the
+`SkillLibrary` store below had no caller and was deleted on 2026-12-30 (find-2630b0).
 
 ### 7.1 Data Flow
 
@@ -705,7 +706,7 @@ let (variant, propensity) = if learning_eligible {
 | 2 | Conductor -> Routing | Conductor load signals | CascadeRouter bias | **Wired** |
 | 3 | Section -> Scaffold | PromptSectionMeta | Composer section weights | **Wired** |
 | 4 | Failure -> Replanning | Gate failure patterns | Plan generator | **Wired** |
-| 5 | Skills -> Prompts | SkillLibrary | SystemPromptBuilder | **Wired** |
+| 5 | Skills -> Prompts | SkillLibrary (deleted) | SystemPromptBuilder | **Not wired** |
 | 6 | Cost -> Routing | Budget guardrails | CascadeRouter tier | **Wired** |
 | 7 | Latency -> Reward | LatencyRegistry | Bandit reward signal | **Wired** |
 | 8 | Experiments -> Static | ExperimentStore | The tested prompt section | **Partial** |

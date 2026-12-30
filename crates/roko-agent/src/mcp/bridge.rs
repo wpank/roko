@@ -360,17 +360,6 @@ pub async fn discover_mcp_runtime(config: &McpConfig) -> Result<McpRuntime, McpB
     .with_server_tiers(server_tiers))
 }
 
-/// Discover and convert MCP tools without retaining their execution clients.
-///
-/// Prefer [`discover_mcp_runtime`] for any tool loop. This definition-only
-/// helper remains for callers that render or inspect schemas but never execute
-/// tool calls.
-pub async fn discover_mcp_tools(config: &McpConfig) -> Result<Vec<ToolDef>, McpBridgeError> {
-    discover_mcp_runtime(config)
-        .await
-        .map(|runtime| runtime.tools().as_ref().clone())
-}
-
 /// The tools `server` lists (`initialize`, then `tools/list`), its process
 /// stopped once it has answered: what a caller needs that judges calls of
 /// the tools without making them, such as the Claude CLI's MCP hook, which

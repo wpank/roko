@@ -72,34 +72,6 @@ pub struct RunnerStatusFile {
     pub total_tasks: usize,
 }
 
-/// Attempt to write `status.json` into the given `state_dir`.
-///
-/// Silently returns without writing if the debounce interval has not elapsed
-/// since the last successful write.
-pub fn write_status_debounced(state_dir: &Path, status: &RunnerStatusFile) {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-
-    let prev = LAST_WRITE_MS.load(Ordering::Relaxed);
-    if now_ms.saturating_sub(prev) < DEBOUNCE_MS {
-        return;
-    }
-
-    let Ok(payload) = serde_json::to_string(status) else {
-        return;
-    };
-
-    let path = status_file_path(state_dir);
-    if let Err(e) = roko_fs::atomic_write_bytes(&path, payload.as_bytes()) {
-        tracing::trace!(error = %e, "failed to write status.json");
-        return;
-    }
-
-    LAST_WRITE_MS.store(now_ms, Ordering::Relaxed);
-}
-
 /// Write `status.json` immediately, bypassing the periodic-write debounce.
 ///
 /// Terminal lifecycle projections must use this path: the final snapshot can

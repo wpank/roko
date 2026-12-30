@@ -21,7 +21,7 @@ pub mod probe;
 // PR-7: ACP adapter
 pub mod acp_agent;
 
-pub use config::{ConfigError, OpenClawConfig, OpenClawInferConfig, TransportHint};
+pub use config::{ConfigError, OpenClawInferConfig, TransportHint};
 pub use gateway_service::OpenClawGatewayService;
 pub use infer_agent::OpenClawInferAgent;
 pub use infer_envelope::{InferEnvelope, InferError, InferEventParser, InferOutput};

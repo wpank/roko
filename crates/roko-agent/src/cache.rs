@@ -5,11 +5,9 @@ use crate::translate::BackendResponse;
 use roko_core::ContentHash;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
-
-pub use roko_core::defaults::DEFAULT_RESPONSE_CACHE_TTL_MS;
 
 /// In-memory cache keyed by the content hash of a full backend request.
 pub struct ResponseCache {
@@ -113,13 +111,6 @@ impl ResponseCache {
     fn ttl(&self) -> Duration {
         Duration::from_millis(self.ttl_ms)
     }
-}
-
-/// Return the process-wide shared response cache used by default backend instances.
-#[must_use]
-pub fn shared_response_cache() -> Arc<ResponseCache> {
-    static CACHE: OnceLock<Arc<ResponseCache>> = OnceLock::new();
-    Arc::clone(CACHE.get_or_init(|| Arc::new(ResponseCache::new(DEFAULT_RESPONSE_CACHE_TTL_MS))))
 }
 
 /// Hash a backend request scope, endpoint, and serialized body into a stable cache key.

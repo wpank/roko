@@ -301,13 +301,6 @@ impl QueueManifest {
             .collect()
     }
 
-    /// Return the milestone a plan belongs to (if any).
-    pub fn milestone_for_plan(&self, plan_id: &str) -> Option<&Milestone> {
-        self.milestones
-            .iter()
-            .find(|ms| ms.plans.iter().any(|p| p == plan_id))
-    }
-
     /// Compute the topological milestone execution order.
     ///
     /// Returns milestone names in an order such that all dependencies

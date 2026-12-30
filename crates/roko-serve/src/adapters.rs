@@ -8,7 +8,6 @@ use std::sync::{Arc, RwLock};
 
 use roko_core::foundation::EventConsumer;
 use roko_core::runtime_event::RuntimeEvent;
-use roko_core::runtime_event::RuntimeEventEnvelope;
 use serde::Serialize;
 use tokio::sync::broadcast;
 
@@ -100,10 +99,6 @@ impl SseAdapter {
                 }
             }
         });
-    }
-
-    pub fn consume_envelope(&self, envelope: &RuntimeEventEnvelope) {
-        self.consume(&envelope.payload);
     }
 
     /// Publish an event with an exact durable per-run byte cursor.
@@ -565,12 +560,6 @@ impl SseAdapter {
             data,
         }
     }
-}
-
-/// Get the SseAdapter as an EventConsumer for WorkflowEngine registration.
-#[must_use]
-pub fn sse_event_consumer(adapter: &Arc<SseAdapter>) -> Arc<dyn EventConsumer> {
-    Arc::clone(adapter) as Arc<dyn EventConsumer>
 }
 
 impl EventConsumer for SseAdapter {

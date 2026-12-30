@@ -60,15 +60,12 @@ use super::gate_report::{
     render_output,
 };
 
-/// Sentinel rung value for plan-level verification (not a per-task rung).
-pub const RUNG_PLAN_VERIFY: u32 = 1000;
-
 /// Task-definition-derived context used by [`build_rung_execution_inputs`] and
 /// [`build_rung_execution_config`] to build real `RungExecutionInputs` for
 /// advanced gate rungs (Symbol, FactCheck, LlmJudge, GeneratedTest).
 ///
-/// Constructed by the event loop from the current [`TaskDef`] before spawning
-/// the gate worker.
+/// Only tests build one: a Graph run's rich gate request carries roko-gate's
+/// `GateTaskContextSpec` instead (`runner/gate_adapter.rs`).
 #[derive(Clone, Debug, Default)]
 pub struct GateTaskContext {
     /// Plan identifier, used as the label for symbol manifests.
@@ -83,31 +80,6 @@ pub struct GateTaskContext {
     pub task_title: String,
     /// File scope authorized by the plan, compared with the actual diff.
     pub planned_files: Vec<String>,
-}
-
-impl GateTaskContext {
-    /// Build a `GateTaskContext` from a plan ID and optional task definition.
-    ///
-    /// Extracts the symbols, acceptance criteria, description, and title
-    /// that the advanced gate rungs need to produce real verdicts.
-    pub fn from_task_def(
-        plan_id: &str,
-        task_def: Option<&crate::task_parser::TaskDef>,
-    ) -> Option<Self> {
-        let td = task_def?;
-        Some(Self {
-            plan_id: plan_id.to_string(),
-            symbols: td
-                .context
-                .as_ref()
-                .map(|ctx| ctx.symbols.clone())
-                .unwrap_or_default(),
-            acceptance: td.acceptance.clone(),
-            task_description: td.description.clone(),
-            task_title: td.title.clone(),
-            planned_files: td.files.clone(),
-        })
-    }
 }
 
 /// FAST mode gives a task's verification to its one authored verify step:

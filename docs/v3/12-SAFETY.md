@@ -222,13 +222,6 @@ Vec<ContentHash>)` triples.
 4. **Signal observation.** `observe_signal()` classifies a Signal's effective taint from
    its `Provenance` struct and registers it in the tracker.
 
-```rust
-// crates/roko-agent/src/safety/taint_propagation.rs
-pub fn propagate_taint(inputs: &[TaintLevel]) -> TaintLevel {
-    inputs.iter().copied().fold(TaintLevel::Trusted, TaintLevel::join)
-}
-```
-
 ### 2.3 Taint Reasons
 
 Independent of lattice level, each taint entry carries a reason:

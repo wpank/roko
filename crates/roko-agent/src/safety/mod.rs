@@ -236,13 +236,6 @@ impl DispatchSafetyContext {
         self.requires_network = required;
         self
     }
-
-    /// Override the input's trust-origin taint.
-    #[must_use]
-    pub const fn with_input_taint(mut self, taint: CamelTaintLevel) -> Self {
-        self.input_taint = taint;
-        self
-    }
 }
 
 fn classify_corrigibility_action(action: &str) -> ActionContext {

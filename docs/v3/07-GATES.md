@@ -692,7 +692,6 @@ Key wiring functions:
   definition.
 - `build_rung_execution_config()` builds `RungExecutionConfig` with timeouts,
   parallelism limits, and environment variables.
-- Sentinel rung value: `RUNG_PLAN_VERIFY = 1000` (plan-level verification).
 - Every check and auto-fix command gets its cargo job counts through the
   check environment, from one rule, `roko_core::child_env::cargo_child_env`:
   the gate cap `[gates] cargo_jobs` (by default half the logical CPUs) for

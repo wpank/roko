@@ -36,12 +36,6 @@ where
     }
 }
 
-/// Build a [`ToolError::Timeout`] recording how many ms elapsed.
-#[must_use]
-pub const fn timeout_error(after_ms: u64) -> ToolError {
-    ToolError::Timeout { after_ms }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

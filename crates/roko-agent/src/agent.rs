@@ -3,7 +3,7 @@
 use crate::tool_loop::{StreamEvent, StreamEventKind};
 use crate::usage::{Usage, UsageObservation};
 use async_trait::async_trait;
-use roko_core::{Body, ContentHash, Context, Kind, Signal, SignalBuilder};
+use roko_core::{Body, Context, Kind, Signal, SignalBuilder};
 use tokio::sync::mpsc;
 
 /// The result of running an agent once.
@@ -104,16 +104,6 @@ pub fn derived_output(input: &Signal, kind: Kind, body: Body) -> SignalBuilder {
             .copied()
             .chain(std::iter::once(input.id)),
     )
-}
-
-/// Return the full upstream lineage for `input`, including the input hash.
-#[must_use]
-pub fn full_lineage(input: &Signal) -> impl Iterator<Item = ContentHash> + '_ {
-    input
-        .lineage
-        .iter()
-        .copied()
-        .chain(std::iter::once(input.id))
 }
 
 /// An agent: an async executor that takes an input signal (typically a prompt)

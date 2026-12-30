@@ -189,37 +189,6 @@ pub fn status_bar(
     Line::from(spans)
 }
 
-/// Expanded tool call header: `│ ▾ ToolName  summary  (duration)`
-pub fn tool_call_expanded_header(
-    theme: &Theme,
-    tool_name: &str,
-    summary: &str,
-    duration_s: f64,
-) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(symbols::BAR.to_string(), theme.muted()),
-        Span::raw(" "),
-        Span::styled(symbols::EXPANDED.to_string(), theme.muted()),
-        Span::raw(" "),
-        Span::styled(tool_name.to_string(), theme.info()),
-        Span::raw("  "),
-        Span::styled(summary.to_string(), theme.muted()),
-        Span::styled(
-            format!("  ({duration_s:.1}s)"),
-            Style::default().fg(Theme::TEXT_GHOST),
-        ),
-    ])
-}
-
-/// Indented line inside a tool call or block: `│   content`
-pub fn indented_line(theme: &Theme, text: &str, indent: usize) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(symbols::BAR.to_string(), theme.muted()),
-        Span::raw(" ".repeat(indent + 1)),
-        Span::styled(text.to_string(), Style::default().fg(Theme::TEXT_DIM)),
-    ])
-}
-
 /// Empty bar line (just the vertical connector).
 pub fn bar_empty(theme: &Theme) -> Line<'static> {
     Line::from(vec![Span::styled(symbols::BAR.to_string(), theme.muted())])

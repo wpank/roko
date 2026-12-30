@@ -167,14 +167,6 @@ impl InlineTerminal {
         Ok(())
     }
 
-    /// Clear the viewport (fill with empty space).
-    pub fn clear_viewport(&mut self) -> io::Result<()> {
-        self.draw(|frame| {
-            let area = frame.area();
-            frame.render_widget(Paragraph::new(""), area);
-        })
-    }
-
     /// Push styled lines into scrollback with a per-line delay for reveal effect.
     ///
     /// Each line appears individually with `delay` between them, creating a

@@ -32,7 +32,6 @@ parking_lot = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "rt", "macros"] }
 chrono = { workspace = true }
 tracing = { workspace = true }
-globset = { workspace = true }
 indexmap = { workspace = true }
 uuid = { workspace = true }
 rand = { workspace = true }

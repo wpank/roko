@@ -70,15 +70,6 @@ fn fmt_tokens(n: u64) -> String {
     out.chars().rev().collect()
 }
 
-/// Returns `true` if stdout is connected to a terminal. The colour helpers
-/// above decide through [`crate::term_style`], which also reads `--color`,
-/// `NO_COLOR`, `CLICOLOR` and `TERM`.
-pub fn is_tty() -> bool {
-    use std::io::IsTerminal;
-
-    std::io::stdout().is_terminal()
-}
-
 /// Print the intro line: `◆  <title>` in bold.
 pub fn intro(title: &str) {
     println!("{} {}", symbols::START, bold(title));

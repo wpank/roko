@@ -318,8 +318,8 @@ active supervision.
 ### 4.2 Type-State Provisioning Pipeline
 
 The pipeline uses Rust's type system to enforce correct ordering. Each stage
-transitions the agent to a new type -- you cannot call `start_cognitive_loop()`
-on an agent that has not completed all provisioning stages:
+transitions the agent to a new type -- an agent reaches `Ready` (and its ready
+manifest) only through every provisioning stage:
 
 ```
 Unvalidated --> Validated --> ResourcesAllocated --> NeuroInitialized

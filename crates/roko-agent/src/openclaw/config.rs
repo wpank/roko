@@ -9,13 +9,6 @@ use crate::process::ResourceLimits;
 use roko_core::agent::ProviderKind;
 use roko_core::child_env::CredentialScrub;
 
-/// Top-level OpenClaw configuration, dispatched by `transport` field.
-#[derive(Clone, Debug)]
-pub enum OpenClawConfig {
-    Infer(OpenClawInferConfig),
-    Acp(super::acp_agent::OpenClawAcpConfig),
-}
-
 /// Configuration for `OpenClawInferAgent` (Tier 2: `openclaw infer ... --json`).
 ///
 /// # TOML mapping

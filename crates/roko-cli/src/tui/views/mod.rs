@@ -253,13 +253,6 @@ impl SubView {
         }
     }
 
-    /// Short hint key (1-based) for display in the sub-view bar.
-    #[must_use]
-    pub fn hint_for_tab(tab: Tab, index: usize) -> Option<Self> {
-        let views = Self::for_tab(tab);
-        views.get(index).copied()
-    }
-
     /// Build a label string for the sub-view bar: "1:Health 2:Mesh 3:Cost".
     #[must_use]
     pub fn bar_label(tab: Tab, active_index: usize) -> String {

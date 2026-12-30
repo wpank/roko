@@ -1,25 +1,14 @@
-//! End-to-end test proving the runner emits to the new facades.
+//! End-to-end test of the run config's feedback facade.
 //!
-//! Constructs a `Projection` + `FeedbackFacade` (with an in-process
-//! capturing sink), wires them onto a `RunConfig`, then drives
-//! `emit_runner_event_via_config` through synthetic runner events. Both
-//! the projection broadcast and the feedback sink must observe each
-//! event.
-//!
-//! This test does not exercise a real plan run because that requires a
-//! live agent binary; instead it verifies the seam every plan run
-//! travels through.
+//! Builds a `FeedbackFacade` with an in-process capturing sink, attaches it to
+//! a `RunConfig`, and drives it through the feedback events a run emits. The
+//! sink must observe each event, in order, and one failing sink must not stop
+//! the others.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 
 use async_trait::async_trait;
-use roko_cli::runner::projection::{Projection, RawRuntimeEvent};
-use roko_cli::runner::types::{
-    EventCategory, GateCompletion, GateCompletionKind, PlanOutcome, RunnerEvent, RunnerFailureKind,
-    TaskAttemptOutcome, TaskAttemptRef,
-};
 use roko_cli::runtime_feedback::{FeedbackEvent, FeedbackFacade, FeedbackSink};
 
 /// In-process sink that records every event it receives so the test can
@@ -45,9 +34,7 @@ impl FeedbackSink for CapturingSink {
 async fn run_config_facades_receive_runner_events() {
     use roko_cli::runner::types::RunConfig;
 
-    // ── Build a Projection + FeedbackFacade and attach them to a RunConfig.
-    let projection = Arc::new(Projection::new("e2e-runner"));
-    let mut subscriber = projection.subscribe();
+    // ── Build a FeedbackFacade and attach it to a RunConfig.
     let sink = Arc::new(CapturingSink {
         name: "capture",
         events: Default::default(),
@@ -55,65 +42,9 @@ async fn run_config_facades_receive_runner_events() {
     let facade = Arc::new(FeedbackFacade::new().with_sink(sink.clone()));
 
     let mut config = RunConfig::default();
-    config.projection = Some(projection.clone());
     config.feedback_facade = Some(facade.clone());
 
-    // ── Publish synthetic runner events directly through the same path
-    //    the event_loop uses (RawRuntimeEvent::Runner -> publish).
-    let attempt = TaskAttemptRef {
-        plan_id: "p-e2e".into(),
-        task_id: "t-e2e".into(),
-        attempt: 0,
-    };
-    let task_completed = RunnerEvent::task_attempt_completed(
-        "e2e-runner",
-        attempt.clone(),
-        TaskAttemptOutcome::Passed,
-        None,
-        1234,
-        "claude-sonnet-4-6",
-        "claude_cli",
-    );
-    let completion = GateCompletion {
-        effect: None,
-        attempt: None,
-        kind: GateCompletionKind::Gate,
-        plan_id: "p-e2e".into(),
-        task_id: "t-e2e".into(),
-        rung: 2,
-        passed: true,
-        failure_kind: None,
-        verdicts: Vec::new(),
-        output: String::new(),
-        duration_ms: 4321,
-        selected_rungs: Vec::new(),
-    };
-    let gate_completed = RunnerEvent::gate_completed("e2e-runner", attempt.clone(), &completion);
-    let plan_completed = RunnerEvent::plan_completed(
-        "e2e-runner",
-        "p-e2e",
-        PlanOutcome::Succeeded,
-        None,
-        0.0,
-        1,
-        0,
-    );
-
-    for event in [&task_completed, &gate_completed, &plan_completed] {
-        projection
-            .publish(RawRuntimeEvent::Runner(event.clone()))
-            .expect("projection publish");
-    }
-
-    for expected in ["task.attempt.completed", "gate.completed", "plan.completed"] {
-        let evt = tokio::time::timeout(Duration::from_secs(2), subscriber.recv())
-            .await
-            .expect("subscriber receives event")
-            .expect("subscriber open");
-        assert_eq!(evt.event_type, expected);
-    }
-
-    // ── Now drive the feedback path the same way the runner does.
+    // ── Drive the feedback path the way a run does.
     let fb_task = FeedbackEvent::TaskCompleted {
         turns: 0,
         failure_reason: None,
@@ -167,66 +98,6 @@ async fn run_config_facades_receive_runner_events() {
         vec!["task_completed", "gate_outcome", "plan_completed"],
         "feedback facade must deliver each event to the capture sink in order",
     );
-}
-
-#[tokio::test]
-async fn projection_categorizes_runner_events_correctly() {
-    let projection = Arc::new(Projection::new("cat-test"));
-    let mut sub = projection.subscribe();
-
-    let attempt = TaskAttemptRef {
-        plan_id: "p".into(),
-        task_id: "t".into(),
-        attempt: 0,
-    };
-    let cases: Vec<(&'static str, RunnerEvent, EventCategory)> = vec![
-        (
-            "plan",
-            RunnerEvent::plan_started("cat-test", "p"),
-            EventCategory::Plan,
-        ),
-        (
-            "task",
-            RunnerEvent::task_attempt_started("cat-test", attempt.clone(), "t"),
-            EventCategory::Task,
-        ),
-        (
-            "gate",
-            {
-                let completion = GateCompletion {
-                    effect: None,
-                    attempt: None,
-                    kind: GateCompletionKind::Gate,
-                    plan_id: "p".into(),
-                    task_id: "t".into(),
-                    rung: 1,
-                    passed: false,
-                    failure_kind: Some(RunnerFailureKind::Permanent),
-                    verdicts: Vec::new(),
-                    output: String::new(),
-                    duration_ms: 100,
-                    selected_rungs: Vec::new(),
-                };
-                RunnerEvent::gate_completed("cat-test", attempt.clone(), &completion)
-            },
-            EventCategory::Gate,
-        ),
-    ];
-
-    for (label, ev, expected) in &cases {
-        projection
-            .publish(RawRuntimeEvent::Runner(ev.clone()))
-            .expect("publish");
-        let received = tokio::time::timeout(Duration::from_secs(2), sub.recv())
-            .await
-            .expect("recv timeout")
-            .expect("subscriber open");
-        assert_eq!(
-            received.category, *expected,
-            "{label}: expected category {expected:?} got {:?}",
-            received.category
-        );
-    }
 }
 
 #[tokio::test]

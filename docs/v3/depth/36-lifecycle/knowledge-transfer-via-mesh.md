@@ -71,6 +71,10 @@ pub struct SharedSignal {
 }
 ```
 
+These message types are a design: no code sends or receives them. roko-agent's
+`SyncDelta`, `SharedSignal` and `VersionVector`, which matched them and had no
+caller, were deleted on 2026-12-30 (find-57a76c).
+
 ### Bloom Filter Discovery
 
 Before requesting full Signal content, agents exchange Bloom filters to
@@ -125,6 +129,10 @@ checks:
 6. **Add provenance**: Tag with source agent, group, and timestamp.
 7. **Adopt**: Insert into knowledge store.
 
+No code runs this pipeline: roko-agent's `process_mesh_signals`, which applied
+the rate limit, the discount and adoption, had no caller and was deleted on
+2026-12-30 (find-57a76c).
+
 ### Confidence Discount
 
 Received Signals always have their confidence multiplied by the discount
@@ -154,6 +162,9 @@ pub enum KnowledgeQuery {
     ByTag(String),                                 // Tag-based search
 }
 ```
+
+This request is a design too: roko-agent's `KnowledgeRequest`, which had no
+caller, was deleted on 2026-12-30 (find-57a76c).
 
 Use cases for P2P transfer:
 - Targeted knowledge acquisition (A asks B for specific expertise).

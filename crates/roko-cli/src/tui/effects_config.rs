@@ -163,12 +163,6 @@ impl EffectsConfig {
         config
     }
 
-    /// Check if reduced-motion mode is active (via env var).
-    #[must_use]
-    pub fn is_reduced_motion() -> bool {
-        std::env::var_os("ROKO_REDUCED_MOTION").is_some()
-    }
-
     fn apply_preset(&mut self, preset: EffectsPreset) {
         self.preset = preset;
         self.screen_postfx = !matches!(preset, EffectsPreset::Off);

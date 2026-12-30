@@ -4,8 +4,7 @@
 > connection with supervised reconnect, atomic room restore, FIFO delivery, and
 > ACK-after-durable topic handling.
 
-**Source:** `crates/roko-agent-server/src/features/relay_client.rs`,
-`crates/roko-agent-server/src/features/relay_subscriber.rs`
+**Source:** `crates/roko-agent-server/src/features/relay_client.rs`
 
 ---
 
@@ -214,53 +213,6 @@ The contract:
 
 Returning `Ok` from `on_topic_message` is the sole trigger for the relay ACK. No other
 code path advances the cursor.
-
----
-
-## 9. RelaySubscriber (High-Level API)
-
-`RelaySubscriber` wraps a `RelayHandle` with channel-based message delivery:
-
-```rust
-pub struct RelaySubscriber {
-    handle: RelayHandle,
-}
-```
-
-### 9.1 Handler Creation
-
-```rust
-let (handler, mut rx) = RelaySubscriber::make_handler();
-// handler: Arc<dyn TopicHandler>
-// rx: mpsc::Receiver<TopicMessage>
-```
-
-The internal `ChannelTopicHandler` forwards each topic message to the channel and waits
-for the consumer to call `commit()` or `reject()` via a oneshot channel.
-
-### 9.2 TopicMessage
-
-```rust
-pub struct TopicMessage {
-    pub topic: String,
-    pub msg_type: String,
-    pub payload: Value,
-    pub publisher_id: Option<String>,
-    pub seq: u64,
-    commit_tx: Option<oneshot::Sender<Result<()>>>,
-}
-```
-
-- `commit()` -- signals durable success; the relay client emits ACK
-- `reject(error)` -- signals failure; the client reconnects from its previous cursor
-
-Each message can only be committed or rejected once. Attempting to commit/reject twice
-returns an error.
-
-### 9.3 Bounded Delivery
-
-`make_handler_with_capacity(capacity)` creates a handler with an explicit bounded delivery
-capacity. The capacity is clamped to `[1, 4096]`.
 
 ---
 

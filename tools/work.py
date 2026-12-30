@@ -2297,7 +2297,7 @@ def cmd_sync(a, quiet=False):
             conflicts.append(f"{it['id']}: {where} says it closes it, but the static part of its [[verify]] fails")
             continue
         stale = [p for v in it.get("verify") or [] for p in stale_cargo_steps(v.get("command", ""))]
-        if stale:  # bug-0b7201 closed this way on a filter its own closing commit had renamed
+        if stale:  # a commit can rename the very test its trailer's item names (bug-0b7201)
             conflicts.append(f"{it['id']}: {where} says it closes it, but its [[verify]] checks nothing: {stale[0]}")
             continue
         if not a.dry_run:

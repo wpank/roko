@@ -164,26 +164,33 @@ impl SseStreamClient {
         }
     }
 
-    /// Parse a `data:` payload as a `DashboardEvent` and print it.
+    /// Parse a `data:` payload as a `DashboardEvent` and print its line
+    /// ([`Self::line_for`]) to stderr.
+    fn handle_sse_data(&self, data: &str) {
+        if let Some(line) = self.line_for(data) {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "{line}");
+        }
+    }
+
+    /// The line [`Self::handle_sse_data`] prints for a `data:` payload: the
+    /// `DashboardEvent` it holds, formatted. None for an empty payload, one
+    /// that holds no event, or an event that only refreshes bulk state.
     ///
     /// Scrubs secrets from the raw payload before deserialisation so that even
     /// if the server-side scrubbing is bypassed the CLI never renders secrets.
-    fn handle_sse_data(&self, data: &str) {
+    fn line_for(&self, data: &str) -> Option<String> {
         let trimmed = data.trim();
         if trimmed.is_empty() {
-            return;
+            return None;
         }
 
         let scrubbed = self.scrubber.scrub(trimmed);
         match serde_json::from_str::<DashboardEvent>(&scrubbed) {
-            Ok(event) => {
-                if let Some(line) = format_dashboard_event(&event, self.color) {
-                    let mut stderr = std::io::stderr().lock();
-                    let _ = writeln!(stderr, "{line}");
-                }
-            }
+            Ok(event) => format_dashboard_event(&event, self.color),
             Err(err) => {
                 debug!(error = %err, data = %scrubbed, "failed to parse SSE DashboardEvent");
+                None
             }
         }
     }
@@ -261,17 +268,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_invalid_json_does_not_panic() {
+    fn parse_invalid_json_prints_nothing() {
         let client = SseStreamClient::new("http://localhost:6677", false);
-        // This should not panic, just log a debug warning.
-        client.handle_sse_data("not valid json");
+        assert_eq!(client.line_for("not valid json"), None);
+        assert_eq!(client.line_for("  "), None);
     }
 
     #[test]
     fn parse_valid_event_formats() {
         let client = SseStreamClient::new("http://localhost:6677", false);
-        // Should not panic and should produce output on stderr.
-        client.handle_sse_data(r#"{"type":"plan_started","plan_id":"test-plan"}"#);
+        let line = client
+            .line_for(r#"{"type":"plan_started","plan_id":"test-plan"}"#)
+            .expect("a plan's start prints a line");
+        assert!(line.contains("[test-plan]"), "{line}");
+        assert!(line.contains("Plan started"), "{line}");
     }
 
     #[test]
@@ -287,7 +297,9 @@ mod tests {
     #[test]
     fn parse_bulk_event_filtered() {
         let client = SseStreamClient::new("http://localhost:6677", false);
-        // Bulk data events should be silently filtered (no output).
-        client.handle_sse_data(r#"{"type":"cascade_router_updated","snapshot_json":"{}"}"#);
+        let bulk = r#"{"type":"cascade_router_updated","snapshot_json":"{}"}"#;
+        // The payload is an event, which prints nothing.
+        assert!(serde_json::from_str::<DashboardEvent>(bulk).is_ok());
+        assert_eq!(client.line_for(bulk), None);
     }
 }

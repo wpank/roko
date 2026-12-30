@@ -715,18 +715,35 @@ mod tests {
         assert_eq!(t, Theme::dark());
     }
 
+    /// Each style carries its theme colour; the emphatic ones are bold, and
+    /// the selection has its background too.
     #[test]
     fn style_methods_produce_non_empty() {
         let theme = Theme::dark();
-        let _ = theme.text();
-        let _ = theme.muted();
-        let _ = theme.accent();
-        let _ = theme.accent_bold();
-        let _ = theme.selection();
-        let _ = theme.success();
-        let _ = theme.warning();
-        let _ = theme.danger();
-        let _ = theme.info();
+        for (style, colour) in [
+            (theme.text(), theme.foreground),
+            (theme.muted(), theme.muted),
+            (theme.accent(), theme.accent),
+            (theme.accent_bold(), theme.accent),
+            (theme.selection(), theme.selection_foreground),
+            (theme.success(), theme.success),
+            (theme.warning(), theme.warning),
+            (theme.danger(), theme.danger),
+            (theme.info(), theme.info),
+        ] {
+            assert_eq!(style.fg, Some(colour), "{style:?}");
+        }
+        for bold in [
+            theme.accent_bold(),
+            theme.selection(),
+            theme.success(),
+            theme.warning(),
+            theme.danger(),
+            theme.info(),
+        ] {
+            assert!(bold.add_modifier.contains(Modifier::BOLD), "{bold:?}");
+        }
+        assert_eq!(theme.selection().bg, Some(theme.selection_background));
     }
 
     #[test]
@@ -757,12 +774,13 @@ mod tests {
         assert_eq!(c, Color::Reset);
     }
 
+    /// The fire gradient runs dark red, amber, gold at its three stops.
     #[test]
     fn gradient_fire_samples() {
         let g = gradient_fire();
-        let _ = g.sample(0.0);
-        let _ = g.sample(0.5);
-        let _ = g.sample(1.0);
+        assert_eq!(g.sample(0.0), Color::Rgb(120, 30, 20));
+        assert_eq!(g.sample(0.5), Color::Rgb(195, 110, 45));
+        assert_eq!(g.sample(1.0), Color::Rgb(215, 198, 80));
     }
 
     #[test]
@@ -805,12 +823,14 @@ mod tests {
         assert_eq!(Theme::progress_gradient(0.5), Theme::WARNING);
     }
 
+    /// The rose gradient runs deep rose, dream, bright rose at its three
+    /// stops.
     #[test]
     fn rose_gradient_samples() {
         let g = gradient_rose();
-        let _ = g.sample(0.0);
-        let _ = g.sample(0.5);
-        let _ = g.sample(1.0);
+        assert_eq!(g.sample(0.0), Color::Rgb(65, 36, 52));
+        assert_eq!(g.sample(0.5), Color::Rgb(120, 115, 165));
+        assert_eq!(g.sample(1.0), Color::Rgb(220, 155, 180));
     }
 
     #[test]

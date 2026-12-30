@@ -159,6 +159,15 @@ pub async fn run_once_inline(
 
 /// Plain text fallback for non-TTY environments.
 fn print_plain_report(report: &RunReport, config: &Config) {
+    print!("{}", plain_report(report, config));
+}
+
+/// What [`print_plain_report`] prints: the run block the inline view shows,
+/// as plain text, the agent's output (its first 20 lines), and how the run
+/// ended.
+fn plain_report(report: &RunReport, config: &Config) -> String {
+    use std::fmt::Write as _;
+
     // Build the same primitives, render as plain text
     let theme = Theme::dark();
 
@@ -168,25 +177,36 @@ fn print_plain_report(report: &RunReport, config: &Config) {
         actual_time: None,
         ..Default::default()
     };
-    plaintext::print_plain(&block.to_lines(&theme));
+    let mut plain = plaintext::lines_to_plain(&block.to_lines(&theme));
 
     if let Some(ref text) = report.output_text {
-        println!();
+        plain.push('\n');
         for line in text.lines().take(20) {
-            println!("  {line}");
+            let _ = writeln!(plain, "  {line}");
         }
         let total = text.lines().count();
         if total > 20 {
-            println!("  ... +{} more lines", total - 20);
+            let _ = writeln!(plain, "  ... +{} more lines", total - 20);
         }
     }
 
-    println!();
+    plain.push('\n');
     if report.overall_success() {
-        println!("{} completed  episode={}", symbols::PASS, report.episode_id);
+        let _ = writeln!(
+            plain,
+            "{} completed  episode={}",
+            symbols::PASS,
+            report.episode_id
+        );
     } else {
-        println!("{} failed  episode={}", symbols::FAIL, report.episode_id);
+        let _ = writeln!(
+            plain,
+            "{} failed  episode={}",
+            symbols::FAIL,
+            report.episode_id
+        );
     }
+    plain
 }
 
 #[cfg(test)]
@@ -209,13 +229,26 @@ mod tests {
     #[test]
     fn plain_report_success() {
         let config = Config::default();
-        print_plain_report(&make_report(true), &config);
+        let report = plain_report(&make_report(true), &config);
+        assert!(report.contains(&config.agent.command), "{report}");
+        assert!(report.contains("\n  Hello **world**\n"), "{report}");
+        assert!(
+            report.ends_with(&format!(
+                "\n{} completed  episode=abc12345\n",
+                symbols::PASS
+            )),
+            "{report}"
+        );
     }
 
     #[test]
     fn plain_report_failure() {
         let config = Config::default();
-        print_plain_report(&make_report(false), &config);
+        let report = plain_report(&make_report(false), &config);
+        assert!(
+            report.ends_with(&format!("\n{} failed  episode=abc12345\n", symbols::FAIL)),
+            "{report}"
+        );
     }
 
     #[test]

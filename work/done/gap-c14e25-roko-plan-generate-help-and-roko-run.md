@@ -2,16 +2,16 @@
 id = "gap-c14e25"
 kind = "gap"
 title = "roko plan generate --help and roko run --help describe SOURCE, --from-file and --complexity as the code does not behave"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/plan-run"]
 created = 2026-10-27
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "c8bfd5b9f"
 source = "gap-d2b605 (2026-10-27)"
 discovered_from = "gap-d2b605"
 anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/commands/run_cmd.rs::RunArgs", "crates/roko-cli/src/main.rs::RunComplexity"]
@@ -20,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-d2b605", "bug-f12b2d"], 
 
 [[verify]]
 command = "! grep -qF 'free-text prompt, or path to a file' crates/roko-cli/src/commands/plan.rs && ! grep -qF 'Treat source as a file path' crates/roko-cli/src/commands/plan.rs && ! grep -rqF 'standard and complex write a plan first' crates/roko-cli/src/main.rs crates/roko-cli/src/commands/run_cmd.rs"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:41:16Z"
+commit = "c8bfd5b9f"
+forced = false
+evidence = "plan generate --help: SOURCE is the request as free text (never a file to read; a markdown file it names is read for its checks when it states none), --from-file reads the request from its own file, and clap now refuses SOURCE with --from-file (conflicts_with) instead of dropping the words, the smaller clearly right change. roko run --help: --complexity says trivial and simple run one task, medium and complex write a plan (standard accepted for medium), and RunComplexity value descriptions say what each does, aliases included. docs/v3/28-CLI.md --from-file row updated. The item verify passes; checked against plan generate and run --help output of the built binary."
 +++
 
 ## Problem

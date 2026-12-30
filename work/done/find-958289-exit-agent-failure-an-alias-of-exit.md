@@ -2,7 +2,7 @@
 id = "find-958289"
 kind = "finding"
 title = "EXIT_AGENT_FAILURE, an alias of EXIT_FAILURE kept for backward compat, still has eleven uses in run_cmd.rs (CLI-07 remainder)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "c8bfd5b9f"
 source = "audit cli-consistency CLI-07 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-07"
 anchors = ["crates/roko-cli/src/exit_codes.rs::EXIT_AGENT_FAILURE", "crates/roko-cli/src/commands/run_cmd.rs"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["find-b32ae0"], supersedes = 
 
 [[verify]]
 command = "! grep -rqw EXIT_AGENT_FAILURE crates/ && cargo check -p roko-cli --all-targets"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:41:12Z"
+commit = "c8bfd5b9f"
+forced = false
+evidence = "EXIT_AGENT_FAILURE is deleted (exit_codes.rs), with main.rs import, exit_code_constants and the CLI-09 lint list. Its ten run_cmd.rs sites use the code each means: a failed run or plan generation EXIT_FAILURE; the empty prompt, a missing or planless path and the options refusal a CommandFailure (exit 1, stderr, the document under --json, where they printed CliOutput text on stdout); an error before the run has a report is returned with context roko run failed (exit 2), which on the --serve route was a silent exit 1 told only to tracing. grep finds no EXIT_AGENT_FAILURE under crates/; roko-cli lib 3623 and bin 429 tests pass; clippy -D warnings clean."
 +++
 
 ## Problem

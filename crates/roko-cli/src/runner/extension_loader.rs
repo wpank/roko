@@ -270,11 +270,6 @@ impl PluginConfinement {
         }
     }
 
-    #[allow(dead_code)] // used only in test helper
-    fn is_supported(&self) -> bool {
-        !matches!(self, Self::Unsupported { .. })
-    }
-
     fn command(
         &self,
         shell_command: &str,
@@ -300,25 +295,7 @@ impl PluginConfinement {
                 // `sandbox.allowed_paths`.
                 let _ = sandbox;
                 let mut command = tokio::process::Command::new(executable);
-                command.args([
-                    "--quiet",
-                    "--noprofile",
-                    "--nonewprivs",
-                    "--noroot",
-                    "--caps.drop=all",
-                    "--seccomp",
-                    "--ipc-namespace",
-                    "--rlimit-nproc=64",
-                ]);
-                if !capabilities.network_egress {
-                    command.arg("--net=none");
-                }
-                command
-                    .arg(format!("--private={}", worktree.display()))
-                    .arg("--")
-                    .arg("/bin/sh")
-                    .arg("-c")
-                    .arg(shell_command);
+                command.args(firejail_args(shell_command, worktree, capabilities));
                 Ok(command)
             }
             Self::Unsupported { reason } => Err(ToolError::PermissionDenied(format!(
@@ -326,6 +303,41 @@ impl PluginConfinement {
             ))),
         }
     }
+}
+
+/// The arguments firejail gets to run `shell_command` under `/bin/sh` for a
+/// plugin: no new privileges, no root, no capabilities, a seccomp filter, an
+/// IPC namespace of its own, at most 64 processes, no network unless the
+/// plugin has `network_egress`, and `worktree` as its home. They carry no
+/// rule from `sandbox.allowed_paths` or `filesystem_write`, which Seatbelt
+/// applies (bug-3f3990). Built on every OS, outside the Linux launcher, so a
+/// test on any host checks what Linux runs.
+#[cfg(any(test, target_os = "linux"))]
+fn firejail_args(
+    shell_command: &str,
+    worktree: &Path,
+    capabilities: PluginCapability,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+
+    let mut args: Vec<OsString> = [
+        "--quiet",
+        "--noprofile",
+        "--nonewprivs",
+        "--noroot",
+        "--caps.drop=all",
+        "--seccomp",
+        "--ipc-namespace",
+        "--rlimit-nproc=64",
+    ]
+    .map(OsString::from)
+    .into();
+    if !capabilities.network_egress {
+        args.push(OsString::from("--net=none"));
+    }
+    args.push(OsString::from(format!("--private={}", worktree.display())));
+    args.extend(["--", "/bin/sh", "-c", shell_command].map(OsString::from));
+    args
 }
 
 #[cfg(target_os = "macos")]
@@ -1630,8 +1642,68 @@ mod tests {
     use roko_agent::dispatcher::ToolDispatcher;
     use roko_core::tool::ToolContext;
 
+    /// Whether this host can confine a plugin's subprocess, which the tests
+    /// that run one need. Without a launcher the calling test says it skipped
+    /// (shown with `--nocapture`) and passes: CI's Linux runners have no
+    /// firejail, so these tests skip there (gap-d7ac85).
     fn confinement_available() -> bool {
-        PluginConfinement::detect().is_supported()
+        if let PluginConfinement::Unsupported { reason } = PluginConfinement::detect() {
+            let test = std::thread::current()
+                .name()
+                .unwrap_or("this test")
+                .to_string();
+            eprintln!("skipping {test}: {reason}");
+            return false;
+        }
+        true
+    }
+
+    /// The firejail launch drops privileges and capabilities, keeps the
+    /// plugin's home in its worktree, and cuts its network unless it has
+    /// `network_egress`. The arguments are built on every OS, so this runs
+    /// on every host; the sandbox itself runs only where firejail is
+    /// installed.
+    #[test]
+    fn firejail_args_confine_the_plugin_to_its_worktree() {
+        let args = |network_egress| {
+            let capabilities = PluginCapability {
+                network_egress,
+                ..PluginCapability::declarative_tools()
+            };
+            firejail_args("echo hi", Path::new("/work/tree"), capabilities)
+                .into_iter()
+                .map(|arg| arg.into_string().expect("UTF-8 argument"))
+                .collect::<Vec<_>>()
+        };
+        let offline = args(false);
+        assert_eq!(
+            offline,
+            [
+                "--quiet",
+                "--noprofile",
+                "--nonewprivs",
+                "--noroot",
+                "--caps.drop=all",
+                "--seccomp",
+                "--ipc-namespace",
+                "--rlimit-nproc=64",
+                "--net=none",
+                "--private=/work/tree",
+                "--",
+                "/bin/sh",
+                "-c",
+                "echo hi",
+            ]
+        );
+        let online = args(true);
+        assert_eq!(
+            online,
+            offline
+                .iter()
+                .filter(|arg| *arg != "--net=none")
+                .cloned()
+                .collect::<Vec<_>>()
+        );
     }
 
     fn write_plugin(

@@ -9,7 +9,7 @@ goal = "release"
 size = "M"
 subsystem = ["roko-cli/runner", "roko-plugin"]
 created = 2026-09-29
-updated = 2026-12-22
+updated = 2026-12-30
 last_verified = 2026-12-22
 last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -62,3 +62,5 @@ At ad391f99a the two platforms differ as described. No test covers the firejail 
 Checked 2026-10-27: 2026-10-26 sweep: still open; the two touching commits only changed manifest.rs doc comments and the PRD-pipeline removal, not the firejail launcher.
 
 2026-12-22 sweep (HEAD 0fce7fe60): still open. The firejail arm is now crates/roko-cli/src/runner/extension_loader.rs:297-322 (inside the launcher's command method) and says outright that firejail gets no per-path write rules (`let _ = sandbox;`); the Seatbelt profile is at :332-361 and seatbelt_allowed_roots at :363.
+
+2026-12-30 (find-a145ad, r4-test-asserts): still open. The firejail arguments are now built by `firejail_args` in extension_loader.rs, compiled on Linux and in tests on every OS, so the `[[verify]]` test can call it and run on macOS; `firejail_args_confine_the_plugin_to_its_worktree` pins today's list, which carries no `allowed_paths` or `filesystem_write` rule. Running the sandbox itself in CI is gap-d7ac85.

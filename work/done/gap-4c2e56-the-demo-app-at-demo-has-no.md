@@ -2,14 +2,16 @@
 id = "gap-4c2e56"
 kind = "gap"
 title = "The demo app at /demo has no content security policy beyond framing: it loads styles and fonts from three CDNs and renders style elements"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "release"
 size = "S"
 subsystem = ["demo/demo-app"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "b35d032bb"
 source = "audit portal PORTAL-03, the demo part left by r4-portal-guard (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-03"
 anchors = ["crates/roko-serve/src/routes/browser.rs::DEMO_CSP", "demo/demo-app/index.html"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-d2f44b"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn the_demo_policy_names_what_it_loads' crates/roko-serve/src/routes/browser.rs && cargo test -p roko-serve --lib the_demo_policy_names_what_it_loads"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:14:02Z"
+commit = "b35d032bb"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "b35d032bb: DEMO_CSP (routes/browser.rs) is now: default-src self; script-src self; style-src self, unsafe-inline (Curtain and ErrorBoundary render style elements), https://fonts.googleapis.com, https://api.fontshare.com; font-src https://fonts.gstatic.com, https://cdn.fontshare.com; img-src self and data: (the grain texture); object-src none; base-uri none; form-action self; frame-ancestors none. demo/demo-app/index.html drops its jsDelivr Nerd Font stylesheet, a dead link (jsDelivr refuses the mshaugh/nerdfont-webfonts package, over its 50 MB limit, so it answered 404) whose family no CSS uses; allowing cdn.jsdelivr.net would have widened the policy for nothing. the_demo_policy_names_what_it_loads ties the policy to index.html (each linked stylesheet host in style-src with its font host in font-src and no other, no script from elsewhere, /demo documents carry the policy and no inline script); red first on the old policy. Headless Chrome (Playwright 1.59) loaded the VITE_SHOWCASE_SOURCE=api build from a real roko serve built from the branch, with a build_bundle.py replay bundle: overview, p1 head-to-head (charts drawn), p2 audits, replays, a replay, login and an unknown path, 0 violations, all four font families loaded, the Curtain style element applied, the served policy equal to DEMO_CSP; four controls each dropping one part (inline styles, font hosts, stylesheet hosts, data: images) each showed violations of exactly that part. rcargo test -p roko-serve and clippy -p roko-serve pass."
 +++
 
 ## Problem

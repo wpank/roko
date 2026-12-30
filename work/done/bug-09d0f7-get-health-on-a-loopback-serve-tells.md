@@ -2,14 +2,16 @@
 id = "bug-09d0f7"
 kind = "bug"
 title = "GET /health on a loopback serve tells any Host, a DNS-rebinding page included, the serve's pid, workdir and git sha"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "release"
 size = "S"
 subsystem = ["roko-serve/routes"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "b35d032bb"
 source = "r4-portal-guard while adding the browser guard (PORTAL-09, refactor round 4, 2026-12-30)"
 discovered_from = "bug-8f82f7"
 anchors = ["crates/roko-serve/src/routes/mod.rs::top_level_health", "crates/roko-serve/src/routes/browser.rs::BrowserGuard"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-8f82f7"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn health_hides_identity_from_other_names' crates/roko-serve/src && cargo test -p roko-serve --lib health_hides_identity_from_other_names"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:13:57Z"
+commit = "0be81def3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "0be81def3: GET /health adds pid, workdir, instance_id, git_sha, git_dirty, started_at and idle_exit_secs (loopback binds only, as before) only when the request Host passes the browser guard Host rule: BrowserGuard::names_this_server in routes/browser.rs, which shares request_host with the guard and is built in showcase mode too; routes/mod.rs top_level_health takes it as an Extension. Any other name gets the bare status, still 200, so platform health checks are unchanged. Readers checked: roko serve --detach, status, stop, restart, link and doctor ask at the serve.json URL, always an IP address; the Hermes plugin (hermes-plugin-roko serve.py _health) at the serve.json loopback URL or a loopback url setting; deploy health checks run on non-loopback binds, which never had the fields. Red first: health_hides_identity_from_other_names saw the pid told to evil.test:6677; it passes now. Against a real roko serve built from the branch (serve --detach, scratch HOME, fenced): the fields went to 127.0.0.1, localhost and [::1] and none to evil.test, 127.0.0.1.evil.test and localhost.evil.test; roko serve status --json read it as running; the plugin check (serve._health, _same_identity, _identity, imported read-only) matched serve.json. rcargo test -p roko-serve and clippy -p roko-serve pass."
 +++
 
 ## Problem

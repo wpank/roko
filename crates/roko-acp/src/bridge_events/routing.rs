@@ -161,8 +161,7 @@ pub(crate) fn cascade_select_model(request: AcpCascadeRequest<'_>) -> Option<Acp
     // saved (bug-8a78e1).
     let router = load_recovered_router(&router_path, model_slugs);
     let ctx = acp_routing_context(mode, prompt, effort, workdir);
-    let cascade_model =
-        router.route_with_health_scored(&ctx, provider_health, &model_providers, None, None);
+    let cascade_model = router.route_with_health_scored(&ctx, provider_health, &model_providers);
     if rate_candidates_filtered {
         info!(
             selected_model = %cascade_model.primary.slug,

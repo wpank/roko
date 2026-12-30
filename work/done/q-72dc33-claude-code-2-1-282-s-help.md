@@ -2,7 +2,7 @@
 id = "q-72dc33"
 kind = "question"
 title = "Claude Code 2.1.282's --help lists --max-budget-usd but not --max-turns, which roko passes on every Claude CLI run"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,9 +11,21 @@ subsystem = ["roko-agent/claude-cli"]
 created = 2026-12-28
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "690b3f9f1"
 source = "work/r3-spend-pricing worker, 2026-12-28 (claude --help, read-only, on Will's decision for SL-02/SL-04)"
 anchors = ["crates/roko-agent/src/claude_cli_agent.rs::build_command_with"]
 links = { depends_on = [], blocks = [], related = ["gap-e14344", "gap-a791b4"], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:51:48Z"
+commit = "690b3f9f1"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+claimed_at = "2026-12-30T13:41:43Z"
+forced = false
+evidence = "Answered read-only with no model call (scratch HOME and cwd, env -i, no credentials, updater and telemetry off, stdin from /dev/null, no prompt): Claude Code 2.1.282 still takes --max-turns, hidden from --help, not gone. Its binary registers new Option(\"--max-turns <turns>\") with a number parser and .hideHelp(), beside the hidden --max-thinking-tokens; claude --help lists --max-budget-usd and not --max-turns, and claude --max-turns 1 --help prints the same help (exit 0); claude --max-turns notanumber --version exits 1 (argument notanumber is invalid, must be a number); claude -p --max-turns 1 gets past option parsing to the print action (stops for want of input). An unknown option is refused before any run: claude -p --roko-unknown-flag-probe exits 1 with error: unknown option (only the hidden remote-control subcommand allows unknown options), so a CLI that dropped the flag would fail every run, never run uncapped. roko keeps passing --max-turns; no other turn-limit mechanism is needed. 690b3f9f1 records the version checked and these facts beside the flag in ClaudeCliAgent::build_command_with; the item body records the probe."
 +++
 
 ## Problem

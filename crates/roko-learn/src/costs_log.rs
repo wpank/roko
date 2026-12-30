@@ -34,6 +34,48 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::costs_db::CostRecord;
 use crate::telemetry::CostSource;
 
+/// The models whose rates estimated calls of run `run_id`, from the cost
+/// rows at `costs_path` keyed by its attempts (`attempt_key`
+/// `"<run>:<plan>:<task>:<attempt>"`): calls on a model roko has no rate
+/// for, counted at the fallback rate (`priced_as`, SL-02). Each model once,
+/// in the order the rows name them; empty when none of the run's calls was
+/// estimated, or the log cannot be read. A run view marks its SPENT by it
+/// and leaves the number as it is (gap-fc9855).
+#[must_use]
+pub fn run_priced_as(costs_path: &Path, run_id: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(default)]
+        attempt_key: Option<String>,
+        #[serde(default)]
+        priced_as: Option<String>,
+    }
+
+    let Ok(file) = std::fs::File::open(costs_path) else {
+        return Vec::new();
+    };
+    let prefix = format!("{run_id}:");
+    let mut models = Vec::new();
+    for line in io::BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("\"priced_as\"") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Row>(&line) else {
+            continue;
+        };
+        let in_run = row
+            .attempt_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with(&prefix));
+        if let Some(model) = row.priced_as.filter(|_| in_run)
+            && !models.contains(&model)
+        {
+            models.push(model);
+        }
+    }
+    models
+}
+
 /// What a [`CostsLog`] recorded on one UTC calendar day.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DaySpend {
@@ -224,6 +266,25 @@ impl CostsLog {
             .await?
             .into_iter()
             .filter(|record| record.cost_source == CostSource::Estimated)
+            .map(|record| record.cost_usd)
+            .sum();
+        Ok(total.max(0.0))
+    }
+
+    /// The part of [`Self::total_cost`] counted at the fallback rate: calls
+    /// on a model roko has no rate for, estimated at the price snapshot's
+    /// priciest model's rates, whose rows name that model (`priced_as`,
+    /// SL-02). Totals show it apart, as an estimate (gap-fc9855).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying log cannot be read.
+    pub async fn fallback_cost(&self) -> io::Result<f64> {
+        let total: f64 = self
+            .read_all()
+            .await?
+            .into_iter()
+            .filter(|record| record.priced_as.is_some() && !is_unpriced(record))
             .map(|record| record.cost_usd)
             .sum();
         Ok(total.max(0.0))
@@ -991,5 +1052,44 @@ mod tests {
         );
         assert!((log.total_cost().await.unwrap() - 1.75).abs() < 1e-9);
         assert!((log.estimated_cost().await.unwrap() - 0.25).abs() < 1e-9);
+    }
+
+    /// gap-fc9855: the part of the total counted at the fallback rate, for
+    /// calls on a model with no price, is summed apart from the rest; and a
+    /// run's estimated calls name the rates that priced them, once each,
+    /// whatever another run's rows say.
+    #[tokio::test]
+    async fn the_log_tells_estimates_at_the_fallback_rate_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("costs.jsonl");
+        let row = |key: &str, cost_usd: f64, priced_as: Option<&str>| {
+            let mut row = serde_json::to_value(CostRecord {
+                priced: Some(true),
+                priced_as: priced_as.map(str::to_string),
+                ..record("task", cost_usd)
+            })
+            .unwrap();
+            row.as_object_mut()
+                .unwrap()
+                .insert("attempt_key".into(), key.into());
+            row.to_string()
+        };
+        let rows = [
+            row("run-1:plan:T1:1", 0.035, Some("claude-fable-5-1")),
+            row("run-1:plan:T2:1", 0.5, None),
+            row("run-1:plan:T3:1", 0.015, Some("claude-fable-5-1")),
+            row("run-10:plan:T1:1", 0.2, Some("gpt-5.5")),
+        ];
+        tokio::fs::write(&path, rows.join("\n") + "\n")
+            .await
+            .unwrap();
+
+        let log = CostsLog::at(&path);
+        assert!((log.total_cost().await.unwrap() - 0.75).abs() < 1e-9);
+        assert!((log.fallback_cost().await.unwrap() - 0.25).abs() < 1e-9);
+        assert_eq!(run_priced_as(&path, "run-1"), ["claude-fable-5-1"]);
+        assert_eq!(run_priced_as(&path, "run-10"), ["gpt-5.5"]);
+        assert!(run_priced_as(&path, "run-2").is_empty());
+        assert!(run_priced_as(&dir.path().join("missing.jsonl"), "run-1").is_empty());
     }
 }

@@ -9,12 +9,15 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/status"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-30
 last_verified = 2026-12-28
 source = "work/r3-spend-pricing worker, 2026-12-28 (SL-02 follow-up)"
 discovered_from = "bug-8793bc"
 anchors = ["crates/roko-learn/src/costs_log.rs::estimated_cost", "crates/roko-cli/src/commands/status.rs::push_costs"]
 links = { depends_on = [], blocks = [], related = ["bug-8793bc", "gap-288e38"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn every_view_marks_a_spend_that_holds_estimates' crates/roko-cli/src && grep -rqw 'fn status_marks_a_spend_that_holds_estimates' crates/roko-cli/src && grep -rqw 'fn run_summary_names_the_rates_that_estimated_its_spend' crates/roko-serve/src && grep -qw 'withSpendEstimate' apps/portal/src/lib/runCard.ts && cargo test -p roko-cli --lib -- every_view_marks_a_spend_that_holds_estimates status_marks_a_spend_that_holds_estimates diagnose_says_when_the_spend_holds_estimates && cargo test -p roko-serve --lib run_summary_names_the_rates_that_estimated_its_spend"
 +++
 
 ## Problem

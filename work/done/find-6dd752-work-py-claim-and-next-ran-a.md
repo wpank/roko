@@ -2,7 +2,7 @@
 id = "find-6dd752"
 kind = "finding"
 title = "work.py claim and next ran a full git status in every worktree (263 here) to learn about a few files: 11 s of a 12 s claim"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/work"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "0d219fdf5"
 source = "audit performance PERF-01 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-01"
 anchors = ["tools/work.py::WorktreeScan", "tools/work.py::scan_pathspec", "tools/work.py::pick_next", "tools/test_work.py::TestWorktreeBusy"]
@@ -20,6 +21,13 @@ links = { depends_on = [], blocks = [], related = ["gap-d1f787", "bug-54880c"], 
 
 [[verify]]
 command = "python3 -m unittest tools.test_work.TestWorktreeBusy.test_an_entry_above_an_anchored_path_holds_its_item_back tools.test_work.TestWorktreeBusy.test_a_scan_scoped_to_paths_names_what_a_full_scan_names_near_them tools.test_work.TestWorktreeBusy.test_next_asks_the_worktrees_only_about_the_candidates_it_reaches"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:07:19Z"
+commit = "0d219fdf5"
+forced = false
+evidence = "0d219fdf5: WorktreeScan (tools/work.py) asks each worktree git status only about the paths a caller tests and keeps what it found; next asks about the candidates its loop reaches, max(SCAN_AHEAD 16, 4 x --n) at a time, claim about the claimed items footprints. scan_pathspec puts the shallowest directory above a path that is not plain (a tree in the worktree HEAD, from one cat-file batch, and a directory or nothing on its disk) in the path place; every item holds a file from HEAD, and a staged deletion in the answer sends that worktree a full status, so the answer is the full scan one. Tests: test_an_entry_above_an_anchored_path_holds_its_item_back (characterization, green on main work.py too), test_a_scan_scoped_to_paths_names_what_a_full_scan_names_near_them, test_next_asks_the_worktrees_only_about_the_candidates_it_reaches; knocking out any one part, or the plain pathspec, fails one. Real repo, read-only, main work.py against this one: 402 of 402 candidate paths have the same busy files near them, pick_next n 1, 4, 8, 16 identical; next --n 4 went from 12.3-13.3 s to 3.7-4.7 s at load averages 35-90. python3 -m unittest discover -s tools: 160 OK."
 +++
 
 ## Problem

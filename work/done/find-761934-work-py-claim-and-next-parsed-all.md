@@ -2,7 +2,7 @@
 id = "find-761934"
 kind = "finding"
 title = "work.py claim and next parsed all ~3,000 item files, though only the open ones can be claimed, picked or conflict"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/work"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "0d219fdf5"
 source = "audit performance PERF-03 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-03"
 anchors = ["tools/work.py::load", "tools/work.py::may_be_open", "tools/test_work.py::TestFolders"]
@@ -20,6 +21,13 @@ links = { depends_on = [], blocks = [], related = ["find-6dd752"], supersedes = 
 
 [[verify]]
 command = "python3 -m unittest tools.test_work.TestFolders.test_claim_and_next_read_only_the_open_items_wherever_they_lie"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:07:31Z"
+commit = "0d219fdf5"
+forced = false
+evidence = "0d219fdf5: load(root, open_only=True) (tools/work.py) returns only the open items, wherever they lie, and parses the TOML only of files whose front matter may name an open status (may_be_open trusts a lone status = \"closed-status\" line; any other front matter is parsed); cmd_next and cmd_claim (index(open_only=True)) use it, other commands still read every item. Real repo: 276 open items in 0.29-0.30 s against 3,013 items in 1.21-1.47 s, the same open set. test_claim_and_next_read_only_the_open_items_wherever_they_lie: an open item left in done/ is offered and claimable, a closed one in items/ is not, a closed file that does not parse is skipped unread, and one whose status line is written another way is parsed. python3 -m unittest discover -s tools: 160 OK."
 +++
 
 ## Problem

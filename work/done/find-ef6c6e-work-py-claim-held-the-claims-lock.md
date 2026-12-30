@@ -2,7 +2,7 @@
 id = "find-ef6c6e"
 kind = "finding"
 title = "work.py claim held the claims lock through its whole worktree scan, so parallel claims, renewals and releases queued behind it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/work"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "0d219fdf5"
 source = "audit performance PERF-02 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-02"
 anchors = ["tools/work.py::cmd_claim", "tools/test_work.py::TestClaims"]
@@ -20,6 +21,13 @@ links = { depends_on = [], blocks = [], related = ["find-6dd752"], supersedes = 
 
 [[verify]]
 command = "python3 -m unittest tools.test_work.TestClaims.test_claims_scan_the_worktrees_before_they_take_the_claims_lock"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:07:29Z"
+commit = "0d219fdf5"
+forced = false
+evidence = "0d219fdf5: cmd_claim (tools/work.py) runs the worktree scan before claims_lock(); under the lock it loads the claims as they are then, checks each item against the live claims, open dependencies and the scan, and creates the claim file with O_EXCL, so two claimers still cannot both hold overlapping items; --renew scans nothing. test_claims_scan_the_worktrees_before_they_take_the_claims_lock: two claimers of overlapping items both run git status while a third session holds the lock, then exactly one gets its claim and the other is refused for the overlap; red on main work.py (no git status ran under the held lock), green now. Claim scan on the real repo, read-only: 12.8-13.3 s before, all under the lock, 3.4-4.2 s now, before it, at load averages 35-90. python3 -m unittest discover -s tools: 160 OK."
 +++
 
 ## Problem

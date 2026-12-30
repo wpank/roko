@@ -66,15 +66,15 @@ stateDiagram-v2
     direction LR
 
     [*] --> Idle
-    Idle --> Hypnagogia : idle threshold met\n& episodes available
-    Hypnagogia --> NremReplay : thalamic gate +\nexecutive loosener +\nDali interrupt +\nobserver complete
+    Idle --> Hypnagogia : idle threshold met<br/>& episodes available
+    Hypnagogia --> NremReplay : thalamic gate +<br/>executive loosener +<br/>Dali interrupt +<br/>observer complete
 
     state "NREM Replay" as NremReplay
     state "REM Imagination" as RemImagination
 
-    NremReplay --> RemImagination : all selected episodes\nreplayed & patterns extracted
-    RemImagination --> Integration : counterfactuals\ngenerated & scored
-    Integration --> Idle : hypotheses staged,\nknowledge promoted,\nrouting advice persisted
+    NremReplay --> RemImagination : all selected episodes<br/>replayed & patterns extracted
+    RemImagination --> Integration : counterfactuals<br/>generated & scored
+    Integration --> Idle : hypotheses staged,<br/>knowledge promoted,<br/>routing advice persisted
 
     note right of NremReplay
         Haiku-class (T0)
@@ -95,9 +95,9 @@ stateDiagram-v2
         Tier promotion to NeuroStore
     end note
 
-    Idle --> MicroConsolidation : short idle gap\n(2-5 min)
+    Idle --> MicroConsolidation : short idle gap<br/>(2-5 min)
     state "Micro-consolidation" as MicroConsolidation
-    MicroConsolidation --> Idle : single high-priority\nreplay complete
+    MicroConsolidation --> Idle : single high-priority<br/>replay complete
 ```
 
 The optional hypnagogia phase fires at the transition from waking to sleep,

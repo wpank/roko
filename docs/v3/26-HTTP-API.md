@@ -388,7 +388,7 @@ sequenceDiagram
     SH->>SH: Append to ring buffer
 
     par Fan-out via tokio broadcast
-        SH-->>SSE: id: <seq>\ndata: {event JSON}
+        SH-->>SSE: id: <seq><br/>data: {event JSON}
     and
         SH-->>WS: ServerEvent JSON frame
     end

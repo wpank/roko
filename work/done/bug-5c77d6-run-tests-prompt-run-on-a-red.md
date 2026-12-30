@@ -2,16 +2,16 @@
 id = "bug-5c77d6"
 kind = "bug"
 title = "run::tests::prompt_run_on_a_red_base_judges_only_new_failures fails under load in the full roko-cli lib suite (a red base's own failure is judged Unverified, as if the attempt touched no test) and passes alone"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/baseline-verify", "roko-std/checkout-tree"]
 created = 2026-10-20
-updated = 2026-12-30
-last_verified = 2026-12-30
-last_verified_rev = "9d6877e56"
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "107929b96"
 source = "round-v7-roko-planner#flake"
 discovered_from = "agent:roko-planner (round v7, bug-daa54e full suite)"
 anchors = ["crates/roko-std/src/tool/builtin/checkout_tree.rs::snapshot_tree", "crates/roko-cli/src/graph_task_dispatch/diff_snapshot.rs::attempt_diff", "crates/roko-cli/src/run.rs::prompt_run_on_a_red_base_judges_only_new_failures", "crates/roko-cli/src/graph_task_dispatch/baseline_verify.rs::judge"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-118d35"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn a_snapshot_leaves_roko_state_out' crates/roko-std/src/tool/builtin/checkout_tree.rs && grep -qF ':(exclude,glob)[.]roko/**' crates/roko-std/src/tool/builtin/checkout_tree.rs && cargo test -p roko-std --lib a_snapshot_leaves_roko_state_out && cargo test -p roko-cli --lib run::tests::prompt_run_on_a_red_base_judges_only_new_failures"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-30T23:57:14Z"
+commit = "107929b96"
+forced = false
+evidence = "Cause: checkout_tree::snapshot_tree (roko-std) hashed .roko/ wherever .gitignore lets it in, and git add died (fatal: unable to stat) on staging files of roko own atomic writes renamed away mid-add, so the screen diff and the changed files were lost under load and case 2 was judged Unverified; a production defect for any workspace not ignoring .roko/. Fix: the add leaves .roko/ out with the pathspec :(exclude,glob)[.]roko/** (a literal exclude makes git add exit 1 where .gitignore ignores .roko/) and keeps pathspec magic on. Evidence: a probe on main logged 33 snapshot failures, all on .roko/learn/provider-health.json.tmp.* or .roko/state/status.json.tmp.*; 12 copies x 4 rounds of the test failed 9 of 48 on main (twice) and passed 48 of 48 fixed (twice), load 18-32; a_snapshot_leaves_roko_state_out forces the failing order, red on main, green now. Verify passes (rcargo); roko-std all pass; roko-cli --tests 4418 passed 0 failed; full lib suite main vs fixed side by side, two rounds at load 44-75, 0 failed on both; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

@@ -232,16 +232,16 @@ impl KnowledgeTier {
 stateDiagram-v2
     direction LR
 
-    Transient: Transient\n(0.1x decay)
-    Working: Working\n(0.5x decay)
-    Consolidated: Consolidated\n(1.0x decay)
-    Persistent: Persistent\n(5.0x decay)
+    Transient: Transient<br/>(0.1x decay)
+    Working: Working<br/>(0.5x decay)
+    Consolidated: Consolidated<br/>(1.0x decay)
+    Persistent: Persistent<br/>(5.0x decay)
 
     [*] --> Transient: Ingested / restored
 
-    Transient --> Working: 2+ confirmations\nconfidence >= 0.5
-    Working --> Consolidated: 3+ distinct contexts\nconfidence >= 0.6
-    Consolidated --> Persistent: 30+ days stable\nconfidence >= 0.8
+    Transient --> Working: 2+ confirmations<br/>confidence >= 0.5
+    Working --> Consolidated: 3+ distinct contexts<br/>confidence >= 0.6
+    Consolidated --> Persistent: 30+ days stable<br/>confidence >= 0.8
 
     Persistent --> Consolidated: Entry deprecated
     Consolidated --> Working: Confidence < 0.3

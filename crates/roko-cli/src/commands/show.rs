@@ -1839,6 +1839,7 @@ mod tests {
             at_ms: at_ms(at),
             tasks,
             spent_usd,
+            priced_as: Vec::new(),
             dir: format!("plans/{plan_id}"),
             merge_command: None,
         };

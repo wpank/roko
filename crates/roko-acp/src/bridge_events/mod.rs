@@ -32,11 +32,10 @@ pub(crate) use context::{
     embedded_resource_context, extract_prompt_text, extract_resource_uris, inject_image_parts,
     model_input_blocks_from_prompt, model_input_messages_from_wire, read_file_context,
 };
-pub use cost::calculate_cost_for_model_slug;
 pub(crate) use cost::{
-    DispatchStart, acp_cost_is_priced, acp_dispatch_succeeded, acp_efficiency_event,
-    append_acp_cost_row, append_acp_episode, derive_acp_tool_capabilities,
-    emit_acp_efficiency_event, truncate_assistant_history, truncate_to_title,
+    AcpPricing, DispatchStart, acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row,
+    append_acp_episode, derive_acp_tool_capabilities, emit_acp_efficiency_event, prompt_price,
+    truncate_assistant_history, truncate_to_title,
 };
 pub(crate) use dispatch::{run_anthropic_cognitive_task, run_openai_compat_cognitive_task};
 pub(crate) use helpers::{

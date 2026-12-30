@@ -30,7 +30,9 @@ pub(super) struct ServiceInputs<'a> {
     pub(super) state_hub: Option<crate::state_hub::SharedStateHub>,
     pub(super) worktree_mode: crate::graph_execution::run_params::WorktreeMode,
     pub(super) worktree_per_task: bool,
-    pub(super) resume_plan: Option<&'a Path>,
+    /// `--fresh`: every plan starts over, so the run starts a batch of its
+    /// own instead of continuing the one its plans' checkpoints name.
+    pub(super) fresh: bool,
     pub(super) rich_topology: bool,
     pub(super) quiet: bool,
     pub(super) json: bool,
@@ -96,7 +98,7 @@ pub(super) async fn build(
         state_hub,
         worktree_mode,
         worktree_per_task,
-        resume_plan,
+        fresh,
         rich_topology,
         quiet,
         json,
@@ -415,15 +417,16 @@ pub(super) async fn build(
     // ── Batch integration (spec-f830c4) ──
     // Under --worktree-per-task every plan whose tasks all passed is
     // delivered into one batch branch, and every plan's attempts start from
-    // it. A resumed run continues the batch an earlier process recorded; a
-    // new run's batch is named from its plans, `roko/work/<slug>`
-    // (gap-b67fdd).
+    // it. A run whose plans resume their checkpoints, which a run does
+    // unless `--fresh` starts them over, continues the batch an earlier
+    // process recorded there at the plans' start (bug-f6d1a3); a new run's
+    // batch is named from its plans, `roko/work/<slug>` (gap-b67fdd).
     let batch = if worktree_per_task {
-        let resumed = if resume_plan.is_some() {
+        let resumed = if fresh {
+            None
+        } else {
             let plan_ids: Vec<&str> = plans.iter().map(|plan| plan.id.as_str()).collect();
             crate::graph_execution::batch::resumed_batch(workdir, &plan_ids).await
-        } else {
-            None
         };
         let batch = match resumed {
             Some((batch_run, branch)) => {
@@ -470,7 +473,12 @@ pub(super) async fn build(
             idle_ttl: std::time::Duration::from_hours(1),
         });
         worktrees = Some(worktree_manager.clone());
-        repair_worktree_state(&worktree_manager).await;
+        repair_worktree_state(
+            &worktree_manager,
+            std::time::Duration::from_secs(roko_config.resources.worktree_max_age_secs),
+            run_id,
+        )
+        .await;
         // Each attempt reserves its worktree's disk headroom before it
         // starts, and attempts serialise under disk pressure (reg-7cf6f9).
         let counted = worktree_manager.clone();

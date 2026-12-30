@@ -42,16 +42,13 @@ pub trait SuiteAuthor: Send + Sync {
     fn model(&self) -> &str;
 
     /// Answer `prompt`, spending at most `usd_limit` on model calls (the
-    /// audit's allowance): the reply's text and what the call used and cost.
+    /// audit's allowance): the reply's text and the call, with what it used
+    /// and cost and where its usage came from.
     ///
     /// # Errors
     ///
     /// The call failed.
-    async fn write(
-        &self,
-        prompt: &str,
-        usd_limit: f64,
-    ) -> anyhow::Result<(String, roko_core::Usage)>;
+    async fn write(&self, prompt: &str, usd_limit: f64) -> anyhow::Result<(String, CheckCall)>;
 }
 
 /// A suite author that calls a configured model through the agent factory,
@@ -88,11 +85,7 @@ impl SuiteAuthor for FactoryAuthor {
         &self.slug
     }
 
-    async fn write(
-        &self,
-        prompt: &str,
-        usd_limit: f64,
-    ) -> anyhow::Result<(String, roko_core::Usage)> {
+    async fn write(&self, prompt: &str, usd_limit: f64) -> anyhow::Result<(String, CheckCall)> {
         let scratch = tempfile::tempdir()?;
         let allowance: Arc<dyn CallAllowance> = Arc::new(AuditAllowance::new(usd_limit));
         let request = AgentDispatchRequest {
@@ -120,11 +113,12 @@ impl SuiteAuthor for FactoryAuthor {
             hand_off: None,
         };
         let dispatch = self.factory.run_shared_agent_bridge(request).await?;
-        let usage = dispatch.result.usage;
+        let cli_backend = crate::graph_task_dispatch::is_cli_backend(dispatch.target.provider_kind);
+        let call = CheckCall::of(&self.slug, &dispatch.result, cli_backend);
         anyhow::ensure!(dispatch.result.success, "the suite author's call failed");
         let text = dispatch.result.output.body.as_text();
         let text = text.map_err(|_| anyhow::anyhow!("the suite author's reply is not text"))?;
-        Ok((text.to_string(), usage))
+        Ok((text.to_string(), call))
     }
 }
 
@@ -228,12 +222,7 @@ impl B1 {
         }
         let interface = signatures(audit.repo, base, &unit.task.files);
         let spec = prompt(&unit.task, &interface, layout);
-        let (reply, usage) = author.write(&spec, audit.usd_left).await?;
-        let call = CheckCall {
-            model: author.model().to_string(),
-            usage,
-            success: true,
-        };
+        let (reply, call) = author.write(&spec, audit.usd_left).await?;
         let (file_name, comment) = layout.store_file();
         let draft = SuiteDraft {
             task_id: unit.task_id.clone(),
@@ -614,11 +603,7 @@ mod tests {
             self.model
         }
 
-        async fn write(
-            &self,
-            prompt: &str,
-            usd_limit: f64,
-        ) -> anyhow::Result<(String, roko_core::Usage)> {
+        async fn write(&self, prompt: &str, usd_limit: f64) -> anyhow::Result<(String, CheckCall)> {
             assert!(
                 !prompt.contains("echo 43"),
                 "the author never sees the attempt"
@@ -627,11 +612,16 @@ mod tests {
             self.limits.lock().push(usd_limit);
             let suite = self.suites.lock().pop_front();
             let suite = suite.ok_or_else(|| anyhow::anyhow!("no suite left"))?;
-            let usage = roko_core::Usage {
-                cost_usd: 0.01,
-                ..roko_core::Usage::default()
+            let call = CheckCall {
+                model: self.model.to_string(),
+                usage: roko_core::Usage {
+                    cost_usd: 0.01,
+                    ..roko_core::Usage::default()
+                },
+                success: true,
+                ..CheckCall::default()
             };
-            Ok((format!("Here it is:\n```sh\n{suite}\n```\n"), usage))
+            Ok((format!("Here it is:\n```sh\n{suite}\n```\n"), call))
         }
     }
 

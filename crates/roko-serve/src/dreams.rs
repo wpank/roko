@@ -18,10 +18,7 @@ use roko_daimon::{
 };
 use roko_dreams::cycle::{DreamCycleReport, DreamOutcome};
 use roko_dreams::{DreamCycle, DreamSchedulePolicy, DreamTrigger, build_dream_review_dispatcher};
-use roko_learn::{
-    episode_logger::{Episode, EpisodeLogger},
-    playbook::PlaybookStore,
-};
+use roko_learn::episode_logger::{Episode, EpisodeLogger};
 use roko_neuro::KnowledgeStore;
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -209,10 +206,8 @@ pub fn load_latest_dream_report(report_dir: &Path) -> Result<Option<DreamCycleRe
 async fn build_dream_cycle(state: &AppState, config: &DreamLoopConfig) -> Result<DreamCycle> {
     let episodes = Arc::new(EpisodeLogger::new(state.layout.episodes_path()));
     let knowledge = Arc::new(KnowledgeStore::for_layout(&state.layout));
-    let playbooks_root = state.layout.root().join("learn").join("playbooks");
-    let playbooks = Arc::new(PlaybookStore::new(playbooks_root));
     let dispatcher = build_dream_review_dispatcher(&state.workdir, &config.agent)?;
-    Ok(DreamCycle::new(episodes, knowledge, playbooks, dispatcher))
+    Ok(DreamCycle::new(episodes, knowledge, dispatcher))
 }
 
 fn restore_last_dream_at(state: &AppState, cycle: &mut DreamCycle) -> Result<()> {

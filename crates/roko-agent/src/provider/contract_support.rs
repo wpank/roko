@@ -23,7 +23,9 @@
 //! whose agent may not be held to all three in its own `create_agent`, for a
 //! caller that builds through it directly. Graph dispatch asks the same
 //! question before it calls ([`unenforced_restriction`]), so failover moves
-//! the task to a provider that can. Missing safety fails closed: a contract
+//! the task to a provider that can. A caller that holds a role to the
+//! network alone, outside the factory, asks [`web_search_refusal`] (ACP's
+//! chat bridge, gap-0bf6c2). Missing safety fails closed: a contract
 //! that restricts nothing runs on any provider, and one that restricts what a
 //! provider cannot enforce never runs there. Gemini's Google Search grounding
 //! is a tool the Gemini adapter asks for, so it switches grounding off
@@ -31,7 +33,7 @@
 
 use std::fmt;
 
-use roko_core::agent::ProviderKind;
+use roko_core::agent::{ProviderKind, ResolvedModel};
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 
 use super::{AgentCreationError, AgentOptions, ProviderAdapter, adapter_for_kind};
@@ -219,6 +221,43 @@ fn first_unenforced(
                 searching_model: searched.then(|| model.slug.clone()),
             })
         })
+}
+
+/// The refusal of `resolved`'s model for a run of `contract`'s role when the
+/// model searches the web on its provider's side ([`searches_the_web`])
+/// and the role may not reach the network ([`role_network`]): the agent
+/// factory's own refusal, the network ban alone. A caller that holds a role
+/// to the network but builds its agent outside the factory, or under no
+/// contract, asks it before any request: ACP's chat bridge does for its tool
+/// loops and its model call service's fallback models (gap-0bf6c2). A model
+/// the config has no provider or profile for is judged by its provider kind
+/// and slug. `None` for a model that searches nothing, and for a role that
+/// may reach the network.
+#[must_use]
+pub fn web_search_refusal(
+    resolved: &ResolvedModel,
+    contract: &AgentContract,
+) -> Option<AgentCreationError> {
+    if role_network(contract) {
+        return None;
+    }
+    let provider = resolved
+        .provider_config
+        .clone()
+        .unwrap_or_else(|| ProviderConfig {
+            kind: resolved.provider_kind,
+            ..ProviderConfig::default()
+        });
+    let model = resolved.profile.clone().unwrap_or_else(|| ModelProfile {
+        slug: resolved.slug.clone(),
+        ..ModelProfile::default()
+    });
+    searches_the_web(&provider, &model).then(|| AgentCreationError::ContractUnenforceable {
+        provider: provider.kind,
+        role: contract.role.clone(),
+        restriction: ContractRestriction::NoNetwork,
+        searching_model: Some(model.slug),
+    })
 }
 
 /// Refuse to build `adapter`'s agent for `provider`'s `model` under

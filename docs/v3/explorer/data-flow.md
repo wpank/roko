@@ -88,7 +88,7 @@ sequenceDiagram
     participant Router as CascadeRouter<br/>(roko-learn)
     participant Compose as SystemPromptBuilder<br/>(roko-compose)
     participant Agent as AgentDispatcher<br/>(roko-agent)
-    participant Gate as GatePipeline<br/>(roko-gate)
+    participant Gate as Verify steps<br/>(roko-gate)
     participant Store as FileSubstrate<br/>(roko-fs)
     participant Learn as Feedback<br/>(roko-learn)
 
@@ -107,18 +107,16 @@ sequenceDiagram
 
         Agent-->>Graph: Code changes + output
 
-        Graph->>Gate: Run 7-rung pipeline
-        Note right of Gate: R0 Compile / R1 Lint /<br/>R2 Test / R3 Symbol /<br/>R4-R6 Advanced
+        Graph->>Gate: Run the task's checks
+        Note right of Gate: Its verify steps, then the<br/>workspace's [[gates.rungs]]
 
-        alt Gates passed
-            Gate-->>Graph: PASS + diagnostics
+        alt Checks passed
+            Gate-->>Graph: PASS
             Graph->>Store: Checkpoint state
             Graph->>Learn: Record episode, update router
-        else Gates failed
-            Gate-->>Graph: FAIL + error diagnostics
-            Graph->>CLI: Build revision plan
-            Note right of CLI: Inject error context,<br/>possibly escalate model
-            CLI->>Graph: Retry with revised prompt
+        else A check failed
+            Gate-->>Graph: FAIL + the failing output
+            Note right of Graph: Retry the task: the next try's<br/>prompt carries the failure, and<br/>the model ladder may climb a rung
         end
     end
 
@@ -185,60 +183,53 @@ sequenceDiagram
 
 ## 3. Gate Validation {#gate-validation}
 
-The 7-rung gate pipeline that verifies every agent output, with adaptive
-threshold mechanics and the failure-to-replan feedback loop.
+How a try of a plan task is checked, and what a failed check does. Every try
+runs the task's authored `verify` steps and then the workspace's
+`[[gates.rungs]]`, one at a time, stopping at the first failure. A failed
+check never replans: the Graph engine retries the task, and the next try's
+prompt carries what failed. The 7-rung ladder (`ProductionGateService`) runs
+only under `roko plan run --rich-topology` and for audit re-runs; see
+[Gates and Verification](../07-GATES.md).
 
 ```mermaid
 sequenceDiagram
-    participant Runner as PlanRunner
-    participant Pipeline as GatePipeline<br/>(roko-gate)
-    participant R0 as Rung 0: Compile
-    participant R1 as Rung 1: Lint
-    participant R2 as Rung 2: Test
-    participant R3 as Rung 3: Symbol
-    participant R456 as Rungs 4-6:<br/>Advanced
-    participant Thresh as AdaptiveThresholds<br/>(roko-learn)
-    participant Replan as GateFailureReplan<br/>(roko-cli)
+    participant Graph as TaskExecutorCell<br/>(roko-graph)
+    participant Dispatch as GraphTaskDispatcher<br/>(roko-cli)
+    participant Agent as Agent<br/>(roko-agent)
+    participant Steps as Verify steps<br/>(ShellGate, roko-gate)
+    participant Book as Retry feedback<br/>(retry-feedback.json)
+    participant Thresh as Gate thresholds<br/>(gate-thresholds.json)
 
-    Runner->>Pipeline: Verify agent output
-    Pipeline->>Thresh: Load current thresholds
-    Thresh-->>Pipeline: Per-rung EMA thresholds
+    Graph->>Dispatch: One try of the task
+    Dispatch->>Book: What did the last try leave?
+    Book-->>Dispatch: Its failing steps' output and a diagnosis
+    Dispatch->>Agent: Prompt with that feedback, on the model ladder's rung
+    Agent-->>Dispatch: Changes in the task's checkout
+    Note right of Dispatch: Pre-verify screen: runaway output<br/>or tampered checks fail the try<br/>before any step runs
 
-    Pipeline->>R0: cargo check / tsc / go build
-    R0-->>Pipeline: Compile result
-
-    alt Compile failed
-        Pipeline-->>Runner: FAIL at R0
-        Runner->>Replan: Build revision with compile errors
-        Note right of Replan: Inject error diagnostics<br/>into next attempt prompt
-        Replan-->>Runner: Revised plan
-    else Compile passed
-        Pipeline->>R1: cargo clippy / eslint
-        R1-->>Pipeline: Lint result
-
-        Pipeline->>R2: cargo test
-        R2-->>Pipeline: Test result
-
-        Pipeline->>R3: Symbol diff (public API check)
-        R3-->>Pipeline: Symbol result
-
-        Pipeline->>R456: Generated tests, property tests, integration
-        R456-->>Pipeline: Advanced results
+    loop The task's verify steps, then the workspace's [[gates.rungs]]
+        Dispatch->>Steps: Run the next step
+        Steps-->>Dispatch: Pass or fail, and its output
     end
+    Note right of Steps: The first failure stops the loop.<br/>A failed step may get one auto-fix<br/>(cargo fix and the like) and a re-run.<br/>Pack rungs of other kinds (schema,<br/>judge, citations) run once these pass
 
-    Pipeline->>Thresh: Update EMA thresholds
-    Note right of Thresh: Tighten when passing,<br/>relax when failing.<br/>Persist to gate-thresholds.json
+    Dispatch->>Thresh: Each rung's pass or fail
+    Note right of Thresh: A pass-rate EMA per rung. It sets<br/>the retry budget of a task that<br/>authors no max_retries, and never<br/>decides a verdict
 
-    Pipeline-->>Runner: Final verdict + diagnostics
-
-    alt All rungs passed
-        Runner->>Runner: Proceed to persist + learn
-    else Any rung failed
-        Runner->>Replan: Inject failure diagnostics
-        Note right of Replan: Include which rung failed,<br/>exact error output,<br/>possibly escalate model
-        Replan-->>Runner: Retry from dispatch
+    alt Every step passed
+        Dispatch->>Book: Clear the task's feedback
+        Dispatch-->>Graph: Passed: the try is accepted onto the plan branch
+    else A step failed
+        Dispatch->>Book: The failing steps' output and a cheap model's diagnosis
+        Dispatch-->>Graph: Verify error
+        Note over Graph: Retries up to the task's max_retries.<br/>After two agent-blamed failures<br/>on a rung, the model ladder<br/>climbs one rung
+        Graph->>Dispatch: The next try
     end
 ```
+
+When its retries run out the task fails, and nothing replans it: the dashboard
+suggests splitting or replanning a task that failed on the ladder's top rung,
+and `roko diagnose <plan-id>` shows each try and what its check printed.
 
 ---
 
@@ -395,7 +386,7 @@ graph LR
 |------|----------|
 | Plan Execution | `roko plan generate`, `roko research enhance-plan`, `roko run plans/<slug>` (or `roko plan run`), `roko run --plan` |
 | Agent Dispatch | `roko run "<prompt>"` |
-| Gate Validation | Automatic during `roko plan run`; inspect with `roko learn gates` |
+| Gate Validation | Automatic in every plan run; `roko diagnose <plan-id>` shows a failed task's tries, `roko learn gates` the thresholds |
 | Knowledge Query | `roko knowledge query "<topic>"`, `roko knowledge stats` |
 | Dream Consolidation | `roko knowledge dream run`, `roko knowledge dream report` |
 

@@ -39,12 +39,29 @@
 //!
 //! # JSONL appends
 //!
-//! JSONL appenders write each row with [`append_jsonl`], [`append_jsonl_line`]
-//! or [`write_jsonl_line`]: the row and its newline in one write, so rows
-//! appended at once never interleave.
+//! JSONL appenders write each row with [`append_jsonl`] or
+//! [`append_jsonl_line`], or, on a file they opened themselves to hold a lock
+//! or sync it, [`append_jsonl_rows`]: the rows and their newlines in one
+//! write, so rows appended at once never interleave (bug-8417d9).
+//!
+//! An append after a torn last line starts a line of its own. A crash can
+//! cut a file's last row short, and a row appended straight after it is
+//! glued onto the torn bytes: neither parses, and readers, which skip a line
+//! they cannot parse, drop both. So when the file does not end in a newline,
+//! the write starts with one: the torn bytes stay one line, which readers
+//! skip, and the rows after it read (bug-950251; bug-055ab1 for the
+//! knowledge store).
+//!
+//! The append reads the file's last byte before it writes. An appender that
+//! holds the file's lock (roko-fs's `log_rotation`, the knowledge store's
+//! write guard) makes the check and the write one step. [`append_jsonl_line`]
+//! takes no lock, so its check can race another append to the file: both see
+//! the same torn line, or one sees a row the other is still writing. Either
+//! way the race leaves a blank line, which readers skip as they skip a torn
+//! one; no row is lost or glued.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -248,22 +265,53 @@ pub fn read_optional_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Write `line`, one JSONL row without its newline, to `writer` together with
-/// the newline in a single `write_all`.
+/// Append `rows`, whole JSONL rows that each end in a newline, to `file` in
+/// one write, after a newline when the file's last row is torn (see the
+/// [module docs](self#jsonl-appends)).
 ///
-/// On a file opened for appending, one write keeps the row whole while other
-/// writers, in this process or another, append to the same file. `writeln!`
-/// on a `File` writes the newline in a second call, so rows appended at once
-/// can interleave, and their readers drop them as malformed (bug-8417d9).
-pub fn write_jsonl_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
-    let mut row = String::with_capacity(line.len() + 1);
-    row.push_str(line);
-    row.push('\n');
-    writer.write_all(row.as_bytes())
+/// `file` must be open for reading as well as appending: the append reads
+/// its last byte. One write keeps the rows whole while other writers, in
+/// this process or another, append to the same file; `writeln!` on a `File`
+/// writes the newline in a second call, so rows appended at once can
+/// interleave (bug-8417d9).
+///
+/// # Errors
+///
+/// Any error seeking or reading the file, or writing the rows.
+pub fn append_jsonl_rows(file: &mut std::fs::File, rows: &[u8]) -> io::Result<()> {
+    // Only a regular file can be read back: a pipe or a device takes the
+    // rows as they are.
+    let metadata = file.metadata()?;
+    let len = if metadata.is_file() {
+        metadata.len()
+    } else {
+        0
+    };
+    write_rows_after(file, len, rows)
+}
+
+/// [`append_jsonl_rows`] for a file of `len` bytes, over any seekable file
+/// so a test can count its writes.
+fn write_rows_after(
+    file: &mut (impl Read + Write + Seek),
+    len: u64,
+    rows: &[u8],
+) -> io::Result<()> {
+    let mut bytes = Vec::with_capacity(rows.len() + 1);
+    if len > 0 {
+        file.seek(SeekFrom::Start(len - 1))?;
+        let mut last = [0_u8];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            bytes.push(b'\n');
+        }
+    }
+    bytes.extend_from_slice(rows);
+    file.write_all(&bytes)
 }
 
 /// Append `line`, one JSONL row without its newline, to the file at `path`
-/// in one write ([`write_jsonl_line`]). The file and its parent directories
+/// in one write ([`append_jsonl_rows`]). The file and its parent directories
 /// are created if they don't exist.
 ///
 /// It takes no lock, so it suits a file that nothing rotates. A file that a
@@ -278,9 +326,13 @@ pub fn append_jsonl_line(path: &Path, line: &str) -> io::Result<()> {
     }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)?;
-    write_jsonl_line(&mut file, line)
+    let mut row = String::with_capacity(line.len() + 1);
+    row.push_str(line);
+    row.push('\n');
+    append_jsonl_rows(&mut file, row.as_bytes())
 }
 
 /// Serialize `value` and append it to the file at `path` as one JSONL row
@@ -459,13 +511,37 @@ mod tests {
         assert_eq!(read_optional_async(&path).await.unwrap(), None);
     }
 
-    /// A writer that records each `write` call it gets.
-    struct Writes(Vec<Vec<u8>>);
+    /// A file in memory that records each `write` call it gets.
+    struct RecordedFile {
+        contents: io::Cursor<Vec<u8>>,
+        writes: Vec<Vec<u8>>,
+    }
 
-    impl Write for Writes {
+    impl RecordedFile {
+        fn holding(contents: &[u8]) -> Self {
+            Self {
+                contents: io::Cursor::new(contents.to_vec()),
+                writes: Vec::new(),
+            }
+        }
+    }
+
+    impl Read for RecordedFile {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.contents.read(buf)
+        }
+    }
+
+    impl Seek for RecordedFile {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.contents.seek(position)
+        }
+    }
+
+    impl Write for RecordedFile {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.push(buf.to_vec());
-            Ok(buf.len())
+            self.writes.push(buf.to_vec());
+            self.contents.write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -473,11 +549,22 @@ mod tests {
         }
     }
 
+    /// The rows, and the newline that ends a torn last row, are one write.
     #[test]
     fn a_jsonl_row_and_its_newline_are_one_write() {
-        let mut writes = Writes(Vec::new());
-        write_jsonl_line(&mut writes, r#"{"id":1}"#).unwrap();
-        assert_eq!(writes.0, [b"{\"id\":1}\n".to_vec()]);
+        let whole_rows = b"{\"id\":1}\n";
+        let mut whole = RecordedFile::holding(whole_rows);
+        write_rows_after(&mut whole, whole_rows.len() as u64, b"{\"id\":2}\n").unwrap();
+        assert_eq!(whole.writes, [b"{\"id\":2}\n".to_vec()]);
+
+        let torn_rows = b"{\"id\":1}\n{\"id\":2,\"no";
+        let mut torn = RecordedFile::holding(torn_rows);
+        write_rows_after(&mut torn, torn_rows.len() as u64, b"{\"id\":3}\n").unwrap();
+        assert_eq!(torn.writes, [b"\n{\"id\":3}\n".to_vec()]);
+        assert_eq!(
+            torn.contents.into_inner(),
+            b"{\"id\":1}\n{\"id\":2,\"no\n{\"id\":3}\n"
+        );
     }
 
     /// bug-8417d9: rows that threads append to one file at once each land
@@ -512,6 +599,9 @@ mod tests {
         let mut rows: Vec<(u64, u64)> = fs::read_to_string(&path)
             .unwrap()
             .lines()
+            // An append whose check raced another's write leaves a blank
+            // line (see the module docs), which readers skip.
+            .filter(|line| !line.is_empty())
             .map(|line| {
                 let row: serde_json::Value = serde_json::from_str(line)
                     .unwrap_or_else(|error| panic!("a whole row, not {line:?}: {error}"));
@@ -526,6 +616,28 @@ mod tests {
             .flat_map(|writer| (0..ROWS).map(move |row| (writer, row)))
             .collect();
         assert_eq!(rows, expected);
+    }
+
+    /// bug-950251: a crash tore the file's last row. The next row starts a
+    /// line of its own, so it reads, and the torn bytes stay one line that
+    /// readers skip; a row after a whole one adds no blank line.
+    #[test]
+    fn a_row_appended_after_a_torn_line_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.jsonl");
+        fs::write(&path, "{\"id\":1}\n{\"id\":2,\"no").unwrap();
+
+        append_jsonl(&path, &serde_json::json!({"id": 3})).unwrap();
+        append_jsonl_line(&path, r#"{"id":4}"#).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "{\"id\":1}\n{\"id\":2,\"no\n{\"id\":3}\n{\"id\":4}\n");
+        let ids: Vec<u64> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|row| row["id"].as_u64())
+            .collect();
+        assert_eq!(ids, [1, 3, 4]);
     }
 
     #[tokio::test]

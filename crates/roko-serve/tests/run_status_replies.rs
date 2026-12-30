@@ -570,6 +570,7 @@ const SUMMARY_KEYS: &[&str] = &[
     "carried_ms",
     "carried_usd",
     "checkout_written",
+    "cost_priced_as",
     "cost_usd",
     "finished_at",
     "gaming_flagged",

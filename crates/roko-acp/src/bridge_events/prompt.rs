@@ -40,15 +40,14 @@ use tracing::{debug, error, info, warn};
 use super::launch::{LaunchedDispatch, launch_dispatch};
 use super::routing::AcpCascadeSelection;
 use super::{
-    AcpCascadeRequest, BridgeEventsError, CognitiveEvent, DispatchStart, Result, StreamResult,
-    acp_cost_is_priced, acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row,
-    append_acp_episode, build_provenance, calculate_cost_for_model_slug, cascade_select_model,
-    embedded_resource_context, emit_acp_efficiency_event, emit_knowledge_card,
-    emit_provenance_card, extract_prompt_text, extract_resource_uris, inject_image_parts,
-    model_input_blocks_from_prompt, model_input_messages_from_wire, read_file_context,
-    render_provenance_card, resolve_acp_dispatch_model, resolve_context_items, roko_meta_update,
-    send_session_update, session_safety_layer, stream_events_to_editor, truncate_assistant_history,
-    truncate_to_title,
+    AcpCascadeRequest, AcpPricing, BridgeEventsError, CognitiveEvent, DispatchStart, Result,
+    StreamResult, acp_dispatch_succeeded, acp_efficiency_event, append_acp_cost_row,
+    append_acp_episode, build_provenance, cascade_select_model, embedded_resource_context,
+    emit_acp_efficiency_event, emit_knowledge_card, emit_provenance_card, extract_prompt_text,
+    extract_resource_uris, inject_image_parts, model_input_blocks_from_prompt,
+    model_input_messages_from_wire, prompt_price, read_file_context, render_provenance_card,
+    resolve_acp_dispatch_model, resolve_context_items, roko_meta_update, send_session_update,
+    session_safety_layer, stream_events_to_editor, truncate_assistant_history, truncate_to_title,
 };
 use crate::knowledge::{DispatchKnowledge, append_context, query_dispatch_knowledge};
 use crate::pipeline::WorkflowTemplate;
@@ -407,7 +406,8 @@ where
         && let Ok(streamed) = &stream
         && let Some(usage) = streamed.usage.as_ref()
     {
-        send_usage_update(transport, &session_id, &route.resolved, usage).await;
+        let pricing = AcpPricing::of(roko_config, workdir);
+        send_usage_update(transport, &session_id, &route.resolved, usage, &pricing).await;
     }
 
     let ended = await_dispatch(launched, route).await;
@@ -668,12 +668,13 @@ fn post_dispatch_block(
 }
 
 /// Tells the editor how much of the planned model's context window the turn
-/// used and what it cost, from the usage the provider reported.
+/// used and what it cost by `pricing`, from the usage the provider reported.
 async fn send_usage_update<R, W>(
     transport: &mut StdioTransport<R, W>,
     session_id: &str,
     resolved: &ResolvedModel,
     usage: &UsageInfo,
+    pricing: &AcpPricing,
 ) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -686,16 +687,12 @@ async fn send_usage_update<R, W>(
     let update = SessionUpdate::UsageUpdate {
         used: usage.total_tokens,
         size,
-        cost: calculate_cost_for_model_slug(
-            &resolved.slug,
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.cached_read_tokens.unwrap_or(0),
-        )
-        .map(|amount| CostInfo {
-            amount,
-            currency: "USD".to_string(),
-        }),
+        cost: pricing
+            .price_prompt(&resolved.slug, usage, false)
+            .map(|price| CostInfo {
+                amount: price.cost_usd,
+                currency: "USD".to_string(),
+            }),
     };
     if let Err(error) = send_session_update(transport, session_id, update).await {
         warn!(
@@ -815,6 +812,7 @@ async fn record_prompt_learning<R, W>(
     )
     .await;
 
+    let pricing = AcpPricing::of(roko_config, workdir);
     let efficiency_event = acp_efficiency_event(
         &session.session_id,
         &ran.resolved,
@@ -822,16 +820,28 @@ async fn record_prompt_learning<R, W>(
         streamed,
         acp_dispatch_succeeded(streamed, task_error, stream_error),
         cost_override,
+        &pricing,
     );
-    // The prompt's cost counts toward the session, unknown when no pricing
-    // row prices it (bug-6e4288), and reaches the costs log, where the daily
+    // The prompt's cost counts toward the session, at the fallback rate for
+    // a model with no price and unknown only when nothing prices it
+    // (bug-6e4288, gap-b8291a), and reaches the costs log, where the daily
     // ceiling reads it (bug-219ca7).
-    let priced = match pipeline_spend {
-        Some(spent) => spent.unpriced_calls == 0,
-        None => acp_cost_is_priced(&efficiency_event),
+    let (priced, priced_as) = match pipeline_spend {
+        Some(spent) => (spent.unpriced_calls == 0, None),
+        None => match prompt_price(&pricing, &ran.resolved, streamed) {
+            Some(price) => (true, price.priced_as),
+            None => (false, None),
+        },
     };
     session.record_prompt_cost(efficiency_event.cost_usd, priced);
-    append_acp_cost_row(workdir, &session.session_id, &efficiency_event, priced).await;
+    append_acp_cost_row(
+        workdir,
+        &session.session_id,
+        &efficiency_event,
+        priced,
+        priced_as,
+    )
+    .await;
     let budget_status = session.budget_status();
     if budget_status.cost_budget_usd.is_some()
         && let Err(error) = send_session_update(

@@ -834,21 +834,21 @@ Each Lens has an independent three-stage overhead circuit breaker
 ```mermaid
 stateDiagram-v2
     [*] --> Active
-    Active --> Sampled : 3 consecutive\noverhead violations
-    Sampled --> Disabled : 10 consecutive\noverhead violations
+    Active --> Sampled : 3 consecutive<br/>overhead violations
+    Sampled --> Disabled : 10 consecutive<br/>overhead violations
     Disabled --> Sampled : operator reset()
 
-    Active --> Active : within budget\n(counter resets to 0)
-    Sampled --> Sampled : 50% deterministic\nsampling
+    Active --> Active : within budget<br/>(counter resets to 0)
+    Sampled --> Sampled : 50% deterministic<br/>sampling
 
     state Active {
-        [*] : Invoked on every\nmatching event
+        [*] : Invoked on every<br/>matching event
     }
     state Sampled {
-        [*] : 50% alternating\nsampling
+        [*] : 50% alternating<br/>sampling
     }
     state Disabled {
-        [*] : Never invoked;\nrequires operator reset
+        [*] : Never invoked#59;<br/>requires operator reset
     }
 ```
 

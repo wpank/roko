@@ -75,7 +75,7 @@ async fn record_slash_pipeline_spend(
         timestamp: chrono::Utc::now().to_rfc3339(),
         ..roko_learn::efficiency::AgentEfficiencyEvent::default()
     };
-    super::append_acp_cost_row(workdir, session_id, &event, spent.unpriced_calls == 0).await;
+    super::append_acp_cost_row(workdir, session_id, &event, spent.unpriced_calls == 0, None).await;
 }
 
 /// Runs a roko CLI slash command and streams the output as ACP updates.

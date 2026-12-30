@@ -41,7 +41,7 @@ pub(super) fn same_model(launched: &str, reported: &str) -> bool {
 
 /// CLI and ACP agents report their own cost; API providers' usage is priced
 /// by roko from the model's rates.
-pub(super) const fn is_cli_backend(kind: roko_core::ProviderKind) -> bool {
+pub(crate) const fn is_cli_backend(kind: roko_core::ProviderKind) -> bool {
     matches!(
         kind,
         roko_core::ProviderKind::ClaudeCli

@@ -580,6 +580,12 @@ export interface WireRunResult {
 /** Response body from GET /api/runs/{run_id}/summary: only what the portal reads. */
 export interface WireRunSummary {
   result?: WireRunResult | null;
+  /**
+   * The models whose rates estimated some of the run's calls, on models roko has no price for (roko's fallback rate,
+   * SL-02): its spend includes estimates when this names any (gap-fc9855). Empty, or absent from an older roko, when
+   * none was estimated.
+   */
+  cost_priced_as?: string[];
 }
 
 /** One changed file of a run's diff. */

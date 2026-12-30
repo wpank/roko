@@ -495,6 +495,194 @@ impl WorktreeManager {
     }
 }
 
+/// What [`WorktreeManager::remove_set_aside_checkouts`] did with one attempt
+/// checkout a later run set aside.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SetAsideCheckout {
+    /// The checkout directory, `attempt-<id>-<run>`.
+    pub path: PathBuf,
+    /// Why the checkout was kept; `None` when it was removed.
+    pub kept: Option<String>,
+    /// The branch it had checked out, when it had one.
+    pub branch: Option<String>,
+    /// Whether that branch stayed after its checkout was removed: it holds
+    /// work no other branch has.
+    pub branch_kept: bool,
+}
+
+impl WorktreeManager {
+    /// Remove the attempt checkouts that a later run set aside
+    /// (`attempt-<id>-<run>`, bug-06bd18) once nothing touched them for
+    /// `max_age`, `[resources] worktree_max_age_secs` (bug-f6d1a3). No run
+    /// re-attaches a set-aside checkout; it stays for a person to look at,
+    /// and nothing else ever removed one. A checkout goes only when:
+    ///
+    /// - its `roko-run` record names neither `run_id`, the run starting now,
+    ///   nor a run a plan's current Graph checkpoint names, which may resume;
+    /// - nothing touched it for `max_age`;
+    /// - it has no uncommitted changes, and no `git worktree lock` holds it.
+    ///
+    /// Its branch goes with it when another branch holds the branch's tip,
+    /// and stays otherwise: it holds work no other branch has, and nothing
+    /// here deletes work. The caller holds the runner lock, so no other run
+    /// of the workspace is live.
+    pub async fn remove_set_aside_checkouts(
+        &self,
+        max_age: Duration,
+        run_id: &str,
+    ) -> Vec<SetAsideCheckout> {
+        let mut current: std::collections::HashSet<String> =
+            recorded_checkpoint_runs(&self.config.repo_root)
+                .into_iter()
+                .filter(|recorded| recorded.current)
+                .map(|recorded| recorded.run_id)
+                .collect();
+        current.insert(run_id.to_string());
+        let mut outcomes = Vec::new();
+        for path in checkout_dirs(&self.config.worktrees_root) {
+            let set_aside = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_set_aside_name);
+            if !set_aside {
+                continue;
+            }
+            let mut outcome = SetAsideCheckout {
+                path: path.clone(),
+                kept: set_aside_retention(&path, &current, max_age),
+                branch: None,
+                branch_kept: false,
+            };
+            if outcome.kept.is_none() {
+                match self.remove_set_aside(&path).await {
+                    Ok((branch, branch_kept)) => {
+                        outcome.branch = branch;
+                        outcome.branch_kept = branch_kept;
+                    }
+                    Err(WorktreeError::DirtyWorktree { .. }) => {
+                        outcome.kept = Some("it has uncommitted changes".to_string());
+                    }
+                    Err(error) => outcome.kept = Some(format!("removing it failed: {error}")),
+                }
+            }
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
+    /// Remove the set-aside checkout at `path` as
+    /// [`Self::remove_set_aside_checkouts`] says, under the manager's
+    /// operation and the repository's mutation lock. Returns the branch it
+    /// had checked out and whether that branch stayed.
+    async fn remove_set_aside(&self, path: &Path) -> Result<(Option<String>, bool), WorktreeError> {
+        let operation = Arc::clone(&self.operations).lock_owned().await;
+        let manager = self.clone();
+        let path = path.to_path_buf();
+        await_owned_operation(operation, move |lifecycle| async move {
+            let repository_lock = manager.acquire_repository_mutation_lock()?;
+            let result = manager.remove_set_aside_locked(&path, &lifecycle).await;
+            retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
+            result
+        })
+        .await
+    }
+
+    async fn remove_set_aside_locked(
+        &self,
+        path: &Path,
+        lifecycle: &OperationLifecycle,
+    ) -> Result<(Option<String>, bool), WorktreeError> {
+        let branch_ref = self
+            .git_probe_stdout_at(path, &["symbolic-ref", "--quiet", "HEAD"])
+            .await
+            .ok()
+            .filter(|reference| reference.starts_with("refs/heads/"));
+        self.remove_leftover_locked(path, lifecycle).await?;
+        let Some(branch_ref) = branch_ref else {
+            return Ok((None, false));
+        };
+        let branch = branch_ref.trim_start_matches("refs/heads/").to_string();
+        let Some(tip) = self.git_ref_oid(&branch_ref, false).await? else {
+            return Ok((Some(branch), false));
+        };
+        let holders = self
+            .git_probe_output_at(
+                &self.config.repo_root,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "--contains",
+                    &tip,
+                    "refs/heads/",
+                ],
+            )
+            .await?;
+        if !holders.status.success() {
+            return Err(WorktreeError::GitFailed {
+                stderr: String::from_utf8_lossy(&holders.stderr).trim().to_string(),
+            });
+        }
+        let held_elsewhere = String::from_utf8_lossy(&holders.stdout)
+            .lines()
+            .any(|holder| holder.trim() != branch_ref);
+        if !held_elsewhere {
+            return Ok((Some(branch), true));
+        }
+        ensure_git_success(
+            self.git_mutation_output(&["update-ref", "-d", &branch_ref, &tip], lifecycle)
+                .await?,
+        )?;
+        Ok((Some(branch), false))
+    }
+}
+
+/// Whether checkout directory `name` is an attempt checkout a later run set
+/// aside, `attempt-<20 hex>-<run>`, rather than an attempt's own,
+/// `attempt-<20 hex>` (`format_attempt_worktree_id`).
+fn is_set_aside_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("attempt-") else {
+        return false;
+    };
+    let Some((id, tag)) = rest.split_at_checked(20) else {
+        return false;
+    };
+    id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && tag.strip_prefix('-').is_some_and(|tag| !tag.is_empty())
+}
+
+/// Why the set-aside checkout at `path` must stay, or `None` when it may go,
+/// by the rule of [`WorktreeManager::remove_set_aside_checkouts`] save its
+/// last condition, which the removal itself checks. `current` holds the runs
+/// that may still use their checkouts.
+fn set_aside_retention(
+    path: &Path,
+    current: &std::collections::HashSet<String>,
+    max_age: Duration,
+) -> Option<String> {
+    let Some(admin) = read_gitdir(path) else {
+        return Some("it is not a git checkout".to_string());
+    };
+    let run = std::fs::read_to_string(admin.join(CHECKOUT_RUN_FILE)).unwrap_or_default();
+    let run = run.trim();
+    if current.contains(run) {
+        return Some(format!("its run {run} may still use it"));
+    }
+    let (index, head) = (admin.join("index"), admin.join("HEAD"));
+    let candidates: [&Path; 4] = [path, &admin, &index, &head];
+    let Some(touched) = candidates.into_iter().filter_map(modified).max() else {
+        return Some("when it was last touched is unknown".to_string());
+    };
+    let age = touched.elapsed().unwrap_or_default();
+    if age < max_age {
+        return Some(format!(
+            "it was touched {}s ago; it goes once untouched for {}s",
+            age.as_secs(),
+            max_age.as_secs()
+        ));
+    }
+    None
+}
+
 /// What the Graph checkpoints under the workspace's `.roko/state/graph/` say
 /// about each run, for [`WorktreeManager::remove_leftover_checkouts`].
 #[derive(Debug, Default)]

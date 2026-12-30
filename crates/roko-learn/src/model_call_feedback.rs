@@ -182,6 +182,7 @@ impl ModelCallFeedbackRecorder {
                 model_reported: feedback.model_reported,
                 attempt_key: feedback.attempt_key,
                 cache_hit: false,
+                priced_as: None,
             })
             .await?;
         feedback_service.flush_async().await?;

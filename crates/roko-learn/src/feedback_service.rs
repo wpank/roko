@@ -220,6 +220,7 @@ impl FeedbackService {
                     model_reported,
                     attempt_key,
                     cache_hit,
+                    priced_as,
                 } => serde_json::json!({
                     "kind": "model_call",
                     "schema": FEEDBACK_EVENT_SCHEMA,
@@ -244,6 +245,8 @@ impl FeedbackService {
                     "attempt_key": attempt_key,
                     // A cached response, which cost nothing.
                     "cache_hit": cache_hit,
+                    // The model whose rates estimated `cost_usd` (SL-02).
+                    "priced_as": priced_as,
                     "ts": ts,
                 }),
                 FeedbackEvent::GateResult {
@@ -917,6 +920,7 @@ fn model_call_cost_record(event: &FeedbackEvent) -> Option<CostRecord> {
         latency_ms,
         success,
         cache_hit: false,
+        priced_as,
         ..
     } = event
     else {
@@ -947,10 +951,12 @@ fn model_call_cost_record(event: &FeedbackEvent) -> Option<CostRecord> {
         session_id: run_id.clone().unwrap_or_default(),
         // A model-call event does not say where its usage came from.
         cost_source: CostSource::Unknown,
-        priced: None,
+        // A call counted at the fallback rate is priced, at an estimate
+        // (SL-02, gap-b8291a).
+        priced: priced_as.as_ref().map(|_| true),
         api_equiv_usd: None,
         price_snapshot_id: None,
-        priced_as: None,
+        priced_as: priced_as.clone(),
     })
 }
 
@@ -1034,6 +1040,7 @@ mod tests {
             model_reported: None,
             attempt_key: None,
             cache_hit: false,
+            priced_as: None,
         })
         .await
         .unwrap();
@@ -1071,6 +1078,7 @@ mod tests {
             model_reported: None,
             attempt_key: None,
             cache_hit,
+            priced_as: None,
         };
 
         svc.record(call(1_000, 0.02, false)).await.unwrap();
@@ -1092,6 +1100,46 @@ mod tests {
         assert!((row.cost_usd - 0.02).abs() < 1e-12);
         assert_eq!(row.task_id, "serve-run:1000:false");
         assert_eq!(row.session_id, "serve-run");
+        assert_eq!(row.priced, None, "the event says nothing more of its cost");
+        assert_eq!(row.priced_as, None);
+    }
+
+    /// gap-b8291a: a model call counted at the fallback rate, for a model
+    /// roko has no rate for, writes a cost row that says so: priced, at an
+    /// estimate whose model it names (SL-02), so views can tell it apart.
+    #[tokio::test]
+    async fn a_cost_row_names_the_rates_that_estimated_its_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = FeedbackService::new(dir.path().to_path_buf()).with_cost_records();
+        svc.record(FeedbackEvent::ModelCall {
+            run_id: Some("chat".into()),
+            request_id: Some("chat:1".into()),
+            prompt_section_ids: Vec::new(),
+            knowledge_ids: Vec::new(),
+            model: Some("house-model".into()),
+            provider: Some("house".into()),
+            token_usage: None,
+            cost: None,
+            role: "chat".into(),
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cost_usd: 0.015,
+            latency_ms: 900,
+            success: true,
+            error_class: None,
+            model_reported: None,
+            attempt_key: None,
+            cache_hit: false,
+            priced_as: Some("claude-fable-5-1".into()),
+        })
+        .await
+        .unwrap();
+
+        let costs = std::fs::read_to_string(dir.path().join("costs.jsonl")).unwrap();
+        let row: CostRecord = serde_json::from_str(costs.lines().next().unwrap()).unwrap();
+        assert_eq!(row.priced, Some(true));
+        assert_eq!(row.priced_as.as_deref(), Some("claude-fable-5-1"));
+        assert!((row.cost_usd - 0.015).abs() < 1e-12);
     }
 
     #[tokio::test]
@@ -1146,6 +1194,7 @@ mod tests {
             model_reported: None,
             attempt_key: None,
             cache_hit: false,
+            priced_as: None,
         })
         .await
         .unwrap();
@@ -1395,6 +1444,7 @@ mod tests {
             model_reported: None,
             attempt_key: None,
             cache_hit: false,
+            priced_as: None,
         })
         .await
         .unwrap();
@@ -1434,6 +1484,7 @@ mod tests {
             model_reported: None,
             attempt_key: None,
             cache_hit: false,
+            priced_as: None,
         })
         .await
         .unwrap();

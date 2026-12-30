@@ -25,19 +25,14 @@
 //! paid for it.
 
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use roko_agent::AgentResult;
 use roko_core::config::schema::ModelProfile;
-use roko_core::pricing_snapshot::{PriceRow, PriceSnapshot, PricingConfig, TokenCounts};
+use roko_core::pricing_snapshot::{PriceSnapshot, PricingConfig, TokenCounts, fallback_row};
 use roko_core::usage::UsageSource;
 
 use super::provider::{ProviderDispatchSpec, runs_own_tools};
-
-/// The snapshot built into the binary: its priciest row is the fallback rate
-/// of a workspace whose configured snapshot cannot be read.
-static BUILTIN_SNAPSHOT: LazyLock<Option<PriceSnapshot>> =
-    LazyLock::new(|| PriceSnapshot::builtin().ok());
 
 /// The dated price snapshot that calls in `workspace_root` are priced from
 /// (backlog 2114): the one decision 2113 picks, `[pricing] snapshot` else the
@@ -71,31 +66,10 @@ pub(crate) enum CallPricing {
     Unpriced,
 }
 
-/// The rates a call on a model roko has no rate for is counted at (SL-02):
-/// the priciest row of `snapshot` ([`PriceSnapshot::fallback_row`]), else of
-/// the snapshot built into the binary, for a workspace whose configured
-/// snapshot cannot be read.
-pub(crate) fn fallback_row(snapshot: Option<&PriceSnapshot>) -> Option<&PriceRow> {
-    snapshot.or(BUILTIN_SNAPSHOT.as_ref())?.fallback_row()
-}
-
 /// Whether `usage` holds a token to price: input, output, a cache write or a
 /// cache read.
 fn uses_tokens(usage: &roko_core::Usage) -> bool {
     usage.total_tokens() > 0 || usage.cache_read_tokens > 0
-}
-
-/// `usage` in a price snapshot's token classes. Cache writes count at the
-/// 5-minute TTL, the API default; reasoning is inside the output.
-pub(crate) fn usage_token_counts(usage: &roko_core::Usage) -> TokenCounts {
-    TokenCounts {
-        input: u64::from(usage.input_tokens),
-        cache_read: u64::from(usage.cache_read_tokens),
-        cache_write_5m: u64::from(usage.cache_create_tokens),
-        cache_write_1h: 0,
-        output: u64::from(usage.output_tokens),
-        reasoning: u64::from(usage.reasoning_tokens),
-    }
 }
 
 /// [`price_target_usage`] for a dispatch result and its target.
@@ -150,7 +124,7 @@ pub(crate) fn fill_usage_cost_from_pricing(
         return CallPricing::Reported;
     }
     if let Some(snapshot) = snapshot
-        && let Some(priced) = snapshot.price(model_slug, &usage_token_counts(usage))
+        && let Some(priced) = snapshot.price(model_slug, &TokenCounts::of_usage(usage))
     {
         usage.cost_usd = priced.api_equiv_usd as f32;
         return CallPricing::Snapshot;
@@ -186,7 +160,7 @@ pub(crate) fn fill_usage_cost_from_pricing(
         && uses_tokens(usage)
         && let Some(row) = fallback_row(snapshot)
     {
-        usage.cost_usd = row.price(&usage_token_counts(usage)).api_equiv_usd as f32;
+        usage.cost_usd = row.price(&TokenCounts::of_usage(usage)).api_equiv_usd as f32;
         return CallPricing::Fallback;
     }
     CallPricing::Unpriced
@@ -320,7 +294,7 @@ pub(crate) fn api_equiv(
     let usd = match agent_priced {
         Some(observation) => observation.api_equiv_usd?,
         None => {
-            let tokens = usage_token_counts(&result.usage);
+            let tokens = TokenCounts::of_usage(&result.usage);
             snapshot.price(model_slug, &tokens)?.api_equiv_usd
         }
     };

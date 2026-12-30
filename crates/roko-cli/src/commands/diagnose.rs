@@ -146,6 +146,12 @@ pub struct DiagnoseReport {
     /// for a report without a Graph run. Not in `--json`.
     #[serde(skip)]
     pub readings: Option<RunReadings>,
+    /// The models whose rates estimated some of the run's calls, on models
+    /// roko has no price for (`priced_as`, SL-02): its SPENT includes
+    /// estimates when this names any, and the text says so under the header
+    /// (gap-fc9855). SPENT itself is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spent_priced_as: Vec<String>,
 }
 
 /// Where a report's run state came from.
@@ -1165,6 +1171,10 @@ fn build_graph_report(
         plan_check_running: index.plan_check_running.filter(|_| running),
         plan_check_finished: index.plan_check_finished.filter(|_| running),
         readings: Some(readings),
+        spent_priced_as: roko_learn::costs_log::run_priced_as(
+            &RokoLayout::for_project(workdir).costs_path(),
+            run_id,
+        ),
     }
 }
 
@@ -2292,6 +2302,10 @@ pub fn render_lines(
     }
     let title = format!("diagnose {}", style.bold(&report.plan_id));
     let mut out = term_style::header(style, &title, &facts.join(&dot));
+    // A spend that holds estimates says so; its number is SPENT's (gap-fc9855).
+    if let Some(note) = crate::status_view::estimate_note(&report.spent_priced_as) {
+        out.insert(2, format!("  {}", style.paint(Role::Dim, note)));
+    }
     // Calls whose cost is unknown, which the spend leaves out (gap-2bec05).
     if let Some(run_state) = report
         .run_state
@@ -2927,6 +2941,7 @@ mod tests {
             plan_check_running: None,
             plan_check_finished: None,
             readings: None,
+            spent_priced_as: Vec::new(),
         }
     }
 
@@ -3547,6 +3562,64 @@ title = "Tidy the changelog"
         assert_eq!(json["run_state"]["unpriced_calls"], 0);
         let text = render_text(&report, false);
         assert!(!text.contains("unpriced"), "{text}");
+    }
+
+    /// gap-fc9855: a run some of whose calls were on a model roko has no
+    /// price for, counted at the fallback rate, says its spend holds
+    /// estimates, in its JSON and under its header, and its SPENT is the
+    /// same number. Another run's estimated calls are not the run's.
+    #[test]
+    fn diagnose_says_when_the_spend_holds_estimates() {
+        let workspace = failed_run();
+        let root = workspace.path();
+        let before = build_report(root, PLAN_ID, false).expect("report");
+        assert!(before.spent_priced_as.is_empty());
+        let note = "The spend includes estimates: calls on a model with no price, counted at \
+                    the rates of claude-fable-5-1.";
+        assert!(!render_text(&before, false).contains(note));
+
+        let run_id = before.graph_run.as_ref().expect("a run").run_id.clone();
+        let costs = root.join(".roko/learn/costs.jsonl");
+        for (run, model) in [
+            (run_id.as_str(), "claude-fable-5-1"),
+            ("other-run", "gpt-5.5"),
+        ] {
+            let row = serde_json::json!({
+                "attempt_key": format!("{run}:{PLAN_ID}:T2:1"),
+                "timestamp": "2026-09-29T07:20:00+00:00",
+                "model": "local-model",
+                "provider": "local",
+                "role": "implementer",
+                "plan_id": PLAN_ID,
+                "task_id": "T2",
+                "complexity_band": "focused",
+                "input_tokens": 1000,
+                "output_tokens": 500,
+                "cached_tokens": 0,
+                "cost_usd": 0.035,
+                "duration_ms": 1000,
+                "success": false,
+                "session_id": "",
+                "priced": true,
+                "priced_as": model,
+            });
+            roko_core::io::append_jsonl(&costs, &row).expect("append");
+        }
+
+        let report = build_report(root, PLAN_ID, false).expect("report");
+        assert_eq!(report.spent_priced_as, ["claude-fable-5-1"]);
+        assert_eq!(
+            report.graph_run.as_ref().and_then(|run| run.spent_usd),
+            before.graph_run.as_ref().and_then(|run| run.spent_usd),
+            "SPENT is the same number"
+        );
+        let json = serde_json::to_value(&report).expect("serialize the report");
+        assert_eq!(
+            json["spent_priced_as"],
+            serde_json::json!(["claude-fable-5-1"])
+        );
+        let text = render_text(&report, false);
+        assert!(text.contains(&format!("\n  {note}\n")), "{text}");
     }
 
     /// gap-baab0a: an attempt's tool policy, recorded in its verdict in the

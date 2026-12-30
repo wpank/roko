@@ -159,7 +159,10 @@ impl SideCall {
 
     /// The model call `call` of an audit check (gap-73c98e), to the model of
     /// `models` whose slug it names, on that model's provider, in a run that
-    /// prices from `snapshot`.
+    /// prices from `snapshot`. It is counted as [`Self::from_result`] counts
+    /// a helper call (bug-b8d3cf): its usage's source as the call reported
+    /// it, unknown and unpriced for a call that ran and reported no usage,
+    /// and a CLI agent's own figure standing as its cost.
     pub(super) fn of_check(
         models: &indexmap::IndexMap<String, roko_core::config::schema::ModelProfile>,
         call: &CheckCall,
@@ -169,7 +172,7 @@ impl SideCall {
         let provider_id = profile.map_or("unknown", |profile| profile.provider.as_str());
         // The check's tokens at the snapshot's row for its model (gap-546e8a).
         let priced_at = snapshot.and_then(|snapshot| {
-            let tokens = crate::dispatch::pricing::usage_token_counts(&call.usage);
+            let tokens = roko_core::pricing_snapshot::TokenCounts::of_usage(&call.usage);
             let priced = snapshot.price(&call.model, &tokens)?;
             Some((priced.api_equiv_usd, snapshot.id().to_string()))
         });
@@ -179,23 +182,21 @@ impl SideCall {
             model_slug: call.model.clone(),
             model_reported: None,
             usage: call.usage,
-            cost_source: CostSource::Unknown,
-            turns: None,
+            cost_source: call.cost_source,
+            turns: call.turns,
             duration_ms: call.usage.wall_ms,
             success: call.success,
-            // A check's call does not say where its usage came from, so a
-            // usage of no token counts as reported.
             priced: crate::dispatch::pricing::call_is_priced(
                 &call.usage,
-                true,
-                call.success,
+                call.cost_source != CostSource::Unknown,
+                call.ran(),
                 snapshot,
                 profile,
                 &call.model,
             ),
             priced_as: crate::dispatch::pricing::fallback_priced_as(
                 &call.usage,
-                None,
+                call.agent_cost,
                 snapshot,
                 profile,
                 &call.model,
@@ -1197,6 +1198,53 @@ mod tests {
         };
         let free = roko_agent::AgentResult::ok(output()).with_usage_obs(zero);
         assert!(side(&free).priced, "a reported zero is free");
+    }
+
+    /// bug-b8d3cf: an audit check's call says where its usage came from, as
+    /// a helper call's does: a provider's report is `provider_usage`, a CLI's
+    /// own `cli_usage`, and either is priced. A call that answered and
+    /// reported no usage at all has an unknown cost: its row is unpriced, not
+    /// a free call.
+    #[test]
+    fn an_audit_check_call_says_where_its_usage_came_from() {
+        let mut models = indexmap::IndexMap::new();
+        models.insert(
+            "reviewer".to_string(),
+            ModelProfile {
+                provider: "review_api".to_string(),
+                slug: "glm-4.7".to_string(),
+                cost_input_per_m: Some(1.0),
+                cost_output_per_m: Some(2.0),
+                ..ModelProfile::default()
+            },
+        );
+        let answered = |source: roko_core::UsageSource, tokens: Option<u64>| {
+            let output = roko_core::Signal::builder(roko_core::Kind::AgentOutput)
+                .body(roko_core::Body::text("0.9"))
+                .build();
+            roko_agent::AgentResult::ok(output).with_usage_obs(roko_core::UsageObservation {
+                input_tokens: tokens,
+                output_tokens: tokens,
+                source,
+                ..roko_core::UsageObservation::default()
+            })
+        };
+        let check = |result: &roko_agent::AgentResult, cli_backend: bool| {
+            let call = CheckCall::of("glm-4.7", result, cli_backend);
+            SideCall::of_check(&models, &call, None)
+        };
+
+        let reported = answered(roko_core::UsageSource::ProviderReported, Some(1_000));
+        let api = check(&reported, false);
+        assert_eq!(api.cost_source, CostSource::ProviderUsage, "{api:?}");
+        assert!(api.priced, "{api:?}");
+        let cli = check(&reported, true);
+        assert_eq!(cli.cost_source, CostSource::CliUsage, "{cli:?}");
+        assert!(cli.priced, "{cli:?}");
+
+        let silent = check(&answered(roko_core::UsageSource::Unknown, None), false);
+        assert_eq!(silent.cost_source, CostSource::Unknown, "{silent:?}");
+        assert!(!silent.priced, "it answered at a cost nobody reported");
     }
 
     /// Decision 4108 (b): a failed verify asks the helper model for the error

@@ -35,11 +35,8 @@ use roko_core::foundation::{
 use roko_core::{Body, Context as RokoContext, Kind, Provenance, Signal};
 use roko_learn::costs_db::CostRecord;
 use roko_learn::costs_log::CostsLog;
+use roko_learn::episode_logger::{EpisodeLogger, learnable_episodes};
 use roko_learn::spend_ceilings::{DailyCeiling, SpendStop, Unlogged};
-use roko_learn::{
-    episode_logger::{EpisodeLogger, learnable_episodes},
-    playbook::PlaybookStore,
-};
 use roko_neuro::{
     DEFAULT_GC_MIN_CONFIDENCE, Falsifier, KnowledgeEntry, KnowledgeKind, KnowledgeStore,
     KnowledgeTier,
@@ -1215,9 +1212,6 @@ impl DreamRunner {
             roko_core::layout::RokoLayout::for_project(&self.workdir).episodes_path();
         let episodes = Arc::new(EpisodeLogger::new(episodes_path.clone()));
         let knowledge = Arc::new(KnowledgeStore::for_workdir(&self.workdir));
-        let playbooks_root =
-            roko_core::layout::RokoLayout::for_project(&self.workdir).playbooks_dir();
-        let playbooks = Arc::new(PlaybookStore::new(playbooks_root));
         let review_tokens = Arc::new(AtomicU64::new(0));
         let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(TokenCountingDispatcher {
             inner: build_dream_review_dispatcher_with_model_caller(
@@ -1262,7 +1256,7 @@ impl DreamRunner {
         }
 
         let consolidation_store = Arc::clone(&knowledge);
-        let mut cycle = DreamCycle::new(episodes, knowledge, playbooks, dispatcher);
+        let mut cycle = DreamCycle::new(episodes, knowledge, dispatcher);
         cycle.configure_threats(
             self.controls.threat_simulation,
             self.controls.threat_severity_floor,
@@ -1610,10 +1604,9 @@ fn merge_knowledge_group(entries: &[&KnowledgeEntry]) -> KnowledgeEntry {
 fn dream_quality_score(report: &DreamReport) -> f64 {
     let cluster_count = report.clusters.len().max(1) as f64;
     let knowledge = report.knowledge_entries_written as f64;
-    let playbooks = report.playbooks_created as f64 * 0.5;
     let hypotheses = report.strategy_hypotheses.len() as f64 * 0.25;
     let regressions = report.regressions_detected.len() as f64 * 0.35;
-    ((knowledge + playbooks + hypotheses) / cluster_count - regressions).clamp(0.0, 5.0)
+    ((knowledge + hypotheses) / cluster_count - regressions).clamp(0.0, 5.0)
 }
 
 fn remaining_fraction(current: u64, maximum: u64) -> f64 {
@@ -2034,6 +2027,7 @@ mod tests {
                 },
                 stop_reason: Some("end_turn".to_string()),
                 request_id: None,
+                priced_as: None,
             })
         }
     }
@@ -2558,6 +2552,7 @@ mod tests {
                 },
                 stop_reason: None,
                 request_id: None,
+                priced_as: None,
             })
         }
     }

@@ -343,11 +343,13 @@ workspace's daily ceiling too. When either is spent, the session refuses further
    it without `max_session_usd` gets a warning that says so at its start.
 
 2. **Per-prompt accounting**: After each prompt completes, `acp_efficiency_event`
-   calculates the cost from the pricing table. The session's `accumulated_cost_usd`
+   prices it ([6.2](#62-cost-calculation)). The session's `accumulated_cost_usd`
    is incremented, and the prompt's cost row (role `acp`) is written to
-   `.roko/learn/costs.jsonl`, where the daily ceiling reads it. A prompt whose model
-   has no pricing row has an unknown cost: it counts in `unpriced_prompts`, which
-   refuses the next prompt under a cap.
+   `.roko/learn/costs.jsonl`, where the daily ceiling reads it. A prompt on a model
+   roko has no price for counts at the fallback rate, an estimate its row names in
+   `priced_as`, so a cap binds on it as on a plan run (gap-b8291a). A prompt whose
+   cost nothing prices is unknown: it counts in `unpriced_prompts`, which refuses
+   the next prompt under a cap.
 
 3. **Pre-prompt and per-call checks**: Before each non-slash-command prompt, the
    session's `SpendGuard` (roko-learn's `spend_ceilings`) checks the session cap and
@@ -367,20 +369,14 @@ workspace's daily ceiling too. When either is spent, the session refuses further
 
 ### 6.2 Cost Calculation
 
-```rust
-// crates/roko-acp/src/bridge_events/cost.rs
-
-pub fn calculate_cost_for_model_slug(
-    model_slug: &str,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-) -> Option<f64>
-```
-
-When the model slug has no pricing row, cost stays `None` rather than collapsing to
-zero. For workflow engine dispatches, the actual cost from `WorkflowRunReport` is
-preferred over the pricing-table estimate.
+`AcpPricing` (`crates/roko-acp/src/bridge_events/cost.rs`) prices a prompt's calls by
+the rule a plan run counts by (SL-02, gap-b8291a): what a call's usage reports it
+cost, else its tokens at the workspace's `[models.*]` rates and the built-in ones
+(`roko_agent::CostTable::price`), else at the price snapshot's row for the model,
+else, for a model with no rate anywhere, at the snapshot's fallback rate: the rates
+of its priciest model, an estimate whose model the cost row names (`priced_as`).
+A prompt's cost counts its input, output and cache reads. A workflow pipeline's
+prompt costs what its phases' Claude CLI reported.
 
 ---
 

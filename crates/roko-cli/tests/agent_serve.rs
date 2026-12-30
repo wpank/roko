@@ -98,6 +98,90 @@ impl Drop for TestRelay {
     }
 }
 
+/// What a stand-in control plane found when a sidecar asked it to register
+/// it, before it answered: the URL the workspace's `agents.json` recorded for
+/// the sidecar by then, and what the sidecar's `/health` answered.
+#[derive(Debug)]
+struct Registration {
+    recorded_url: Option<String>,
+    health: Result<u16, String>,
+}
+
+/// A control plane that, given a sidecar's registration, looks at the
+/// workspace and the sidecar before it answers, and reports what it found
+/// on `registrations`. The look runs in a task of its own, so it reports
+/// even when the sidecar stops waiting for the answer. Anything else it is
+/// sent gets a 404.
+struct ControlPlane {
+    base_url: String,
+    registrations: tokio::sync::mpsc::UnboundedReceiver<Registration>,
+    task: JoinHandle<()>,
+}
+
+impl ControlPlane {
+    async fn spawn(workdir: &std::path::Path) -> Self {
+        use axum::extract::State;
+        use axum::http::StatusCode;
+
+        type Seen = (
+            std::path::PathBuf,
+            tokio::sync::mpsc::UnboundedSender<Registration>,
+        );
+
+        async fn register(
+            State((workdir, seen)): State<Seen>,
+            axum::Json(body): axum::Json<Value>,
+        ) -> StatusCode {
+            let look = tokio::spawn(async move {
+                let agent_id = body["agent_id"].as_str().unwrap_or_default();
+                let recorded_url = roko_cli::agents_registry::read(&workdir)
+                    .ok()
+                    .and_then(|entries| entries.into_iter().find(|entry| entry.name == agent_id))
+                    .map(|entry| entry.url());
+                let rest = body["rest_endpoint"].as_str().unwrap_or_default();
+                let health = Client::new()
+                    .get(format!("{rest}/health"))
+                    .timeout(Duration::from_secs(30))
+                    .send()
+                    .await
+                    .map(|response| response.status().as_u16())
+                    .map_err(|err| err.to_string());
+                let _ = seen.send(Registration {
+                    recorded_url,
+                    health,
+                });
+            });
+            let _ = look.await;
+            StatusCode::OK
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the control plane");
+        let base_url = format!("http://{}", listener.local_addr().expect("its address"));
+        let (seen, registrations) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new()
+            .route("/api/agents/register", axum::routing::post(register))
+            .with_state((workdir.to_path_buf(), seen));
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve the control plane");
+        });
+        Self {
+            base_url,
+            registrations,
+            task,
+        }
+    }
+}
+
+impl Drop for ControlPlane {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 #[test]
 fn agent_serve_help_exposes_batch_flags() {
     Command::cargo_bin("roko")
@@ -154,6 +238,38 @@ async fn roko_agent_serve_answers_health() {
     assert_eq!(
         message.get("response").and_then(Value::as_str),
         Some("hello from health test")
+    );
+}
+
+/// gap-a4ec20: `roko agent serve` records where it listens in `agents.json`
+/// and serves its routes without waiting on its registration with the
+/// control plane, which goes on beside them. A control plane that looks
+/// when the registration comes, before it answers, finds the sidecar's URL
+/// in `agents.json` and its `/health` answering. The runtime has threads to
+/// spare: the helper that starts the sidecar blocks one while the control
+/// plane answers on another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn roko_agent_serve_serves_before_its_registration_is_answered() {
+    let workdir = TempDir::new().expect("tempdir");
+    write_agent_config(workdir.path());
+    let mut control_plane = ControlPlane::spawn(workdir.path()).await;
+    let mut config = AgentServeConfig::new("registers-late");
+    config.serve_url = Some(control_plane.base_url.as_str());
+    let serve = spawn_roko_agent_serve_on_random_port(workdir.path(), config);
+
+    let seen = tokio::time::timeout(Duration::from_secs(30), control_plane.registrations.recv())
+        .await
+        .expect("the sidecar asks the control plane to register it")
+        .expect("the control plane is open");
+    assert_eq!(
+        seen.recorded_url.as_deref(),
+        Some(serve.base_url.as_str()),
+        "agents.json names the sidecar by the time it registers: {seen:?}"
+    );
+    assert_eq!(
+        seen.health,
+        Ok(200),
+        "the sidecar answers /health before its registration is answered: {seen:?}"
     );
 }
 

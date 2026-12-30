@@ -17,6 +17,12 @@
 //! Deliveries run one at a time, since the
 //! batch has one tip, so a plan sees every plan delivered before it started.
 //!
+//! A run that dies leaves its batch for its resume (bug-f6d1a3): each plan's
+//! checkpoint names the batch before the plan's work starts, and holds each
+//! step of the plan's delivery before the next one is taken
+//! ([`BatchIntegration::deliver`]). A run that does not start its plans over
+//! continues that batch ([`resumed_batch`]) and the delivery where it stopped.
+//!
 //! Nothing here checks out, merges or commits in the operator's checkout. The
 //! batch branch is never checked out, so it moves only by compare-and-swap.
 
@@ -27,7 +33,9 @@ use roko_graph::delivery::{
     DeliveryError, DeliveryReceiptStore,
 };
 
-use super::delivery::{CliCompletionDeliveryService, GitDeliveryBackend, is_ancestor};
+use super::delivery::{
+    CliCompletionDeliveryService, DeliveryJournal, GitDeliveryBackend, is_ancestor,
+};
 use crate::orchestrator::worktree::format_branch_name;
 use crate::runner::merge::git_output;
 
@@ -380,12 +388,16 @@ impl BatchIntegration {
     }
 
     /// Deliver `request` through `service`, which must use this batch's
-    /// [`Self::store`], one delivery at a time.
+    /// [`Self::store`], one delivery at a time. Each state the delivery
+    /// reaches goes to `record`, which the caller makes durable in the
+    /// plan's checkpoint, before the delivery takes its next step
+    /// ([`super::delivery::DeliveryJournal`], bug-f6d1a3).
     ///
     /// A `recorded` receipt of the same request, left by an earlier process of
     /// the run, is continued from its next step: a delivered plan is not
     /// merged again, one that stopped after its merge only reruns its
-    /// regression check, and one whose check passed only moves the batch. A
+    /// regression check, and one whose check passed only moves the batch,
+    /// which already has the merge when that process died after moving it. A
     /// recorded failure, or a receipt of another request, is delivered
     /// afresh.
     ///
@@ -400,25 +412,41 @@ impl BatchIntegration {
     /// failed regression is a terminal receipt, not an error.
     pub async fn deliver(
         &self,
-        service: &CliCompletionDeliveryService,
+        service: CliCompletionDeliveryService,
         request: CompletionDeliveryRequest,
         recorded: Option<CompletionDeliveryReceiptV1>,
+        mut record: impl FnMut(&CompletionDeliveryReceiptV1),
     ) -> Result<CompletionDeliveryReceiptV1, DeliveryError> {
         let _turn = self.queue.lock().await;
+        let (journal, mut steps) = DeliveryJournal::channel();
+        let service = service.with_journal(journal);
         let resumable = recorded.filter(|receipt| {
             receipt.request.delivery_id == request.delivery_id
                 && receipt.request_fingerprint == request.fingerprint()
                 && !receipt.state.is_failed()
         });
-        match resumable {
-            None => service.deliver(request).await,
-            Some(receipt) => {
-                let delivery_id = receipt.request.delivery_id.clone();
-                if self.store.get(&delivery_id).is_none() {
-                    self.store.insert_or_get(&receipt.request)?;
-                    self.store.update(&receipt);
+        let delivering = async {
+            match resumable {
+                None => service.deliver(request).await,
+                Some(receipt) => {
+                    let delivery_id = receipt.request.delivery_id.clone();
+                    if self.store.get(&delivery_id).is_none() {
+                        self.store.insert_or_get(&receipt.request)?;
+                        self.store.update(&receipt);
+                    }
+                    service.reconcile(&delivery_id).await
                 }
-                service.reconcile(&delivery_id).await
+            }
+        };
+        tokio::pin!(delivering);
+        loop {
+            tokio::select! {
+                biased;
+                Some(step) = steps.recv() => {
+                    record(step.receipt());
+                    step.recorded();
+                }
+                delivered = &mut delivering => return delivered,
             }
         }
     }
@@ -714,9 +742,10 @@ fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// The batch a resumed run continues: its run and its branch, as an earlier
-/// process recorded them in the checkpoint of one of `plan_ids`, while that
-/// branch still exists in `repo`. A record without its run, written before
-/// gap-b67fdd, names the run in its `roko/batch/<run-id>` branch.
+/// process recorded them in the checkpoint of one of `plan_ids` when the plan
+/// started there (bug-f6d1a3), while that branch still exists in `repo`. A
+/// record without its run, written before gap-b67fdd, names the run in its
+/// `roko/batch/<run-id>` branch.
 pub async fn resumed_batch(repo: &Path, plan_ids: &[&str]) -> Option<(String, String)> {
     for plan_id in plan_ids {
         let Some((run_id, branch)) = crate::graph_checkpoint::recorded_batch_run(repo, plan_id)
@@ -1095,7 +1124,7 @@ mod tests {
             let tip = plan_branch_tip(path, plan).await.expect("plan branch");
             let request = batch.request(plan, tip);
             let receipt = batch
-                .deliver(&service(&batch, backend), request, None)
+                .deliver(service(&batch, backend), request, None, |_| {})
                 .await
                 .expect("delivery runs");
             assert_eq!(
@@ -1157,9 +1186,10 @@ mod tests {
         let backend = GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(Vec::new());
         let receipt = batch
             .deliver(
-                &service(&batch, backend),
+                service(&batch, backend),
                 batch.request("plan-a", tip.clone()),
                 None,
+                |_| {},
             )
             .await
             .expect("delivery runs");
@@ -1261,9 +1291,10 @@ mod tests {
         let backend = GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(Vec::new());
         let receipt = first
             .deliver(
-                &service(&first, backend),
+                service(&first, backend),
                 first.request("plan-a", tip),
                 None,
+                |_| {},
             )
             .await
             .expect("delivery runs");
@@ -1321,9 +1352,10 @@ mod tests {
                 GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(Vec::new());
             let receipt = batch
                 .deliver(
-                    &service(&batch, backend),
+                    service(&batch, backend),
                     batch.request("plan-a", tip.clone()),
                     None,
+                    |_| {},
                 )
                 .await
                 .expect("delivery runs");
@@ -1371,9 +1403,10 @@ mod tests {
         let backend = GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(Vec::new());
         let receipt = batch
             .deliver(
-                &service(&batch, backend),
+                service(&batch, backend),
                 batch.request("plan-a", tip),
                 None,
+                |_| {},
             )
             .await
             .expect("delivery runs");
@@ -1496,7 +1529,7 @@ mod tests {
                 Arc::clone(&backend) as Arc<dyn DeliveryBackend>,
             );
             let receipt = batch
-                .deliver(&service, request.clone(), Some(recorded(&states)))
+                .deliver(service, request.clone(), Some(recorded(&states)), |_| {})
                 .await
                 .expect("delivery runs");
             assert_eq!(receipt.state, Delivered, "{states:?}");
@@ -1511,6 +1544,53 @@ mod tests {
             );
         }
         drop(batch);
+    }
+
+    /// bug-f6d1a3: each state a delivery reaches is recorded before it takes
+    /// its next step: the merge before its regression check runs, the passed
+    /// check before the batch moves. A run that dies between two steps so
+    /// leaves the first on record for its resume.
+    #[tokio::test]
+    async fn a_delivery_records_each_step_before_it_takes_the_next() {
+        use CompletionDeliveryState::{Delivered, Merged, Queued, RegressionPassed};
+
+        let repo = repo_with_plan_branches();
+        let batch = BatchIntegration::open(repo.path(), "run-4", "roko/batch/run-4")
+            .await
+            .expect("batch");
+        let backend = Arc::new(CountingBackend::default());
+        let service = CliCompletionDeliveryService::with_store(
+            batch.store().clone(),
+            Arc::clone(&backend) as Arc<dyn DeliveryBackend>,
+        );
+        let mut steps = Vec::new();
+
+        let receipt = batch
+            .deliver(
+                service,
+                batch.request("plan-a", "a".repeat(40)),
+                None,
+                |step| {
+                    steps.push((
+                        step.state,
+                        backend.regressions.load(Ordering::SeqCst),
+                        backend.moves.load(Ordering::SeqCst),
+                    ));
+                },
+            )
+            .await
+            .expect("delivery runs");
+
+        assert_eq!(receipt.state, Delivered);
+        assert_eq!(
+            steps,
+            [
+                (Queued, 0, 0),
+                (Merged, 0, 0),
+                (RegressionPassed, 1, 0),
+                (Delivered, 1, 1)
+            ]
+        );
     }
 
     /// Wait until `path` exists, for at most 60 s.
@@ -1572,7 +1652,7 @@ mod tests {
             let before = git(path, &["rev-parse", branch_ref]);
             let verified = plan_branch_tip(path, plan).await.expect("plan branch");
 
-            let delivery = batch.deliver(&delivering, batch.request(plan, verified), None);
+            let delivery = batch.deliver(delivering, batch.request(plan, verified), None, |_| {});
             let other_plan = async {
                 wait_for_file(&running).await;
                 let started = worktrees

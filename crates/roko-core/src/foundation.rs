@@ -465,6 +465,10 @@ pub struct ModelCallResponse {
     pub stop_reason: Option<String>,
     /// Gateway request id, set by ModelCallService when the call flows through the gateway.
     pub request_id: Option<String>,
+    /// The model whose rates estimated `usage.cost_usd` because roko has no rate for the
+    /// model that answered (SL-02): the price snapshot's priciest model, which a cost row of
+    /// the call names. `None` when the model's own rate or its provider's figure priced it.
+    pub priced_as: Option<String>,
 }
 
 /// Token usage and cost from a model call.
@@ -606,6 +610,10 @@ pub enum FeedbackEvent {
         /// the cached call's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cache_hit: bool,
+        /// The model whose rates estimated `cost_usd`, for a call on a model
+        /// roko has no rate for (SL-02, [`ModelCallResponse::priced_as`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priced_as: Option<String>,
     },
     /// Feedback from a gate execution.
     GateResult {
@@ -1129,6 +1137,7 @@ mod tests {
                 usage: usage.clone(),
                 stop_reason: Some("end_turn".to_string()),
                 request_id: Some("req-1".to_string()),
+                priced_as: None,
             }),
         };
 

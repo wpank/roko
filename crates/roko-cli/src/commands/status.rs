@@ -189,6 +189,9 @@ struct CostDetails {
     total_usd: Option<f64>,
     /// The part of the total priced from estimated usage (gap-288e38).
     estimated_usd: Option<f64>,
+    /// The part of the total counted at the fallback rate, for models with
+    /// no price (`priced_as`, gap-fc9855).
+    fallback_usd: Option<f64>,
     /// Calls whose cost is unknown, which the total leaves out (backlog 2109, gap-2bec05).
     unpriced_calls: Option<usize>,
     /// Spent on the current UTC day.
@@ -359,6 +362,11 @@ impl StatusDetails {
             if let Some(estimated) = costs.estimated_usd.filter(|cost| *cost > 0.0) {
                 out.push(format!(
                     "  Estimated: ${estimated:.4} of the total, from usage no provider reported"
+                ));
+            }
+            if let Some(fallback) = costs.fallback_usd.filter(|cost| *cost > 0.0) {
+                out.push(format!(
+                    "  At fallback rates: ${fallback:.4} of the total, for models with no price"
                 ));
             }
             if let Some(today) = costs.today_usd {
@@ -617,17 +625,19 @@ async fn read_costs(learn_dir: &Path, diagnostics: &mut Vec<StatusDiagnostic>) -
             None
         }
     };
-    let (estimated_usd, unpriced_calls) = if total_usd.is_some() {
+    let (estimated_usd, fallback_usd, unpriced_calls) = if total_usd.is_some() {
         (
             log.estimated_cost().await.ok(),
+            log.fallback_cost().await.ok(),
             log.unpriced_calls().await.ok(),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
     CostDetails {
         total_usd,
         estimated_usd,
+        fallback_usd,
         unpriced_calls,
         today_usd: log
             .daily_cost(1)

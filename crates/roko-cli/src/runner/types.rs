@@ -48,12 +48,6 @@ pub fn effective_plan_timeout_secs(roko_config: &RokoConfig) -> u64 {
     }
 }
 
-// ─── Agent Events ───────────────────────────────────────────────────────
-
-// Events emitted by provider runtime adapters. Re-exporting the canonical
-// runtime event keeps runner code away from provider-specific stream schemas.
-pub use roko_agent::AgentRuntimeEvent as AgentEvent;
-
 // ─── Verify Completion ────────────────────────────────────────────────────
 
 /// Which runtime effect produced a gate-like completion.
@@ -206,228 +200,6 @@ pub struct GateVerdictSummary {
     /// `None` for verify-step verdicts and sentinel gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rung_index: Option<u32>,
-}
-
-// ─── Stderr Classification ──────────────────────────────────────────────
-
-/// Severity classification for agent stderr lines, applied before persistence
-/// so that downstream consumers (TUI, HTTP, query index) can distinguish
-/// provider warnings, real errors, and informational/infra noise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StderrSeverity {
-    /// Provider/CLI warning that does not abort the task.
-    Warning,
-    /// Hard error (panic, failure, abort).
-    Error,
-    /// Informational / infra-level chatter (banners, INFO lines).
-    Infra,
-}
-
-impl StderrSeverity {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Warning => "warning",
-            Self::Error => "error",
-            Self::Infra => "infra",
-        }
-    }
-
-    /// Rule-based classification of a stderr line.
-    ///
-    /// Order matters: explicit "info"/"INFO" markers take precedence over
-    /// substrings that happen to live inside an info banner; explicit warning
-    /// markers beat error words inside an info banner; otherwise default to
-    /// `Error` so we never silently downgrade a hard failure.
-    pub fn from_message(message: &str) -> Self {
-        let trimmed = message.trim();
-        if trimmed.is_empty() {
-            return Self::Infra;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-
-        // Explicit info markers — provider banners, "INFO ..." log lines.
-        if message.contains("INFO")
-            || lower.starts_with("info ")
-            || lower.starts_with("info:")
-            || lower.starts_with("[info]")
-            || lower.contains(" info ")
-            || lower.contains("debug")
-            || lower.contains("trace")
-        {
-            // Promote to Error/Warning if the line *also* clearly indicates one.
-            if lower.contains("error") || lower.contains("panic") || lower.contains("failed") {
-                return Self::Error;
-            }
-            if lower.contains("warn") {
-                return Self::Warning;
-            }
-            return Self::Infra;
-        }
-
-        if lower.contains("warn") {
-            return Self::Warning;
-        }
-        if lower.contains("error") || lower.contains("failed") || lower.contains("panic") {
-            return Self::Error;
-        }
-
-        // Default: an unannotated stderr line is treated as an error so we
-        // never silently downgrade a real failure.
-        Self::Error
-    }
-}
-
-// ─── Normalized Event Category ──────────────────────────────────────────
-
-/// Provider-agnostic event category emitted by the projection layer.
-///
-/// Every runtime event flowing through [`projection::Projection`](super::projection::Projection)
-/// is mapped to exactly one `EventCategory` so that TUI / HTTP-SSE / non-TUI
-/// CLI subscribers can filter, route, and index events without parsing the
-/// nested provider-specific payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventCategory {
-    /// Run-level lifecycle (`run.started`, `run.completed`, `resume.marker`).
-    Run,
-    /// Plan-level lifecycle (`plan.started`, `plan.completed`).
-    Plan,
-    /// Task attempt lifecycle (`task.attempt.started`, `task.attempt.completed`).
-    Task,
-    /// Resume markers and recovery hints.
-    Resume,
-    /// Agent process lifecycle (`agent.started`, `agent.dispatch.completed`,
-    /// `agent.completed`, `agent.exited`, `agent.error`, `agent.system_init`).
-    AgentLifecycle,
-    /// Agent textual output (assistant deltas, structured messages).
-    AgentMessage,
-    /// Agent tool call start/finish.
-    AgentTool,
-    /// Per-turn token usage.
-    Token,
-    /// Authoritative cost updates.
-    Cost,
-    /// Gate dispatch and verdict events.
-    Gate,
-    /// Prompt assembly diagnostics.
-    Prompt,
-    /// Merge backend application and conflict evidence.
-    Merge,
-    /// Retry policy decisions.
-    Retry,
-    /// Dream / consolidation events.
-    Dream,
-    /// Fallback for unknown / coerced events.
-    Other,
-}
-
-impl EventCategory {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Run => "run",
-            Self::Plan => "plan",
-            Self::Task => "task",
-            Self::Resume => "resume",
-            Self::AgentLifecycle => "agent_lifecycle",
-            Self::AgentMessage => "agent_message",
-            Self::AgentTool => "agent_tool",
-            Self::Token => "token",
-            Self::Cost => "cost",
-            Self::Gate => "gate",
-            Self::Prompt => "prompt",
-            Self::Merge => "merge",
-            Self::Retry => "retry",
-            Self::Dream => "dream",
-            Self::Other => "other",
-        }
-    }
-
-    /// Map a `RunnerEvent` to its category. Stable mapping used by the
-    /// projection facade and the on-disk event index.
-    pub fn from_runner_event(event: &RunnerEvent) -> Self {
-        match event {
-            RunnerEvent::ResumeMarker { .. } => Self::Resume,
-            RunnerEvent::RunStarted { .. } | RunnerEvent::RunCompleted { .. } => Self::Run,
-            RunnerEvent::PlanStarted { .. } | RunnerEvent::PlanCompleted { .. } => Self::Plan,
-            RunnerEvent::TaskAttemptStarted { .. }
-            | RunnerEvent::TaskAttemptCompleted { .. }
-            | RunnerEvent::TaskAttemptCancellationRequested { .. }
-            | RunnerEvent::TaskAttemptCancellationFailed { .. } => Self::Task,
-            RunnerEvent::TimeoutRecorded { timeout, .. } => {
-                if timeout.attempt.is_some() {
-                    Self::Task
-                } else {
-                    Self::Run
-                }
-            }
-            RunnerEvent::TimeoutSalvagedToGate { .. } => Self::Task,
-            RunnerEvent::AgentDispatchStarted { .. }
-            | RunnerEvent::AgentDispatchCompleted { .. }
-            | RunnerEvent::AgentCompleted { .. } => Self::AgentLifecycle,
-            RunnerEvent::GateDispatchStarted { .. } | RunnerEvent::GateCompleted { .. } => {
-                Self::Gate
-            }
-            RunnerEvent::PromptAssembled { .. } => Self::Prompt,
-            RunnerEvent::MergeBackendCompleted { .. } => Self::Merge,
-            RunnerEvent::RetryDecision { .. } => Self::Retry,
-            RunnerEvent::BudgetExceeded { .. } => Self::Plan,
-            RunnerEvent::RunPaused { .. } | RunnerEvent::RunResumed { .. } => Self::Run,
-            RunnerEvent::BatchPause { .. } | RunnerEvent::BatchResume { .. } => Self::Run,
-            RunnerEvent::PlanCancelled { .. } => Self::Plan,
-            RunnerEvent::ConductorIntervention { .. } => Self::Run,
-        }
-    }
-
-    /// Map an `AgentEvent` to its category.
-    pub fn from_agent_event(event: &AgentEvent) -> Self {
-        match event {
-            AgentEvent::Started { .. }
-            | AgentEvent::SystemInit { .. }
-            | AgentEvent::Error { .. }
-            | AgentEvent::Exited { .. } => Self::AgentLifecycle,
-            AgentEvent::MessageDelta { .. } => Self::AgentMessage,
-            AgentEvent::ToolCall { .. } | AgentEvent::ToolOutput { .. } => Self::AgentTool,
-            AgentEvent::TokenUsage { .. } => Self::Token,
-            AgentEvent::TurnCompleted { .. } => Self::Cost,
-        }
-    }
-
-    /// Map a free-form event-type string to its category. Returns
-    /// `(category, coerced)` where `coerced = true` indicates the input did
-    /// not match any known prefix and was bucketed into `Other`.
-    pub fn from_event_type(event_type: &str) -> (Self, bool) {
-        let cat = if let Some(rest) = event_type.strip_prefix("agent.") {
-            match rest {
-                "message_delta" => Self::AgentMessage,
-                "tool_call" | "tool_output" => Self::AgentTool,
-                "token_usage" => Self::Token,
-                "turn_completed" => Self::Cost,
-                _ => Self::AgentLifecycle,
-            }
-        } else if event_type.starts_with("plan.") {
-            Self::Plan
-        } else if event_type.starts_with("task.") {
-            Self::Task
-        } else if event_type.starts_with("gate.") {
-            Self::Gate
-        } else if event_type.starts_with("prompt.") {
-            Self::Prompt
-        } else if event_type.starts_with("merge.") {
-            Self::Merge
-        } else if event_type.starts_with("retry.") {
-            Self::Retry
-        } else if event_type.starts_with("run.") {
-            Self::Run
-        } else if event_type.starts_with("resume.") {
-            Self::Resume
-        } else if event_type.starts_with("dream.") {
-            Self::Dream
-        } else {
-            return (Self::Other, true);
-        };
-        (cat, false)
-    }
 }
 
 // ─── Runtime Lifecycle Events ───────────────────────────────────────────
@@ -2182,10 +1954,6 @@ pub struct RunConfig {
     /// out to the registered learning / knowledge / conductor / dream
     /// sinks. `None` means feedback is suppressed (tests, smoke runs).
     pub feedback_facade: Option<Arc<crate::runtime_feedback::FeedbackFacade>>,
-    /// Projection facade — receives every runner / agent event and
-    /// re-emits it as a normalized `ProjectionEvent` for TUI / HTTP / CLI
-    /// subscribers. `None` means events are not mirrored.
-    pub projection: Option<Arc<super::projection::Projection>>,
     /// Optional non-blocking HTTP sink for forwarding canonical RuntimeEvents
     /// to a running `roko serve` process.
     pub http_event_sink: Option<roko_runtime::HttpEventSink>,
@@ -2391,13 +2159,10 @@ impl RunConfig {
             connector_registry: Some(connector_registry),
             batch_size: None,
             warm_cache: true,
-            // The runner constructs feedback / projection facades at run
-            // start (`event_loop::run`) so they share their lifetime
-            // with the run id. `None` here is the safe default for
-            // callers that build a `RunConfig` directly without going
-            // through the full runner setup (tests, integration shims).
+            // `None` here is the safe default for callers that build a
+            // `RunConfig` directly without the full run setup (tests,
+            // integration shims).
             feedback_facade: None,
-            projection: None,
             http_event_sink: None,
             metrics: Some(metrics),
             safety_layer,
@@ -2479,7 +2244,6 @@ impl Default for RunConfig {
             daimon_state: None,
             connector_registry: None,
             feedback_facade: None,
-            projection: None,
             http_event_sink: None,
             batch_size: None,
             warm_cache: true,
@@ -2597,7 +2361,7 @@ mod tests {
 
     #[test]
     fn agent_event_type_is_normalized() {
-        let event = AgentEvent::Started {
+        let event = roko_agent::AgentRuntimeEvent::Started {
             agent_id: "plan/task".to_string(),
             provider: "codex-cli".to_string(),
             model: "gpt-5".to_string(),
@@ -2605,108 +2369,6 @@ mod tests {
         };
 
         assert_eq!(event.event_type(), "agent.started");
-    }
-
-    #[test]
-    fn stderr_severity_classifies_warning() {
-        assert_eq!(
-            StderrSeverity::from_message("warning: deprecated flag --foo"),
-            StderrSeverity::Warning
-        );
-    }
-
-    #[test]
-    fn stderr_severity_classifies_error() {
-        assert_eq!(
-            StderrSeverity::from_message("thread 'main' panicked at 'bad'"),
-            StderrSeverity::Error
-        );
-        assert_eq!(
-            StderrSeverity::from_message("error: bad happened"),
-            StderrSeverity::Error
-        );
-        assert_eq!(
-            StderrSeverity::from_message("plain stderr line"),
-            StderrSeverity::Error,
-            "unannotated stderr should default to Error"
-        );
-    }
-
-    #[test]
-    fn stderr_severity_classifies_infra() {
-        assert_eq!(
-            StderrSeverity::from_message("INFO ready to dispatch"),
-            StderrSeverity::Infra
-        );
-        assert_eq!(
-            StderrSeverity::from_message(""),
-            StderrSeverity::Infra,
-            "empty stderr is infra"
-        );
-        // Info banner that *also* contains an error word is promoted to Error.
-        assert_eq!(
-            StderrSeverity::from_message("INFO error during retry"),
-            StderrSeverity::Error
-        );
-    }
-
-    #[test]
-    fn event_category_runner_mapping() {
-        let event = RunnerEvent::plan_started("run-1", "plan-a");
-        assert_eq!(
-            EventCategory::from_runner_event(&event),
-            EventCategory::Plan
-        );
-
-        let event = RunnerEvent::resume_marker(
-            "run-1",
-            ResumeMarker {
-                outcome: ResumeOutcome::Fresh,
-                snapshot_path: String::new(),
-                snapshot_plan_ids: Vec::new(),
-                current_plan_ids: Vec::new(),
-                message: None,
-            },
-        );
-        assert_eq!(
-            EventCategory::from_runner_event(&event),
-            EventCategory::Resume
-        );
-    }
-
-    #[test]
-    fn event_category_agent_mapping() {
-        let token = AgentEvent::TokenUsage {
-            input_tokens: 1,
-            output_tokens: 1,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        };
-        assert_eq!(
-            EventCategory::from_agent_event(&token),
-            EventCategory::Token
-        );
-
-        let tool = AgentEvent::ToolCall {
-            id: "1".into(),
-            name: "Read".into(),
-        };
-        assert_eq!(
-            EventCategory::from_agent_event(&tool),
-            EventCategory::AgentTool
-        );
-    }
-
-    #[test]
-    fn event_category_string_coercion() {
-        let (cat, coerced) = EventCategory::from_event_type("agent.message_delta");
-        assert_eq!(cat, EventCategory::AgentMessage);
-        assert!(!coerced);
-
-        let (cat, coerced) = EventCategory::from_event_type("custom.weird.thing");
-        assert_eq!(cat, EventCategory::Other);
-        assert!(coerced);
     }
 
     #[test]

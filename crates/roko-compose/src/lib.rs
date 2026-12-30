@@ -57,9 +57,7 @@ pub mod strategy;
 pub mod system_prompt_builder;
 pub mod token_counter;
 
-pub use attention::{
-    ModelAttentionCurves, PositionAttentionModel, dynamic_placement, placement_adjusted_score,
-};
+pub use attention::dynamic_placement;
 #[cfg(feature = "cross-cut-functors")]
 pub use auction::{
     ArbitrationMechanism, CrossCutArbitration, CrossCutArbitrationResult, CrossCutArbitrator,

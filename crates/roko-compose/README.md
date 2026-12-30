@@ -39,7 +39,8 @@ roko-daimon and roko-dreams serve the parked cross-cut functors.
 - `SectionScorer`, `GoalDirectedHeuristicScorer` (`src/scorer.rs`): rank sections under budget pressure.
 - `budget_for`, `adaptive_budget_for` (`src/budget.rs`): each role's section caps, scaled to the model's context
   window.
-- `dynamic_placement` (`src/attention.rs`): orders sections for the model's attention curve.
+- `dynamic_placement` (`src/attention.rs`): moves the sections most relevant to the task toward the start and the
+  end of the prompt, where models attend most.
 - `MultiPatchForager`, `SourceForagingProfile` (`src/foraging.rs`): the predictive-foraging helpers the plan path's
   context retrieval uses.
 - `detect_conventions`, `ProjectConventions` (`src/conventions.rs`) and `TokenCounter` (`src/token_counter.rs`):

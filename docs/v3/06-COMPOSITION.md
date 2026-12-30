@@ -452,34 +452,18 @@ training. Causal masking guarantees primacy; residual connections guarantee
 recency. Positional encodings (RoPE, ALiBi) modulate the shape but cannot
 eliminate the effect.
 
-### Position attention model
+### Dynamic placement
 
-```rust
-pub struct PositionAttentionModel {
-    pub primacy_weight: f64,   // default: 0.35
-    pub primacy_decay: f64,    // default: 0.15
-    pub recency_weight: f64,   // default: 0.30
-    pub recency_decay: f64,    // default: 0.20
-    pub baseline: f64,         // default: 0.35
-}
+`dynamic_placement` (`crates/roko-compose/src/attention.rs`) moves the sections
+that matter most to the task toward the edges. roko-cli's prompt assembly runs it
+over a plan task's sections before composing them: each section other than a
+Critical one is ranked by a cheap information-density score against the task
+description (its terms shared with the task, how many distinct terms it holds,
+how short it is), and the top third goes to Start, the bottom third to End and
+the rest to Middle. Critical sections keep their placement.
 
-impl PositionAttentionModel {
-    /// Attention at normalized position [0, 1]:
-    /// attention(pos) = primacy_weight * exp(-primacy_decay * pos)
-    ///                + recency_weight * exp(-recency_decay * (1 - pos))
-    ///                + baseline
-    pub fn attention_at(&self, normalized_pos: f64) -> f64 {
-        let primacy = self.primacy_weight * (-self.primacy_decay * normalized_pos).exp();
-        let recency = self.recency_weight
-            * (-self.recency_decay * (1.0 - normalized_pos)).exp();
-        (primacy + recency + self.baseline).min(1.0)
-    }
-
-    pub fn effective_score(&self, base_score: f64, normalized_pos: f64) -> f64 {
-        base_score * self.attention_at(normalized_pos)
-    }
-}
-```
+A fitted attention curve per model (an attention multiplier for each position,
+primacy plus recency plus a baseline) is target design: no code models one.
 
 ### Section-to-placement mapping
 
@@ -500,18 +484,6 @@ The `Placement` enum (Start/Middle/End) drives U-shape ordering:
 Within each placement group, CacheLayer ordering is preserved for cache
 stability. Critical-priority sections retain fixed placement regardless of
 density scoring.
-
-### Placement-adjusted scoring
-
-```rust
-pub fn placement_adjusted_score(base_score: f64, placement: Placement) -> f64 {
-    match placement {
-        Placement::Start  => base_score * 1.0,   // primacy zone: full value
-        Placement::End    => base_score * 0.95,  // recency zone: ~95%
-        Placement::Middle => base_score * 0.70,  // degradation zone: ~70%
-    }
-}
-```
 
 ### Prompt quality assurance
 

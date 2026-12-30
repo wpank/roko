@@ -199,63 +199,64 @@
 <script setup>
 import { ref, computed, onUnmounted, watch } from 'vue'
 
-// 8-stage pipeline definition
+// The eight stages of one try of a plan task, as roko-cli's GraphTaskDispatcher runs it
+// (graph_task_dispatch/try_run.rs lists its phases).
 const stages = [
   {
     name: 'Query',
-    crate: 'roko-core',
+    crate: 'roko-graph',
     icon: '?',
-    description: 'A prompt or task enters the system as a Signal. The query is parsed, classified by domain, and tagged with metadata (session, priority, constraints).',
-    action: 'Signal creation + classification',
+    description: 'A plan task starts once the tasks it depends on have settled. Its cell in the Graph engine (TaskExecutorCell) hands it, with its upstream tasks\' outputs, to roko-cli\'s GraphTaskDispatcher for one try, which admits it against the budgets and checks out its worktree.',
+    action: 'One try of a task',
   },
   {
     name: 'Score',
     crate: 'roko-learn',
     icon: '#',
-    description: 'Existing knowledge is scored for relevance. The cascade router selects a model tier. Playbook matches and episodic memory are consulted for prior context.',
-    action: 'Knowledge scoring + model selection',
+    description: 'What earlier runs learned is weighed for this task: the knowledge entries and playbooks of the run\'s snapshot by the task\'s topic terms they hold, and the cascade router\'s models by their record on tasks like it.',
+    action: 'Knowledge, playbooks, router scores',
   },
   {
     name: 'Route',
-    crate: 'roko-agent',
+    crate: 'roko-cli',
     icon: '>',
-    description: 'Dispatch picks the model and provider for the task: the rung ladder and the cascade router choose, and a call that fails can fail over to another provider.',
-    action: 'Model routing + failover',
+    description: 'A --model pin or the task\'s model_hint picks the model. Otherwise the model ladder does ([routing.ladder], on by default): the task\'s rung, one rung up after two agent-blamed failures, with the cascade router\'s pick logged beside it. A provider that fails or rate-limits the call fails over to the next candidate.',
+    action: 'Model ladder + failover',
   },
   {
     name: 'Compose',
     crate: 'roko-compose',
     icon: '+',
-    description: 'The 9-layer SystemPromptBuilder assembles the prompt: role template, safety preamble, domain context, knowledge injection, tool descriptions, and task-specific enrichment.',
-    action: 'Prompt assembly (9 layers)',
+    description: 'SystemPromptBuilder renders the role\'s system prompt in layers: role identity, conventions, domain context, active signals, the task, the last try\'s gate feedback, tool instructions, learned techniques, anti-patterns and affect guidance. roko-cli adds the files in scope, the verify commands and matching knowledge, cut to the role\'s token budget.',
+    action: 'Layered system prompt',
   },
   {
     name: 'Act',
     crate: 'roko-agent',
     icon: '!',
-    description: 'The selected provider executes the composed prompt. The tool loop runs: the agent calls tools, receives results, and iterates until completion or budget exhaustion.',
-    action: 'LLM dispatch + tool loop',
+    description: 'The agent runs on the routed provider in the task\'s checkout, in a tool loop: it reads files, edits code and runs commands. Each tool call passes the role\'s tool policy and the shell-command policy first, and the watchdog bounds its turns and time.',
+    action: 'Agent + tool loop',
   },
   {
     name: 'Verify',
     crate: 'roko-gate',
     icon: 'V',
-    description: 'The 7-rung gate pipeline validates the output: compile check, test suite, clippy, diff review, oracle evaluation, and safety screening. Adaptive thresholds apply.',
-    action: '7-rung gate pipeline',
+    description: 'The task\'s checks judge what the try left: a screen for runaway output and tampered checks, then the task\'s verify steps and the workspace\'s [[gates.rungs]], each a ShellGate, one at a time, stopping at the first failure.',
+    action: 'Verify steps + [[gates.rungs]]',
   },
   {
     name: 'Write',
-    crate: 'roko-fs',
+    crate: 'roko-cli',
     icon: 'W',
-    description: 'Verified results are persisted: the signal is appended to the JSONL log, episodes are recorded, learning telemetry is flushed, and knowledge tiers are updated.',
-    action: 'Signal + episode persistence',
+    description: 'The attempt settles once: its verdict goes to .roko/runs/<run>/attempts.jsonl and its episode to .roko/episodes.jsonl. A passed try is accepted onto the plan branch, and the run\'s checkpoint (.roko/state/graph/) records the task.',
+    action: 'Attempt record + checkpoint',
   },
   {
     name: 'React',
-    crate: 'roko-conductor',
+    crate: 'roko-learn',
     icon: 'R',
-    description: 'Reactive watchers fire: the conductor evaluates whether to trigger replanning, update routing weights, run dream consolidation, or publish events to the bus.',
-    action: 'Reactive watchers + feedback',
+    description: 'The learners take the settled attempt: the router\'s outcome, the gate thresholds\' pass-rate EMA, the efficiency and cost rows, and playbooks and knowledge from a verified pass. A failed try leaves its output and a diagnosis for the next one, which the engine runs up to max_retries; nothing replans. While a try runs, the conductor\'s watchers can restart it or publish advice.',
+    action: 'Learners, retry, conductor',
   },
 ]
 

@@ -12,10 +12,10 @@ import DataFlowAnimator from '../.vitepress/components/DataFlowAnimator.vue'
 
 ## Interactive Pipeline
 
-The interactive visualization below shows the high-level 8-stage signal
-pipeline: Query, Score, Route, Compose, Act, Verify, Write, React. Use the
-Play/Pause controls to animate the flow, or step through one stage at a time.
-Click any stage for its description.
+The interactive visualization below steps through roko's eight-stage
+workflow, Query, Score, Route, Compose, Act, Verify, Write, React, as one try
+of a plan task runs it. Use the Play/Pause controls to animate the flow, or
+step through one stage at a time. Click any stage for its description.
 
 <ClientOnly>
   <DataFlowAnimator />
@@ -81,102 +81,94 @@ plan, shows it, and asks before running it.
 
 ### Phase 2: Execution and Verification
 
+The Graph engine (roko-graph) runs the plan's task graph and owns each task's
+retries, but it knows nothing of agents or checks: roko-cli's
+`GraphTaskDispatcher` runs each try for it (`graph_task_dispatch.rs`).
+
 ```mermaid
 sequenceDiagram
-    participant CLI as PlanRunner<br/>(roko-cli)
-    participant Graph as GraphEngine<br/>(roko-graph)
-    participant Router as CascadeRouter<br/>(roko-learn)
-    participant Compose as SystemPromptBuilder<br/>(roko-compose)
-    participant Agent as AgentDispatcher<br/>(roko-agent)
-    participant Gate as Verify steps<br/>(roko-gate)
-    participant Store as FileSubstrate<br/>(roko-fs)
-    participant Learn as Feedback<br/>(roko-learn)
+    participant Run as Plan run<br/>(roko-cli)
+    participant Engine as GraphEngine, TaskExecutorCell<br/>(roko-graph)
+    participant Dispatch as GraphTaskDispatcher<br/>(roko-cli)
+    participant Agent as Agent<br/>(roko-agent)
+    participant Checks as Verify steps<br/>(roko-gate)
+    participant Records as Run records<br/>(.roko/)
 
-    CLI->>Graph: Load plan DAG, build execution graph
-    Note right of Graph: Topological sort into<br/>parallel waves
+    Run->>Engine: The plan as a graph: a TaskExecutorCell per task
+    Note right of Engine: A task starts once the tasks it<br/>depends on have settled, as many<br/>at once as the run allows
 
-    loop For each task in wave order
-        Graph->>Router: Select model for task
-        Router-->>Graph: model + provider
+    loop Each try of each task
+        Engine->>Dispatch: One try of the task
+        Note right of Dispatch: Admit it against the budgets,<br/>check out its worktree, route it<br/>on the model ladder, build its<br/>prompt (Agent Dispatch, below)
 
-        Graph->>Compose: Build 9-layer system prompt
-        Compose-->>Graph: Assembled prompt
-
-        Graph->>Agent: Dispatch to LLM provider
+        Dispatch->>Agent: Run the agent in the task's checkout
         Note right of Agent: Tool loop: read, write,<br/>run commands
+        Agent-->>Dispatch: Changes in the checkout
 
-        Agent-->>Graph: Code changes + output
+        Dispatch->>Checks: Run the task's checks
+        Note right of Checks: Its verify steps, then the<br/>workspace's [[gates.rungs]]
+        Checks-->>Dispatch: Pass or fail, and the output
 
-        Graph->>Gate: Run the task's checks
-        Note right of Gate: Its verify steps, then the<br/>workspace's [[gates.rungs]]
+        Dispatch->>Records: The attempt's verdict (attempts.jsonl) and episode
+        Note right of Records: Then the learners: router outcome,<br/>gate thresholds, efficiency, and<br/>playbooks and knowledge from a pass
 
         alt Checks passed
-            Gate-->>Graph: PASS
-            Graph->>Store: Checkpoint state
-            Graph->>Learn: Record episode, update router
+            Dispatch-->>Engine: Passed: accepted onto the plan branch
+            Engine->>Records: Checkpoint the task's output (.roko/state/graph/)
         else A check failed
-            Gate-->>Graph: FAIL + the failing output
-            Note right of Graph: Retry the task: the next try's<br/>prompt carries the failure, and<br/>the model ladder may climb a rung
+            Dispatch-->>Engine: Verify error
+            Note right of Engine: Retry up to the task's max_retries:<br/>the next try's prompt carries the<br/>failure, and the model ladder may<br/>climb a rung
         end
     end
 
-    Graph-->>CLI: Plan complete
-    CLI->>Store: Final state checkpoint
+    Engine-->>Run: Every task settled
+    Run->>Run: The plan's check ([meta] verify) on the integrated result
+    Note right of Run: A failure goes back to the tasks<br/>whose files it names. Once it passes,<br/>the plan branch is delivered into<br/>the run's batch branch
 ```
 
 ---
 
 ## 2. Agent Dispatch {#agent-dispatch}
 
-A single agent task dispatch, showing the internal pipeline from model
-selection through the tool loop to output.
+One try of a plan task, from the moment the Graph engine asks for it to the
+agent's output: the phases `graph_task_dispatch/try_run.rs` runs in order.
 
 ```mermaid
 sequenceDiagram
-    participant Runner as PlanRunner
-    participant Router as CascadeRouter<br/>(roko-learn)
-    participant Health as HealthRegistry<br/>(roko-learn)
+    participant Cell as TaskExecutorCell<br/>(roko-graph)
+    participant Dispatch as GraphTaskDispatcher<br/>(roko-cli)
+    participant Router as Model ladder, router<br/>(roko-cli, roko-learn)
+    participant Prompt as Prompt builder<br/>(roko-cli)
     participant Compose as SystemPromptBuilder<br/>(roko-compose)
-    participant Neuro as KnowledgeStore<br/>(roko-neuro)
-    participant Daimon as DaimonState<br/>(roko-daimon)
-    participant Playbook as PlaybookStore<br/>(roko-learn)
-    participant Dispatch as AgentDispatcher<br/>(roko-agent)
-    participant Safety as SafetyLayer<br/>(roko-agent)
+    participant Agent as Agent<br/>(roko-agent)
+    participant Tools as ToolDispatcher<br/>(roko-agent)
 
-    Runner->>Health: Filter unhealthy providers
-    Health-->>Runner: Healthy provider set
+    Cell->>Dispatch: One try of the task
+    Note right of Dispatch: Admit it: a paused run holds it, and<br/>the day's, the plan's and the task's<br/>budgets and its role must allow it.<br/>Check out its worktree: a retry<br/>continues its predecessor's work
+    Note right of Dispatch: The attempt opens before the prompt<br/>is built, so a crash leaves an<br/>attempt that a resume settles
 
-    Runner->>Router: Select model (Static/Confidence/UCB)
-    Note right of Router: Maturity stages:<br/>0-49 obs: Static<br/>50-199: Confidence<br/>200+: UCB bandit
-    Router-->>Runner: Selected model + provider
+    Dispatch->>Router: Route the try
+    Note right of Router: --model or the task's model_hint wins.<br/>Otherwise [routing.ladder], on by default:<br/>the tier's start rung, one rung up after<br/>two agent-blamed failures. The cascade<br/>router's pick is logged beside it, and<br/>routes when the ladder is off. With<br/>[daimon] enabled (off by default),<br/>affect shifts the router's tier
+    Router-->>Dispatch: Model and provider
 
-    Runner->>Daimon: Read affect state
-    Note right of Daimon: 3 timescales:<br/>fast emotion, medium mood,<br/>slow temperament
-    Daimon-->>Runner: DispatchModulation<br/>(temperature, turn budget, exploration)
+    Dispatch->>Prompt: Build the prompt for the task's role
+    Note right of Prompt: Gathers the files in scope, the<br/>verify commands, upstream outputs,<br/>and the knowledge and playbooks<br/>that match the task
+    Prompt->>Compose: The role's sections
+    Note right of Compose: Rendered in layers: role identity,<br/>conventions, domain context, active<br/>signals, the task, the last try's gate<br/>feedback, tool instructions, learned<br/>techniques, anti-patterns, affect<br/>guidance
+    Compose-->>Prompt: System prompt
+    Prompt-->>Dispatch: System and user prompt, cut to the role's token budget
 
-    Runner->>Neuro: Query relevant knowledge
-    Neuro-->>Runner: Matching entries (fact, insight, heuristic)
-
-    Runner->>Playbook: Query matching playbooks
-    Playbook-->>Runner: Top when/then patterns
-
-    Runner->>Compose: Build 9-layer prompt
-    Note right of Compose: L1 Role / L2 Conventions<br/>L3 Domain / L4 Task<br/>L5 Feedback / L6 Anti-patterns<br/>L7 Playbooks / L8 Knowledge<br/>L9 Affect context
-    Compose-->>Runner: Assembled system prompt
-
-    Runner->>Safety: Check tool policy for role
-    Safety-->>Runner: Allowed tool set
-
-    Runner->>Dispatch: Send prompt + tools to provider
-    Note right of Dispatch: Tool loop with safety<br/>enforcement on each call
-
+    Dispatch->>Agent: Run the agent under the watchdog
     loop Tool calls
-        Dispatch->>Safety: Validate tool request
-        Safety-->>Dispatch: Allow or deny
-        Dispatch->>Dispatch: Execute tool
+        Agent->>Tools: A tool call
+        Tools->>Tools: The role's tool policy, the safety<br/>hooks, the shell-command policy
+        Tools-->>Agent: Its result, or a refusal
     end
+    Note right of Agent: The Claude CLI runs its own tool loop,<br/>and its PreToolUse hook applies the<br/>same shell policy. A provider that<br/>fails or rate-limits the call fails<br/>over to the next candidate, in the try
+    Agent-->>Dispatch: Output, spend, changes in the checkout
 
-    Dispatch-->>Runner: Agent output + code changes
+    Dispatch->>Dispatch: Verify, settle the attempt, tell the<br/>learners (Gate Validation, below)
+    Dispatch-->>Cell: Passed, or a verify error for the cell to retry
 ```
 
 ---
@@ -268,7 +260,7 @@ sequenceDiagram
     Daimon-->>Neuro: Retrieval bias adjustment
 
     Neuro-->>Compose: Ranked knowledge entries
-    Note right of Compose: Entries become Layer 8<br/>of the 9-layer prompt
+    Note right of Compose: Entries join the task<br/>context's domain notes
 
     Compose->>Compose: Token-budget the knowledge
     Note right of Compose: Truncate to fit within<br/>available token budget.<br/>High-tier entries prioritized.

@@ -2330,12 +2330,12 @@ pub struct ResourcesConfig {
     #[serde(default = "ResourcesConfig::default_log_rotation_max_mb")]
     pub log_rotation_max_mb: u64,
 
-    /// Maximum age in seconds before an idle worktree is reclaimed.
-    ///
-    /// Worktrees that have not been touched for longer than this threshold are
-    /// eligible for age-based cleanup via `reclaim_idle`.  Applies at both
-    /// startup (orphan detection) and during periodic TTL-based eviction.
-    /// Default: 86400 (24 hours).
+    /// How long, in seconds, an attempt checkout that a later run set aside
+    /// (`.roko/worktrees/attempt-<id>-<run>`) stays untouched before a plan
+    /// run's start removes it (bug-f6d1a3). Only one with no uncommitted
+    /// changes, made by a run no current plan checkpoint names, goes; its
+    /// branch goes with it unless the branch holds work no other branch has.
+    /// `0` keeps them. Default: 86400 (24 hours).
     #[serde(default = "ResourcesConfig::default_worktree_max_age_secs")]
     pub worktree_max_age_secs: u64,
 }

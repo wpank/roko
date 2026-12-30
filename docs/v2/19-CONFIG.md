@@ -816,7 +816,7 @@ set -- operator and author intent always take precedence.
 | `warn_disk_mb` | u64 | `5120` | Warning threshold (MB); execution continues |
 | `target_max_age_days` | u64 | `3` | Age past which `roko doctor disk` reports a worktree's `target/` directory as stale |
 | `log_rotation_max_mb` | u64 | `100` | Max size of JSONL logs before rotation |
-| `worktree_max_age_secs` | u64 | `86400` | Max worktree age before forced cleanup |
+| `worktree_max_age_secs` | u64 | `86400` | How long an attempt checkout a later run set aside (`attempt-<id>-<run>`) stays untouched before a plan run's start removes it: clean ones only, its branch kept when that holds work no other branch has; `0` keeps them |
 
 **Restart required** for disk thresholds.
 

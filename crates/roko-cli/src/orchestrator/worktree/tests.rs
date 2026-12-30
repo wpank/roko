@@ -2488,6 +2488,140 @@ async fn a_new_run_sets_aside_the_checkouts_another_run_kept() {
     );
 }
 
+/// bug-f6d1a3: the attempt checkouts a later run set aside go once nothing
+/// touched them for the maximum age, and only the clean ones of a run that
+/// neither starts now nor is named by a plan's current checkpoint. Each one's
+/// branch goes with it when another branch holds the branch's tip, and stays
+/// when it holds work no other branch has. An attempt's own checkout is
+/// never one of them.
+#[tokio::test]
+async fn set_aside_checkouts_go_once_old_and_clean() {
+    let Some((_tmp, first_run)) = make_manager() else {
+        return;
+    };
+    let worktrees_root = first_run.config.worktrees_root.clone();
+    let repo = first_run.config.repo_root.clone();
+    first_run.begin_plan_run("plan", "run-1").await.unwrap();
+    let tasks = ["clean", "committed", "dirty", "young"];
+    let mut kept = Vec::new();
+    for task in tasks {
+        kept.push(first_run.create_for_attempt("plan", task, 0).await.unwrap());
+    }
+    std::fs::write(kept[1].path.join("work.txt"), "work\n").unwrap();
+    git_in(&kept[1].path, &["add", "work.txt"]);
+    git_in(&kept[1].path, &["commit", "-m", "work no other branch has"]);
+    std::fs::write(kept[2].path.join("unsaved.txt"), "unsaved\n").unwrap();
+    // run-2 starts the plan over and sets run-1's checkouts aside.
+    let second_run = manager_with_worktrees_root(&first_run, worktrees_root.clone());
+    second_run.begin_plan_run("plan", "run-2").await.unwrap();
+    let mut own = Vec::new();
+    for task in tasks {
+        own.push(
+            second_run
+                .create_for_attempt("plan", task, 0)
+                .await
+                .unwrap(),
+        );
+    }
+    let aside: Vec<PathBuf> = kept
+        .iter()
+        .map(|handle| worktrees_root.join(format!("{}-run1", handle.id)))
+        .collect();
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+    for path in aside
+        .iter()
+        .take(3)
+        .chain(own.iter().map(|handle| &handle.path))
+    {
+        let admin = read_gitdir(path).unwrap();
+        for touched in [
+            path.clone(),
+            admin.clone(),
+            admin.join("index"),
+            admin.join("HEAD"),
+        ] {
+            std::fs::File::open(&touched)
+                .and_then(|file| file.set_modified(old))
+                .unwrap();
+        }
+    }
+    let later = manager_with_worktrees_root(&first_run, worktrees_root);
+    let max_age = Duration::from_secs(3600);
+
+    // While run-1 starts again, or a current checkpoint names it, its
+    // checkouts may still be used.
+    let starting = later.remove_set_aside_checkouts(max_age, "run-1").await;
+    let graph = repo.join(".roko/state/graph/plan");
+    std::fs::create_dir_all(&graph).unwrap();
+    let checkpoint = serde_json::json!({ "run_id": "run-1", "status": "interrupted" });
+    std::fs::write(graph.join("checkpoint.json"), checkpoint.to_string()).unwrap();
+    let resumable = later.remove_set_aside_checkouts(max_age, "run-3").await;
+    for outcomes in [&starting, &resumable] {
+        assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+        assert!(
+            outcomes
+                .iter()
+                .all(|checkout| checkout.kept.as_deref() == Some("its run run-1 may still use it")),
+            "{outcomes:?}"
+        );
+    }
+
+    // Once run-2's checkpoint is the plan's, they go by age and state.
+    let checkpoint = serde_json::json!({ "run_id": "run-2", "status": "succeeded" });
+    std::fs::write(graph.join("checkpoint.json"), checkpoint.to_string()).unwrap();
+    let outcomes = later.remove_set_aside_checkouts(max_age, "run-3").await;
+    let outcome = |path: &Path| {
+        outcomes
+            .iter()
+            .find(|checkout| checkout.path == path)
+            .unwrap_or_else(|| panic!("no outcome for {}: {outcomes:?}", path.display()))
+            .clone()
+    };
+    let branch_exists = |branch: &str| {
+        StdCommand::new("git")
+            .current_dir(&repo)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let clean = outcome(&aside[0]);
+    assert_eq!(clean.kept, None, "{clean:?}");
+    assert!(!clean.branch_kept, "{clean:?}");
+    assert!(!aside[0].exists());
+    assert!(!branch_exists(&format!("{}-run1", kept[0].branch)));
+    let committed = outcome(&aside[1]);
+    assert_eq!(committed.kept, None, "{committed:?}");
+    assert!(committed.branch_kept, "{committed:?}");
+    assert!(!aside[1].exists());
+    assert!(branch_exists(&format!("{}-run1", kept[1].branch)));
+    assert_eq!(
+        outcome(&aside[2]).kept.as_deref(),
+        Some("it has uncommitted changes")
+    );
+    assert!(aside[2].join("unsaved.txt").exists());
+    let young = outcome(&aside[3]);
+    assert!(
+        young
+            .kept
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("it was touched")),
+        "{young:?}"
+    );
+    assert!(aside[3].exists());
+    // run-2's own checkouts, old as they are, are not set aside ones.
+    assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+    for handle in &own {
+        assert!(handle.path.exists(), "{}", handle.path.display());
+    }
+}
+
 /// bug-e998be: when the attempt's branch is still checked out somewhere roko
 /// cannot set aside (here a checkout someone moved by hand without renaming
 /// its branch), the refusal says where, that roko deleted nothing, and gives

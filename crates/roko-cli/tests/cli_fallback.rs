@@ -407,6 +407,7 @@ fn a_read_only_view_creates_no_day_log_file() {
     for view in [
         &["status"][..],
         &["plan", "list"],
+        &["plan", "status"],
         &["show"],
         &["learn", "all"],
     ] {

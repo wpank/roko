@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-17
-updated = 2026-12-17
+updated = 2026-12-30
 last_verified = 2026-12-17
 last_verified_rev = "c5fcf7fbf"
 source = "find-026cb8 red test (refactor round 2, R2-16 decide, 2026-12-17)"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = ["find-026cb8"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn check_secrets_still_checks_and_names_the_command_that_replaces_it' crates/roko-cli/tests && cargo test -p roko-cli --test config_secrets check_secrets_still_checks_and_names_the_command_that_replaces_it"
+superseded = "2026-12-30: eb7275b7a removed the config check-secrets alias (kept one release, find-026cb8) with its test; verify 2 runs the same config with a ${VAR} reference through config secrets check"
+superseded_by = "eb7275b7a"
+
+[[verify]]
+command = "grep -qw 'fn secrets_check_reports_which_config_references_are_set' crates/roko-cli/tests/config_secrets.rs && cargo test -p roko-cli --test config_secrets secrets_check_reports_which_config_references_are_set"
 
 [closed]
 at = 2026-12-17

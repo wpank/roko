@@ -8,7 +8,7 @@ severity = "p3"
 goal = "tooling"
 subsystem = ["roko-cli/plan-status", "roko-cli/graph_checkpoint"]
 created = 2026-09-29
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "dogfood:tmp/dogfood/2026-09-28-portal-programme-continuation.md"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn plan_status_reports_interrupted_and_cancelled_checkpoints' crates/roko-cli/ && cargo test -p roko-cli --bin roko plan_status_reports_interrupted_and_cancelled_checkpoints"
+superseded = "2026-12-30: 63b9c6480 replaced plan_status_label with the run-state vocabulary roko status uses, and its test with plan_status_view's; verify 2 names that test"
+superseded_by = "63b9c6480"
+
+[[verify]]
+command = "grep -qw 'fn plan_status_json_reads_the_runs_state_in_status_words' crates/roko-cli/src/plan_status_view.rs && cargo test -p roko-cli --lib -- plan_status_view::tests::plan_status_json_reads_the_runs_state_in_status_words"
 
 [closed]
 at = 2026-10-01

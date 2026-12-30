@@ -116,6 +116,10 @@ apps/portal/out/
 # demo-app build output (embedded by rust-embed at compile time)
 demo/demo-app/dist/
 
+# docs site build output and dev cache (`npm run docs:build` / `docs:dev` in docs/v3)
+docs/v3/.vitepress/dist/
+docs/v3/.vitepress/cache/
+
 # Playwright per-run artifacts (keep tracked captures under pw-captures if desired)
 demo/demo-app/test-results/**/
 

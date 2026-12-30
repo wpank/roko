@@ -7,7 +7,9 @@
 
 **Source:** `crates/roko-learn/src/skill_library.rs`
 
-**Persistence:** `.roko/learn/skills.json`
+> `SkillLibrary`, the store this page describes, had no production caller and
+> was deleted on 2026-12-30 (find-2630b0). `Skill`, `SkillUpdate` and `evolve_skills` remain;
+> no dispatch path hands skills to a prompt.
 
 **Academic basis:** Wang, G., Xie, Y., Jiang, Y., Mandlekar, A., Xiao, C.,
 Zhu, Y., Fan, L., & Anandkumar, A. (2023). *Voyager: An Open-Ended Embodied

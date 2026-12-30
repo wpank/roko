@@ -927,70 +927,6 @@ impl PlaybookStore {
             .collect())
     }
 
-    /// Match playbooks and reject strategies that conflict with active rules.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if persisted playbooks cannot be read.
-    pub async fn match_with_rules(
-        &self,
-        task_description: &str,
-        rules: &crate::playbook_rules::PlaybookRules,
-        limit: usize,
-    ) -> io::Result<Vec<Playbook>> {
-        use crate::playbook_rules::MatchContext;
-
-        let words = normalized_words(task_description);
-        let files = words
-            .iter()
-            .filter(|word| word.contains('/') || word.contains('.'))
-            .cloned()
-            .collect();
-        let ctx = MatchContext {
-            files,
-            tags: words.into_iter().collect(),
-            category: None,
-            error_signature: None,
-            role: "implementer".into(),
-        };
-        let selected_rules = rules.select(&ctx, usize::MAX);
-        let confidence = if selected_rules.is_empty() {
-            1.0
-        } else {
-            selected_rules
-                .iter()
-                .map(|rule| rule.confidence)
-                .sum::<f64>()
-                / selected_rules.len() as f64
-        };
-        let mut matched = self
-            .match_playbooks(task_description, usize::MAX)
-            .await?
-            .into_iter()
-            .filter(|playbook| {
-                !selected_rules
-                    .iter()
-                    .any(|rule| playbook_conflicts(playbook, &rule.body))
-            })
-            .map(|playbook| {
-                let overlap = keyword_overlap(
-                    playbook.when_pattern.as_deref().unwrap_or_default(),
-                    task_description,
-                );
-                let score = overlap * playbook.success_rate().unwrap_or(0.5) * confidence;
-                (score, playbook)
-            })
-            .collect::<Vec<_>>();
-        matched.sort_by(|(score_a, a), (score_b, b)| {
-            score_b.total_cmp(score_a).then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(matched
-            .into_iter()
-            .take(limit)
-            .map(|(_, playbook)| playbook)
-            .collect())
-    }
-
     async fn rank_playbooks(&self, query: &str) -> io::Result<Vec<Playbook>> {
         let query = normalize_query(query);
         let query_terms = tokenize(&query);
@@ -1334,39 +1270,6 @@ fn normalized_words(text: &str) -> HashSet<String> {
     .filter(|word| !word.is_empty())
     .map(str::to_lowercase)
     .collect()
-}
-
-fn playbook_conflicts(playbook: &Playbook, rule_body: &str) -> bool {
-    let body = rule_body.to_lowercase();
-    let strategy = std::iter::once(playbook.goal.as_str())
-        .chain(
-            playbook
-                .steps
-                .iter()
-                .flat_map(|step| [step.description.as_str(), step.action_kind.as_str()]),
-        )
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    for marker in ["avoid ", "do not use ", "never use "] {
-        let Some(start) = body.find(marker) else {
-            continue;
-        };
-        let forbidden = body[start + marker.len()..]
-            .split(|character: char| !character.is_alphanumeric() && character != '_')
-            .next()
-            .unwrap_or_default();
-        if !forbidden.is_empty()
-            && strategy.split_whitespace().any(|word| {
-                word.trim_matches(|character: char| {
-                    !character.is_alphanumeric() && character != '_'
-                }) == forbidden
-            })
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn normalize_query(text: &str) -> String {

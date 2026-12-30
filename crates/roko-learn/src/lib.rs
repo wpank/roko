@@ -40,7 +40,7 @@
 //!
 //! Other crates: [`conductor`] (roko-conductor),
 //! [`pattern_discovery`] (roko-dreams, roko-neuro),
-//! [`hdc_clustering`] (roko-neuro), [`skill_library`] (prompting, roko-compose).
+//! [`hdc_clustering`] (roko-neuro), [`skill_library`] (roko-compose's prompt builders, the TUI).
 //!
 //! Internal helpers: [`bandits`] (the EWC regularizer LinUCB's arms carry),
 //! [`bayesian_confidence`], [`calibration_policy`], [`pareto`], [`verdict_scorer`],

@@ -2,7 +2,7 @@
 id = "bug-19ced9"
 kind = "bug"
 title = "work.py verify passes a cargo test step that runs no test, and 73 done items' verifies name tests that are gone"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/work"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "9cb8841da"
 source = "tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-01"
 discovered_from = "round 4 test-quality audit (2026-12-30), finding TQ-01"
 anchors = ["tools/work.py::run_verify", "tools/work.py::stale_cargo_steps", "tools/work.py::cmd_verify", "tools/work.py::cmd_close", "tools/test_work.py"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-de8fdc", "bug-0b7201"], 
 
 [[verify]]
 command = "grep -qw 'def test_a_cargo_test_step_that_runs_no_test_fails_the_verify' tools/test_work.py && grep -qw 'def test_close_and_check_refuse_a_verify_whose_test_is_gone' tools/test_work.py && grep -qw 'def test_sync_refuses_a_verify_that_names_no_test' tools/test_work.py && python3 tools/test_work.py -k test_a_cargo_test_step_that_runs_no_test_fails_the_verify -k test_close_and_check_refuse_a_verify_whose_test_is_gone -k test_sync_refuses_a_verify_that_names_no_test -k test_each_cargo_test_step_counts_the_tests_its_own_output_reports"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:23:39Z"
+commit = "9cb8841da"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "baf1ef6df, 1cffc4c1a and 9cb8841da. tools/work.py: a whole verify run puts a generated cargo shim first on PATH that marks each cargo invocation output, and a cargo test or nextest step whose test summaries report no test run fails it (--no-run and --doc exempt); a step that names a test, --test target or package the source no longer has fails verify without cargo, settles retire-verify, makes close refuse and sync report a conflict, and check reports a done item live verify, naming retire-verify. Then the 73 stale entries of 70 done items were retired by the commits that removed what they name (39 commits; 4 never worked and are retired by this item), and 27 got a [[verify]] that names where the behaviour is now. Red first: the new tests fail on c95f4bfc7 work.py. Through rcargo, run_verify on cargo test -p roko-core --lib with a filter that matches nothing returns 1 (a cargo test step ran no test) and on a real test 0; work.py verify bug-0b7201 prints RETIRED for verify 1 and PASS for verify 2. All 27 re-points were run: 45 lib tests over 7 crates, 3 bin, 1 runner_integration, 2 builtin_handlers, bug-c63cca ten, 0 failed; bug-0e081d probe left TMPDIR empty. check: 0 problems; unittest discover over tools: 161 OK. The verify passes."
 +++
 
 ## Problem

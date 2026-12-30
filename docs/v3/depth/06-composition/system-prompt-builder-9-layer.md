@@ -290,34 +290,16 @@ For a typical 20-plan run with 80 agent spawns:
 
 ## 5. Wiring into Orchestration
 
-The SystemPromptBuilder is wired through `RoleSystemPromptSpec`:
+The SystemPromptBuilder is wired through `RoleSystemPromptSpec`
+(`crates/roko-compose/src/role_prompts.rs`). `RoleSystemPromptSpec::new(role,
+task_context, tool_csv)` and its `with_*` setters (surface, model hint, skills,
+playbooks, pheromones, gate feedback, affect state) collect a role's inputs;
+`build()`, `build_with_token_budget()`, `compose_with_budget()` and
+`compose_build_with_budget()` render the prompt.
 
-```rust
-pub struct RoleSystemPromptSpec {
-    pub role: AgentRole,
-    pub builder: SystemPromptBuilder,
-}
-
-impl RoleSystemPromptSpec {
-    pub fn build_with_context_window(&self, context_window: usize) -> String
-    pub fn compose_with_budget(&self, budget: &PromptBudget) -> String
-}
-```
-
-In the runner event loop, the orchestrator builds the system prompt for each
-agent spawn:
-
-```rust
-let spec = RoleSystemPromptSpec::for_role(task.role)
-    .with_conventions(&conventions)
-    .with_domain(&domain_context)
-    .with_task_context(&task_toml, &brief, &gate_errors)
-    .with_tools(&tool_defs)
-    .with_anti_patterns(&playbook_rules)
-    .with_affect(&daimon_state);
-
-let system_prompt = spec.build_with_context_window(model_context_window);
-```
+Graph dispatch builds each attempt's system prompt in
+`crates/roko-cli/src/dispatch/prompt_builder.rs`, through
+`compose_build_from_sections_with_budget_and_composer`.
 
 ---
 

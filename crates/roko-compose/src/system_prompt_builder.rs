@@ -33,7 +33,7 @@
 //!
 //! Anti-pattern #8: **no `std::fs`**. All content arrives via builder methods.
 
-use crate::budget::{PromptBudget, adaptive_budget_for};
+use crate::budget::PromptBudget;
 use crate::prompt::estimate_tokens;
 use crate::prompt::{
     AttentionBidder, CacheLayer, Placement, PromptComposer, PromptSection, SectionPriority,
@@ -42,7 +42,7 @@ use crate::token_counter::TokenCounter;
 use crate::{ContextChunk, GateFeedback, PadState};
 use roko_core::tool::ToolDef;
 use roko_core::traits::Score as ScoreFn;
-use roko_core::{AgentRole, Budget, Compose, Context, Result, Signal};
+use roko_core::{Budget, Compose, Context, Result, Signal};
 use roko_learn::playbook::Playbook;
 use roko_learn::section_effect::{PriorityChange, SectionEffectivenessRegistry};
 use roko_learn::skill_library::Skill;
@@ -245,16 +245,6 @@ impl SystemPromptBuilder {
         self
     }
 
-    /// Add pre-rendered retry feedback from a caller-owned parser.
-    #[must_use]
-    pub fn with_gate_feedback_text(mut self, feedback: impl Into<String>) -> Self {
-        let feedback = normalize_owned(feedback);
-        if !feedback.is_empty() {
-            self.gate_feedback.push(feedback);
-        }
-        self
-    }
-
     /// Set layer 5: tool instructions (available tools and usage guidance).
     #[must_use]
     pub fn with_tools(mut self, tools: impl Into<String>) -> Self {
@@ -346,17 +336,6 @@ impl SystemPromptBuilder {
     #[must_use]
     pub const fn with_budget_profile(mut self, budget_profile: PromptBudget) -> Self {
         self.budget_profile = Some(budget_profile);
-        self
-    }
-
-    /// Apply model-context-aware section caps for the given role.
-    #[must_use]
-    pub fn with_adaptive_budget_profile(
-        mut self,
-        role: AgentRole,
-        context_window_tokens: usize,
-    ) -> Self {
-        self.budget_profile = Some(adaptive_budget_for(role, context_window_tokens));
         self
     }
 
@@ -1517,7 +1496,7 @@ const fn cache_marker(layer: CacheLayer) -> Option<&'static str> {
 mod tests {
     use super::*;
     use roko_core::tool::{ToolCategory, ToolPermission};
-    use roko_core::{Budget, Context, Kind, Score};
+    use roko_core::{AgentRole, Budget, Context, Kind, Score};
     use roko_learn::playbook::{Playbook, PlaybookStep};
     use roko_learn::section_effect::SectionEffectivenessRegistry;
     use roko_learn::skill_library::Skill;

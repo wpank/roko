@@ -270,18 +270,10 @@ each task type over time.
 
 ---
 
-## 6. HDC Deduplication
+## 6. Duplicate Sections
 
-The PromptComposer supports HDC fingerprint-based deduplication:
-
-```rust
-pub fn with_hdc_dedup(mut self, threshold: f64) -> Self
-```
-
-When enabled, candidates with Hamming distance below the threshold (default
-0.15) are treated as near-duplicates. The highest-scored duplicate is kept;
-others are excluded. This prevents cluster domination where 15 near-identical
-entries about the same topic consume the entire budget.
+The PromptComposer does not deduplicate candidates: near-identical sections all
+enter the auction, and only the token budget limits how many of them win.
 
 ---
 

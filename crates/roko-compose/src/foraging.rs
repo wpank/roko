@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::{ContextChunk, ContextSource, TaskInput};
+use crate::{ContextChunk, ContextSource};
 
 /// Calibrated gain-curve parameters for one context source.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,37 +161,6 @@ pub fn social_foraging_boost(
     }
 }
 
-/// Estimate whether the retrieved context is sufficient for the task.
-#[must_use]
-pub fn estimate_context_sufficiency(retrieved_chunks: &[ContextChunk], task: &TaskInput) -> f64 {
-    let mut task_terms = tokenize(&task.title);
-    if let Some(description) = &task.description {
-        task_terms.extend(tokenize(description));
-    }
-    for file in &task.files {
-        task_terms.extend(tokenize(file));
-    }
-    for symbol in &task.symbols {
-        task_terms.extend(tokenize(symbol));
-    }
-
-    if task_terms.is_empty() {
-        return 0.0;
-    }
-
-    let covered = task_terms
-        .iter()
-        .filter(|term| {
-            retrieved_chunks.iter().any(|chunk| {
-                let content = chunk.content.to_ascii_lowercase();
-                content.contains(term.as_str())
-            })
-        })
-        .count();
-
-    covered as f64 / task_terms.len() as f64
-}
-
 /// Stop when either the MVT ratio falls below 1.0 or sufficiency is high enough.
 #[must_use]
 pub fn should_stop_searching(mvt_ratio: f64, sufficiency: f64, sufficiency_threshold: f64) -> bool {
@@ -242,13 +211,6 @@ fn context_chunk_identifier(chunk: &ContextChunk) -> Option<String> {
         ContextSource::PriorTaskOutput { task_id } => Some(task_id.clone()),
         _ => None,
     }
-}
-
-fn tokenize(text: &str) -> Vec<String> {
-    text.split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(|token| token.to_ascii_lowercase())
-        .collect()
 }
 
 #[cfg(test)]

@@ -18,7 +18,6 @@ use crate::ContextChunk;
 use crate::GateFeedback;
 use crate::PadState;
 use crate::budget::{Complexity, REFERENCE_CONTEXT_WINDOW_TOKENS, adjusted_adaptive_budget_for};
-use crate::prompt::estimate_tokens;
 use crate::prompt::{
     COMPOSITION_MANIFEST_TAG, CompositionManifest, ContextStrategy, PromptBuild, PromptComposer,
     PromptSection, SectionPriority,
@@ -28,14 +27,12 @@ use crate::role_identity::{PromptSurface, surface_identity_for};
 use crate::scorer::{GoalDirectedHeuristicScorer, SectionScorer};
 use crate::system_prompt_builder::SystemPromptBuilder;
 use crate::token_counter::TokenCounter;
-use roko_core::error::{Result, RokoError};
+use roko_core::error::Result;
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{AgentRole, Budget, Compose, Context, ManifestError};
 use roko_core::{PolicyProvenance, PromptPolicy, PromptSectionSource, RolePolicyManifest};
 use roko_learn::playbook::Playbook;
-use roko_learn::section_effect::SectionEffectivenessRegistry;
 use roko_learn::skill_library::Skill;
-use tracing::warn;
 
 /// Default conventions appended to every constructed system prompt.
 pub const DEFAULT_CONVENTIONS_SUFFIX: &str = "\
@@ -469,20 +466,6 @@ impl RoleSystemPromptSpec {
         self
     }
 
-    /// Apply one complexity band to the shared role-budget profile.
-    #[must_use]
-    pub const fn with_complexity(mut self, complexity: Complexity) -> Self {
-        self.complexity = complexity;
-        self
-    }
-
-    /// Apply the selected model's context window to prompt section caps.
-    #[must_use]
-    pub const fn with_context_window(mut self, context_window_tokens: usize) -> Self {
-        self.context_window_tokens = context_window_tokens;
-        self
-    }
-
     /// Enable cache-marker emission in the underlying builder.
     #[must_use]
     pub const fn with_cache_markers(mut self) -> Self {
@@ -529,10 +512,7 @@ impl RoleSystemPromptSpec {
         out
     }
 
-    fn builder_with_section_effectiveness(
-        &self,
-        section_effectiveness: Option<&SectionEffectivenessRegistry>,
-    ) -> SystemPromptBuilder {
+    fn builder(&self) -> SystemPromptBuilder {
         let plan_task = self.surface == PromptSurface::PlanTask;
         let mut builder = SystemPromptBuilder::new(surface_identity_for(self.surface, self.role))
             .with_conventions(self.conventions_text())
@@ -559,9 +539,6 @@ impl RoleSystemPromptSpec {
             builder = builder.with_model_hint(hint);
         }
 
-        if let Some(registry) = section_effectiveness {
-            builder = builder.with_section_effectiveness(format!("{:?}", self.role), registry);
-        }
         if !self.relevant_skills.is_empty() {
             builder = builder.with_skills(&self.relevant_skills);
         }
@@ -603,7 +580,7 @@ impl RoleSystemPromptSpec {
     /// Build the raw prompt text via [`SystemPromptBuilder`].
     #[must_use]
     pub fn build(&self) -> String {
-        self.builder_with_section_effectiveness(None).build()
+        self.builder().build()
     }
 
     /// Build the prompt text fitted to `token_budget` tokens as `counter`
@@ -611,36 +588,15 @@ impl RoleSystemPromptSpec {
     /// that does not fit is cut (`SystemPromptBuilder::build_with_counter`).
     #[must_use]
     pub fn build_with_token_budget(&self, token_budget: usize, counter: &TokenCounter) -> String {
-        self.builder_with_section_effectiveness(None)
+        self.builder()
             .with_token_budget(token_budget)
             .build_with_counter(counter)
-    }
-
-    /// Build the raw prompt text with learned section-effectiveness applied.
-    #[must_use]
-    pub fn build_with_section_effectiveness(
-        &self,
-        section_effectiveness: &SectionEffectivenessRegistry,
-    ) -> String {
-        self.builder_with_section_effectiveness(Some(section_effectiveness))
-            .build()
     }
 
     /// Build structured prompt sections via [`SystemPromptBuilder`].
     #[must_use]
     pub fn build_sections(&self) -> Vec<PromptSection> {
-        self.builder_with_section_effectiveness(None)
-            .build_sections()
-    }
-
-    /// Build structured prompt sections with learned section-effectiveness applied.
-    #[must_use]
-    pub fn build_sections_with_section_effectiveness(
-        &self,
-        section_effectiveness: &SectionEffectivenessRegistry,
-    ) -> Vec<PromptSection> {
-        self.builder_with_section_effectiveness(Some(section_effectiveness))
-            .build_sections()
+        self.builder().build_sections()
     }
 
     /// Compose the section form under a token budget using [`PromptComposer`].
@@ -688,30 +644,6 @@ impl RoleSystemPromptSpec {
         self.compose_build_from_sections_with_budget_and_composer(sections, token_budget, composer)
     }
 
-    /// Compose with learned section-effectiveness and return selection metadata.
-    pub fn compose_build_with_budget_and_section_effectiveness(
-        &self,
-        token_budget: usize,
-        section_effectiveness: &SectionEffectivenessRegistry,
-    ) -> Result<PromptBuild> {
-        self.compose_build_with_budget_section_effectiveness_and_composer(
-            token_budget,
-            section_effectiveness,
-            PromptComposer::new(),
-        )
-    }
-
-    /// Compose with learned section-effectiveness and a caller-supplied composer.
-    pub fn compose_build_with_budget_section_effectiveness_and_composer(
-        &self,
-        token_budget: usize,
-        section_effectiveness: &SectionEffectivenessRegistry,
-        composer: PromptComposer,
-    ) -> Result<PromptBuild> {
-        let sections = self.build_sections_with_section_effectiveness(section_effectiveness);
-        self.compose_build_from_sections_with_budget_and_composer(sections, token_budget, composer)
-    }
-
     /// Compose caller-supplied canonical sections under a token budget.
     ///
     /// The sections are scored with this role specification's canonical scorer
@@ -728,94 +660,6 @@ impl RoleSystemPromptSpec {
         let scorer = self.composition_scorer();
         let ctx = self.composition_context();
         self.compose_sections_to_build(sections, token_budget, composer, scorer.as_ref(), &ctx)
-    }
-
-    /// Build the prompt and validate it against a model context window.
-    ///
-    /// If the composed prompt exceeds 30% of the available window, the
-    /// builder re-runs composition with a tighter budget to drop lower-value
-    /// sections. If it exceeds 50% of the window, the prompt is rejected.
-    pub fn build_with_context_window(&self, context_window_tokens: usize) -> Result<String> {
-        self.build_with_context_window_and_section_effectiveness(context_window_tokens, None)
-    }
-
-    /// Build the prompt and validate it against a model context window,
-    /// optionally applying learned section-effectiveness.
-    pub fn build_with_context_window_and_section_effectiveness(
-        &self,
-        context_window_tokens: usize,
-        section_effectiveness: Option<&SectionEffectivenessRegistry>,
-    ) -> Result<String> {
-        let spec = self.clone().with_context_window(context_window_tokens);
-        let prompt = spec
-            .builder_with_section_effectiveness(section_effectiveness)
-            .build();
-        let prompt_tokens = estimate_tokens(&prompt);
-        let soft_limit = context_window_tokens.saturating_mul(3) / 10;
-        let hard_limit = context_window_tokens / 2;
-        let soft_limit = soft_limit.max(1);
-        let hard_limit = hard_limit.max(1);
-
-        if prompt_tokens > hard_limit {
-            return Err(RokoError::BudgetExceeded {
-                dimension: "system_prompt_tokens",
-                used: prompt_tokens,
-                limit: hard_limit,
-            });
-        }
-
-        if prompt_tokens > soft_limit {
-            warn!(
-                role = %self.role.label(),
-                prompt_tokens,
-                soft_limit,
-                hard_limit,
-                "system prompt exceeds the soft context-window budget; recomposing with tighter budget"
-            );
-
-            let sections = if let Some(registry) = section_effectiveness {
-                spec.build_sections_with_section_effectiveness(registry)
-            } else {
-                spec.build_sections()
-            };
-            let scorer = spec.composition_scorer();
-            let ctx = spec.composition_context();
-            let prompt = spec.compose_sections_with_budget_and_scorer(
-                sections,
-                soft_limit,
-                scorer.as_ref(),
-                &ctx,
-            )?;
-            let prompt_tokens = estimate_tokens(&prompt);
-
-            if prompt_tokens > hard_limit {
-                return Err(RokoError::BudgetExceeded {
-                    dimension: "system_prompt_tokens",
-                    used: prompt_tokens,
-                    limit: hard_limit,
-                });
-            }
-
-            return Ok(prompt);
-        }
-
-        Ok(prompt)
-    }
-
-    fn compose_sections_with_budget_and_scorer(
-        &self,
-        sections: Vec<PromptSection>,
-        token_budget: usize,
-        scorer: &dyn ScoreFn,
-        ctx: &Context,
-    ) -> Result<String> {
-        let signals = sections
-            .into_iter()
-            .map(PromptSection::into_signal)
-            .collect::<Result<Vec<_>>>()?;
-        let composed =
-            PromptComposer::new().compose(&signals, &Budget::tokens(token_budget), scorer, ctx)?;
-        composed.body.as_text().map(str::to_string)
     }
 
     fn compose_sections_to_build(

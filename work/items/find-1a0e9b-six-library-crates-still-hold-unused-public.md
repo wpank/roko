@@ -79,3 +79,32 @@ The `[[verify]]` passes: the distinctive names are gone from Rust code, and the 
 ## Notes
 
 Filed from find-089c1b's work (refactor round 4, 2026-12-30).
+
+2026-12-30 (work/r4-dead-code-2, round 4 wave 3): re-checked at 9d6877e56 with `rg -n '\b<name>\b'` over
+crates, apps, tests, chain, demo, fuzz and benchmarks, type-aware for the masked ones, and deleted with their
+re-exports, docs mentions and what only they used:
+
+- roko-core: `ConfigCache::new_static` (its unwatched constructor is `#[cfg(test)]` now), `ConfigSection::as_key`,
+  `try_reload` with the private `try_reload_with` and their two tests, `JobType`, `JobPriority`,
+  `UnavailableTrigger`, `NoOpAffectPolicy` (work/r4-acp-pricing, which edited foundation.rs, is merged).
+- roko-graph: the in-memory provider's `with_base_branch` and `total_lease_count`; the test-only
+  `AgentCellConfig::from_node_config` and `ComposeCellConfig::from_node_config` with their tests.
+- roko-runtime: `HealthProbeConfig`, and `ProbeSpec` and `ProbeHandler`, which only it held.
+- roko-fs: the test-only `RetentionPolicy`, `SinkTelemetry` and `SinkTelemetrySnapshot` with their six tests.
+- roko-compose: `ModelAttentionCurves`, the `PositionAttentionModel` only it held, and the test-only
+  `placement_adjusted_score`; `attention.rs` keeps `dynamic_placement`, which prompt assembly runs.
+- roko-gate: `BenchmarkRegressionGate`'s `bench_args` and `baseline_dir`, and with them the `Verify` path that was
+  their only reader and that nothing ran (the gate is built only by roko-cli's `bench` verify step, which calls
+  `judge_output`): the `Verify` and `Cell` impls, `run_cargo_bench`, `timeout_ms`, `with_timeout_ms`,
+  `with_threshold_pct` (test-only) and `baseline_path`.
+
+Kept on purpose, test-only (the lead's rule for this item: a test-only item a learning or event path might want
+stays): roko-core `core_event::core_event_to_dashboard_events`, the core-event mapping, test-only since
+roko-runtime's `publish_core_event` rows went; and roko-compose `SystemPromptBuilder::with_section_effectiveness`
+with the section-effectiveness adjustment behind it (loop 3; the live section loop is roko-learn's
+`SectionBandit`). No open item asks for either yet.
+
+Found on the way: roko-graph's `AgentCell` and `ComposeCell` themselves are constructed only by their own tests,
+filed as find-8d08f1. roko-compose's `RoleSystemPromptSpec::compose_build_with_budget` and
+`compose_build_with_budget_and_composer` are test-only wrappers of the live
+`compose_build_from_sections_with_budget_and_composer`; not filed (two short wrappers).

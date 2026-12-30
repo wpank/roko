@@ -1847,30 +1847,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Layer boundary: no higher-layer types in public API
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn no_higher_layer_types_in_envelope() {
-        // This is a compile-time assertion: RuntimeEventEnvelope and
-        // RuntimeEvent are defined entirely in roko-core with no imports
-        // from runner, graph, projection, CLI, TUI, or serve crates.
-        //
-        // If this test compiles, the layer boundary is intact. The type
-        // system enforces that roko-core cannot import higher layers.
-        let _envelope = RuntimeEventEnvelope::new(
-            "r",
-            0,
-            "test",
-            RuntimeEvent::Extension {
-                namespace: "layer-test".into(),
-                version: "1".into(),
-                value: serde_json::json!(null),
-            },
-        );
-    }
-
-    // -----------------------------------------------------------------------
     // Exhaustive kind coverage
     // -----------------------------------------------------------------------
 

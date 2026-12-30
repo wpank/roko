@@ -348,26 +348,22 @@ mod tests {
             travel_cost: 1.0,
         };
 
-        // Without bias: marginal source might not be worth visiting
+        // The source's initial gain (0.3 x 0.5) only equals the threshold
+        // (0.15 x 1.0), so without bias it is not worth a visit.
         let no_bias = MultiPatchForager {
             source_profiles: vec![profile.clone()],
             environment_rate: 0.15,
             active_inference_bias: 0.0,
         };
+        assert!(!no_bias.should_visit(&source));
 
-        // With high bias: exploration is encouraged, threshold lowered
+        // Full bias halves the threshold, so the same source is visited.
         let high_bias = MultiPatchForager {
             source_profiles: vec![profile],
             environment_rate: 0.15,
             active_inference_bias: 1.0,
         };
-
-        // High bias should be at least as permissive as no bias
-        if !no_bias.should_visit(&source) {
-            // If no_bias rejects, high_bias might accept due to lower threshold
-            // (depends on exact numbers, but threshold is halved at bias=1.0)
-            let _ = high_bias.should_visit(&source);
-        }
+        assert!(high_bias.should_visit(&source));
     }
 
     #[test]

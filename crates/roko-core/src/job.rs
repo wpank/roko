@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -190,58 +189,6 @@ pub struct JobProgressEntry {
 // Typed job domain types
 // ---------------------------------------------------------------------------
 
-/// Categorisation of a marketplace job.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobType {
-    Research,
-    CodingTask,
-    ChainMonitor,
-    ChainAnalysis,
-    Review,
-    Documentation,
-    Testing,
-    Other(String),
-}
-
-impl Default for JobType {
-    fn default() -> Self {
-        Self::Other("other".to_string())
-    }
-}
-
-impl std::fmt::Display for JobType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Research => f.write_str("research"),
-            Self::CodingTask => f.write_str("coding_task"),
-            Self::ChainMonitor => f.write_str("chain_monitor"),
-            Self::ChainAnalysis => f.write_str("chain_analysis"),
-            Self::Review => f.write_str("review"),
-            Self::Documentation => f.write_str("documentation"),
-            Self::Testing => f.write_str("testing"),
-            Self::Other(s) => f.write_str(s),
-        }
-    }
-}
-
-impl FromStr for JobType {
-    type Err = std::convert::Infallible;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s.trim().to_ascii_lowercase().as_str() {
-            "research" => Self::Research,
-            "coding_task" | "coding" => Self::CodingTask,
-            "chain_monitor" => Self::ChainMonitor,
-            "chain_analysis" => Self::ChainAnalysis,
-            "review" => Self::Review,
-            "documentation" | "docs" => Self::Documentation,
-            "testing" | "test" => Self::Testing,
-            other => Self::Other(other.to_string()),
-        })
-    }
-}
-
 /// Diagnostic emitted when a job JSON file cannot be parsed.
 #[derive(Debug, Clone)]
 pub struct MalformedJobFile {
@@ -395,43 +342,6 @@ pub struct CreateJobRequest {
     pub posted_by: String,
     #[serde(default)]
     pub auto_execute: bool,
-}
-
-/// Validated priority level for marketplace jobs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobPriority {
-    Low,
-    Medium,
-    High,
-    Critical,
-}
-
-impl JobPriority {
-    /// Allowed priority strings.
-    pub const ALL: &[&str] = &["low", "medium", "high", "critical"];
-
-    /// Parse a priority string (case-insensitive).
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            "critical" => Some(Self::Critical),
-            _ => None,
-        }
-    }
-
-    /// Return the canonical lowercase string.
-    #[must_use]
-    pub const fn as_str(&self) -> &str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Critical => "critical",
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

@@ -91,27 +91,6 @@ impl ConfigSection {
                 | Self::ServeMcp
         )
     }
-
-    /// Stable lower-case section key used by freshness persistence.
-    #[must_use]
-    pub fn as_key(&self) -> &str {
-        match self {
-            Self::Budget => "budget",
-            Self::Learning => "learning",
-            Self::Gates => "gates",
-            Self::Conductor => "conductor",
-            Self::Agent => "agent",
-            Self::Providers => "providers",
-            Self::Models => "models",
-            Self::Serve => "serve",
-            Self::Routing => "routing",
-            Self::Scheduler => "scheduler",
-            Self::Watcher => "watcher",
-            Self::DataLlm => "agent.data_llm",
-            Self::ServeMcp => "serve.mcp",
-            Self::Other(section) => section,
-        }
-    }
 }
 
 /// A detected difference between two configurations.
@@ -419,24 +398,6 @@ pub fn append_config_journal(
     Ok(())
 }
 
-/// Pull the latest workspace config, validate it, diff it, and atomically
-/// apply only hot-reloadable sections to `current`.
-pub fn try_reload(current: &mut RokoConfig, workdir: &Path) -> Result<HotReloadResult, String> {
-    try_reload_with(current, workdir, &super::loader::LoadOptions::default())
-}
-
-/// [`try_reload`], loading with `opts`.
-fn try_reload_with(
-    current: &mut RokoConfig,
-    workdir: &Path,
-    opts: &super::loader::LoadOptions,
-) -> Result<HotReloadResult, String> {
-    let new_config = super::loader::load_config_with_options(workdir, opts)
-        .map_err(|error| error.to_string())?;
-    let changes = config_diff(current, &new_config);
-    Ok(apply_hot_reload(current, &new_config, &changes))
-}
-
 /// Parse a STRATEGY.md file into structured strategy fields.
 ///
 /// The strategy file uses a simple Markdown format:
@@ -516,7 +477,6 @@ pub fn parse_strategy_md(content: &str) -> StrategyDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::loader::isolated_load_options;
 
     /// gap-115bae: adding `[agent.data_llm]` or `[serve.mcp]
     /// allow_without_data_llm`, as `roko config preset chat-host` does, is
@@ -624,44 +584,6 @@ mod tests {
             needs_restart: vec![],
         };
         assert!(result.is_empty());
-    }
-
-    #[test]
-    fn try_reload_applies_valid_disk_change() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            dir.path().join("roko.toml"),
-            "schema_version = 2\nconfig_version = 2\n[budget]\nmax_plan_usd = 20.0\nmax_turn_usd = 1.0\n",
-        )
-        .expect("write config");
-        let mut current = RokoConfig::default();
-
-        let result =
-            try_reload_with(&mut current, dir.path(), &isolated_load_options()).expect("reload");
-        assert!(
-            result
-                .applied
-                .iter()
-                .any(|change| change.section == ConfigSection::Budget)
-        );
-        assert_eq!(current.budget.max_plan_usd, 20.0);
-    }
-
-    #[test]
-    fn try_reload_rejects_invariant_error_without_mutating_current() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            dir.path().join("roko.toml"),
-            "schema_version = 2\nconfig_version = 2\n[budget]\nmax_plan_usd = 1.0\nmax_turn_usd = 2.0\n",
-        )
-        .expect("write config");
-        let mut current = RokoConfig::default();
-        let original = current.clone();
-
-        let error = try_reload_with(&mut current, dir.path(), &isolated_load_options())
-            .expect_err("invalid reload");
-        assert!(error.contains("invariant 1"), "{error}");
-        assert_eq!(current, original);
     }
 
     #[test]

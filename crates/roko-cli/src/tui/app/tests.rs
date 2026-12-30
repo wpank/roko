@@ -826,7 +826,7 @@ fn all_tabs_render_without_panic() {
 }
 
 #[test]
-fn dashboard_subtab_keybindings_include_learning_and_procs() {
+fn dashboard_subtab_keybindings_include_learning_conductor_and_inbox() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let dir = tempdir().unwrap();
@@ -854,8 +854,11 @@ fn dashboard_subtab_keybindings_include_learning_and_procs() {
     app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
     assert_eq!(app.tui_state.plan_detail_tab, 6); // switched to Learning
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT));
-    assert_eq!(app.tui_state.plan_detail_tab, 7); // switched to Procs
+    app.handle_key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    assert_eq!(app.tui_state.plan_detail_tab, 7); // switched to Conductor
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('I'), KeyModifiers::SHIFT));
+    assert_eq!(app.tui_state.plan_detail_tab, 8); // switched to Inbox
 
     app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
     assert_eq!(app.tui_state.plan_detail_tab, 0); // back to Agents

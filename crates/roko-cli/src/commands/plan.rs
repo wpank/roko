@@ -2954,21 +2954,11 @@ mod tests {
     /// environment.
     #[test]
     fn validate_dynamic_steps_get_the_gates_env_passthrough() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "commands::plan::tests::validate_dynamic_passthrough_child",
-                "--nocapture",
-            ])
-            .env(PASSTHROUGH_PROBE, "seen")
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        crate::test_child::run(
+            "commands::plan::tests::validate_dynamic_passthrough_child",
+            |child| {
+                child.env(PASSTHROUGH_PROBE, "seen");
+            },
         );
     }
 

@@ -55,6 +55,29 @@ fn binary_on_path(name: &str) -> bool {
     false
 }
 
+/// The command a CLI provider runs, whose presence on `PATH` makes it
+/// available: its `command`, or its kind's own (`claude`, `codex`, `cursor`,
+/// `hermes`, `openclaw`) when that is unset or blank. `None` for a provider
+/// that runs no CLI.
+fn cli_provider_command(provider: &ProviderConfig) -> Option<&str> {
+    let default = match provider.kind {
+        ProviderKind::ClaudeCli => "claude",
+        ProviderKind::CodexCli => "codex",
+        ProviderKind::CursorAcp | ProviderKind::CursorCli => "cursor",
+        ProviderKind::Hermes => "hermes",
+        ProviderKind::OpenClaw => "openclaw",
+        _ => return None,
+    };
+    Some(
+        provider
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+            .unwrap_or(default),
+    )
+}
+
 /// Returns `true` when the raw TOML text contains an explicit `config_version`
 /// key (as opposed to relying on the serde default).  Used to avoid spurious
 /// version-1 warnings for partial configs (e.g. the global `~/.roko/config.toml`)
@@ -991,29 +1014,7 @@ impl RokoConfig {
         provider: &ProviderConfig,
         env_fn: impl Fn(&str) -> Option<String>,
     ) -> bool {
-        if matches!(
-            provider.kind,
-            ProviderKind::ClaudeCli
-                | ProviderKind::CodexCli
-                | ProviderKind::CursorAcp
-                | ProviderKind::CursorCli
-                | ProviderKind::Hermes
-                | ProviderKind::OpenClaw
-        ) {
-            let default_cmd = match provider.kind {
-                ProviderKind::ClaudeCli => "claude",
-                ProviderKind::CodexCli => "codex",
-                ProviderKind::CursorAcp | ProviderKind::CursorCli => "cursor",
-                ProviderKind::Hermes => "hermes",
-                ProviderKind::OpenClaw => "openclaw",
-                _ => unreachable!(),
-            };
-            let command = provider
-                .command
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_cmd);
+        if let Some(command) = cli_provider_command(provider) {
             return binary_on_path(command);
         }
         match provider.api_key_env.as_ref().map(|s| s.trim()) {
@@ -2178,35 +2179,21 @@ fn edit_distance(left: &str, right: &str) -> usize {
 
 // ---- test helper ---------------------------------------------------------
 
-/// Run the test `test_name` (its full path: `--exact` matches the module path
-/// too) in a child test process with `api_key_env` set to `expected`, or
-/// unset, so the variable never touches this process's environment. The
-/// child's summary must say it ran one test: a name that matches nothing
-/// runs nothing and exits 0 (bug-d62cf8).
+/// Run the test `test_name` (its full path) in a child test process with
+/// `api_key_env` set to `expected`, or unset, so the variable never touches
+/// this process's environment.
 #[cfg(test)]
 fn run_resolve_api_key_child(test_name: &str, api_key_env: &str, expected: Option<&str>) {
-    let exe = std::env::current_exe().expect("current exe");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env("ROKO_RESOLVE_API_KEY_CHILD", "1")
-        .env("ROKO_API_KEY_ENV_NAME", api_key_env);
-    if let Some(value) = expected {
-        cmd.env(api_key_env, value)
-            .env("ROKO_EXPECT_API_KEY", value);
-    } else {
-        cmd.env_remove(api_key_env);
-    }
-    let output = cmd.output().expect("spawn child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "child test {test_name} failed\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stdout.contains("test result: ok. 1 passed;"),
-        "child test {test_name} did not run: {stdout}"
-    );
+    crate::test_child::run(test_name, |cmd| {
+        cmd.env("ROKO_RESOLVE_API_KEY_CHILD", "1")
+            .env("ROKO_API_KEY_ENV_NAME", api_key_env);
+        if let Some(value) = expected {
+            cmd.env(api_key_env, value)
+                .env("ROKO_EXPECT_API_KEY", value);
+        } else {
+            cmd.env_remove(api_key_env);
+        }
+    });
 }
 
 // ---- tests ---------------------------------------------------------------
@@ -3795,27 +3782,28 @@ max_output = 16384
 
     #[test]
     fn provider_available_hermes_default_command() {
-        // When no command is set, Hermes defaults to "hermes"
-        let cfg = RokoConfig::default();
-        let provider = ProviderConfig {
-            kind: ProviderKind::Hermes,
-            command: None,
-            base_url: None,
-            api_key_env: None,
-            args: None,
-            timeout_ms: None,
-            ttft_timeout_ms: None,
-            connect_timeout_ms: None,
-            extra_headers: None,
-            max_concurrent: None,
-            limits: None,
-            require_confirmation: false,
-            stream_usage: None,
-            billing: None,
+        // With no command, or a blank one, Hermes is available when `hermes`
+        // is on PATH; a provider that runs no CLI looks for no command.
+        let provider = |kind, command: Option<&str>| ProviderConfig {
+            kind,
+            command: command.map(str::to_string),
+            ..ProviderConfig::default()
         };
-        // Whether this passes depends on whether hermes is installed;
-        // just verify it doesn't panic.
-        let _ = cfg.is_provider_available(&provider);
+        for command in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                cli_provider_command(&provider(ProviderKind::Hermes, command)),
+                Some("hermes"),
+                "{command:?}"
+            );
+        }
+        assert_eq!(
+            cli_provider_command(&provider(ProviderKind::Hermes, Some(" /opt/hermes "))),
+            Some("/opt/hermes")
+        );
+        assert_eq!(
+            cli_provider_command(&provider(ProviderKind::OpenAiCompat, Some("hermes"))),
+            None
+        );
     }
 
     #[test]

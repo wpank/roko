@@ -128,6 +128,13 @@ pub mod lens_registry;
 /// libtest's output (`cargo test`'s summaries, counts and failed tests): the
 /// one reader every crate uses.
 pub mod libtest;
+/// Test support every crate's tests share by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+mod test_child;
+// `test_child` names this crate `roko_core`, as in the crates that include it.
+#[cfg(test)]
+extern crate self as roko_core;
 pub mod metric;
 pub mod namespace;
 pub mod obs {

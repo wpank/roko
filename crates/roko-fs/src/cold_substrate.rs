@@ -454,11 +454,14 @@ mod tests {
         assert_eq!(m.batch_size, 100);
     }
 
-    #[test]
-    fn name_is_correct() {
-        // We can't call async name() from sync test, but we can check the trait method
-        // is implemented by verifying the type matches.
-        let _ = SubstrateMigrator::default();
+    /// The store logs under its own name, not the trait's default.
+    #[tokio::test]
+    async fn name_is_correct() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cold = ArchiveColdSubstrate::open(tmp.path().join("cold"))
+            .await
+            .unwrap();
+        assert_eq!(ColdStore::name(&cold), "archive_cold_substrate");
     }
 
     #[tokio::test]

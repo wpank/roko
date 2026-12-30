@@ -904,22 +904,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_record_leaves_no_bytes_behind() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "replay::tests::failed_record_child",
-                "--nocapture",
-            ])
-            .env(FAILED_RECORD_CHILD, "1")
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
-        );
+        crate::test_child::run("replay::tests::failed_record_child", |child| {
+            child.env(FAILED_RECORD_CHILD, "1");
+        });
     }
 
     /// The child of [`a_failed_record_leaves_no_bytes_behind`]. Outside that

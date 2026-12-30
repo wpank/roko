@@ -48,6 +48,11 @@
 
 mod agent_serve;
 mod commands;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 
 use roko_cli::auth;
 

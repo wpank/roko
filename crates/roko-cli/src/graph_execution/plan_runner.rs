@@ -7528,21 +7528,10 @@ exec sleep 60
         .expect("provider script");
         write_verify_plan(dir.path(), "interrupted", "", &[("T1", &[], "true")]);
 
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::interrupted_plan_run_child",
-                "--nocapture",
-            ])
-            .env(INTERRUPTED_RUN_DIR, dir.path())
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        run_child_test(
+            "interrupted_plan_run_child",
+            INTERRUPTED_RUN_DIR,
+            dir.path(),
         );
 
         // Sonnet per million: $3 in, $15 out, $0.30 cache read, $6 for a cache
@@ -7670,21 +7659,11 @@ exec sleep 60
     /// in a child.
     #[cfg(unix)]
     fn run_child_test(child: &str, env: &str, dir: &Path) {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                &format!("graph_execution::plan_runner::tests::{child}"),
-                "--nocapture",
-            ])
-            .env(env, dir)
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        crate::test_child::run(
+            &format!("graph_execution::plan_runner::tests::{child}"),
+            |command| {
+                command.env(env, dir);
+            },
         );
     }
 
@@ -7906,21 +7885,10 @@ exec sleep 60
         fake_provider_workspace(dir.path(), 0.0, "");
         write_verify_plan(dir.path(), "gated", "", &[("T1", &[], SIGNALLED_GATE)]);
 
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::interrupted_gate_run_child",
-                "--nocapture",
-            ])
-            .env(INTERRUPTED_GATE_DIR, dir.path())
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        run_child_test(
+            "interrupted_gate_run_child",
+            INTERRUPTED_GATE_DIR,
+            dir.path(),
         );
         assert!(
             dir.path().join("got-term").exists(),
@@ -8180,21 +8148,11 @@ exec sleep 60
     #[cfg(unix)]
     #[test]
     fn a_hangup_stops_the_plan_run() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::hangup_plan_run_child",
-                "--nocapture",
-            ])
-            .env(HANGUP_CHILD, "1")
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        crate::test_child::run(
+            "graph_execution::plan_runner::tests::hangup_plan_run_child",
+            |child| {
+                child.env(HANGUP_CHILD, "1");
+            },
         );
     }
 
@@ -8251,17 +8209,16 @@ exec sleep 60
     #[test]
     fn a_hung_stop_at_the_time_limit_is_forced_out() {
         let started = Instant::now();
-        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::hung_stop_plan_run_child",
-                "--nocapture",
-            ])
-            .env(HUNG_STOP_CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("run the child test");
+        // The child never reports: its forced exit ends it, with the status
+        // checked below.
+        let mut child = crate::test_child::command(
+            "graph_execution::plan_runner::tests::hung_stop_plan_run_child",
+        )
+        .env(HUNG_STOP_CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run the child test");
         // The limit (1 s), the grace, and room for a slow machine.
         let patience = FORCED_EXIT_GRACE + Duration::from_secs(20);
         let status = loop {

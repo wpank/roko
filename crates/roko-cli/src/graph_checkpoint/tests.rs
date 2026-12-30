@@ -2386,21 +2386,11 @@ const FAILED_RECORD_CHILD: &str = "ROKO_CHECKPOINT_FAILED_RECORD_CHILD";
 #[cfg(unix)]
 #[test]
 fn a_failed_activity_record_keeps_the_checkpoint_resumable() {
-    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "graph_checkpoint::tests::failed_activity_record_child",
-            "--nocapture",
-        ])
-        .env(FAILED_RECORD_CHILD, "1")
-        .output()
-        .expect("run the child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("1 passed"),
-        "the child test did not run: {stdout}"
+    crate::test_child::run(
+        "graph_checkpoint::tests::failed_activity_record_child",
+        |child| {
+            child.env(FAILED_RECORD_CHILD, "1");
+        },
     );
 }
 

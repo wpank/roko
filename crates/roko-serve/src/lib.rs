@@ -53,6 +53,8 @@ pub mod group_runtime;
 pub mod interrupted_runs;
 pub mod job_runner;
 pub mod jwks;
+#[cfg(test)]
+mod log_capture;
 pub mod openapi;
 mod operations;
 pub mod parity;
@@ -77,6 +79,11 @@ mod subscription_relay;
 mod telemetry_observer;
 pub mod templates;
 pub mod terminal;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod trigger_runtime;
 mod trigger_tls;
 pub mod truth_map;
@@ -4890,14 +4897,20 @@ mod tests {
         assert_eq!(auth.privy_app_id, None);
     }
 
+    /// What [`warn_if_auth_misconfigured`] warns about `auth`.
+    fn auth_warnings(auth: &roko_core::config::ServeAuthConfig) -> Vec<String> {
+        crate::log_capture::messages_at(tracing::Level::WARN, || {
+            warn_if_auth_misconfigured(auth);
+        })
+    }
+
     #[test]
     fn warn_if_auth_misconfigured_passes_when_disabled() {
         let auth = roko_core::config::ServeAuthConfig {
             enabled: false,
             ..Default::default()
         };
-        // Should not panic — warn_if_auth_misconfigured returns early when disabled.
-        warn_if_auth_misconfigured(&auth);
+        assert_eq!(auth_warnings(&auth), Vec::<String>::new());
     }
 
     #[test]
@@ -4907,8 +4920,27 @@ mod tests {
             api_key: "secret".to_string(),
             ..Default::default()
         };
-        // Legacy key present — no warning path exercised, function should complete without panic.
-        warn_if_auth_misconfigured(&auth);
+        assert_eq!(auth_warnings(&auth), Vec::<String>::new());
+    }
+
+    /// Auth on with no API key, JWKS provider or Privy app rejects every
+    /// `/api/*` request: the warning says so, and how to add a key.
+    #[test]
+    fn warn_if_auth_misconfigured_warns_when_enabled_with_no_keys() {
+        let auth = roko_core::config::ServeAuthConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let warnings = auth_warnings(&auth);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("no API key or JWKS provider is configured"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("roko config set serve.auth.api_key"),
+            "{warnings:?}"
+        );
     }
 
     #[test]
@@ -4927,7 +4959,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        warn_if_auth_misconfigured(&auth);
+        assert_eq!(auth_warnings(&auth), Vec::<String>::new());
     }
 
     /// 9320: with `[showcase] enabled = true`, serve refuses to start unless every rule holds:

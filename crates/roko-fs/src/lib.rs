@@ -32,6 +32,11 @@ pub mod log_rotation;
 pub mod observability;
 pub mod run_index;
 pub mod target_cleanup;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod tool_audit;
 pub mod trace_sink;
 /// Where a workspace keeps its plans: `plans/`, or the legacy `.roko/plans/`.

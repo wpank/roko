@@ -3243,8 +3243,7 @@ hooks = ["on_init"]
         assert!(chain.is_empty());
     }
 
-    // Ignored: WASM extension system is dormant; fixtures not yet built for current wasmtime version
-    #[ignore]
+    #[ignore = "bug-92bd7d: the WASM extension system is dormant; its fixtures are not built for the current wasmtime"]
     #[tokio::test]
     async fn serve_preflight_rejects_required_init_failure_before_bind() {
         let tmp = tempfile::tempdir().unwrap();

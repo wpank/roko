@@ -11,6 +11,10 @@ use roko_agent::process::{
     process_identity, register_spawned_pid, set_registry_root, unregister_pid,
 };
 
+/// roko-core's child-test support, shared by path.
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
+
 /// Turns this test binary into "process A" for the given workspace.
 const OWNER_WORKSPACE: &str = "ROKO_TEST_REGISTRY_OWNER_WORKSPACE";
 const AGENT_PID_FILE: &str = "agent.pid";
@@ -42,14 +46,11 @@ fn startup_cleanup_spares_a_live_owners_agents() {
     std::fs::create_dir_all(workspace.join(".roko")).expect("create .roko");
     let elsewhere = tempfile::tempdir().expect("unrelated cwd");
 
+    // The owner never reports: this test kills it once its agent is
+    // registered, which the agent's PID file shows.
     let mut owner = OwnerProcess(
-        Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "registry_owner_process",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
+        test_child::command("registry_owner_process")
+            .arg("--ignored")
             .env(OWNER_WORKSPACE, workspace)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -334,17 +334,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_invalid_json_does_not_panic() {
+    fn parse_invalid_json_prints_nothing() {
         let client = SseStreamClient::new("http://localhost:6677", false);
-        // This should not panic, just log a debug warning.
-        client.handle_sse_data("not valid json");
+        assert_eq!(client.render("not valid json"), None);
+        assert_eq!(client.render("  "), None);
     }
 
     #[test]
     fn parse_valid_event_formats() {
         let client = SseStreamClient::new("http://localhost:6677", false);
-        // Should not panic and should produce output on stderr.
-        client.handle_sse_data(r#"{"type":"plan_started","plan_id":"test-plan"}"#);
+        let line = client
+            .render(r#"{"type":"plan_started","plan_id":"test-plan"}"#)
+            .expect("a plan's start prints a line");
+        assert!(line.contains("[test-plan]"), "{line}");
+        assert!(line.contains("Plan started"), "{line}");
     }
 
     #[test]
@@ -360,8 +363,10 @@ mod tests {
     #[test]
     fn parse_bulk_event_filtered() {
         let client = SseStreamClient::new("http://localhost:6677", false);
-        // Bulk data events should be silently filtered (no output).
-        client.handle_sse_data(r#"{"type":"cascade_router_updated","snapshot_json":"{}"}"#);
+        let bulk = r#"{"type":"cascade_router_updated","snapshot_json":"{}"}"#;
+        // The payload is an event, which prints nothing.
+        assert!(serde_json::from_str::<DashboardEvent>(bulk).is_ok());
+        assert_eq!(client.render(bulk), None);
     }
 
     /// A stand-in serve: it answers every request with `status` and no body,

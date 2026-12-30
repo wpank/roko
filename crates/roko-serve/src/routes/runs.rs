@@ -6823,29 +6823,16 @@ mod tests {
     #[test]
     fn a_run_s_events_reach_its_route_under_umask_002() {
         const CHILD: &str = "ROKO_TEST_UMASK_002_CHILD";
+        const PATH: &str = "routes::runs::tests::a_run_s_events_reach_its_route_under_umask_002";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new("/bin/sh")
                 .args(["-c", r#"umask 002 && exec "$0" "$@""#])
                 .arg(std::env::current_exe().expect("the test binary"))
-                .args([
-                    "--exact",
-                    "routes::runs::tests::a_run_s_events_reach_its_route_under_umask_002",
-                    "--nocapture",
-                ])
+                .args(crate::test_child::args(PATH))
                 .env(CHILD, "1")
                 .output()
                 .expect("run the test under umask 002");
-            assert!(
-                output.status.success(),
-                "under umask 002:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "the child ran no test: {}",
-                String::from_utf8_lossy(&output.stdout)
-            );
+            crate::test_child::assert_ran(PATH, &output);
             return;
         }
 

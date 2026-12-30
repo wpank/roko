@@ -3075,25 +3075,13 @@ mod tests {
     #[test]
     fn a_check_without_its_environment_does_not_run() {
         let missing = tempfile::tempdir().expect("tempdir").path().join("gone");
-        let output = Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "child_env::tests::check_env_fail_closed_child",
-                "--nocapture",
-            ])
-            .env(FAIL_CLOSED_CHILD, "1")
-            .env("TMPDIR", &missing)
-            .env("TMP", &missing)
-            .env("TEMP", &missing)
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
-        );
+        crate::test_child::run("child_env::tests::check_env_fail_closed_child", |child| {
+            child
+                .env(FAIL_CLOSED_CHILD, "1")
+                .env("TMPDIR", &missing)
+                .env("TMP", &missing)
+                .env("TEMP", &missing);
+        });
     }
 
     /// Run by [`a_check_without_its_environment_does_not_run`] only.

@@ -145,11 +145,7 @@ impl CliReporter {
     /// as `[{"HEADER": "cell", ...}, ...]`.
     pub fn table_or_json(&self, headers: &[&str], rows: &[Vec<String>]) {
         if self.json {
-            let json_val = table_to_json(headers, rows);
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json_val).unwrap_or_default()
-            );
+            self.table_json(headers, rows);
         } else {
             self.table(headers, rows);
         }
@@ -160,10 +156,8 @@ impl CliReporter {
     /// explicitly when you want JSON output.
     pub fn table_json(&self, headers: &[&str], rows: &[Vec<String>]) {
         let json_val = table_to_json(headers, rows);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_val).unwrap_or_default()
-        );
+        self.out
+            .print(serde_json::to_string_pretty(&json_val).unwrap_or_default());
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
@@ -191,7 +185,7 @@ impl CliReporter {
             .map(|(h, &w)| format!("{h:<w$}"))
             .collect::<Vec<_>>()
             .join("  ");
-        println!("{}", output_format::bold(&header_line));
+        self.out.print(output_format::bold(&header_line));
 
         // Print rows.
         for row in rows {
@@ -203,7 +197,7 @@ impl CliReporter {
                 })
                 .collect::<Vec<_>>()
                 .join("  ");
-            println!("{row_line}");
+            self.out.print(row_line);
         }
     }
 }
@@ -230,17 +224,22 @@ fn table_to_json(headers: &[&str], rows: &[Vec<String>]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output_format::line;
 
-    // ── Construction ──────────────────────────────────────────────────────────
-
-    #[test]
-    fn new_smoke() {
-        let _r = CliReporter::new(false, false);
+    /// A reporter that keeps what it prints, for [`CliOutput::printed`].
+    fn capturing(quiet: bool, json: bool) -> CliReporter {
+        CliReporter {
+            out: CliOutput::capturing(quiet),
+            quiet,
+            json,
+        }
     }
 
-    #[test]
-    fn from_flags_smoke() {
-        let _r = CliReporter::from_flags(true, true);
+    fn plans() -> Vec<Vec<String>> {
+        vec![
+            vec!["plan-a".to_string(), "complete".to_string()],
+            vec!["fix-routing".to_string(), "running".to_string()],
+        ]
     }
 
     // ── table_to_json ─────────────────────────────────────────────────────────
@@ -277,72 +276,81 @@ mod tests {
         assert_eq!(arr[0]["C"], Value::String("".to_string()));
     }
 
-    // ── Status method smoke tests (no-panics; quiet=true suppresses output) ──
+    // ── Status lines ──────────────────────────────────────────────────────────
 
     #[test]
-    fn success_quiet_no_panic() {
-        CliReporter::new(true, false).success("done");
-    }
-
-    #[test]
-    fn warn_quiet_no_panic() {
-        CliReporter::new(true, false).warn("heads up");
-    }
-
-    #[test]
-    fn error_quiet_still_prints_no_panic() {
-        // error() is not gated on quiet — must not panic.
-        CliReporter::new(true, false).error("something broke");
-    }
-
-    #[test]
-    fn note_step_bar_branch_end_divider_quiet_no_panic() {
-        let r = CliReporter::new(true, false);
+    fn quiet_silences_status_lines_but_not_errors() {
+        let r = capturing(true, false);
         r.intro("Test");
+        r.success("done");
+        r.warn("heads up");
         r.note("a note");
         r.step("Key", "Val");
         r.bar("bar text");
         r.branch("branch text");
         r.end("done");
         r.divider();
+        r.error("something broke");
+        assert_eq!(r.out.printed(), [line::error("something broke")]);
     }
 
-    // ── table() is suppressed in json+quiet mode ──────────────────────────────
+    // ── Tables ────────────────────────────────────────────────────────────────
 
     #[test]
-    fn table_json_mode_does_not_panic() {
-        let r = CliReporter::new(false, true);
-        r.table(&["A", "B"], &[vec!["x".to_string(), "y".to_string()]]);
-        // json=true suppresses table(); no output expected, no panic.
-    }
-
-    #[test]
-    fn table_quiet_mode_does_not_panic() {
-        let r = CliReporter::new(true, false);
-        r.table(&["A", "B"], &[vec!["x".to_string(), "y".to_string()]]);
-    }
-
-    #[test]
-    fn table_empty_headers_no_panic() {
-        let r = CliReporter::new(false, false);
-        r.table(&[], &[]);
-    }
-
-    #[test]
-    fn table_or_json_verbose_no_panic() {
-        let r = CliReporter::new(false, false);
-        r.table_or_json(
-            &["ID", "STATUS"],
-            &[vec!["plan-a".to_string(), "complete".to_string()]],
+    fn table_pads_each_column_to_its_widest_cell() {
+        let r = capturing(false, false);
+        r.table(&["ID", "STATUS"], &plans());
+        assert_eq!(
+            r.out.printed(),
+            [
+                output_format::bold("ID           STATUS  "),
+                "plan-a       complete".to_string(),
+                "fix-routing  running ".to_string(),
+            ]
         );
     }
 
     #[test]
-    fn table_json_method_no_panic() {
-        let r = CliReporter::new(false, false);
-        r.table_json(
-            &["ID", "STATUS"],
-            &[vec!["plan-x".to_string(), "running".to_string()]],
-        );
+    fn table_prints_nothing_when_quiet_or_json() {
+        for (quiet, json) in [(true, false), (false, true)] {
+            let r = capturing(quiet, json);
+            r.table(&["ID", "STATUS"], &plans());
+            assert_eq!(
+                r.out.printed(),
+                Vec::<String>::new(),
+                "quiet {quiet}, json {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_with_no_columns_prints_nothing() {
+        let r = capturing(false, false);
+        r.table(&[], &plans());
+        assert_eq!(r.out.printed(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn table_or_json_prints_json_in_json_mode_and_the_table_otherwise() {
+        let json = capturing(false, true);
+        json.table_or_json(&["ID", "STATUS"], &plans());
+        let printed = json.out.printed();
+        assert_eq!(printed.len(), 1, "{printed:?}");
+        let parsed: Value = serde_json::from_str(&printed[0]).expect("JSON");
+        assert_eq!(parsed, table_to_json(&["ID", "STATUS"], &plans()));
+
+        let table = capturing(false, false);
+        table.table_or_json(&["ID", "STATUS"], &plans());
+        assert_eq!(table.out.printed().len(), 3);
+    }
+
+    #[test]
+    fn table_json_prints_json_even_when_quiet() {
+        let r = capturing(true, false);
+        r.table_json(&["ID", "STATUS"], &plans());
+        let printed = r.out.printed();
+        assert_eq!(printed.len(), 1, "{printed:?}");
+        let parsed: Value = serde_json::from_str(&printed[0]).expect("JSON");
+        assert_eq!(parsed, table_to_json(&["ID", "STATUS"], &plans()));
     }
 }

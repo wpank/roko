@@ -159,6 +159,11 @@ pub mod spc;
 /// Static spec-quality score for task specs: speclint's `sq-2` rules (S07.7).
 pub mod spec_quality;
 pub mod symbol_gate;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod test_gate;
 pub mod tool_output;
 pub mod verdict_publisher;

@@ -100,6 +100,11 @@ pub mod retry;
 pub mod runtime_events;
 pub mod safety;
 pub mod streaming;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod testutil;
 pub mod token_estimator;
 mod tool_immune;

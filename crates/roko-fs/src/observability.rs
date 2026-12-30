@@ -714,29 +714,17 @@ mod tests {
     /// tests.
     #[test]
     fn install_redacts_urls_with_credentials_from_the_environment() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "observability::tests::credential_url_child",
-                "--nocapture",
-            ])
-            .env(
-                URL_CHILD_VAR,
-                format!("postgres://roko:{URL_CHILD_PASSWORD}@db.internal/roko"),
-            )
-            .env(
-                "ROKO_FS_TEST_PLAIN_URL",
-                "https://db.internal/roko-plain-url",
-            )
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
-        );
+        crate::test_child::run("observability::tests::credential_url_child", |child| {
+            child
+                .env(
+                    URL_CHILD_VAR,
+                    format!("postgres://roko:{URL_CHILD_PASSWORD}@db.internal/roko"),
+                )
+                .env(
+                    "ROKO_FS_TEST_PLAIN_URL",
+                    "https://db.internal/roko-plain-url",
+                );
+        });
     }
 
     /// Run by [`install_redacts_urls_with_credentials_from_the_environment`]

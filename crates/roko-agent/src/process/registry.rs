@@ -728,13 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn reap_orphaned_children_returns_zero_when_empty() {
-        let killed = reap_orphaned_children();
-        // With no registered PIDs pointing to real orphans, expect 0.
-        let _ = killed;
-    }
-
-    #[test]
     fn record_path_is_per_owner_under_workspace_runtime() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut registry = Registry::new(Owner {

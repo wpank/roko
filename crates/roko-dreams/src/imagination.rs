@@ -465,6 +465,7 @@ fn hypothetical_entry(
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,

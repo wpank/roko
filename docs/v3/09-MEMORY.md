@@ -67,7 +67,8 @@ pub struct KnowledgeEntry {
     pub emotional_provenance: Option<EmotionalProvenance>,
     pub hdc_vector: Option<Vec<u8>>,         // 1,280 bytes serialized
     pub confirmation_count: u32,
-    pub distinct_contexts: Vec<String>,
+    pub distinct_contexts: Vec<String>,      // the newest 32 contexts
+    pub distinct_context_count: u32,         // every context, for promotion
     pub deprecated: bool,
     pub balance: f64,                        // demurrage freshness reserve
     pub frozen: bool,                        // cold storage flag

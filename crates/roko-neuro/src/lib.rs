@@ -387,6 +387,16 @@ impl ActivationCondition {
     }
 }
 
+/// How many of the contexts that confirmed an entry it lists: the newest
+/// ([`KnowledgeEntry::distinct_contexts`]). Its count keeps them all.
+///
+/// The list only stops a context from counting twice, which happens when one
+/// pass reaches a sink twice, moments apart; a guarded run adds at most one
+/// context to an entry. Unbounded, an entry surfaced in hundreds of passes
+/// carried hundreds of them, nearly half the store's bytes, which every read
+/// and rewrite of the store paid for (PERF-08).
+pub const RECENT_CONTEXTS: usize = 32;
+
 /// A durable unit of knowledge used for retrieval and memory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KnowledgeEntry {
@@ -467,10 +477,20 @@ pub struct KnowledgeEntry {
     /// confidence, balance or tier.
     #[serde(default)]
     pub contradiction_count: u32,
-    /// Distinct context IDs (e.g. plan/task combos) that confirmed this entry.
-    /// Used for tier promotion: 3+ distinct contexts for Working->Consolidated.
+    /// The newest of the distinct context IDs (e.g. plan/task combos) that
+    /// confirmed this entry, oldest first: at most [`RECENT_CONTEXTS`]. A
+    /// confirmation from a context listed here does not count again. A line
+    /// written before the list was bounded can hold more; a rewrite of the
+    /// store keeps the newest.
     #[serde(default)]
     pub distinct_contexts: Vec<String>,
+    /// How many distinct contexts confirmed this entry, all told, including
+    /// those `distinct_contexts` no longer lists; read it through
+    /// [`Self::context_count`]. Used for tier promotion: 3+ distinct contexts
+    /// for Working->Consolidated. 0 where the list holds every context, as
+    /// in a line written before the count was kept.
+    #[serde(default)]
+    pub distinct_context_count: u32,
     /// Whether a person retired this entry (bug-2ad4fa): retrieval skips it,
     /// and nothing automatic clears it, unlike `frozen`. Required for
     /// demoting Persistent entries.
@@ -555,6 +575,7 @@ impl Default for KnowledgeEntry {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: default_balance(),
             frozen: false,
@@ -759,6 +780,35 @@ impl KnowledgeEntry {
         self.frozen_at = None;
         self.balance_depleted_at = None;
         self.balance = starter_balance.clamp(0.0, 5.0);
+    }
+
+    /// How many distinct contexts confirmed this entry: the count it keeps,
+    /// or for an entry that keeps none, the contexts it lists.
+    #[must_use]
+    pub fn context_count(&self) -> u32 {
+        let listed = u32::try_from(self.distinct_contexts.len()).unwrap_or(u32::MAX);
+        self.distinct_context_count.max(listed)
+    }
+
+    /// Count `context`, which [`Self::distinct_contexts`] does not list, as
+    /// one more distinct context that confirmed this entry: list it last, as
+    /// the newest of the [`RECENT_CONTEXTS`] listed, and add one to the count.
+    pub(crate) fn add_context(&mut self, context: impl Into<String>) {
+        let count = self.context_count().saturating_add(1);
+        self.distinct_contexts.push(context.into());
+        self.trim_contexts();
+        self.distinct_context_count = count;
+    }
+
+    /// List only the newest [`RECENT_CONTEXTS`] contexts, keeping the count
+    /// of them all: an entry written before the list was bounded shrinks on
+    /// the store's next rewrite.
+    pub(crate) fn trim_contexts(&mut self) {
+        let excess = self.distinct_contexts.len().saturating_sub(RECENT_CONTEXTS);
+        if excess > 0 {
+            self.distinct_context_count = self.context_count();
+            self.distinct_contexts.drain(..excess);
+        }
     }
 }
 
@@ -1236,6 +1286,7 @@ mod tests {
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -1365,6 +1416,33 @@ mod tests {
         freeze_entry(&mut entry); // second freeze should be no-op
         assert_eq!(entry.frozen_at, frozen_at);
         assert_eq!(entry.tags, tags);
+    }
+
+    /// PERF-08: an entry lists the newest [`RECENT_CONTEXTS`] contexts that
+    /// confirmed it and counts them all; one that keeps no count, as an
+    /// older binary wrote it, counts the contexts it lists.
+    #[test]
+    fn an_entry_lists_its_newest_contexts_and_counts_them_all() {
+        let mut entry = KnowledgeEntry {
+            distinct_contexts: vec!["plan:T1:ep-0".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(entry.context_count(), 1, "a line with no count");
+
+        for n in 1..100 {
+            entry.add_context(format!("plan:T1:ep-{n}"));
+        }
+        assert_eq!(entry.context_count(), 100);
+        assert_eq!(entry.distinct_context_count, 100);
+        let newest: Vec<String> = (100 - RECENT_CONTEXTS..100)
+            .map(|n| format!("plan:T1:ep-{n}"))
+            .collect();
+        assert_eq!(entry.distinct_contexts, newest);
+
+        // A trim changes nothing an entry already within the bound lists.
+        let before = entry.clone();
+        entry.trim_contexts();
+        assert_eq!(entry, before);
     }
 
     #[test]

@@ -238,7 +238,7 @@ pub(crate) fn confirm_by_surfacing(
     let counted = !counts_episode(entry, episode)
         && !entry.distinct_contexts.iter().any(|known| known == context);
     if counted {
-        entry.distinct_contexts.push(context.to_string());
+        entry.add_context(context);
         entry.confirmation_count = entry.confirmation_count.saturating_add(1);
         entry.confidence = (entry.confidence + 0.03).clamp(0.0, 1.0);
     }
@@ -275,7 +275,7 @@ pub(crate) fn confirm_by_repeat(
     entry.confirmation_count = entry.confirmation_count.saturating_add(1);
     for episode in fresh {
         if !entry.distinct_contexts.contains(episode) {
-            entry.distinct_contexts.push(episode.clone());
+            entry.add_context(episode.as_str());
         }
     }
     rule.apply(entry);
@@ -674,5 +674,51 @@ mod tests {
                  {confidence}"
             );
         }
+    }
+
+    /// PERF-08: an entry lists only its newest contexts, and promotion counts
+    /// every context that confirmed it: a rule that asks for more contexts
+    /// than an entry lists promotes it at the same confirmation as before,
+    /// and a context it lists still counts once.
+    #[test]
+    fn promotion_counts_the_contexts_an_entry_no_longer_lists() {
+        let working_contexts = u32::try_from(crate::RECENT_CONTEXTS * 2).expect("a count");
+        let rule = PromotionRule {
+            working_contexts,
+            ..PromotionRule::default()
+        };
+        let mut entry = KnowledgeEntry {
+            tier: KnowledgeTier::Working,
+            confirmation_count: 2,
+            distinct_contexts: Vec::new(),
+            confidence: 0.7,
+            ..committed_lesson()
+        };
+        for n in 1..working_contexts {
+            let episode = format!("run:p:T1:{n}");
+            assert!(confirm_by_surfacing(
+                &mut entry,
+                &format!("p:T1:{episode}"),
+                &episode,
+                &rule
+            ));
+            assert_eq!(entry.tier, KnowledgeTier::Working, "{n} contexts");
+        }
+        assert_eq!(entry.distinct_contexts.len(), crate::RECENT_CONTEXTS);
+
+        // The pass that confirmed it last reaches the sink again.
+        let last = format!("run:p:T1:{}", working_contexts - 1);
+        assert!(!confirm_by_surfacing(
+            &mut entry,
+            &format!("p:T1:{last}"),
+            &last,
+            &rule
+        ));
+        assert_eq!(entry.context_count(), working_contexts - 1);
+
+        let episode = format!("run:p:T2:{working_contexts}");
+        assert!(confirm_by_repeat(&mut entry, &[episode], &rule));
+        assert_eq!(entry.context_count(), working_contexts);
+        assert_eq!(entry.tier, KnowledgeTier::Consolidated);
     }
 }

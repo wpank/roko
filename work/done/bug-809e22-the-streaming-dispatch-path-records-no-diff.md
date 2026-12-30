@@ -9,7 +9,7 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "9c0b9aed0"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,11 @@ links = { depends_on = ["gap-b72761"], blocks = [], related = ["gap-b72761", "ga
 
 [[verify]]
 command = "grep -rqw 'fn streaming_attempts_record_their_diff_base_and_changed_files' crates/roko-cli/src/ && cargo test -p roko-cli --lib streaming_attempts_record_their_diff_base_and_changed_files"
+superseded = "2026-12-30: d45eebd41 deleted the unused streaming dispatch; TaskDispatcher::dispatch, the one try path, records the diff base, and its test is attempts_record_their_diff_base_and_changed_files, which verify 2 names"
+superseded_by = "d45eebd41"
+
+[[verify]]
+command = "grep -rqw 'fn attempts_record_their_diff_base_and_changed_files' crates/roko-cli/src/ && cargo test -p roko-cli --lib attempts_record_their_diff_base_and_changed_files"
 
 [closed]
 at = 2026-09-30

@@ -76,6 +76,52 @@ pub(crate) enum ResearchCmd {
     },
 }
 
+/// What a research command writes when it succeeds, which decides the
+/// generated indexes `main` rebuilds after it: a read writes none of them
+/// and creates no directory (CLI-08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResearchWrites {
+    /// Nothing an index lists: `list`, and `search --no-save` (its spend and
+    /// episode records aside).
+    Nothing,
+    /// A research artifact in `.roko/research/` (`topic`, `analyze`, a
+    /// saving `search`): the research index and the master index go stale.
+    Artifact,
+    /// A plan's `plan.md` and `tasks.toml`, rewritten in place
+    /// (`enhance-plan`, `enhance-tasks`): the plans index goes stale too.
+    Plan,
+}
+
+impl ResearchCmd {
+    /// What this command writes when it succeeds.
+    pub(crate) fn writes(&self) -> ResearchWrites {
+        match self {
+            Self::List { .. } | Self::Search { no_save: true, .. } => ResearchWrites::Nothing,
+            Self::Topic { .. } | Self::Analyze | Self::Search { .. } => ResearchWrites::Artifact,
+            Self::EnhancePlan { .. } | Self::EnhanceTasks { .. } => ResearchWrites::Plan,
+        }
+    }
+}
+
+impl ResearchWrites {
+    /// `result`, once the generated indexes that what was written left stale
+    /// are rebuilt; a failed or non-zero result rebuilds none.
+    pub(crate) fn rebuild_stale_indexes(self, result: Result<i32>, workdir: &Path) -> Result<i32> {
+        if !matches!(result, Ok(EXIT_SUCCESS)) {
+            return result;
+        }
+        match self {
+            Self::Nothing => {}
+            Self::Artifact => {
+                roko_cli::index::rebuild_research_index(workdir)?;
+                roko_cli::index::rebuild_master_index(workdir)?;
+            }
+            Self::Plan => roko_cli::index::rebuild_all(workdir)?,
+        }
+        result
+    }
+}
+
 /// Maximum number of episode lines to include in analyze context.
 const ANALYZE_MAX_LINES: usize = 2_000;
 
@@ -212,7 +258,9 @@ pub(crate) async fn cmd_research(
         )?,
     };
 
-    roko_cli::research::ensure_dirs(&workdir)?;
+    if cmd.writes() != ResearchWrites::Nothing {
+        roko_cli::research::ensure_dirs(&workdir)?;
+    }
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
     let role = agent.role.as_deref().unwrap_or("researcher");

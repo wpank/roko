@@ -12,7 +12,8 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 
 ## Key types and modules
 
-- `episode_logger` -- append-only JSONL record of agent turns (`.roko/episodes.jsonl`)
+- `episode_logger` -- append-only JSONL record of agent turns (`.roko/episodes.jsonl`);
+  `read_newest` and `read_since` read the last episodes from the log's end, not the whole log
 - `playbook` -- reusable step sequences written from verified attempts; `playbook_rules` -- the
   playbook `Rule` type (no store holds rules)
 - `skill_library` -- the `Skill` type prompts can render, and `evolve_skills` (no store holds skills)
@@ -63,7 +64,7 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | Store | Writer | Rule |
 |---|---|---|
 | `.roko/episodes.jsonl` | Graph runs (roko-cli `EpisodeSink`); captures (`LearningRuntime`, ACP) | append-only; a learner reads the episode's `learning_label` |
-| `costs.jsonl` | the paid model calls of Graph runs, captures, chat, ACP prompts, roko serve and distillation, each through `CostsLog`, the log's one locked appender | append-only, a row per call or unit of calls; a rotated archive's rows count for their day, and the daily ceiling (`spend_ceilings`) reads the day again before every model call. A row with `priced = false` is an unknown cost, which the ceilings count as unknown; one with `priced_as` was counted at the rates of the priciest model the price snapshot knows because its own model has none, an estimate (bug-8793bc), on every path that writes rows (gap-b8291a); `CostsLog::fallback_cost` sums them, and `costs_log::run_priced_as` names them for a run, which the run views mark beside SPENT (gap-fc9855). Fields are only ever added, so older binaries read newer rows |
+| `costs.jsonl` | the paid model calls of Graph runs, captures, chat, ACP prompts, roko serve and distillation, each through `CostsLog`, the log's one locked appender | append-only, a row per call or unit of calls; a rotated archive's rows count for their day, and the daily ceiling (`spend_ceilings`) reads the day again before every model call. A row with `priced = false` is an unknown cost, which the ceilings count as unknown; one with `priced_as` was counted at the rates of the priciest model the price snapshot knows because its own model has none, an estimate (bug-8793bc), on every path that writes rows (gap-b8291a); `CostsLog::fallback_cost` sums them, and `costs_log::run_priced_as` names them for a run (`runs_priced_as` for many runs from one read), which the run views mark beside SPENT (gap-fc9855). Fields are only ever added, so older binaries read newer rows |
 | `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
 | `efficiency-summaries.jsonl`, `gate-outcomes.jsonl`, `retry-outcomes.jsonl`, `knowledge-seeds.jsonl`, `provider-model-outcomes.jsonl` | captures (`LearningRuntime`) | append-only records derived from the capture's episode |
 | `provider-health.json` | the provider-call boundary: Graph dispatch, captures, ACP, serve | locked merge; the newest record per provider wins |
@@ -73,5 +74,5 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | `section-effects.json` | Graph runs, through `feedback_service` | model-call outcomes by prompt section |
 | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
-| `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` (`refresh_cfactor_snapshot`) | a snapshot appended on request |
+| `c-factor.jsonl` | `roko knowledge dream run`, `roko bench` (`refresh_cfactor_snapshot`); `roko status --cfactor` only reads it, and shows a snapshot it computes and does not record (`compute_cfactor_snapshot`) | a snapshot appended on request |
 | `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |

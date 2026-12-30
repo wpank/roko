@@ -89,15 +89,16 @@ pub fn cmd_diagnose(workdir: &Path, plan_id: &str, verbose: bool, json: bool) ->
 // Report types
 // ---------------------------------------------------------------------------
 
+/// What `roko diagnose` reports of a plan's last run. In `--json` the run is
+/// `run`, which gives its state, its tasks and SPENT under the keys `roko
+/// status --json` gives a run (`state`, `tasks`, `spent_usd`; CLI-01).
 #[derive(Debug, Serialize)]
 pub struct DiagnoseReport {
     pub plan_id: String,
-    /// `completed`, `failed`, `running`, `cancelled` or `interrupted`.
-    pub status: String,
     /// Where the run state came from.
     pub source: ReportSource,
     /// The run the plan's Graph checkpoint records.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "run", skip_serializing_if = "Option::is_none")]
     pub graph_run: Option<GraphRunInfo>,
     /// Directory holding the plan's `tasks.toml`, relative to the workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,12 +147,17 @@ pub struct DiagnoseReport {
     /// for a report without a Graph run. Not in `--json`.
     #[serde(skip)]
     pub readings: Option<RunReadings>,
-    /// The models whose rates estimated some of the run's calls, on models
-    /// roko has no price for (`priced_as`, SL-02): its SPENT includes
-    /// estimates when this names any, and the text says so under the header
-    /// (gap-fc9855). SPENT itself is unchanged.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub spent_priced_as: Vec<String>,
+}
+
+impl DiagnoseReport {
+    /// How its run stands, in the words `roko status` uses; `None` for a
+    /// report without a run.
+    #[must_use]
+    pub fn state(&self) -> Option<crate::status_view::RunState> {
+        self.graph_run
+            .as_ref()
+            .map(|run| crate::status_view::RunState::from(run.checkpoint_status))
+    }
 }
 
 /// Where a report's run state came from.
@@ -226,16 +232,13 @@ pub enum ErrorClass {
     Unknown,
 }
 
+/// What the run's records add up to. Its tasks that passed of all, and its
+/// SPENT, are the run's own ([`GraphRunInfo::tasks`], [`GraphRunInfo::spent_usd`]).
 #[derive(Debug, Serialize)]
 pub struct RunStateSummary {
-    pub tasks_total: usize,
-    pub tasks_completed: usize,
     pub tasks_failed: usize,
-    /// The run's SPENT ([`GraphRunInfo::spent_usd`]), or with no readable
-    /// cost ledger the sum of its priced attempts.
-    pub total_cost_usd: f64,
-    /// Agent calls whose cost is unknown, which the total leaves out
-    /// (backlog 2109).
+    /// Agent calls whose cost is unknown, which SPENT leaves out (backlog
+    /// 2109).
     pub unpriced_calls: usize,
     pub total_tokens_in: u64,
     pub total_tokens_out: u64,
@@ -258,17 +261,36 @@ pub struct GraphRunInfo {
     pub run_id: String,
     /// Fingerprint of the plan graph the run executed.
     pub graph_fingerprint: String,
-    /// Status as the checkpoint records it.
+    /// Its checkpoint's status as it stands now: a `running` checkpoint whose
+    /// process died reads `interrupted` (bug-df0e79). `--json` gives it as
+    /// `state`, in the words `roko status --json` uses (CLI-01).
+    #[serde(
+        rename = "state",
+        serialize_with = "crate::status_view::serialize_run_state"
+    )]
     pub checkpoint_status: GraphCheckpointStatus,
     /// Last checkpoint write, RFC 3339 UTC.
     pub updated_at: Option<String>,
     /// Checkpoint manifest, relative to the workspace.
     pub checkpoint: String,
+    /// The plan's tasks the run recorded an output for, and all of them: the
+    /// tasks reading of this report's header and of `roko plan status`.
+    /// `{"passed": .., "total": ..}` in JSON, the keys `roko status --json`
+    /// gives a run's; `roko status` counts passing verdicts only, so a task
+    /// left unverified counts here and not there (bug-d7afee).
+    #[serde(serialize_with = "crate::status_view::serialize_tasks")]
+    pub tasks: (usize, usize),
     /// What the run's calls have cost so far, in USD, by the rule every
     /// surface shares (SPENT, bug-80c642): its settled spend and the calls of
     /// the tries still open, from one commit of its cost ledger. `None` when
     /// the ledger cannot be read.
     pub spent_usd: Option<f64>,
+    /// The models whose rates estimated some of the run's calls, on models
+    /// roko has no price for (`priced_as`, SL-02): its SPENT includes
+    /// estimates when this names any, and the text says so under the header
+    /// (gap-fc9855). SPENT itself is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub priced_as: Vec<String>,
     /// Spend reserved for a provider call that never settled, in USD.
     pub reserved_usd: Option<f64>,
     /// When the checkpoint replaced an earlier run's. Attempts, gate failures
@@ -1105,7 +1127,8 @@ fn build_graph_report(
 
     let failed_task = failed_task_info(&tasks);
     let gate_results = unfinished_gate_failures(&tasks, &records);
-    let run_state = run_state_summary(checkpoint, definition.as_ref(), &tasks, &records);
+    let run_state = run_state_summary(&tasks, &records);
+    let task_counts = run_tasks(definition.as_ref(), &tasks);
 
     let running = status == GraphCheckpointStatus::Running;
     let manifest = roko_learn::telemetry::RunProvenanceManifest::load(
@@ -1138,10 +1161,6 @@ fn build_graph_report(
 
     DiagnoseReport {
         plan_id: plan_id.to_string(),
-        status: match status {
-            GraphCheckpointStatus::Succeeded => "completed".to_string(),
-            other => other.as_str().to_string(),
-        },
         source: ReportSource::GraphCheckpoint,
         graph_run: Some(GraphRunInfo {
             run_id: checkpoint.manifest.run_id.clone(),
@@ -1149,7 +1168,12 @@ fn build_graph_report(
             checkpoint_status: status,
             updated_at: ms_to_rfc3339(checkpoint.manifest.updated_at_ms),
             checkpoint: relative_display(workdir, &checkpoint.paths.manifest),
+            tasks: task_counts,
             spent_usd: checkpoint.spent_usd(),
+            priced_as: roko_learn::costs_log::run_priced_as(
+                &RokoLayout::for_project(workdir).costs_path(),
+                run_id,
+            ),
             reserved_usd: checkpoint.reserved_micro_usd.map(micro_to_usd),
             earlier_runs_before: checkpoint.replaced_at_ms.and_then(ms_to_rfc3339),
             invalidated_on_resume: checkpoint.invalidated_on_resume.clone(),
@@ -1171,10 +1195,6 @@ fn build_graph_report(
         plan_check_running: index.plan_check_running.filter(|_| running),
         plan_check_finished: index.plan_check_finished.filter(|_| running),
         readings: Some(readings),
-        spent_priced_as: roko_learn::costs_log::run_priced_as(
-            &RokoLayout::for_project(workdir).costs_path(),
-            run_id,
-        ),
     }
 }
 
@@ -1218,13 +1238,20 @@ fn unfinished_gate_failures(tasks: &[TaskDiagnosis], records: &RunRecords) -> Ve
         .collect()
 }
 
-/// The run's tasks, its SPENT and its calls' tokens.
-fn run_state_summary(
-    checkpoint: &CheckpointInspection,
-    definition: Option<&PlanDefinition>,
-    tasks: &[TaskDiagnosis],
-    records: &RunRecords,
-) -> RunStateSummary {
+/// The plan's tasks the run recorded an output for, and all of them
+/// ([`GraphRunInfo::tasks`]).
+fn run_tasks(definition: Option<&PlanDefinition>, tasks: &[TaskDiagnosis]) -> (usize, usize) {
+    (
+        tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Completed)
+            .count(),
+        definition.map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
+    )
+}
+
+/// What the run's tasks and calls add up to.
+fn run_state_summary(tasks: &[TaskDiagnosis], records: &RunRecords) -> RunStateSummary {
     let ids_in = |state: TaskState| -> Vec<String> {
         tasks
             .iter()
@@ -1236,16 +1263,7 @@ fn run_state_summary(
     let failed_tasks = ids_in(TaskState::Failed);
     let attempts = &records.attempts;
     RunStateSummary {
-        tasks_total: definition.map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
-        tasks_completed: completed_tasks.len(),
         tasks_failed: failed_tasks.len(),
-        total_cost_usd: checkpoint.spent_usd().unwrap_or_else(|| {
-            attempts
-                .iter()
-                .filter(|record| !roko_learn::costs_log::is_unpriced(record))
-                .map(|record| record.cost_usd)
-                .sum()
-        }),
         unpriced_calls: attempts
             .iter()
             .filter(|record| roko_learn::costs_log::is_unpriced(record))
@@ -2271,9 +2289,9 @@ pub fn render_lines(
 ) -> Vec<String> {
     let Some(run) = &report.graph_run else {
         // Every report `build_report` makes has a Graph run; one built
-        // without shows its plan and status alone.
+        // without shows its plan alone.
         let title = format!("diagnose {}", style.bold(&report.plan_id));
-        return term_style::header(style, &title, &report.status);
+        return term_style::header(style, &title, "no run on record");
     };
     let dot = format!(" {} ", style.glyph(Glyph::Dot));
     let state = state_words(run.checkpoint_status);
@@ -2284,13 +2302,11 @@ pub fn render_lines(
         }
         _ => state.to_string(),
     });
-    if let Some(run_state) = &report.run_state {
-        let (done, all) = (run_state.tasks_completed, run_state.tasks_total);
-        facts.push(format!(
-            "{done}/{all} {}",
-            if all == 1 { "task" } else { "tasks" }
-        ));
-    }
+    let (done, all) = run.tasks;
+    facts.push(format!(
+        "{done}/{all} {}",
+        if all == 1 { "task" } else { "tasks" }
+    ));
     // SPENT by the rule every surface shares (bug-80c642).
     if let Some(spent) = report
         .readings
@@ -2303,7 +2319,7 @@ pub fn render_lines(
     let title = format!("diagnose {}", style.bold(&report.plan_id));
     let mut out = term_style::header(style, &title, &facts.join(&dot));
     // A spend that holds estimates says so; its number is SPENT's (gap-fc9855).
-    if let Some(note) = crate::status_view::estimate_note(&report.spent_priced_as) {
+    if let Some(note) = crate::status_view::estimate_note(&run.priced_as) {
         out.insert(2, format!("  {}", style.paint(Role::Dim, note)));
     }
     // Calls whose cost is unknown, which the spend leaves out (gap-2bec05).
@@ -2920,10 +2936,9 @@ mod tests {
 
     // ── Serialization tests ──────────────────────────────────────────
 
-    fn empty_report(status: &str) -> DiagnoseReport {
+    fn empty_report() -> DiagnoseReport {
         DiagnoseReport {
             plan_id: "test-plan".into(),
-            status: status.into(),
             source: ReportSource::GraphCheckpoint,
             graph_run: None,
             plan_dir: None,
@@ -2941,7 +2956,6 @@ mod tests {
             plan_check_running: None,
             plan_check_finished: None,
             readings: None,
-            spent_priced_as: Vec::new(),
         }
     }
 
@@ -2970,7 +2984,7 @@ mod tests {
                 }],
             }],
             total_cost_usd: Some(0.42),
-            ..empty_report("failed")
+            ..empty_report()
         };
 
         let json = serde_json::to_string_pretty(&report).expect("serialize");
@@ -3002,7 +3016,7 @@ mod tests {
 
     #[test]
     fn report_omits_null_total_cost() {
-        let json = serde_json::to_string(&empty_report("completed")).expect("serialize");
+        let json = serde_json::to_string(&empty_report()).expect("serialize");
         assert!(!json.contains("total_cost_usd"));
     }
 
@@ -3361,12 +3375,13 @@ title = "Tidy the changelog"
         let report = build_report(workspace.path(), PLAN_ID, false).expect("report");
 
         assert_eq!(report.source, ReportSource::GraphCheckpoint);
-        assert_eq!(report.status, "failed");
+        assert_eq!(report.state(), Some(crate::status_view::RunState::Failed));
         assert_eq!(report.plan_dir.as_deref(), Some("plans/programme/demo"));
         let graph_run = report.graph_run.as_ref().expect("graph run");
         assert_eq!(graph_run.checkpoint_status, GraphCheckpointStatus::Failed);
         assert!(graph_run.run_id.starts_with("graph-demo-"));
         assert_eq!(graph_run.spent_usd, Some(1.25));
+        assert_eq!(graph_run.tasks, (1, 4));
         assert_eq!(
             graph_run.earlier_runs_before.as_deref(),
             Some("2026-09-29T07:00:00.000Z")
@@ -3436,11 +3451,9 @@ title = "Tidy the changelog"
         assert_eq!(report.gate_results[0].task_id.as_deref(), Some("T2"));
 
         let run_state = report.run_state.as_ref().expect("run state");
-        assert_eq!(run_state.tasks_total, 4);
         assert_eq!(run_state.completed_tasks, ["T1"]);
         assert_eq!(run_state.failed_tasks, ["T2"]);
         assert_eq!(run_state.total_agent_calls, 3);
-        assert!((run_state.total_cost_usd - 1.25).abs() < 1e-9);
 
         let resume = report.resume.as_ref().expect("resume preview");
         assert_eq!(resume.command, "roko plan run plans/programme/demo");
@@ -3464,7 +3477,20 @@ title = "Tidy the changelog"
         let json = serde_json::to_value(&report).expect("serialize");
 
         assert_eq!(json["source"], "graph_checkpoint");
-        assert_eq!(json["graph_run"]["checkpoint_status"], "failed");
+        // CLI-01: the run reads as `roko status --json` reads one: its state
+        // in the same words, its tasks and SPENT under the same keys.
+        assert_eq!(json["run"]["state"], "failed");
+        assert_eq!(
+            json["run"]["tasks"],
+            serde_json::json!({"passed": 1, "total": 4})
+        );
+        assert_eq!(json["run"]["spent_usd"], 1.25);
+        for gone in ["status", "graph_run"] {
+            assert!(json.get(gone).is_none(), "{gone}: {json}");
+        }
+        for gone in ["tasks_total", "tasks_completed", "total_cost_usd"] {
+            assert!(json["run_state"].get(gone).is_none(), "{gone}: {json}");
+        }
         assert_eq!(json["tasks"][1]["state"], "failed");
         assert_eq!(json["tasks"][2]["state"], "never_ran");
         assert_eq!(
@@ -3573,7 +3599,14 @@ title = "Tidy the changelog"
         let workspace = failed_run();
         let root = workspace.path();
         let before = build_report(root, PLAN_ID, false).expect("report");
-        assert!(before.spent_priced_as.is_empty());
+        assert!(
+            before
+                .graph_run
+                .as_ref()
+                .expect("a run")
+                .priced_as
+                .is_empty()
+        );
         let note = "The spend includes estimates: calls on a model with no price, counted at \
                     the rates of claude-fable-5-1.";
         assert!(!render_text(&before, false).contains(note));
@@ -3607,7 +3640,10 @@ title = "Tidy the changelog"
         }
 
         let report = build_report(root, PLAN_ID, false).expect("report");
-        assert_eq!(report.spent_priced_as, ["claude-fable-5-1"]);
+        assert_eq!(
+            report.graph_run.as_ref().expect("a run").priced_as,
+            ["claude-fable-5-1"]
+        );
         assert_eq!(
             report.graph_run.as_ref().and_then(|run| run.spent_usd),
             before.graph_run.as_ref().and_then(|run| run.spent_usd),
@@ -3615,7 +3651,7 @@ title = "Tidy the changelog"
         );
         let json = serde_json::to_value(&report).expect("serialize the report");
         assert_eq!(
-            json["spent_priced_as"],
+            json["run"]["priced_as"],
             serde_json::json!(["claude-fable-5-1"])
         );
         let text = render_text(&report, false);
@@ -3955,7 +3991,7 @@ title = "Tidy the changelog"
         );
 
         let report = build_report(root, PLAN_ID, false).expect("report");
-        assert_eq!(report.status, "completed");
+        assert_eq!(report.state(), Some(crate::status_view::RunState::Passed));
         assert!(report.failed_task.is_none());
         assert!(
             report
@@ -4089,7 +4125,10 @@ title = "Tidy the changelog"
         );
 
         let report = build_report(root, PLAN_ID, false).expect("report");
-        assert_eq!(report.status, "interrupted");
+        assert_eq!(
+            report.state(),
+            Some(crate::status_view::RunState::Interrupted)
+        );
         assert_eq!(task(&report, "T2").state, TaskState::Incomplete);
         assert_eq!(
             task(&report, "T3").reason,
@@ -4138,7 +4177,14 @@ title = "Tidy the changelog"
             (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
         );
         let report = build_report(root, PLAN_ID, false).expect("report");
-        assert_eq!(report.status, "interrupted");
+        assert_eq!(
+            report.state(),
+            Some(crate::status_view::RunState::Interrupted)
+        );
+        assert_eq!(
+            serde_json::to_value(&report).expect("JSON")["run"]["state"],
+            "interrupted"
+        );
         assert!(
             report
                 .suggested_recovery
@@ -4150,7 +4196,7 @@ title = "Tidy the changelog"
 
         run_by(std::process::id(), Utc::now().to_rfc3339());
         let report = build_report(root, PLAN_ID, false).expect("report");
-        assert_eq!(report.status, "running");
+        assert_eq!(report.state(), Some(crate::status_view::RunState::Running));
     }
 
     #[test]

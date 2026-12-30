@@ -25,6 +25,7 @@ pub mod cold_substrate;
 /// Cross-platform disk space checker and runtime monitor.
 pub mod disk;
 pub mod file_substrate;
+pub mod jsonl_tail;
 /// The `.roko/` layout catalog, which lives in roko-core.
 pub use roko_core::layout;
 pub mod log_rotation;

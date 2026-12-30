@@ -9,11 +9,14 @@
 //! runtime), and `dispatch_subcommand` gives each command one arm.
 //!
 //! The flags every command shares are global (`global = true` on `Cli`):
-//! `--workdir`, `--repo`, `--json`, `--config`, `--model` and the rest are
-//! accepted before or after the subcommand, and no subcommand declares its
-//! own copy, so no command can read one differently or ignore it. A handler
-//! takes its workspace from [`resolve_workdir`] and its output mode from
-//! `cli.json`.
+//! `--workdir`, `--repo`, `--json`, `--config`, `--model`, `--verbose`,
+//! `--quiet` and the rest are accepted before or after the subcommand. No
+//! subcommand declares an arg with a global's id
+//! (`no_subcommand_declares_a_global_flag` checks): clap would parse that
+//! copy in its place there, with the copy's own help and shorts, and give
+//! both the one value. A handler takes its workspace from
+//! [`resolve_workdir`], its output mode from `cli.json`, its model from
+//! `cli.model` and its verbosity from `cli.verbose`.
 
 #![allow(missing_docs)]
 // Temporary broad allows matching lib.rs while the CLI crate is cleaned.
@@ -407,7 +410,7 @@ struct Cli {
     log_format: LogFormat,
 
     /// Suppress non-essential output.
-    #[arg(long, global = true)]
+    #[arg(long, short = 'q', global = true)]
     quiet: bool,
 
     /// Enable verbose tracing output to stderr. Without this, tracing goes only to .roko/roko.log.
@@ -604,15 +607,22 @@ Examples:
     /// prompt first gets a plan written to `plans/<slug>/`, which then runs.
     ///
     /// `--plan` always writes the plan first; on a terminal roko shows it and
-    /// asks before running it (`--yes` skips the question). `--plan --dry-run`
+    /// asks before running it. Only `--yes` runs it without the question
+    /// (`--json` does not): with no terminal to ask on, roko keeps the plan,
+    /// prints the command that runs it and exits 2. `--plan --dry-run`
     /// writes the plan and stops, so you can review or edit it. A plan
     /// directory (`roko run plans/<slug>`) runs as `roko plan run` runs it.
     /// `--serve` and `--share` run the prompt as one task with the control
-    /// plane. Exits non-zero when the run fails; `--json` prints the run report.
+    /// plane. An option the run would not use is refused (exit 1), not
+    /// dropped: `--role` and `--domain` apply to a one-task run, `--effort`
+    /// to a prompt, and `--fresh`, `--resume-plan` and `--tui` to a plan
+    /// directory. Exits non-zero when the run fails; `--json` prints the run
+    /// report.
     #[command(after_help = "\
 Examples:
   roko run \"Fix the login bug\"                   Size the prompt, then run it
   roko run --plan \"Add OAuth2 login\"             Write a plan, show it, run it
+  roko run --plan --yes \"Add OAuth2 login\"       Write a plan and run it without asking
   roko run --plan --dry-run \"Add OAuth2 login\"   Write the plan and stop
   roko run --dry-run \"Fix the login bug\"         Show how the prompt would run
   roko run plans/add-oauth2-login                Run an existing plan
@@ -729,6 +739,10 @@ Examples:
                                     The same with no questions")]
     Setup(commands::setup::SetupArgs),
     /// Diagnose why a plan failed: a readable report, or structured JSON with `--json`.
+    ///
+    /// The global `--verbose` also shows the tries of the tasks that passed;
+    /// `--json` then lists their attempts, verify failures and episodes too
+    /// (always listed for tasks that did not pass).
     #[command(after_help = "\
 Examples:
   roko diagnose my-plan             Show why a plan's last run failed, and what to do
@@ -737,11 +751,6 @@ Examples:
     Diagnose {
         /// Plan ID to diagnose.
         plan_id: String,
-        /// Also show the tries of the tasks that passed; `--json` then lists
-        /// their attempts, verify failures and episodes too (always listed
-        /// for tasks that did not pass).
-        #[arg(long)]
-        verbose: bool,
     },
 
     // ── Planning ────────────────────────────────────────────────────
@@ -895,8 +904,9 @@ Examples:
     /// POST /task and GET /status need the worker's task token, ROKO_WORKER_TOKEN, as a bearer
     /// token. Off loopback the worker does not start without one.
     Worker {
-        /// Port to listen on (default: 8080, overridden by PORT env).
-        #[arg(long, default_value_t = 8080)]
+        /// Port to listen on; without the flag, `PORT` (which Railway sets),
+        /// else 8080.
+        #[arg(long, env = "PORT", default_value_t = 8080)]
         port: u16,
         /// Address to listen on. Any but a loopback address needs ROKO_WORKER_TOKEN.
         #[arg(long, default_value = "0.0.0.0")]
@@ -1027,14 +1037,16 @@ Examples:
 // Knowledge: neuro + dreams + custody + archive
 // -----------------------------------------------------------------------
 
-fn parse_decay_factor(value: &str) -> std::result::Result<f64, String> {
+/// Parse a value in [0, 1]: a threshold, a confidence or a decay factor.
+/// clap names the flag in the error, so the message names no quantity.
+fn parse_unit_interval(value: &str) -> std::result::Result<f64, String> {
     let parsed = value
         .parse::<f64>()
-        .map_err(|error| format!("invalid decay factor `{value}`: {error}"))?;
+        .map_err(|error| format!("`{value}` is not a number: {error}"))?;
     if parsed.is_finite() && (0.0..=1.0).contains(&parsed) {
         Ok(parsed)
     } else {
-        Err("decay factor must be between 0.0 and 1.0".to_owned())
+        Err("must be between 0.0 and 1.0".to_owned())
     }
 }
 
@@ -1173,15 +1185,14 @@ fn main() {
     let workdir = process_workdir(&cli);
     let _log_guard = init_tracing(&cli, &workdir, scrubber);
 
+    let json = cli.json;
     let result = run_command(cli);
     if timing_enabled {
         print_timing(started_at);
     }
-    let code = result.unwrap_or_else(|e| {
-        let msg = format_error_with_hint(&e);
-        eprintln!("error: {msg}");
-        EXIT_SYSTEM_ERROR
-    });
+    // A command's failure reaches the person here, and only here: on
+    // stderr, and under `--json` as the error document on stdout too.
+    let code = result.unwrap_or_else(|error| roko_cli::cli_output::report_error(&error, json));
     std::process::exit(code);
 }
 
@@ -1283,10 +1294,10 @@ fn process_workdir(cli: &Cli) -> PathBuf {
     workdir
 }
 
-/// Install the tracing subscriber: a daily-rotated log file in `workdir`'s
-/// `.roko/` always, and stderr only with `--verbose`, `ROKO_LOG`/`RUST_LOG`
-/// or `ROKO_LOG_RAW`. Both scrub secrets with `scrubber` unless
-/// `ROKO_LOG_RAW` is on. A terminal UI (bare `roko` chat on a terminal,
+/// Install the tracing subscriber: a daily log file in `workdir`'s `.roko/`
+/// always (opened on its first line), and stderr only with `--verbose`,
+/// `ROKO_LOG`/`RUST_LOG` or `ROKO_LOG_RAW`. Both scrub secrets with
+/// `scrubber` unless `ROKO_LOG_RAW` is on. A terminal UI (bare `roko` chat on a terminal,
 /// `roko serve --tui`) logs to its own file and never to stderr, which would
 /// corrupt the screen. The returned guard flushes the file writer when it
 /// drops, so `main` holds it until the process exits.
@@ -1319,8 +1330,9 @@ fn init_tracing(
     // ROKO_LOG_RAW, when on, disables secret redaction (useful for debugging).
     let raw_logs = roko_core::config::env_flag("ROKO_LOG_RAW");
 
-    // File layer: write to .roko/roko.log with day-based rotation.
-    // In TUI mode, use serve-tui.log to keep it separate from the main log.
+    // File layer: `.roko/roko.log.<date>`, opened on the first line logged and
+    // kept for a bounded number of days (`roko_cli::file_log`). In TUI mode,
+    // serve-tui.log keeps it separate from the main log.
     let log_dir = roko_fs::RokoLayout::for_project(workdir)
         .root()
         .to_path_buf();
@@ -1329,16 +1341,9 @@ fn init_tracing(
     } else {
         "roko.log"
     };
-    // A missing `.roko` is created private (`roko_core::roko_dir`). One that
-    // exists is left to the commands to tighten, once the log can say so:
-    // no subscriber is installed yet to record it here.
-    if !log_dir.exists() {
-        let _ = roko_core::roko_dir::create_dir_all(&log_dir);
-    }
-    // Day-based rolling appender: writes roko.log.YYYY-MM-DD (or serve-tui.log.YYYY-MM-DD)
-    // so long-running sessions do not grow a single unbounded file.
-    let rolling_appender = tracing_appender::rolling::daily(&log_dir, log_file_name);
-    let (non_blocking_writer, log_guard) = tracing_appender::non_blocking(rolling_appender);
+    let (non_blocking_writer, log_guard) = tracing_appender::non_blocking(
+        roko_cli::file_log::DailyFileLog::new(log_dir, log_file_name),
+    );
     let file_layer = Some(
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
@@ -1390,22 +1395,15 @@ const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// Run the parsed command on a multi-threaded Tokio runtime, with SIGTERM
 /// leading to a graceful shutdown, and return its result: its exit code, or
-/// the error `main` prints (with a hint when one fits) before exiting with
-/// [`EXIT_SYSTEM_ERROR`]. A runtime that cannot be built ends the process
-/// with [`EXIT_FAILURE`]. Blocking work still going
+/// the error `main` reports ([`roko_cli::cli_output::report_error`]), a
+/// runtime that cannot be built included. Blocking work still going
 /// [`RUNTIME_SHUTDOWN_GRACE`] after the command returned is left behind, and
 /// ends with the process.
 fn run_command(cli: Cli) -> Result<i32> {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            tracing::error!(%e, "failed to build Tokio runtime");
-            std::process::exit(EXIT_FAILURE);
-        }
-    };
+        .context("build the Tokio runtime")?;
     let shutdown = setup_graceful_shutdown();
     install_sigterm_handler(&runtime, shutdown.clone());
 
@@ -1428,80 +1426,6 @@ fn print_timing(started_at: Instant) {
         let rem = secs - (mins as f64 * 60.0);
         eprintln!("Completed in {mins}m {rem:.1}s");
     }
-}
-
-// -----------------------------------------------------------------------
-// Contextual error suggestions
-// -----------------------------------------------------------------------
-
-/// Format an error with a helpful hint when the message matches a known pattern.
-fn format_error_with_hint(err: &anyhow::Error) -> String {
-    let msg = format!("{err:#}");
-    match error_hint(&msg) {
-        Some(h) => format!("{msg}\n\nhint: {h}"),
-        None => msg,
-    }
-}
-
-/// Return an optional hint string based on common error patterns.
-fn error_hint(msg: &str) -> Option<&'static str> {
-    let lower = msg.to_lowercase();
-
-    if lower.contains("no .roko directory")
-        || lower.contains(".roko/")
-            && (lower.contains("not found") || lower.contains("no such file"))
-        || lower.contains("roko.toml")
-            && (lower.contains("not found") || lower.contains("no such file"))
-    {
-        return Some("run `roko init` to create a workspace in the current directory");
-    }
-
-    if lower.contains("agent not found") || lower.contains("unknown agent") {
-        return Some("run `roko agent list` to see available agents");
-    }
-
-    if lower.contains("plan not found")
-        || lower.contains("plans directory does not exist")
-        || lower.contains("no plans found")
-    {
-        return Some(
-            "run `roko plan list` to see available plans, or `roko plan create` to make one",
-        );
-    }
-
-    if lower.contains("connection refused")
-        || lower.contains("connect error")
-        || lower.contains("failed to connect")
-    {
-        return Some("is the server running? Start it with `roko serve`");
-    }
-
-    // Authentication hint: match specific auth-related terms, not substrings
-    // like "authoritative" or "authorization policy", and 401 only as an HTTP
-    // status, never inside a path, an id or a longer number.
-    if roko_agent::provider::error_classify::mentions_http_status(&lower, 401)
-        || lower.contains("unauthorized")
-        || lower.contains("invalid_api_key")
-        || lower.contains("authentication failed")
-        || lower.contains("auth denied")
-    {
-        // ROKO_API_KEY authenticates to roko serve; each model provider has its own key.
-        if lower.contains("workspace server") || lower.contains("roko serve") {
-            return Some("check your roko serve API key: set ROKO_API_KEY or run `roko login`");
-        }
-        if lower.contains("provider") {
-            return Some(
-                "check the provider's API key: run `roko config secrets check`, then \
-                 `roko config providers test --all`",
-            );
-        }
-        return Some(
-            "check your API key: `roko config secrets check` checks model provider keys; \
-             ROKO_API_KEY or `roko login` authenticates to roko serve",
-        );
-    }
-
-    None
 }
 
 #[derive(Debug)]
@@ -1589,17 +1513,18 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Showcase { cmd } => commands::showcase::cmd_showcase(cmd),
         Command::Audit { cmd } => commands::audit::cmd_audit(cli, cmd),
         Command::Setup(args) => commands::setup::cmd_setup(cli, args).await,
-        Command::Diagnose { plan_id, verbose } => {
-            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, verbose, cli.json)
+        Command::Diagnose { plan_id } => {
+            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, cli.verbose, cli.json)
         }
         // ── Planning, agents, research, knowledge, learning ────────
         Command::Plan { cmd } => commands::plan::dispatch_plan(cli, cmd).await,
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
         Command::Research { cmd, agent, resume } => {
             let workdir = resolve_workdir(cli);
+            let writes = cmd.writes();
             let result =
                 commands::research::cmd_research(cli, &agent, resume.as_deref(), cmd).await;
-            finish_with_index_rebuild(result, &workdir, true)
+            writes.rebuild_stale_indexes(result, &workdir)
         }
         Command::Think { question } => commands::think::cmd_think(cli, question).await,
         Command::Note { tags, text } => {
@@ -1614,7 +1539,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Config { cmd } => commands::config_cmd::dispatch_config(cli, cmd).await,
         Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
-            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
+            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json, cli.quiet).await
         }
         Command::Feed { cmd } => commands::feed::cmd_feed(cli, cmd).await,
         Command::Recipe { cmd } => commands::recipe::cmd_recipe(cli, cmd),
@@ -1636,7 +1561,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Login(args) => commands::auth::cmd_login(args).await,
         Command::Logout => commands::auth::cmd_logout(),
         Command::Whoami => commands::auth::cmd_whoami().await,
-        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(args).await,
+        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(cli, args).await,
         Command::Resume { run_id, max_tasks } => {
             commands::plan::cmd_resume(cli, run_id, max_tasks).await
         }

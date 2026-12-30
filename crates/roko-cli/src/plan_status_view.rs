@@ -3,16 +3,27 @@
 //! the run's own table shows them, read from the run, so a task that failed
 //! reads failed whatever its `tasks.toml` says (bug-5013e8); the plan check;
 //! where the work went; and the one thing to do next, as a command to paste.
-//! `--json` is unchanged.
+//!
+//! [`PlanStatus`] is the one model: [`lines`] renders it, and
+//! [`PlanStatus::report`] gives the same values for `--json` (CLI-01), each
+//! task as the run left it with the status its `tasks.toml` authors beside
+//! it. The run reads as `roko status --json` reads one: its state in
+//! [`RunState`]'s words, its tasks and SPENT under the same keys.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use serde::Serialize;
+
 use crate::commands::diagnose::{self, DiagnoseReport};
 use crate::graph_checkpoint::{GraphCheckpointStatus, RecordedBatchDelivery};
+use crate::graph_execution::delivery::DeliveryBuildTrees;
 use crate::graph_execution::run_view::{
     self, PlanCheckRow, PlanTasks, RunHeader, RunModel, TaskState,
 };
+use crate::status_view::RunState;
+use crate::task_parser::TasksFile;
 use crate::term_style::{self, Glyph, Role, Style};
 
 /// What `roko plan status` reports of one plan.
@@ -24,6 +35,9 @@ pub struct PlanStatus {
     pub dir: String,
     /// Its tasks, id and title, from its `tasks.toml`.
     pub tasks: Vec<(String, String)>,
+    /// Each task's status as its `tasks.toml` authors it, by id: a run never
+    /// changes it (gap-082a14).
+    pub authored: BTreeMap<String, String>,
     /// Its last run, as `roko diagnose` reports it; `None` when it never ran.
     pub run: Option<DiagnoseReport>,
     /// Where the run delivered the work.
@@ -33,15 +47,41 @@ pub struct PlanStatus {
     pub merge_command: Option<String>,
 }
 
+/// A run's four readings as values (gap-9bfb4e): what the header prints and
+/// `--json` gives.
+struct Readings {
+    /// Its tasks that passed, and all of them.
+    tasks: (usize, usize),
+    /// TIME.
+    time: Option<std::time::Duration>,
+    /// SPENT.
+    spent_usd: Option<f64>,
+    /// What it may spend.
+    cap_usd: Option<f64>,
+    /// CHECKS: those that passed, and all of them; `None` when the plan has
+    /// none.
+    checks: Option<(u32, u32)>,
+}
+
 impl PlanStatus {
-    /// Plan `plan_id`, whose `tasks.toml` in `plan_dir` lists `tasks`, and
-    /// its last run in `workdir`.
+    /// Plan `plan_id`, whose `tasks.toml` in `plan_dir` is `tasks`, and its
+    /// last run in `workdir`.
     pub async fn collect(
         workdir: &Path,
         plan_dir: &Path,
         plan_id: &str,
-        tasks: Vec<(String, String)>,
+        tasks: &TasksFile,
     ) -> Self {
+        let authored = tasks
+            .tasks
+            .iter()
+            .map(|task| (task.id.clone(), task.status.clone()))
+            .collect();
+        let tasks = tasks
+            .tasks
+            .iter()
+            .map(|task| (task.id.clone(), task.title.clone()))
+            .collect();
         let checkpointed = crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, plan_id)
             .ok()
             .flatten()
@@ -64,6 +104,7 @@ impl PlanStatus {
                 .display()
                 .to_string(),
             tasks,
+            authored,
             run,
             delivery,
             merge_command,
@@ -119,35 +160,12 @@ impl PlanStatus {
 
     /// The run's four readings by the rule every surface shares, the design
     /// system's §4.8 (gap-9bfb4e): its tasks, TIME, SPENT of its cap, and
-    /// CHECKS, `2/5 tasks · 4m 05s · $0.84 of $3.00 · 7/14 checks`. `None`
-    /// for a plan that never ran.
-    fn readings(&self, style: Style) -> Option<String> {
+    /// CHECKS. `None` for a plan that never ran.
+    fn reading_values(&self) -> Option<Readings> {
         let report = self.run.as_ref()?;
         let run = report.graph_run.as_ref()?;
         let readings = report.readings.as_ref();
-        let mut parts = Vec::new();
-        if let Some(state) = &report.run_state {
-            let (done, all) = (state.tasks_completed, state.tasks_total);
-            parts.push(format!(
-                "{} {}",
-                style.bold(format!("{done}/{all}")),
-                if all == 1 { "task" } else { "tasks" }
-            ));
-        }
-        if let Some(time) = readings.and_then(|readings| readings.time) {
-            parts.push(style.bold(run_time(time)));
-        }
-        if let Some(spent) = readings
-            .and_then(|readings| readings.spent_usd)
-            .or(run.spent_usd)
-        {
-            let money = style.bold(term_style::money(spent));
-            parts.push(match readings.and_then(|readings| readings.cap_usd) {
-                Some(cap) => format!("{money} of {}", term_style::money(cap)),
-                None => money,
-            });
-        }
-        if let Some(readings) = readings {
+        let checks = readings.and_then(|readings| {
             // The plan's own checks count once its check reports; a plan
             // with none written has the one its delivery ran. Until the
             // delivery records the check, the check's end says how it went
@@ -171,16 +189,120 @@ impl PlanStatus {
                 None => !checks.is_empty() && checks.iter().all(|check| check.exit_code == Some(0)),
             };
             let passed = readings.checks_passed + if own_passed { own } else { 0 };
-            if all > 0 {
-                parts.push(format!(
-                    "{} {}",
-                    style.bold(format!("{passed}/{all}")),
-                    if all == 1 { "check" } else { "checks" }
-                ));
-            }
+            (all > 0).then_some((passed, all))
+        });
+        Some(Readings {
+            tasks: run.tasks,
+            time: readings.and_then(|readings| readings.time),
+            spent_usd: readings
+                .and_then(|readings| readings.spent_usd)
+                .or(run.spent_usd),
+            cap_usd: readings.and_then(|readings| readings.cap_usd),
+            checks,
+        })
+    }
+
+    /// The run's readings as the header prints them, `2/5 tasks · 4m 05s ·
+    /// $0.84 of $3.00 · 7/14 checks`. `None` for a plan that never ran.
+    fn readings(&self, style: Style) -> Option<String> {
+        let readings = self.reading_values()?;
+        let (done, all) = readings.tasks;
+        let mut parts = vec![format!(
+            "{} {}",
+            style.bold(format!("{done}/{all}")),
+            if all == 1 { "task" } else { "tasks" }
+        )];
+        if let Some(time) = readings.time {
+            parts.push(style.bold(run_time(time)));
+        }
+        if let Some(spent) = readings.spent_usd {
+            let money = style.bold(term_style::money(spent));
+            parts.push(match readings.cap_usd {
+                Some(cap) => format!("{money} of {}", term_style::money(cap)),
+                None => money,
+            });
+        }
+        if let Some((passed, all)) = readings.checks {
+            parts.push(format!(
+                "{} {}",
+                style.bold(format!("{passed}/{all}")),
+                if all == 1 { "check" } else { "checks" }
+            ));
         }
         let dot = format!(" {} ", style.glyph(Glyph::Dot));
-        (!parts.is_empty()).then(|| parts.join(&dot))
+        Some(parts.join(&dot))
+    }
+
+    /// What `--json` prints: what [`lines`] renders, as values (CLI-01).
+    #[must_use]
+    pub fn report(&self) -> PlanStatusReport {
+        let now = Instant::now();
+        let model = self.model(now);
+        let run = self
+            .run
+            .as_ref()
+            .and_then(|report| report.graph_run.as_ref())
+            .zip(self.reading_values())
+            .map(|(run, readings)| RunReport {
+                run_id: run.run_id.clone(),
+                state: RunState::from(run.checkpoint_status),
+                at_ms: run
+                    .updated_at
+                    .as_deref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.timestamp_millis()),
+                tasks: Count::of(readings.tasks),
+                time_ms: readings.time.map(|time| millis(time.as_millis())),
+                spent_usd: readings.spent_usd,
+                cap_usd: readings.cap_usd,
+                checks: readings
+                    .checks
+                    .map(|(passed, all)| Count::of((passed as usize, all as usize))),
+                priced_as: run.priced_as.clone(),
+            });
+        PlanStatusReport {
+            plan_id: self.plan_id.clone(),
+            dir: self.dir.clone(),
+            run,
+            tasks: model
+                .tasks
+                .iter()
+                .map(|row| TaskReport {
+                    id: row.id.clone(),
+                    title: row.title.clone(),
+                    state: row.state,
+                    authored_status: self.authored.get(&row.id).cloned(),
+                    tries: row.try_no,
+                    time_ms: row.elapsed(now).map(|time| millis(time.as_millis())),
+                    spent_usd: row.spent(),
+                    failed_check: row.failed_check.clone(),
+                    failure: row.failure.clone(),
+                })
+                .collect(),
+            plan_check: model.plan_checks.first().map(|check| PlanCheckReport {
+                command: check.command.clone(),
+                state: check.state,
+                reason: check.reason.clone(),
+            }),
+            delivery: self.delivery.as_ref().map(|delivery| DeliveryReport {
+                branch: delivery.branch.clone(),
+                merge_commit: delivery.merge_commit.clone(),
+                partial: delivery.partial,
+                merge_command: self.merge_command.clone(),
+                checks: delivery
+                    .checks
+                    .iter()
+                    .map(|check| DeliveryCheckReport {
+                        command: check.command.clone(),
+                        source: check.source.clone(),
+                        exit_code: check.exit_code,
+                    })
+                    .collect(),
+                check_log: delivery.check_log.clone(),
+                build_trees: delivery.build_trees.clone(),
+            }),
+            next: self.next_step(),
+        }
     }
 
     /// The one thing to do next: diagnose a failure, carry on after a stop,
@@ -199,6 +321,147 @@ impl PlanStatus {
             Some(GraphCheckpointStatus::Running) => Some("roko dashboard".to_string()),
         }
     }
+}
+
+/// What `roko plan status <dir> --json` prints: [`PlanStatus`]'s values, as
+/// [`lines`] renders them (CLI-01).
+#[derive(Debug, Serialize)]
+pub struct PlanStatusReport {
+    /// The plan's id.
+    pub plan_id: String,
+    /// Its directory, as the person types it: what `roko run` takes.
+    pub dir: String,
+    /// Its last run; `None` when it never ran.
+    pub run: Option<RunReport>,
+    /// Its tasks, in plan order, as the run left them.
+    pub tasks: Vec<TaskReport>,
+    /// The plan check, once it started.
+    pub plan_check: Option<PlanCheckReport>,
+    /// Where the run delivered the work.
+    pub delivery: Option<DeliveryReport>,
+    /// The command the Next line shows.
+    pub next: Option<String>,
+}
+
+/// A plan's last run: what `roko status --json` gives a run, under the same
+/// keys (`state`, `at_ms`, `tasks`, `spent_usd`, `priced_as`), with the other
+/// readings the header shows (gap-9bfb4e).
+#[derive(Debug, Serialize)]
+pub struct RunReport {
+    /// The run's id.
+    pub run_id: String,
+    /// How it stands.
+    pub state: RunState,
+    /// When it last changed, as Unix milliseconds.
+    pub at_ms: Option<i64>,
+    /// Its tasks that passed, and all of them.
+    pub tasks: Count,
+    /// TIME, in milliseconds; `None` when nothing says.
+    pub time_ms: Option<u64>,
+    /// SPENT; `None` when its cost ledger can't be read.
+    pub spent_usd: Option<f64>,
+    /// What it may spend, when its manifest says.
+    pub cap_usd: Option<f64>,
+    /// CHECKS: those that passed, and all the plan has; `None` when it has
+    /// none.
+    pub checks: Option<Count>,
+    /// The models whose rates estimated some of its calls: its SPENT holds
+    /// estimates when this names any (gap-fc9855).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub priced_as: Vec<String>,
+}
+
+/// How many passed, of all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Count {
+    /// Those that passed.
+    pub passed: usize,
+    /// All of them.
+    pub total: usize,
+}
+
+impl Count {
+    const fn of((passed, total): (usize, usize)) -> Self {
+        Self { passed, total }
+    }
+}
+
+/// One task as the run left it, as its row shows it.
+#[derive(Debug, Serialize)]
+pub struct TaskReport {
+    /// Its id.
+    pub id: String,
+    /// Its title.
+    pub title: String,
+    /// Where the run left it: `waiting`, `running`, `passed`,
+    /// `not_checked`, `failed`, `skipped` (it did not run) or `stopped`.
+    pub state: TaskState,
+    /// Its status as its `tasks.toml` authors it, which a run never changes
+    /// (gap-082a14); `None` for a task the run recorded that `tasks.toml`
+    /// doesn't list.
+    pub authored_status: Option<String>,
+    /// How many tries it had.
+    pub tries: u32,
+    /// How long its tries took, in milliseconds.
+    pub time_ms: Option<u64>,
+    /// What its tries spent.
+    pub spent_usd: f64,
+    /// The check its last failed try failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_check: Option<String>,
+    /// Why it failed, or did not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+/// The plan's whole-plan check, as its row shows it.
+#[derive(Debug, Serialize)]
+pub struct PlanCheckReport {
+    /// The command it runs; empty when the record keeps none.
+    pub command: String,
+    /// Where it stands.
+    pub state: TaskState,
+    /// Why it failed, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Where the run delivered the work, and how to take it into the checkout:
+/// its branch and merge, the whole-plan checks it ran (backlog 3111) and
+/// what they started from, such as a cold check (bug-2f70cd).
+#[derive(Debug, Serialize)]
+pub struct DeliveryReport {
+    /// The run's batch branch.
+    pub branch: String,
+    /// The batch commit that delivered the work.
+    pub merge_commit: String,
+    /// Whether it delivered only the tasks that passed (bug-74164c).
+    pub partial: bool,
+    /// The command that takes the work into the checkout, while the
+    /// checkout doesn't have it.
+    pub merge_command: Option<String>,
+    /// The whole-plan checks it ran.
+    pub checks: Vec<DeliveryCheckReport>,
+    /// The log of everything they wrote.
+    pub check_log: Option<String>,
+    /// What they started from.
+    pub build_trees: Option<DeliveryBuildTrees>,
+}
+
+/// One command of the delivery's whole-plan check.
+#[derive(Debug, Serialize)]
+pub struct DeliveryCheckReport {
+    /// Its shell command.
+    pub command: String,
+    /// Where it came from: `authored`, `cargo-default` or `default`.
+    pub source: String,
+    /// Its exit code; `None` when a signal ended it.
+    pub exit_code: Option<i32>,
+}
+
+/// `millis` as a JSON count of milliseconds.
+fn millis(millis: u128) -> u64 {
+    u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
 /// A run's TIME in whole seconds, rounded down (gap-9bfb4e): `42s`, then
@@ -255,7 +518,8 @@ pub fn lines(status: &PlanStatus, style: Style, now_ms: i64) -> Vec<String> {
         if let Some(note) = status
             .run
             .as_ref()
-            .and_then(|run| crate::status_view::estimate_note(&run.spent_priced_as))
+            .and_then(|report| report.graph_run.as_ref())
+            .and_then(|run| crate::status_view::estimate_note(&run.priced_as))
         {
             out.insert(3, format!("  {}", style.paint(Role::Dim, note)));
         }
@@ -409,13 +673,9 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
     }
 
     async fn status_of(root: &Path) -> PlanStatus {
-        let tasks = TasksFile::parse(&root.join("plans/demo/tasks.toml"))
-            .expect("parse tasks.toml")
-            .tasks
-            .iter()
-            .map(|task| (task.id.clone(), task.title.clone()))
-            .collect();
-        PlanStatus::collect(root, &root.join("plans/demo"), "demo", tasks).await
+        let tasks =
+            TasksFile::parse(&root.join("plans/demo/tasks.toml")).expect("parse tasks.toml");
+        PlanStatus::collect(root, &root.join("plans/demo"), "demo", &tasks).await
     }
 
     fn text_of(status: &PlanStatus) -> String {
@@ -473,6 +733,89 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
         );
         assert_eq!(text.matches("waiting").count(), 3, "{text}");
         assert!(text.ends_with("\n  Next  roko run plans/demo"), "{text}");
+    }
+
+    /// CLI-01: `--json` says what the text says (bug-5013e8 for its rows):
+    /// each task as the run left it, whatever its tasks.toml says, beside
+    /// what tasks.toml says; the run in `roko status --json`'s words and
+    /// keys; and Next. A plan that never ran has no run, and its tasks wait.
+    #[tokio::test]
+    async fn plan_status_json_says_what_the_text_says() {
+        let workspace = demo_run(GraphCheckpointStatus::Failed, 2);
+        let status = status_of(workspace.path()).await;
+        let json = serde_json::to_value(status.report()).expect("plan status --json");
+        let tasks = json["tasks"].as_array().expect("tasks");
+        let rows: Vec<(&str, &str, &str)> = tasks
+            .iter()
+            .map(|task| {
+                (
+                    task["id"].as_str().unwrap_or_default(),
+                    task["state"].as_str().unwrap_or_default(),
+                    task["authored_status"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("T1", "passed", "ready"),
+                ("T2", "failed", "ready"),
+                ("T3", "skipped", "ready")
+            ],
+            "{json:#}"
+        );
+        assert_eq!(tasks[1]["tries"], 2, "{json:#}");
+        assert_eq!(tasks[1]["failed_check"], "runs", "{json:#}");
+        // A task that never ran spent nothing, not -0.
+        assert_eq!(tasks[2]["spent_usd"].to_string(), "0.0", "{json:#}");
+        assert_eq!(json["run"]["state"], "failed", "{json:#}");
+        assert_eq!(
+            json["run"]["tasks"],
+            serde_json::json!({"passed": 1, "total": 3}),
+            "{json:#}"
+        );
+        assert_eq!(json["run"]["spent_usd"], 0.41, "{json:#}");
+        assert_eq!(json["next"], "roko diagnose demo", "{json:#}");
+        let text = text_of(&status);
+        assert!(text.contains("1/3 tasks"), "{text}");
+        assert!(text.contains("$0.41"), "{text}");
+        assert!(text.ends_with("Next  roko diagnose demo"), "{text}");
+
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let dir = workspace.path().join("plans/demo");
+        std::fs::create_dir_all(&dir).expect("plan dir");
+        std::fs::write(dir.join("tasks.toml"), TASKS).expect("tasks.toml");
+        let json = serde_json::to_value(status_of(workspace.path()).await.report())
+            .expect("plan status --json");
+        assert!(json["run"].is_null(), "{json:#}");
+        assert!(
+            json["tasks"]
+                .as_array()
+                .expect("tasks")
+                .iter()
+                .all(|task| task["state"] == "waiting"),
+            "{json:#}"
+        );
+        assert_eq!(json["next"], "roko run plans/demo", "{json:#}");
+    }
+
+    /// gap-20ab07, CLI-01: `--json` gives the run's state from its
+    /// checkpoint, whatever its tasks.toml says, in `roko status --json`'s
+    /// words: an interrupted run reads interrupted, a cancelled one stopped.
+    #[tokio::test]
+    async fn plan_status_json_reads_the_runs_state_in_status_words() {
+        for (status, state) in [
+            (GraphCheckpointStatus::Interrupted, "interrupted"),
+            (GraphCheckpointStatus::Cancelled, "stopped"),
+            (GraphCheckpointStatus::Succeeded, "passed"),
+            (GraphCheckpointStatus::Unverified, "not_checked"),
+            (GraphCheckpointStatus::Failed, "failed"),
+        ] {
+            let workspace = demo_run(status, 1);
+            let json = serde_json::to_value(status_of(workspace.path()).await.report())
+                .expect("plan status --json");
+            assert_eq!(json["run"]["state"], state, "{status:?}: {json:#}");
+        }
     }
 
     /// A run of plan `demo` that is still going, holding the runner lock as a
@@ -722,7 +1065,10 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
 
         let report =
             crate::commands::diagnose::build_report(root, "demo", false).expect("diagnose report");
-        assert_eq!(report.spent_priced_as, ["claude-fable-5-1"]);
+        assert_eq!(
+            report.graph_run.as_ref().expect("a run").priced_as,
+            ["claude-fable-5-1"]
+        );
     }
 
     #[tokio::test]
@@ -796,28 +1142,36 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
             .find(|run| run.plan_id == "demo")
             .expect("roko status lists the run");
         assert_eq!(term_style::money(listed.spent_usd), "$0.84");
-        // find-765147: `roko diagnose --json` gives the run the same SPENT,
-        // where it gives the run's spend: the run, its state, and the plan's
-        // spend over its runs, which the cost ledger has no call of here.
+        // find-765147, CLI-01: `roko diagnose --json` and `roko plan status
+        // --json` give the run the same SPENT, where `roko status --json`
+        // gives a run's, `spent_usd`; the plan's spend over its runs is
+        // apart, and the cost ledger has no call of it here.
         let report =
             crate::commands::diagnose::build_report(root, "demo", false).expect("diagnose report");
         let json = serde_json::to_value(&report).expect("diagnose --json");
         let spent = |pointer: &str| json.pointer(pointer).and_then(serde_json::Value::as_f64);
         assert_eq!(
-            spent("/graph_run/spent_usd")
-                .map(term_style::money)
-                .as_deref(),
-            Some("$0.84"),
-            "{json}"
-        );
-        assert_eq!(
-            spent("/run_state/total_cost_usd")
-                .map(term_style::money)
-                .as_deref(),
+            spent("/run/spent_usd").map(term_style::money).as_deref(),
             Some("$0.84"),
             "{json}"
         );
         assert_eq!(spent("/total_cost_usd"), None, "{json}");
+        let json =
+            serde_json::to_value(status_of(root).await.report()).expect("plan status --json");
+        assert_eq!(
+            json.pointer("/run/spent_usd")
+                .and_then(serde_json::Value::as_f64)
+                .map(term_style::money)
+                .as_deref(),
+            Some("$0.84"),
+            "{json}"
+        );
+        assert_eq!(json["run"]["cap_usd"], 3.0, "{json}");
+        assert_eq!(
+            json["run"]["checks"],
+            serde_json::json!({"passed": 1, "total": 3}),
+            "{json}"
+        );
 
         // Every task passed and the run ended: TIME is the run's own.
         let (workspace, run_id, _lock) =

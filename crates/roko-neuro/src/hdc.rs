@@ -444,6 +444,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,

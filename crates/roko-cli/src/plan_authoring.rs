@@ -518,7 +518,7 @@ pub fn last_run_failure_context(workdir: &Path, plan_id: &str, budget: usize) ->
     use crate::commands::diagnose::{TaskState, build_report};
 
     let report = build_report(workdir, plan_id, false).ok()?;
-    if report.status != "failed" {
+    if report.state() != Some(crate::status_view::RunState::Failed) {
         return None;
     }
     let sections: Vec<String> = report
@@ -962,7 +962,7 @@ impl AuthoringSpend {
                 return;
             }
         };
-        let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+        let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
         let written = tokio::task::spawn_blocking({
             let path = path.clone();
             move || roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)

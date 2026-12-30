@@ -52,9 +52,14 @@ pub(crate) struct ContextAttributionRecord {
     pub(crate) referenced: bool,
 }
 
-pub(crate) async fn compute_cfactor_snapshot(
-    learn_root: &Path,
-) -> Result<CFactor, LearningRuntimeError> {
+/// Compute the current C-Factor snapshot for `learn_root` without recording
+/// it: what [`refresh_cfactor_snapshot`] appends to the history log. A view
+/// that only reads (`roko status --cfactor`) shows this one.
+///
+/// # Errors
+///
+/// Returns an error if the records it is computed from cannot be read.
+pub async fn compute_cfactor_snapshot(learn_root: &Path) -> Result<CFactor, LearningRuntimeError> {
     let paths = LearningPaths::for_runtime_root(learn_root.to_path_buf());
     let episodes = EpisodeLogger::read_all_lossy(&paths.episodes_jsonl).await?;
     let attribution_path = learn_root

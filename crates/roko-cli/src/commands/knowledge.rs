@@ -13,16 +13,14 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum KnowledgeCmd {
-    /// Query the durable knowledge store for a topic.
+    /// Query the durable knowledge store for a topic. The global
+    /// `--verbose` prints each match in full instead of its first two lines.
     Query {
         /// Topic to search for.
         topic: Vec<String>,
         /// Maximum number of results to return (1-1000, default: 10).
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
-        /// Print each match in full instead of its first two lines.
-        #[arg(long)]
-        verbose: bool,
     },
     /// Show aggregate statistics for the durable knowledge store.
     Stats,
@@ -44,7 +42,7 @@ pub(crate) enum KnowledgeCmd {
     /// Run garbage collection on the durable knowledge store.
     Gc {
         /// Minimum confidence threshold for GC (0.0-1.0, default: 0.05).
-        #[arg(long, value_parser = parse_decay_factor)]
+        #[arg(long, value_parser = parse_unit_interval)]
         threshold: Option<f64>,
         /// Preview what would be collected without actually removing entries.
         #[arg(long)]
@@ -61,7 +59,7 @@ pub(crate) enum KnowledgeCmd {
         #[arg(long)]
         top_n: Option<usize>,
         /// Minimum confidence threshold (0.0-1.0).
-        #[arg(long, value_parser = parse_decay_factor)]
+        #[arg(long, value_parser = parse_unit_interval)]
         min_confidence: Option<f64>,
         /// Filter by knowledge types (comma-separated; e.g. "insight,heuristic").
         #[arg(long)]
@@ -72,7 +70,7 @@ pub(crate) enum KnowledgeCmd {
         /// Versioned JSONL bundle to import.
         input: PathBuf,
         /// Confidence multiplier applied to imported entries.
-        #[arg(long, default_value_t = 0.8, value_parser = parse_decay_factor)]
+        #[arg(long, default_value_t = 0.8, value_parser = parse_unit_interval)]
         decay_factor: f64,
         /// Explicitly migrate a trusted legacy raw/version-1 JSONL backup.
         #[arg(long)]
@@ -81,7 +79,7 @@ pub(crate) enum KnowledgeCmd {
         #[arg(long)]
         types: Option<String>,
         /// Only import entries with confidence >= this threshold (0.0-1.0).
-        #[arg(long, value_parser = parse_decay_factor)]
+        #[arg(long, value_parser = parse_unit_interval)]
         min_confidence: Option<f64>,
     },
     /// Backup the knowledge store to a directory with optional genomic bottleneck.
@@ -112,7 +110,7 @@ pub(crate) enum KnowledgeCmd {
         #[arg(long, default_value_t = 1)]
         generation: u32,
         /// Per-generation confidence multiplier.
-        #[arg(long, default_value_t = 0.8, value_parser = parse_decay_factor)]
+        #[arg(long, default_value_t = 0.8, value_parser = parse_unit_interval)]
         decay_factor: f64,
         /// Explicitly migrate a trusted legacy raw/version-1 JSONL backup.
         #[arg(long)]
@@ -215,18 +213,14 @@ pub enum KnowledgeSyncDirection {
 /// `roko knowledge`: each subcommand runs its own function, with its flags.
 pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i32> {
     match cmd {
-        KnowledgeCmd::Query {
-            topic,
-            limit,
-            verbose,
-        } => {
+        KnowledgeCmd::Query { topic, limit } => {
             // Read-only search: shared lock so query can coexist with an
             // active plan runner.
             let wd = resolve_workdir(cli);
             let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
                 roko_fs::RokoLayout::for_project(&wd).root(),
             )?;
-            knowledge_query(cli, topic, limit, verbose)
+            knowledge_query(cli, topic, limit, cli.verbose)
         }
         KnowledgeCmd::Stats => {
             // Read-only stats: shared lock so stats can coexist with an

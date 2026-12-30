@@ -124,7 +124,8 @@ A change that passes all three on your machine can still fail CI in three ways:
 
 While you iterate, you can test one crate (`cargo test -p roko-gate`), one test file
 (`cargo test -p roko-cli --test golden_path_acceptance`) or a name filter (`cargo test -p roko-core config::`).
-A filter that matches nothing still passes, with "0 passed", so read the count. `./dev.sh check` runs all three
+A filter that matches nothing still passes, with "0 passed", so read the count (`tools/work.py verify` reads it for a
+work item's verify, and fails a step that ran no test). `./dev.sh check` runs all three
 checks in one go. It uses `cargo-nextest` when that is installed, and nextest skips doctests.
 
 If you change a tool in `tools/`, run its tests. `python3 -m unittest discover -s tools -p 'test_*.py'` runs every

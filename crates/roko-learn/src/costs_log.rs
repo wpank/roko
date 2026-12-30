@@ -7,8 +7,8 @@
 //! # One appender
 //!
 //! Every writer appends through [`CostsLog`]: one record per line, under the
-//! file's `<file>.lock`, rotated to a timestamped archive at the default
-//! `[resources] log_rotation_max_mb` (`roko_fs::log_rotation::append_jsonl_line_sync`).
+//! file's `<file>.lock`, rotated to a timestamped archive at
+//! `roko_fs::log_rotation::ROTATE_AT_MB` (`append_jsonl_line_sync`).
 //! A writer that appended without the lock could land its row in an archive a
 //! concurrent rotation had just renamed away, and a reader of the live file
 //! would never see it.
@@ -43,6 +43,16 @@ use crate::telemetry::CostSource;
 /// and leaves the number as it is (gap-fc9855).
 #[must_use]
 pub fn run_priced_as(costs_path: &Path, run_id: &str) -> Vec<String> {
+    runs_priced_as(costs_path, &[run_id])
+        .remove(run_id)
+        .unwrap_or_default()
+}
+
+/// [`run_priced_as`] of each of `run_ids`, from one read of the log: a view
+/// that lists many runs (`roko status`) reads the file once, not once per
+/// run (PERF-06). A run none of whose calls was estimated has no entry.
+#[must_use]
+pub fn runs_priced_as(costs_path: &Path, run_ids: &[&str]) -> HashMap<String, Vec<String>> {
     #[derive(serde::Deserialize)]
     struct Row {
         #[serde(default)]
@@ -51,26 +61,32 @@ pub fn run_priced_as(costs_path: &Path, run_id: &str) -> Vec<String> {
         priced_as: Option<String>,
     }
 
+    let mut models: HashMap<String, Vec<String>> = HashMap::new();
     let Ok(file) = std::fs::File::open(costs_path) else {
-        return Vec::new();
+        return models;
     };
-    let prefix = format!("{run_id}:");
-    let mut models = Vec::new();
+    let prefixes: Vec<(&str, String)> = run_ids
+        .iter()
+        .map(|run_id| (*run_id, format!("{run_id}:")))
+        .collect();
     for line in io::BufReader::new(file).lines().map_while(Result::ok) {
         if !line.contains("\"priced_as\"") {
             continue;
         }
-        let Ok(row) = serde_json::from_str::<Row>(&line) else {
+        let Ok(Row {
+            attempt_key: Some(key),
+            priced_as: Some(model),
+        }) = serde_json::from_str::<Row>(&line)
+        else {
             continue;
         };
-        let in_run = row
-            .attempt_key
-            .as_deref()
-            .is_some_and(|key| key.starts_with(&prefix));
-        if let Some(model) = row.priced_as.filter(|_| in_run)
-            && !models.contains(&model)
-        {
-            models.push(model);
+        for (run_id, prefix) in &prefixes {
+            if key.starts_with(prefix.as_str()) {
+                let run = models.entry((*run_id).to_string()).or_default();
+                if !run.contains(&model) {
+                    run.push(model.clone());
+                }
+            }
         }
     }
     models
@@ -404,7 +420,7 @@ fn serialize_row(row: &impl serde::Serialize) -> io::Result<String> {
 /// Append `line` to the log at `path`, the one way a row reaches it (see the
 /// module docs).
 fn append_line(path: &Path, line: &str) -> io::Result<()> {
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     roko_fs::log_rotation::append_jsonl_line_sync(path, line.as_bytes(), max_mb).map(|_| ())
 }
 
@@ -1075,5 +1091,11 @@ mod tests {
         assert_eq!(run_priced_as(&path, "run-10"), ["gpt-5.5"]);
         assert!(run_priced_as(&path, "run-2").is_empty());
         assert!(run_priced_as(&dir.path().join("missing.jsonl"), "run-1").is_empty());
+
+        // PERF-06: one read answers for every run, as a read per run would.
+        let runs = runs_priced_as(&path, &["run-1", "run-10", "run-2"]);
+        assert_eq!(runs["run-1"], ["claude-fable-5-1"]);
+        assert_eq!(runs["run-10"], ["gpt-5.5"]);
+        assert!(!runs.contains_key("run-2"), "{runs:?}");
     }
 }

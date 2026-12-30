@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["tests"]
 created = 2026-09-29
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "bf40f3269"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "for i in $(seq 1 20); do cargo test -p roko-gate --lib generated::tests::tautology_filter_ -- --test-threads=32 >/dev/null 2>&1 || exit 1; done"
+superseded = "2026-12-30: fd1f1d023 deleted the gate modules nothing called, generated.rs among them, with its tests"
+superseded_by = "fd1f1d023"
 
 [closed]
 at = 2026-10-01

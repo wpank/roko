@@ -126,16 +126,10 @@ pub enum AgentCmd {
         #[arg(long, default_value_t = roko_cli::DEFAULT_SERVE_URL.to_string())]
         serve_url: String,
         /// Use a direct API provider instead of sidecar/serve routing.
-        /// Accepted values: anthropic_api, openai_compat.
+        /// Accepted values: anthropic_api, openai_compat. The model is the
+        /// global `--model`, a key in `[models.*]`.
         #[arg(long)]
         provider: Option<String>,
-        /// Override the model key for this chat session.
-        ///
-        /// Must reference a key in `[models.*]`. When both --model and a
-        /// global override are set, equal values coalesce; differing
-        /// explicit values are a pre-dispatch conflict error.
-        #[arg(long)]
-        model: Option<String>,
         /// Force line-oriented REPL even on a TTY.
         ///
         /// Default: TTY gets the inline TUI, non-TTY gets the line REPL.
@@ -880,8 +874,8 @@ async fn run_chat_with_launch(launch: ChatLaunchConfig) -> Result<()> {
 }
 
 /// Run `roko agent ...` in `workdir` (the global `--workdir`, else
-/// `--repo`). `global_model` is the global `--model`, which `agent serve`
-/// and `agent chat` use when they have no `--model` of their own; `json` is
+/// `--repo`). `global_model` is the global `--model`, the model `agent
+/// serve` and `agent chat` use; `json` is
 /// the global `--json`, which `agent list` and `agent status` print with.
 pub async fn run(
     cmd: AgentCmd,
@@ -975,14 +969,13 @@ pub async fn run(
             agent,
             serve_url,
             provider,
-            model,
             text,
         } => {
             let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let launch = resolve_chat_launch(
                 agent.as_deref(),
                 provider,
-                model.or(global_model),
+                global_model,
                 text,
                 serve_url,
                 &workdir,

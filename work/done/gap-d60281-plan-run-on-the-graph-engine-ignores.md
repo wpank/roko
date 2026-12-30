@@ -8,7 +8,7 @@ severity = "p3"
 goal = "core"
 subsystem = ["roko-cli/plan-run"]
 created = 2026-09-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "gaps-md#from-engine-audit-tmpengine-auditsummarymd/engine-graph-drops-flags"
@@ -17,6 +17,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -n 'will be ignored' crates/roko-cli/src/commands/plan.rs && cargo test -p roko-cli --bin roko graph_plan_run_rejects_or_honours_legacy_flags"
+superseded = "2026-12-30: b4d8ee639 gave plan run one PlanRunArgs struct that takes only the flags it implements, and renamed the test to plan_run_takes_only_the_flags_it_implements; verify 2 names it"
+superseded_by = "b4d8ee639"
+
+[[verify]]
+command = "! grep -n 'will be ignored' crates/roko-cli/src/commands/plan.rs && grep -qw 'fn plan_run_takes_only_the_flags_it_implements' crates/roko-cli/src/main_tests.rs && cargo test -p roko-cli --bin roko tests::plan_run_takes_only_the_flags_it_implements"
 
 [closed]
 at = 2026-10-01

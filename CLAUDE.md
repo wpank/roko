@@ -134,8 +134,12 @@ cargo run -p roko-cli -- status
 ```
 
 `roko run --plan "<prompt>"` does steps 1 and 4 in one go: it writes the plan, shows it, and asks
-before running it (`--yes` skips the question). A small change needs no plan:
-`roko run "<prompt>"` sizes the prompt and runs a small one as one checked task. The PRD pipeline
+before running it. Only `--yes` runs it without asking (`--json` does not): with no terminal to ask
+on, as for an agent, a pipe or CI, it keeps the plan, prints the command that runs it
+(`roko run plans/<slug>`) and exits 2 without running anything. A small change needs no plan:
+`roko run "<prompt>"` sizes the prompt and runs a small one as one checked task. `roko run` refuses
+(exit 1) an option that the run it takes would not use, rather than drop it: `--effort` on a plan
+directory, `--context` on a prompt that runs as one task. The PRD pipeline
 (`roko prd`) and `roko do` were removed on 2026-10-02 (`tmp/workflow-audit/`), and their
 parse-and-exit stubs went on 2026-12-10 with `roko develop`, `dev`, `up`, `tune` and `layer-check`
 (find-8b5295). Every command takes the global `--workdir <dir>`, which wins over `--repo`.
@@ -164,14 +168,14 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | Command | What it does |
 |---|---|
 | `roko init` | Create `.roko/` directory and `roko.toml` |
-| `roko setup` | Interactive setup wizard: detect providers, init workspace, verify; `--global` writes the global config (`roko config init` is its alias) |
+| `roko setup` | Interactive setup wizard: detect providers, init workspace, verify; `--global` writes the global config |
 | `roko run "<prompt>"` | Size the prompt: one checked task, or a plan written first and then run (`commands/run_cmd.rs`) |
 | `roko run --plan "<prompt>"` | Always write a plan first, shown like a run: a live line while it writes, then the plan's tasks (`--dry-run`: write it and stop; on a terminal it asks before running) |
 | `roko run plans/<dir>` | Run an existing plan directory, as `roko plan run` does (`--fresh`, `--resume-plan`, `--tui`) |
-| `roko show [subject]` | Inspect workspace state: costs, agents, knowledge, plans, learning, history |
+| `roko show [subject]` | Inspect workspace state: costs, agents, knowledge, plans, learning, history; `--follow` streams the live events of this workspace's roko serve (`--serve-url` names another; `--json`: one JSON line per event) |
 | `roko status` | What is running, how the last runs ended, what they spent, and one Next command; `--details` adds signal counts, efficiency and thresholds |
 | `roko doctor` | Diagnose workspace bootstrap state |
-| `roko doctor disk/network` | Report free space, stale targets, worktrees, or network reachability |
+| `roko doctor disk/network/clean` | Report free space, stale targets, worktrees, or network reachability; `clean` deletes orphaned temp, `.corrupted` and stale lock files from `.roko/learn/` and the directories beside it |
 | `roko diagnose <plan-id>` | Diagnose why a plan failed, in the run view's style: each task as the run left it; for one that failed, its check, a line per try and what the check printed, once; then Next, the command that runs it again (`--json` for JSON, `--verbose` adds the tries of the tasks that passed) |
 | `roko resume [run-id]` | Resume a plan execution from its last checkpoint |
 | `roko github status` | Inspect GitHub config, authentication, the PR/CI state of plan and run branches, and failure issues |
@@ -180,7 +184,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko login [url]` | Authenticate with a roko-serve instance (browser or API key) |
 | `roko logout` | Remove stored credentials |
 | `roko whoami` | Show current authentication status |
-| `roko vision-loop <file>` | Iterative vision-guided UI refinement loop |
+| `roko vision-loop <file>` | Iterative vision-guided UI refinement loop; exits 0 only when the score held at the target (`--json`: the whole result) |
 | `roko history [id]` | List or show past chat session summaries |
 | `roko cache status/prune` | Inspect and safely prune workspace-local build/evidence caches |
 
@@ -190,10 +194,14 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko plan list/show/create` | Manage plans |
 | `roko plan run <dir>` | Execute plans through the Graph engine (the only engine). On a terminal it shows the live view: a line per task and a footer of tasks, time and spend, then a summary ending in one Next command; `--tui` opens the dashboard instead. `--no-holdout` runs it in maximize mode (decision 4115) |
 | `roko plan generate/regenerate` | Generate a plan from a prompt, file or notes (runs nothing), or regenerate one in place |
+| `roko plan revise <dir>` | Revise a plan from feedback with the planner model, which also sees how its last run failed, and print what changed task by task; written only when it validates |
+| `roko plan prepare <dir>` | Write a plan's companion documents beside its `tasks.toml` (`brief.md`: artifacts, task map, risks), which dispatch adds to each task prompt; no model runs unless `--full` |
 | `roko plan import --mori <dir>` | Import mori plan directories (`.mori/plans/<plan>/`) as roko plans, their checks included; no model runs |
 | `roko plan index` | Rebuild or verify the deterministic plans index |
 | `roko plan pause/resume/cancel` | Pause, resume, or cancel a running plan |
 | `roko plan retry <dir>` | Retry failed tasks in a plan |
+| `roko plan budget raise <plan> --to <usd>` | Raise a running plan's budget ceiling for the rest of its run; its checkpoint keeps it, so a resume does too |
+| `roko plan review <plan> <task> --approve/--reject` | Approve or reject a task held for review (`[meta] approval = "per_task"`); a rejection's `--note` is the next attempt's feedback |
 | `roko plan status <dir>` | Show a plan's last run in the run view's style: each task as the run left it, the plan check, where the work went, and Next |
 | `roko plan queue show/validate/init` | Queue manifest operations |
 | `roko plan validate <dir>` | Lint tasks.toml without executing: each problem once under its task, then `Ready to run` or what stops it, and Next |
@@ -216,7 +224,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 |---|---|
 | `roko research topic "<topic>"` | Deep research with citations |
 | `roko research search "<query>"` | Direct web search (Perplexity) |
-| `roko research enhance-plan/tasks` | Improve a plan (or its tasks) with research |
+| `roko research enhance-plan/enhance-tasks` | Improve a plan (or its tasks) with research; rewrites the plan in place |
 | `roko research analyze` | Analyze execution data |
 | `roko research list` | List all research artifacts |
 
@@ -238,11 +246,22 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 ### Learning & feedback
 | Command | What it does |
 |---|---|
-| `roko learn all/router/experiments/efficiency/episodes` | Inspect learning state |
+| `roko learn all/router/efficiency/episodes` | Inspect learning state |
+| `roko learn experiments list/create/conclude/report` | Prompt A/B experiments |
+| `roko learn playbooks/sections/tools/role-costs/graduation` | Show the playbook store, per-section prompt pass rates, tool usage, per-role cost profiles, or the graduation policies' state |
+| `roko learn feedback-proof` | Trace one feedback loop end to end: knowledge ingested, injected, gate pass, confirmation |
+| `roko learn rungs` | How each rung of the model ladder did over the runs: tries, verified passes, time and cost per pass, and whether a higher rung beats a lower one |
+| `roko learn sizing` | First-try verified pass rate by task tier and size, with the size limits it supports |
 | `roko learn reflexes` | Show T0 reflex rules (count, top five by hits, recent demotions) |
 | `roko learn patterns` | Show failure patterns, most frequent first (`--graduate`: the ones ready to become a lint or verify step) |
-| `roko learn probes` | List the ladder's rung probe verdicts; `clear <model>` (or `--all`) has the next run probe those rungs again |
+| `roko learn probes list/clear` | List the ladder's rung probe verdicts; `clear <model>` (or `--all`) has the next run probe those rungs again |
 | `roko learn self-model fit/replay` | Fit the M3 self-model over the run logs, or replay routing policies over a run-record matrix |
+| `roko learn loops` | The M2 loop census, read-only: each learning loop's state, reason and evidence, and its exposure, influence and benefit |
+| `roko learn loops canary/clear/fault` | Trace a loop's canary (dry, in process); clear a tripped loop audit, which a person does, with a reason; or break a loop to see where its canary finds the break (fault-injection builds) |
+| `roko learn telemetry check/route-report` | Check a run's attempt records (exits non-zero when a check fails), or report routing outcomes per decision source |
+| `roko learn homeostasis status/replay` | M1, the ultrastable controller: its saved state, or a replay over a stream (read-only, except what `replay --out` writes) |
+| `roko learn commits` | What the guarded stores (router, knowledge, harness) committed, rolled back and restored, newest first (read-only) |
+| `roko learn rollback <store> --to <N>` | Restore a guarded store to a version it keeps, recorded as a person's restore; refused while a plan run holds the workspace |
 | `roko learn econ prices` | Show the price snapshot's rows with their source URLs |
 | `roko learn gates` | Show adaptive gate threshold state |
 | `roko learn knowledge-stats` | Show durable knowledge entry counts |
@@ -252,54 +271,56 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 ### Jobs
 | Command | What it does |
 |---|---|
-| `roko job list/create/show/execute/cancel` | Manage marketplace jobs |
+| `roko job list/create/show/execute/cancel/recover` | Manage marketplace jobs; `recover` completes an interrupted job's durable submission, or opens the job again |
 | `roko job match` | Find matching jobs for an agent's capabilities |
 
 ### Configuration
 | Command | What it does |
 |---|---|
-| `roko config show/path/edit/set` | Core config management (`config init` is an alias of `roko setup --global`) |
-| `roko config validate [--quick]` | The one config health check: syntax, schema, invariants, references, unset key variables, settings `plan run` ignores, and (without `--quick`) each provider's base URL. `config doctor` (`--quick`) and `config providers validate` are hidden aliases for one release |
+| `roko config show/path/edit/set` | Core config management (the global-config wizard is `roko setup --global`) |
+| `roko config validate [--quick]` | The one config health check: syntax, schema, invariants, references, unset key variables, settings `plan run` ignores, and (without `--quick`) each provider's base URL |
 | `roko config migrate` | Legacy config migration |
 | `roko config export` | Export config as environment variables for a deployment target |
 | `roko config env` | List all recognized environment variables with descriptions |
-| `roko config providers list/health/test` | LLM provider inspection |
+| `roko config providers list/health/test/reset-health` | LLM provider inspection; `reset-health` clears a provider's persisted circuit once its cause is fixed, so runs route to it again |
 | `roko config providers available/discover/add/catalog` | Provider discovery and setup |
 | `roko config models list/route` | Model inspection and routing |
-| `roko config subscriptions list/add/remove` | Event subscriptions |
+| `roko config subscriptions list/add/remove/enable/disable` | Event subscriptions |
 | `roko config events` | Configured event sources |
 | `roko config plugins list/install/remove/audit/publish` | Plugin management |
-| `roko config secrets set/get/list/rotate/check` | Provider keys in `~/.roko/.env` (`--project`: a workspace's `namespace.key` secrets in `.roko/secrets.toml`); `check` checks the config's `${VAR}` references. `config set-secret`/`check-secrets` are hidden aliases for one release |
+| `roko config secrets set/get/list/rotate/check` | Provider keys in `~/.roko/.env` (`--project`: a workspace's `namespace.key` secrets in `.roko/secrets.toml`); `check` checks the config's `${VAR}` references |
 | `roko config mcp list/test/add` | MCP server configuration |
-| `roko config preset gates/routing/budget/model` | Apply validated config presets (with --dry-run, --yes) |
+| `roko config preset gates/routing/budget/model/chat-host` | Apply validated config presets (with --dry-run, --yes); `chat-host` gives `roko.toml` the data-model boundary the runs a chat host starts over `/mcp` need |
 
 ### Server & deployment
 | Command | What it does |
 |---|---|
 | `roko serve` | Start HTTP control plane on :6677 (count routes with `python3 tools/http_route_inventory.py`); `--detach [--json] [--idle-exit SECS] [--wait SECS]` starts it in the background and returns once it answers (idempotent; configured port if free, else one the OS picks); `roko serve status\|stop\|restart [--workdir W \| --all] [--json] [--force]` report, stop or restart project serves (`~/.roko/runtime/serves` registry; busy ones need `--force`); `roko serve link [--workdir W] [--open]` prints the portal's sign-in link of a project's running serve |
 | `roko acp` | Start ACP (Agent Client Protocol) server for editor integration |
-| `roko daemon start/stop/status/logs/install` | Daemon lifecycle |
+| `roko daemon start/stop/restart/reload/status/logs/install/uninstall` | Daemon lifecycle; `install` keeps this project's daemon running (a launchd login item, a systemd user service), `uninstall` removes it |
 | `roko deploy railway/fly/docker` | Cloud deployment |
 | `roko showcase passphrase new/hash` | Make the public showcase's login passphrase, or hash one read from stdin, and print its Argon2id PHC string (the `ROKO_SHOWCASE_PASSPHRASE_HASH` deploy secret) |
-| `roko worker` | Run as a deployed worker. `POST /task` and `GET /status` need its `ROKO_WORKER_TOKEN` as a bearer token, and it refuses to listen off loopback (`--bind`, default `0.0.0.0`) without one; a task names no command or path |
+| `roko worker` | Run as a deployed worker, on `--port`, else `PORT`, else 8080. `POST /task` and `GET /status` need its `ROKO_WORKER_TOKEN` as a bearer token, and it refuses to listen off loopback (`--bind`, default `0.0.0.0`) without one; a task names no command or path |
 
 ### Graph, feeds, recipes, and triggers
 | Command | What it does |
 |---|---|
 | `roko graph run/validate/show` | Execute, validate, and inspect graph definitions (DAGs of cells) |
-| `roko feed list/status/start/stop` | Inspect and manage runtime data feeds |
+| `roko feed list/status/start/stop/health/discover/search` | Inspect and manage runtime data feeds: their health, the feed types that can start, a search over them |
 | `roko recipe list/show/validate/run` | Manage and evaluate pure-data feed recipes |
-| `roko trigger list/show/create/fire` | Manage trigger bindings |
+| `roko trigger list/show/create/fire/history` | Manage trigger bindings; `history` shows the durable firing history |
 
 ### Utilities
 | Command | What it does |
 |---|---|
 | `roko dashboard` | Interactive ratatui TUI (F1–F10 tabs) |
+| `roko screenshot` | Capture the TUI's screens as text files, for headless inspection |
 | `roko replay <hash>` | Walk signal DAG by hash |
 | `roko inject <session> <payload>` | Signal injection |
 | `roko index build/rebuild/search/stats` | Code intelligence index |
+| `roko impact` | Which crates the current changes affect, and their reverse dependents (`--base <ref>`, `--files …`) |
 | `roko run-index repair` | Inspect or rebuild derived per-run event indexes |
-| `roko bench demo/swe` | Run benchmark evaluations and write learning telemetry |
+| `roko bench demo/swe/viability` | Run benchmark evaluations and write learning telemetry; `viability` runs the ViabilityBench driver with the arguments after `--` |
 | `roko demo setup/warm` | `setup` builds the release binary, runs `roko init` where `.roko/` is missing and prints how to run the demo; `warm` sends five fixed demo prompts, one live model call each, then counts the files in `.roko/demo-cache/` |
 | `roko new <type> <name>` | Scaffold boilerplate |
 | `roko safety controls` | List the immune controls in force: agents denied before dispatch, tools refused in the workspace |

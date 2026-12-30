@@ -9,7 +9,7 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/plan_policy"]
 created = 2026-10-26
-updated = 2026-10-26
+updated = 2026-12-30
 last_verified = 2026-10-26
 last_verified_rev = "491f649b6"
 source = "round-v7 run-analyst (tmp/hermes-roko-v7/findings/run-analyst.md, section 9, run 3752b8ff), the lead's ask"
@@ -19,6 +19,11 @@ links = { depends_on = ["bug-c5f406"], blocks = [], related = ["bug-a8a787", "ga
 
 [[verify]]
 command = "grep -rqw 'fn implementer_works_from_its_declared_files' crates/roko-compose/src && cargo test -p roko-compose implementer_works_from_its_declared_files"
+superseded = "2026-12-30: b91b8b966 deleted the implementer template with this test, and the rule moved unchanged into the implementer's identity in roko-compose's role_identity.rs, which no test reads; verify 2 checks the identity for what the test asserted"
+superseded_by = "b91b8b966"
+
+[[verify]]
+command = "! grep -q 'Read ALL files' crates/roko-compose/src/role_identity.rs && grep -q 'Declared source context' crates/roko-compose/src/role_identity.rs && grep -q 'not shown' crates/roko-compose/src/role_identity.rs"
 
 [closed]
 at = 2026-10-26

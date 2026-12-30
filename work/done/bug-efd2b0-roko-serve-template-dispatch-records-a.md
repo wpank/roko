@@ -9,7 +9,7 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-serve/dispatch"]
 created = 2026-09-29
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "8b26e4839"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = [], blocks = [], related = ["bug-8b0d0a", "bug-84de98", "
 
 [[verify]]
 command = "grep -rqw 'fn a_template_dispatch_is_observed_once_on_the_router' crates/roko-serve/src/ && cargo test -p roko-serve --lib a_template_dispatch_is_observed_once_on_the_router"
+superseded = "2026-12-30: 4a1d48fd3: a template dispatch trains no router now (a_template_dispatch_leaves_the_router_unchanged), so it cannot be observed twice; the test went with that path"
+superseded_by = "4a1d48fd3"
 
 [closed]
 at = 2026-09-30

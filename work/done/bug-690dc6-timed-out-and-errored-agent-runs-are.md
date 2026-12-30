@@ -8,7 +8,7 @@ severity = "p2"
 goal = "core"
 subsystem = ["roko-agent/claude-cli", "roko-cli/graph-dispatch"]
 created = 2026-09-28
-updated = 2026-09-29
+updated = 2026-12-30
 last_verified = 2026-09-29
 last_verified_rev = "33e107da1"
 source = "tmp/cybernetic-harness/assessment-2026-09-28/measurement-validity.md"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = ["gap-5d3b82", "q-1faa0c"], su
 
 [[verify]]
 command = "grep -q 'fn a_timed_out_attempt_reports_the_usage_it_streamed' crates/roko-agent/src/claude_cli_agent.rs && cargo test -p roko-agent --lib a_timed_out_attempt_reports_the_usage_it_streamed && grep -q 'fn dispatch_error_records_task_spend' crates/roko-cli/src/graph_task_dispatch.rs && cargo test -p roko-cli --lib dispatch_error_records_task_spend"
+superseded = "2026-12-30: no commit ever added dispatch_error_records_task_spend (git log -S finds none), so the command's second grep fails whenever it runs; verify 2 keeps its first half, the Claude CLI timeout test"
+superseded_by = "bug-19ced9"
+
+[[verify]]
+command = "grep -q 'fn a_timed_out_attempt_reports_the_usage_it_streamed' crates/roko-agent/src/claude_cli_agent.rs && cargo test -p roko-agent --lib a_timed_out_attempt_reports_the_usage_it_streamed"
 
 [closed]
 at = 2026-09-29

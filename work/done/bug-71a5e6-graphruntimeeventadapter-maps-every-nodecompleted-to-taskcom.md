@@ -9,7 +9,7 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-10-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "479bec688"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = [], blocks = [], related = ["bug-54c729", "gap-cd3529", "
 
 [[verify]]
 command = "grep -rqw 'fn runtime_adapter_keeps_the_task_outcome' crates/roko-cli/src/ && cargo test -p roko-cli --lib runtime_adapter_keeps_the_task_outcome"
+superseded = "2026-12-30: a0d1a72fc deleted runtime_event_adapter, view_state and identity_map, with this test"
+superseded_by = "a0d1a72fc"
 
 [closed]
 at = 2026-10-01

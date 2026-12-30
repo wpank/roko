@@ -10,13 +10,18 @@ severity = "p1"
 size = "M"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-30
 source = "tmp/refactor-2026-12-09/audit/agent-safety.md#SAFE-02"
 anchors = ["crates/roko-std/src/tool/builtin/sandbox.rs::resolve_path", "crates/roko-std/src/tool/builtin/write_file.rs::Handler", "crates/roko-agent/src/safety/path.rs::canonicalize_with_policy", "crates/roko-acp/src/builtin_tools.rs::resolve_path"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -q 'roko-tmp\")' crates/roko-std/src/tool/builtin/write_file.rs && grep -qw 'fn write_file_staging_ignores_a_planted_link' crates/roko-std/tests/builtin_handlers.rs && grep -qw 'fn a_dangling_symlink_out_of_the_worktree_is_an_escape' crates/roko-agent/src/safety/path.rs && cargo test -p roko-std --test builtin_handlers -- write_file_staging_ignores_a_planted_link file_tools_refuse_a_symlink_out_of_the_worktree && cargo test -p roko-agent --lib -- safety::path::tests::a_dangling_symlink_out_of_the_worktree_is_an_escape && cargo test -p roko-acp --lib -- acp_file_tools_refuse_a_symlink_out_of_the_workdir"
+superseded = "2026-12-30: 5169bccfb gave ACP sessions roko-std's file tools and deleted acp_file_tools_refuse_a_symlink_out_of_the_workdir, so the last step ran no test; verify 2 keeps the roko-std and roko-agent steps, which cover the ACP path now"
+superseded_by = "5169bccfb"
+
+[[verify]]
+command = "! grep -q 'roko-tmp\")' crates/roko-std/src/tool/builtin/write_file.rs && grep -qw 'fn write_file_staging_ignores_a_planted_link' crates/roko-std/tests/builtin_handlers.rs && grep -qw 'fn a_dangling_symlink_out_of_the_worktree_is_an_escape' crates/roko-agent/src/safety/path.rs && cargo test -p roko-std --test builtin_handlers -- write_file_staging_ignores_a_planted_link file_tools_refuse_a_symlink_out_of_the_worktree && cargo test -p roko-agent --lib -- safety::path::tests::a_dangling_symlink_out_of_the_worktree_is_an_escape"
 
 [closed]
 at = 2026-12-09

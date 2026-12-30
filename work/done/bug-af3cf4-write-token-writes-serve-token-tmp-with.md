@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-serve/endpoint"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "2ae9d2a7f"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["bug-928add"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn write_token_never_leaves_a_readable_temp_file' crates/roko-serve/src/ && cargo test -p roko-serve --lib write_token_never_leaves_a_readable_temp_file"
+superseded = "2026-12-30: 972e4d41e moved write_token onto roko_core::io and renamed the test to write_token_never_leaves_a_readable_file; verify 2 names it"
+superseded_by = "972e4d41e"
+
+[[verify]]
+command = "grep -rqw 'fn write_token_never_leaves_a_readable_file' crates/roko-serve/src/ && cargo test -p roko-serve --lib write_token_never_leaves_a_readable_file"
 
 [closed]
 at = 2026-09-30

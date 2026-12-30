@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-serve/routes/middleware"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "2ae9d2a7f"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["bug-928add"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn scope_prefixes_match_whole_path_segments' crates/roko-serve/src/ && cargo test -p roko-serve --lib scope_prefixes_match_whole_path_segments"
+superseded = "2026-12-30: fbe637a85 replaced required_scope_for with one route-guard table and renamed the test to route_guard_patterns_match_whole_segments; verify 2 names it"
+superseded_by = "fbe637a85"
+
+[[verify]]
+command = "grep -rqw 'fn route_guard_patterns_match_whole_segments' crates/roko-serve/src/ && cargo test -p roko-serve --lib routes::route_guard::tests::route_guard_patterns_match_whole_segments"
 
 [closed]
 at = 2026-09-30

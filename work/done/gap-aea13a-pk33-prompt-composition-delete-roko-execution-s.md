@@ -10,7 +10,7 @@ rank = 33
 size = "L"
 subsystem = ["roko-cli/prompt"]
 created = 2026-10-02
-updated = 2026-12-10
+updated = 2026-12-30
 last_verified = 2026-10-03
 last_verified_rev = "5bb643122"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK33"
@@ -21,6 +21,8 @@ links = { depends_on = ["gap-f61823"], blocks = [], related = [], supersedes = [
 
 [[verify]]
 command = "test ! -e crates/roko-execution/src/prompt/cache.rs && ! grep -rqw 'PromptCacheHandle' crates/ && grep -rqw 'fn builder_for_test_constructs_all_profiles' crates/roko-execution/src/ && cargo test -p roko-execution --lib builder_for_test_constructs_all_profiles"
+superseded = "2026-12-30: fcce1cf84 deleted RuntimeServices, with builder_for_test"
+superseded_by = "fcce1cf84"
 
 [[verify]]
 command = "! grep -q 'discovered-patterns' crates/roko-compose/src/context_provider.rs && grep -rqw 'fn failure_patterns_bidder_reads_error_patterns_json' crates/roko-compose/src/ && grep -rqw 'fn legacy_discovered_patterns_file_is_set_aside' crates/roko-learn/src/ && cargo test -p roko-compose failure_patterns_bidder_reads_error_patterns_json && cargo test -p roko-learn legacy_discovered_patterns_file_is_set_aside"

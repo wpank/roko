@@ -10,7 +10,7 @@ rank = 78
 size = "L"
 subsystem = ["docs"]
 created = 2026-10-02
-updated = 2026-10-03
+updated = 2026-12-30
 last_verified = 2026-10-03
 last_verified_rev = "059450273"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK78"
@@ -39,6 +39,8 @@ command = "! grep -q '\"gemini-2.5-flash-lite\", \"claude-haiku-4-5\"' crates/ro
 
 [[verify]]
 command = "! grep -qE 'roko-mcp-(slack|scripts)' crates/roko-serve/src/integrations.rs && grep -rqw 'fn builtin_integrations_name_only_shipped_mcp_servers' crates/roko-serve/ && cargo test -p roko-serve builtin_integrations_name_only_shipped_mcp_servers"
+superseded = "2026-12-30: c99e07aa4 deleted the integrations routes, with this test"
+superseded_by = "c99e07aa4"
 
 [[verify]]
 command = "! grep -q 'roko-mcp-slack' docs/v3/00-INDEX.md docs/v3/35-ARCHITECTURE.md docs/v3/depth/00-architecture/crate-map-and-dependencies.md docs/v3/depth/35-architecture/crate-dependency-graph.md docs/v3/depth/19-tools/service-integrations.md docs/v3/explorer/architecture.md docs/v3/explorer/crate-map.md"

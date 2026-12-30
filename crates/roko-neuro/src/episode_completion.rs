@@ -211,7 +211,7 @@ impl ModelCaller for DistillationSpend {
 /// the default size.
 async fn append_learn_line(path: &Path, line: serde_json::Result<String>) -> std::io::Result<()> {
     let line = line.map_err(std::io::Error::other)?;
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     let path = path.to_path_buf();
     task::spawn_blocking(move || {
         roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)

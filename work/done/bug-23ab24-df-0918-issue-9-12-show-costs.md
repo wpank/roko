@@ -8,7 +8,7 @@ severity = "p3"
 goal = "tooling"
 subsystem = ["roko-cli/show"]
 created = 2026-09-18
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "tmp/dogfood/2026-09-18-session.md#ISSUE-9: `roko show costs` — pass_rate 7.8% is misleadingly low"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn show_costs_excludes_events_outside_window' crates/roko-cli/src/commands/show.rs && cargo test -p roko-cli --bin roko show_costs_excludes_events_outside_window"
+superseded = "2026-12-30: ba2c47c10 made roko show read spend where roko status does and renamed the test to show_costs_excludes_calls_outside_window; verify 2 names it"
+superseded_by = "ba2c47c10"
+
+[[verify]]
+command = "grep -qw 'fn show_costs_excludes_calls_outside_window' crates/roko-cli/src/commands/show.rs && cargo test -p roko-cli --bin roko commands::show::tests::show_costs_excludes_calls_outside_window"
 
 [closed]
 at = 2026-10-01

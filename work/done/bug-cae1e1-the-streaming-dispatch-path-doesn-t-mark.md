@@ -9,7 +9,7 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch/streaming"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "8768576d9"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = ["gap-0f3980"], blocks = [], related = ["gap-0f3980", "ga
 
 [[verify]]
 command = "grep -rqw 'fn streaming_dispatch_marks_retries_and_honours_preferred_provider' crates/roko-cli/src/ && cargo test -p roko-cli --lib streaming_dispatch_marks_retries_and_honours_preferred_provider"
+superseded = "2026-12-30: d45eebd41 deleted the unused streaming dispatch, with this test"
+superseded_by = "d45eebd41"
 
 [closed]
 at = 2026-09-30

@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-09-29
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "session:roko-b6 2026-09-29 direct-implementation batch"
@@ -19,6 +19,8 @@ links = { depends_on = [], blocks = [], related = ["bug-165b22"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_runner_snapshot_reports_its_phase' crates/roko-cli/src && cargo test -p roko-cli --lib a_runner_snapshot_reports_its_phase"
+superseded = "2026-12-30: 6b6ff0849: nothing reads the Runner-v2 state files, and the runner snapshot went with them"
+superseded_by = "6b6ff0849"
 
 [closed]
 at = 2026-10-01

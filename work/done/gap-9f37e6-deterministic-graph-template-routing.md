@@ -7,7 +7,7 @@ triage = "verified"
 severity = "p1"
 subsystem = ["roko-graph"]
 created = 2026-09-05
-updated = 2026-09-28
+updated = 2026-12-30
 last_verified = 2026-09-28
 source = "tmp/backlog/archive/278-deterministic-template-routing.md#278 — Deterministic Graph Template Routing"
 discovered_from = "audit:tmp/backlog/archive/278-deterministic-template-routing.md#278 — Deterministic Graph Template Routing"
@@ -16,6 +16,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "cargo test -p roko-cli do_cmd"
+superseded = "2026-12-30: 0debf4769 removed roko do, with do_cmd"
+superseded_by = "0debf4769"
 
 [closed]
 at = 2026-09-28

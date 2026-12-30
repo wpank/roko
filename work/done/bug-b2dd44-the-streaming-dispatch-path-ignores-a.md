@@ -9,7 +9,7 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-09-29
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "9c0b9aed0"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = ["bug-31438d"], blocks = [], related = ["bug-31438d", "bu
 
 [[verify]]
 command = "grep -rqw 'fn streaming_dispatch_fails_a_substituted_pinned_model' crates/roko-cli/src/graph_task_dispatch/ && cargo test -p roko-cli --lib streaming_dispatch_fails_a_substituted_pinned_model"
+superseded = "2026-12-30: d45eebd41 deleted the unused streaming dispatch, with this test"
+superseded_by = "d45eebd41"
 
 [closed]
 at = 2026-09-30

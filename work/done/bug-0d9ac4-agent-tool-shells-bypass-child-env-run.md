@@ -9,7 +9,7 @@ goal = "release"
 size = "M"
 subsystem = ["roko-std/tools", "roko-acp/tools"]
 created = 2026-09-29
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "9c0b9aed0"
 source = "session:roko-b6 2026-09-29 direct-implementation batch"
@@ -22,6 +22,11 @@ command = "! grep -q 'safe_env_keys' crates/roko-std/src/tool/builtin/bash.rs &&
 
 [[verify]]
 command = "grep -rqw 'fn exec_bash_env_excludes_provider_keys' crates/roko-acp/src && cargo test -p roko-acp --lib exec_bash_env_excludes_provider_keys"
+superseded = "2026-12-30: 5169bccfb gave ACP sessions roko-std's bash in place of ACP's own and deleted exec_bash_env_excludes_provider_keys; verify 3 runs roko-std's bash env test, which checks that no provider key or secret reaches the command"
+superseded_by = "5169bccfb"
+
+[[verify]]
+command = "grep -qw 'fn env_scrubbing_hides_secrets_preserves_safe_keys' crates/roko-std/src/tool/builtin/bash.rs && cargo test -p roko-std --lib tool::builtin::bash::tests::env_scrubbing_hides_secrets_preserves_safe_keys"
 
 [closed]
 at = 2026-09-30

@@ -1,8 +1,7 @@
 //! [`CliRuntime`] implementation backed by the real CLI internals.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1209,12 +1208,10 @@ fn run_plan_on_local_runtime(
         let roko_config = load_effective_roko_config(&workdir, &repo_registry)?;
         let dangerously_skip_permissions = roko_config.runner.dangerously_skip_permissions;
 
-        // The hub writes `.roko/events.jsonl` on a thread of its own, so the
-        // run's gate results are read from it once the lines published before
-        // each read are written.
-        let event_log = state_hub.clone();
-        event_log.flush_event_log(EVENT_LOG_FLUSH_WAIT);
-        let events_offset = runner_events_offset(&workdir);
+        // The id the run records its events under: its gate results are read
+        // back from its event index, which no rotation or compaction of the
+        // workspace event log touches (bug-a40f30).
+        let run_id = crate::graph_execution::event_log::graph_run_id(run_id.as_deref());
 
         // Create the interrupt handle shared between the cancel bridge and the
         // graph run. When the token fires, the run stops: as `Shutdown` when
@@ -1264,14 +1261,13 @@ fn run_plan_on_local_runtime(
                 outbound_floor,
                 ..crate::graph_execution::GraphPlanRunParams::new(execution_root, workdir.clone())
             },
-            run_id,
+            Some(run_id.clone()),
         )
         .await?;
 
         let success = exit_code == crate::exit_codes::EXIT_SUCCESS;
 
-        event_log.flush_event_log(EVENT_LOG_FLUSH_WAIT);
-        let gate_results = collect_runner_gate_results(&workdir, events_offset, &plan_ids)
+        let gate_results = collect_runner_gate_results(&workdir, &run_id, &plan_ids)
             .unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "failed to collect runner gate evidence");
                 Vec::new()
@@ -1825,31 +1821,19 @@ pub(crate) struct BenchDispatchResult {
     pub(crate) model: String,
 }
 
-/// How long a serve plan run waits for the hub's event log to catch up
-/// before it reads the log: the lines are usually written within
-/// milliseconds, unless another process holds the log's lock.
-const EVENT_LOG_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn runner_events_offset(workdir: &Path) -> u64 {
-    std::fs::metadata(runner_events_path(workdir))
-        .map(|metadata| metadata.len())
-        .unwrap_or(0)
-}
-
-fn runner_events_path(workdir: &Path) -> PathBuf {
-    RokoLayout::for_project(workdir).events_jsonl_path()
-}
-
 /// The gates a serve plan run ran: the `GateResult` events of `plan_ids` in
-/// the workspace event log after `offset`, the last result of each gate of
-/// each task, so a retried gate counts once. Graph runs record the hub's
-/// [`DashboardEvent`]s there (bug-230de6).
+/// the run's event index, `.roko/events-by-run/<sha256(run id)>.jsonl`, the
+/// last result of each gate of each task, so a retried gate counts once.
+/// Graph runs record the hub's [`DashboardEvent`]s there and flush it before
+/// they return (bug-230de6). The index holds only its run's events and is
+/// never rotated, so the workspace event log beside it can be rotated or
+/// compacted during the run without losing any (bug-a40f30).
 fn collect_runner_gate_results(
     workdir: &Path,
-    offset: u64,
+    run_id: &str,
     plan_ids: &BTreeSet<String>,
 ) -> anyhow::Result<Vec<RuntimeGateResult>> {
-    let events = read_runner_events_since(&runner_events_path(workdir), offset)?;
+    let events = read_run_events(workdir, run_id)?;
     let mut final_results = BTreeMap::new();
     for line in events.lines() {
         let Ok(DashboardEvent::GateResult {
@@ -1875,19 +1859,17 @@ fn collect_runner_gate_results(
     Ok(final_results.into_values().collect())
 }
 
-fn read_runner_events_since(path: &Path, offset: u64) -> anyhow::Result<String> {
-    let mut file = match File::open(path) {
+/// The lines of run `run_id`'s event index in `workdir`; none when it has
+/// none yet.
+fn read_run_events(workdir: &Path, run_id: &str) -> anyhow::Result<String> {
+    let events_log = RokoLayout::for_project(workdir).events_jsonl_path();
+    let path =
+        roko_fs::run_index::run_index_path(&events_log, run_id).map_err(anyhow::Error::msg)?;
+    let mut file = match roko_fs::run_index::open_existing_run_index(&path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(err) => return Err(err).with_context(|| format!("open {}", path.display())),
     };
-    let len = file
-        .metadata()
-        .with_context(|| format!("stat {}", path.display()))?
-        .len();
-    file.seek(SeekFrom::Start(offset.min(len)))
-        .with_context(|| format!("seek {}", path.display()))?;
-
     let mut events = String::new();
     file.read_to_string(&mut events)
         .with_context(|| format!("read {}", path.display()))?;
@@ -2908,46 +2890,56 @@ command = "grep -q '///' src/parser.rs"
         );
     }
 
+    /// A gate result line as a Graph run records it.
+    fn gate_event(plan_id: &str, task_id: &str, passed: bool, output: &str) -> serde_json::Value {
+        serde_json::to_value(DashboardEvent::GateResult {
+            plan_id: plan_id.to_string(),
+            task_id: task_id.to_string(),
+            gate: "verify[0:compile]".to_string(),
+            passed,
+            output_text: Some(output.to_string()),
+        })
+        .unwrap()
+    }
+
+    /// Record `event` for run `run_id` in `workdir` as a CLI Graph run does:
+    /// in the workspace event log and the run's index.
+    fn record_run_event(workdir: &Path, run_id: &str, event: &serde_json::Value) {
+        let paths = crate::runner::persist::PersistPaths::from_workdir(workdir).unwrap();
+        crate::runner::persist::append_run_scoped_event(
+            &paths,
+            run_id,
+            event,
+            crate::runner::persist::EventDurability::Durable,
+            true,
+        )
+        .unwrap();
+    }
+
     /// bug-230de6: a serve plan run's gate evidence is the `GateResult`
-    /// events of its plans that the run recorded in `.roko/events.jsonl`, a
-    /// line stamped with its `run_id` included: the last result of each gate
-    /// counts, and earlier runs' and other plans' results do not.
+    /// events of its plans that the run recorded: the last result of each
+    /// gate counts, and earlier runs' and other plans' results do not.
     #[test]
     fn serve_gate_evidence_reads_the_runs_gate_results() {
         let tmp = tempfile::tempdir().unwrap();
-        let log = runner_events_path(tmp.path());
-        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-        let gate = |plan_id: &str, task_id: &str, passed: bool, output: &str| {
-            serde_json::to_value(DashboardEvent::GateResult {
-                plan_id: plan_id.to_string(),
-                task_id: task_id.to_string(),
-                gate: "verify[0:compile]".to_string(),
-                passed,
-                output_text: Some(output.to_string()),
-            })
-            .unwrap()
-        };
         let failed = "$ cargo check\nerror[E0308]: mismatched types\n✗ exit status 101";
-        std::fs::write(&log, format!("{}\n", gate("p1", "T1", false, failed))).unwrap();
-        let offset = runner_events_offset(tmp.path());
-
-        let mut stamped = gate("p1", "T2", false, failed);
-        stamped["run_id"] = serde_json::json!("graph-1");
-        let run = [
-            gate("p1", "T1", false, failed),
+        record_run_event(
+            tmp.path(),
+            "graph-0",
+            &gate_event("p1", "T1", false, failed),
+        );
+        for event in [
+            gate_event("p1", "T1", false, failed),
             serde_json::json!({"type": "task_started", "plan_id": "p1", "task_id": "T1", "phase": "verify"}),
-            gate("p1", "T1", true, "$ cargo check"),
-            stamped,
-            gate("p2", "T1", true, "$ cargo check"),
-        ]
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect::<String>();
-        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
-        std::io::Write::write_all(&mut file, run.as_bytes()).unwrap();
+            gate_event("p1", "T1", true, "$ cargo check"),
+            gate_event("p1", "T2", false, failed),
+            gate_event("p2", "T1", true, "$ cargo check"),
+        ] {
+            record_run_event(tmp.path(), "graph-1", &event);
+        }
 
         let plan_ids = BTreeSet::from(["p1".to_string()]);
-        let results = collect_runner_gate_results(tmp.path(), offset, &plan_ids).unwrap();
+        let results = collect_runner_gate_results(tmp.path(), "graph-1", &plan_ids).unwrap();
         let summary: Vec<(&str, bool, &str)> = results
             .iter()
             .map(|result| (result.gate.as_str(), result.passed, result.detail.as_str()))
@@ -2963,6 +2955,44 @@ command = "grep -q '///' src/parser.rs"
                 ),
             ]
         );
+    }
+
+    /// bug-a40f30: a serve plan run reports every gate it ran though the
+    /// workspace event log was rotated part way through the run (it read a
+    /// byte offset into that log, and found none); a run that recorded
+    /// nothing has none.
+    #[test]
+    fn serve_gate_evidence_survives_a_rotation_of_the_event_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = RokoLayout::for_project(tmp.path()).events_jsonl_path();
+        record_run_event(
+            tmp.path(),
+            "graph-0",
+            &serde_json::json!({"type": "earlier"}),
+        );
+        record_run_event(
+            tmp.path(),
+            "graph-1",
+            &gate_event("p1", "T1", true, "$ cargo check"),
+        );
+        roko_fs::log_rotation::rotate_if_needed_sync(&log, 0)
+            .unwrap()
+            .expect("the log is rotated");
+        record_run_event(
+            tmp.path(),
+            "graph-1",
+            &gate_event("p1", "T2", true, "$ cargo check"),
+        );
+
+        let plan_ids = BTreeSet::from(["p1".to_string()]);
+        let results = collect_runner_gate_results(tmp.path(), "graph-1", &plan_ids).unwrap();
+        let gates: Vec<&str> = results.iter().map(|result| result.gate.as_str()).collect();
+        assert_eq!(
+            gates,
+            ["p1:T1:verify[0:compile]", "p1:T2:verify[0:compile]"]
+        );
+        let none = collect_runner_gate_results(tmp.path(), "graph-2", &plan_ids).unwrap();
+        assert!(none.is_empty());
     }
 
     /// bug-693bb3: once the process running a plan's run dies, the plan reads

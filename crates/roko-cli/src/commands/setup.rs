@@ -7,9 +7,7 @@
 //! - `--quick`: detect everything, write config, print summary — no prompts.
 //! - `--global`: the global-config wizard ([`setup_global`]): pick the agent
 //!   CLI, token budget and gates and write `~/.roko/config.toml`; its flags
-//!   answer the questions. `roko config init` (and `config wizard`), the
-//!   wizard's old spelling, runs it too, as a hidden alias that says so
-//!   (find-026cb8).
+//!   answer the questions.
 //!
 //! The workspace paths create `~/.roko/.env`, the file roko loads API keys
 //! from before any command runs, when it is missing. `roko init`, which they
@@ -78,7 +76,7 @@ pub(crate) struct SetupArgs {
 }
 
 /// The answers of the global-config wizard, from `roko setup --global`'s
-/// flags or from those of `roko config init`, its hidden old spelling.
+/// flags.
 #[derive(Debug, Default)]
 pub(crate) struct GlobalSetup {
     /// Write without asking to confirm.
@@ -294,8 +292,15 @@ async fn cmd_setup_interactive(cli: &Cli, workdir: &std::path::Path, yes: bool) 
     let auth = match &auth {
         AuthMethod::NeedsSetup => {
             if yes {
-                tracing::error!("no provider found; set an API key env var and re-run");
-                return Ok(1);
+                return Err(roko_cli::cli_output::CommandFailure::new(
+                    "no model provider found: no API key is set and no agent CLI is installed",
+                )
+                .with_hint(
+                    "set one, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY (in ~/.roko/.env), \
+                     then run `roko setup --yes` again",
+                )
+                .with_code("no_provider")
+                .into());
             }
             // Interactive: prompt for API key
             prompt_for_api_key()?

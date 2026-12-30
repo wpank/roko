@@ -1503,6 +1503,63 @@ mod tests {
         assert!(body["error"]["message"].is_string(), "{body}");
     }
 
+    /// PERF-07: `recall` answers with the store's entries as the Hermes
+    /// plugin reads them (`results` of `id`, `content`, `kind`, `tier`,
+    /// `relevance` and `created_at`, and `total`), and answers the same,
+    /// byte for byte, when it reads the snapshot an earlier call parsed.
+    #[tokio::test]
+    async fn mcp_recall_answers_the_same_from_the_store_s_snapshot() {
+        let (dir, open) = router(no_auth());
+        let store = dir.path().join(".roko/neuro/knowledge.jsonl");
+        std::fs::create_dir_all(store.parent().expect("a parent")).expect("the store's directory");
+        let entry = |id: &str, content: &str, confidence: f64| {
+            json!({
+                "id": id,
+                "kind": "insight",
+                "tier": "working",
+                "content": content,
+                "confidence": confidence,
+                "tags": ["lesson"],
+                "created_at": "2026-12-01T10:00:00Z",
+            })
+        };
+        let lines = format!(
+            "{}\n{}\n",
+            entry("kn-parser", "the parser needs utf-8 input", 0.9),
+            entry("kn-flaky", "flaky tests pass on a retry", 0.8)
+        );
+        std::fs::write(&store, lines).expect("seed the store");
+        // A store nothing wrote lately, so the second call reads the first's parse.
+        std::fs::File::options()
+            .write(true)
+            .open(&store)
+            .and_then(|file| {
+                file.set_modified(std::time::SystemTime::now() - Duration::from_hours(1))
+            })
+            .expect("date the store");
+
+        let recall = call(1, "recall", json!({ "query": "parser utf-8 input" }));
+        let (status, first) = post_mcp(&open, &recall, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(
+            first["result"]["structuredContent"],
+            json!({
+                "results": [{
+                    "id": "kn-parser",
+                    "content": "the parser needs utf-8 input",
+                    "kind": "Insight",
+                    "tier": "Working",
+                    "relevance": 0.9,
+                    "created_at": "2026-12-01T10:00:00+00:00",
+                }],
+                "total": 1,
+            }),
+            "{first}"
+        );
+        let (_, second) = post_mcp(&open, &recall, &[]).await;
+        assert_eq!(second, first);
+    }
+
     /// A runtime whose plan runs record their options, then wait for a
     /// permit from `gate` before they end, and whose prompt runs record their
     /// options and succeed at once. Every plan's checkpoint records

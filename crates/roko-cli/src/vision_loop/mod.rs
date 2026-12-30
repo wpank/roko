@@ -57,6 +57,11 @@ pub struct VisionLoopConfig {
     /// Milliseconds to wait after writing the file (HMR settle time).
     #[serde(default = "default_wait_ms")]
     pub wait_ms: u64,
+    /// The workspace whose `.roko/` and `roko.toml` the loop uses, when the
+    /// command named one (`--workdir`, `--repo`); `None`: the nearest
+    /// `.roko/` above the target file, else the current directory's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PathBuf>,
 }
 
 fn default_max_iterations() -> u32 {
@@ -95,6 +100,7 @@ impl Default for VisionLoopConfig {
             viewport_width: default_viewport_width(),
             viewport_height: default_viewport_height(),
             wait_ms: default_wait_ms(),
+            workspace: None,
         }
     }
 }

@@ -454,46 +454,21 @@ fn scan_log_archives(
     report: &mut CacheCleanupReport,
 ) -> std::io::Result<()> {
     let layout = crate::RokoLayout::for_project(root);
+    let now = SystemTime::now();
     for live in crate::log_rotation::rotatable_jsonl_paths(&layout) {
-        let Some(parent) = live.parent() else {
-            continue;
-        };
-        let Some(stem) = live.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        let mut archives = Vec::new();
-        for path in real_child_files(parent).unwrap_or_default() {
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !name.starts_with(&format!("{stem}."))
-                || !Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl"))
-                || !archive_name_has_timestamp(stem, name)
-            {
-                continue;
-            }
-            let metadata = std::fs::symlink_metadata(&path)?;
-            report.log_archive_bytes = report.log_archive_bytes.saturating_add(metadata.len());
-            archives.push((
-                metadata.modified().unwrap_or(UNIX_EPOCH),
-                path,
-                metadata.len(),
-            ));
+        let generations = crate::log_rotation::archive_generations_sync(&live).unwrap_or_default();
+        for generation in &generations {
+            report.log_archive_bytes = report.log_archive_bytes.saturating_add(generation.size);
         }
-        archives.sort_by_key(|(modified, _, _)| std::cmp::Reverse(*modified));
-        for (index, (modified, path, size)) in archives.into_iter().enumerate() {
-            let age = age_secs(modified);
-            if index == 0 || age < policy.max_evidence_age.as_secs() {
-                continue;
-            }
-            report.eligible_bytes = report.eligible_bytes.saturating_add(size);
+        let expired =
+            crate::log_rotation::expired_generations(&generations, policy.max_evidence_age, now);
+        for generation in expired {
+            report.eligible_bytes = report.eligible_bytes.saturating_add(generation.size);
             report.candidates.push(CacheCleanupCandidate {
                 kind: CacheCandidateKind::LogArchive,
-                path,
-                size_bytes: size,
-                age_hours: age / 3600,
+                path: generation.path.clone(),
+                size_bytes: generation.size,
+                age_hours: age_secs(generation.modified) / 3600,
                 cold_build_risk: ColdBuildRisk::None,
                 reason: "immutable JSONL generation exceeds retention age".to_string(),
             });
@@ -599,17 +574,9 @@ fn prepare_roko_dir(root: &Path, create: bool) -> std::io::Result<Option<PathBuf
     Ok(Some(canonical))
 }
 
+/// The children of `path` that are directories, never a symlink; nothing
+/// when `path` itself is a symlink or not a directory.
 fn real_child_dirs(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, true)
-}
-
-fn real_child_files(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, false)
-}
-
-/// The children of `path` that are directories (`directory`) or files, never
-/// a symlink; nothing when `path` itself is a symlink or not a directory.
-fn real_children(path: &Path, directory: bool) -> std::io::Result<Vec<PathBuf>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -622,10 +589,7 @@ fn real_children(path: &Path, directory: bool) -> std::io::Result<Vec<PathBuf>> 
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let metadata = std::fs::symlink_metadata(entry.path())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        if metadata.is_dir() == directory {
+        if !metadata.file_type().is_symlink() && metadata.is_dir() {
             paths.push(entry.path());
         }
     }
@@ -724,18 +688,6 @@ fn read_small_json(path: &Path) -> Option<serde_json::Value> {
         return None;
     }
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-fn archive_name_has_timestamp(stem: &str, name: &str) -> bool {
-    let middle = name
-        .strip_prefix(&format!("{stem}."))
-        .and_then(|name| name.strip_suffix(".jsonl"));
-    middle.is_some_and(|timestamp| {
-        (15..=40).contains(&timestamp.len())
-            && timestamp
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == 'T' || character == 'Z')
-    })
 }
 
 fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
@@ -1060,6 +1012,59 @@ mod tests {
         assert!(current.exists());
         assert!(report.protected.iter().any(|entry| entry.path == active));
         assert!(report.protected.iter().any(|entry| entry.path == current));
+    }
+
+    /// A rotated log's archives last written longer ago than the evidence
+    /// age are candidates, except each log's newest; every archive counts
+    /// toward the archive bytes, and a link named like one is not one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn old_log_archives_but_each_logs_newest_are_candidates() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let roko = canonical_root(&root).join(".roko");
+        let learn = roko.join("learn");
+        std::fs::create_dir_all(&learn).unwrap();
+        std::fs::write(learn.join("costs.jsonl"), b"{}\n").unwrap();
+        std::fs::write(roko.join("episodes.jsonl"), b"{}\n").unwrap();
+        let now = SystemTime::now();
+        let archive = |path: PathBuf, days: u64| {
+            std::fs::write(&path, b"{\"archived\":true}\n").unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(days * DAY_SECS))
+                .unwrap();
+            path
+        };
+        let oldest = archive(learn.join("costs.20261101T000000Z.jsonl"), 30);
+        let old = archive(learn.join("costs.20261110T000000Z.jsonl"), 20);
+        let recent = archive(learn.join("costs.20261229T000000Z.jsonl"), 1);
+        let only = archive(roko.join("episodes.20261101T000000Z.jsonl"), 30);
+        std::os::unix::fs::symlink(&oldest, learn.join("costs.20261001T000000Z.jsonl")).unwrap();
+
+        let policy = CacheCleanupPolicy {
+            max_evidence_age: Duration::from_secs(14 * DAY_SECS),
+            ..policy()
+        };
+        let report = cleanup_workspace_caches(root.path(), policy, false)
+            .await
+            .unwrap();
+
+        let mut candidates: Vec<&Path> = report
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CacheCandidateKind::LogArchive)
+            .map(|candidate| candidate.path.as_path())
+            .collect();
+        candidates.sort();
+        assert_eq!(candidates, [oldest.as_path(), old.as_path()]);
+        let archive_bytes: u64 = [&oldest, &old, &recent, &only]
+            .iter()
+            .map(|path| std::fs::metadata(path).unwrap().len())
+            .sum();
+        assert_eq!(report.log_archive_bytes, archive_bytes);
     }
 
     #[tokio::test]

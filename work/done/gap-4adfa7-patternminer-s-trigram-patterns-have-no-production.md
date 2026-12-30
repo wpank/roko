@@ -9,7 +9,7 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-learn"]
 created = 2026-10-01
-updated = 2026-10-02
+updated = 2026-12-30
 last_verified = 2026-10-02
 last_verified_rev = "39feebc07"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = ["gap-d0f52f"], supersedes = [
 
 [[verify]]
 command = "! grep -rnE 'pattern_miner|pattern_discovery_every_n|patterns_ingested' crates --include=*.rs && cargo test -p roko-learn --lib update_frequency_separation"
+superseded = "2026-12-30: cac9b3b3a: a capture trains nothing, and update_frequency_separation went with that path"
+superseded_by = "cac9b3b3a"
 
 [closed]
 at = 2026-10-02

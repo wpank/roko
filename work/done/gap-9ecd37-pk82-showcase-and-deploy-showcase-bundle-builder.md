@@ -10,7 +10,7 @@ rank = 82
 size = "L"
 subsystem = ["benchmarks/viabilitybench/showcase"]
 created = 2026-10-02
-updated = 2026-10-04
+updated = 2026-12-30
 last_verified = 2026-10-04
 last_verified_rev = "04eec7f39"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK82"
@@ -30,12 +30,17 @@ command = "! grep -q \"id: 'demo'\" demo/demo-app/src/pages/Bench.tsx && test -f
 
 [[verify]]
 command = "grep -rqw 'fn bench_run_without_gates_is_unverified' crates/roko-cli/src/ && cargo test -p roko-cli bench_run_without_gates_is_unverified"
+superseded = "2026-12-30: 9608e617b deleted the bench routes and renamed the test to one_shot_prompt_without_gates_is_unverified: an answer with no gate result is unverified through run_once; verify 7 names it"
+superseded_by = "9608e617b"
 
 [[verify]]
 command = "test -f crates/roko-core/src/config/showcase.rs && grep -rqw 'fn showcase_table_survives_loading' crates/roko-core/src/ && grep -rqw 'fn showcase_mode_refuses_to_start_half_configured' crates/roko-serve/src/ && cargo test -p roko-core showcase_table_survives_loading && cargo test -p roko-serve --lib showcase_mode_refuses_to_start_half_configured"
 
 [[verify]]
 command = "grep -q 'name = \"argon2\"' Cargo.lock && grep -rqw 'fn passphrase_hash_round_trips' crates/roko-cli/src/ && cargo test -p roko-cli passphrase_hash_round_trips"
+
+[[verify]]
+command = "grep -rqw 'fn one_shot_prompt_without_gates_is_unverified' crates/roko-cli/src/ && cargo test -p roko-cli --lib one_shot_prompt_without_gates_is_unverified"
 
 [closed]
 at = 2026-10-04

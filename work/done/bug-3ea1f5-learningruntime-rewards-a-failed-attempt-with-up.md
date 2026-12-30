@@ -9,7 +9,7 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-learn/runtime-feedback", "roko-learn/cascade-router"]
 created = 2026-09-29
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "8b26e4839"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = ["bug-8da8ba"], blocks = [], related = ["bug-f68404", "bu
 
 [[verify]]
 command = "grep -rqw 'fn a_failed_episode_earns_zero_router_reward' crates/roko-learn/src/ && cargo test -p roko-learn --lib a_failed_episode_earns_zero_router_reward"
+superseded = "2026-12-30: cac9b3b3a: a capture trains no router, so no episode earns router reward outside a Graph run; the test went with that path"
+superseded_by = "cac9b3b3a"
 
 [closed]
 at = 2026-09-30

@@ -7,7 +7,7 @@ triage = "verified"
 severity = "p1"
 subsystem = ["roko-gate"]
 created = 2026-09-07
-updated = 2026-09-28
+updated = 2026-12-30
 last_verified = 2026-09-28
 source = "tmp/backlog/archive/326-resume-snapshot-recovery-error-hints.md#326 — Make Resume Snapshot Recovery and Error Hints Truthful"
 discovered_from = "audit:tmp/backlog/archive/326-resume-snapshot-recovery-error-hints.md#326 — Make Resume Snapshot Recovery and Error Hints Truthful"
@@ -16,9 +16,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "cargo test -p roko-cli error_hint_authoritative_with_state_recovery"
+superseded = "2026-12-30: 6b6ff0849: nothing reads the Runner-v2 state files, and this test went with them"
+superseded_by = "6b6ff0849"
 
 [[verify]]
 command = "cargo test -p roko-runtime state_snapshot"
+superseded = "2026-12-30: 6b6ff0849: nothing reads the Runner-v2 state files, and the state_snapshot tests went with them"
+superseded_by = "6b6ff0849"
 
 [closed]
 at = 2026-09-28

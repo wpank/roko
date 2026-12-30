@@ -89,6 +89,36 @@ class TestVerifyCommands(unittest.TestCase):
         self.assertEqual(work.lint_verify("test -f crates/c/tests/t.rs && cargo test -p c --test t"), [])
         self.assertEqual(work.lint_verify("grep -rqw 'fn t' crates/c/ && cargo test -p c --lib t"), [])
 
+    def test_cargo_test_steps_are_found_wherever_the_shell_runs_them(self):
+        # gap-de8fdc: behind VAR=value, with a toolchain, in a loop with a redirection, in a subshell; not in a quoted pattern.
+        steps = work.cargo_test_steps(
+            "grep -q 'cargo test -p q no' f && TMPDIR=$d cargo +nightly test -p roko-cli --lib -- --exact a::b && "
+            "for i in 1 2; do cargo test --package=roko-gate --test t x -- --test-threads 1 >/dev/null 2>&1; done && "
+            "( cd x && cargo nextest run -proko-acp y )")
+        self.assertEqual([(s["pkgs"], s["lib"], s["tests"], s["filters"], s["exact"]) for s in steps], [
+            (["roko-cli"], True, [], ["a::b"], True), (["roko-gate"], False, ["t"], ["x"], False),
+            (["roko-acp"], False, [], ["y"], False)])
+        self.assertTrue(steps[0]["before"].endswith("&& TMPDIR=$d "))
+        no_run, doc = work.cargo_test_steps("cargo test -p c --no-run && cargo test -p c --doc")
+        self.assertEqual((no_run["no_run"], doc["doc"]), (True, True))
+
+    def test_each_cargo_test_step_counts_the_tests_its_own_output_reports(self):
+        # bug-19ced9: libtest exits 0 when its filter matches nothing; the summaries after a step's marker say what it
+        # ran.
+        mark, result = "@@m@@", "test result: {}. {} passed; {} failed; 0 ignored; 0 measured; 4 filtered out\n"
+        out = (f"   Compiling c\n\n{mark} test -p c --lib a\nrunning 1 test\ntest a ... ok\n\n"
+               f"{result.format('ok', 1, 0)}"
+               f"\n{mark} build -p c\n"
+               f"\n{mark} +nightly test -p c b\nrunning 0 tests\n\n{result.format('ok', 0, 0)}running 0 tests\n\n"
+               f"{result.format('ok', 0, 0)}"
+               f"\n{mark} test -p c f\nrunning 1 test\ntest f ... FAILED\n\n{result.format('FAILED', 0, 1)}"
+               f"\n{mark} test -p c --no-run\n\n{mark} test -p c --doc\nrunning 0 tests\n\n{result.format('ok', 0, 0)}"
+               f"\n{mark} test -p c hidden\n"
+               f"\n{mark} nextest run -p c d\n     Summary [   0.010s] 2 tests run: 2 passed, 0 skipped\n")
+        self.assertEqual(work.tests_run_by_step(out, mark), [
+            ("test -p c --lib a", 1), ("+nightly test -p c b", 0), ("test -p c f", 1), ("test -p c hidden", None),
+            ("nextest run -p c d", 2)])
+
     def test_close_keywords(self):
         found = lambda msg: [i for m in work.CLOSE_RE.finditer(msg) for i in work.ID_ANY.findall(m.group(1))]  # noqa: E731
         self.assertEqual(found("fix the thing\n\nCloses: bug-1a2b3c, gap-4d5e6f"), ["bug-1a2b3c", "gap-4d5e6f"])
@@ -251,6 +281,21 @@ class TestDriftAndSync(RepoTest):
         closed, conflicts = work.cmd_sync(type("A", (), {"dry_run": False})(), quiet=True)
         self.assertEqual(closed, [])
         self.assertEqual(len(conflicts), 1)
+
+    def test_sync_refuses_a_verify_that_names_no_test(self):
+        # bug-0b7201 closed from its trailer on a filter that its own closing commit had renamed.
+        (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/c"]\n')
+        (self.root / "crates" / "c" / "src").mkdir(parents=True)
+        (self.root / "crates" / "c" / "Cargo.toml").write_text('[package]\nname = "c"\nversion = "0.1.0"\n')
+        (self.root / "crates" / "c" / "src" / "lib.rs").write_text("#[test]\nfn the_new_name() {}\n")
+        self.write("gap-cccccc", item("gap-cccccc", "C", severity="p3", anchors=["src/c.rs"],
+                                      verify=["cargo test -p c --lib the_old_name"]))
+        self.commit("rename the test\n\nCloses: gap-cccccc")
+        closed, conflicts = work.cmd_sync(type("A", (), {"dry_run": False})(), quiet=True)
+        self.assertEqual(closed, [])
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("its [[verify]] checks nothing: `cargo test -p c --lib the_old_name` names `the_old_name`, which "
+                      "matches no test", conflicts[0])
 
     def test_closing_in_the_main_checkout_prunes_the_claim(self):
         d = work.claims_dir()
@@ -957,6 +1002,170 @@ class TestNew(RepoTest):
             self.assertIn(why, refused.stderr, extra)
         self.assertEqual(self.item_files(), before, "a refused item is never written")
         self.assertEqual(new("--anchor", "src/a.rs", "--no-verify-yet").returncode, 0)
+
+
+OTHER_OS = "windows" if work.THIS_OS != "windows" else "linux"
+# A cargo workspace of one package, c: its lib (with a module declared inside an inline one, and one built only on
+# another OS), its bin, and an integration test target.
+WORKSPACE = {
+    "Cargo.toml": '[workspace]\nmembers = ["crates/c"]\n',
+    "crates/c/Cargo.toml": '[package]\nname = "c"\nversion = "0.1.0"\n',
+    "crates/c/src/lib.rs": textwrap.dedent(f"""\
+        pub fn apply_tool_env() {{}}
+        mod plan;
+        pub mod commands {{
+            pub mod status;
+        }}
+        #[cfg(target_os = "{OTHER_OS}")]
+        mod jail;
+        """),
+    "crates/c/src/plan.rs": textwrap.dedent("""\
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn plan_reads_its_tasks() {}
+
+            #[tokio::test(flavor = "multi_thread")]
+            #[ignore = "slow [needs a model]"]
+            async fn plan_waits_for_a_model() {}
+        }
+        """),
+    "crates/c/src/commands/status.rs": "#[test]\nfn status_lists_runs() {}\n",
+    "crates/c/src/jail.rs": "#[test]\nfn jail_flags_are_read_only() {}\n",
+    "crates/c/src/main.rs": "mod cli;\nfn main() {}\n",
+    "crates/c/src/cli.rs": "#[test]\nfn cli_parses_flags() {}\n",
+    "crates/c/tests/flows.rs": "#[test]\nfn a_flow_runs() {}\n",
+}
+# A stand-in cargo: it logs its arguments and prints what libtest would for the test each filter selects.
+FAKE_CARGO = """#!/bin/sh
+echo "$*" >> "$FAKE_CARGO_LOG"
+case "$*" in
+  *--no-run*) echo "  Executable unittests src/lib.rs (target/debug/deps/c-0)" >&2 ;;
+  *--doc*|*plan_waits_for_a_model*) printf '\\nrunning 0 tests\\n\\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out\\n\\n' ;;
+  *) printf '\\nrunning 1 test\\ntest x ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out\\n\\n' ;;
+esac
+"""
+
+
+class TestVerifyNamesTests(RepoTest):
+    """bug-19ced9, gap-de8fdc: a cargo test step that runs no test passes, so the tool reads the tests a verify names
+    (statically, for the lint, `close` and `check`) and counts the tests each step runs (for `verify`)."""
+
+    CLOSED = '\n[closed]\nat = 2026-10-01\nevidence = "done in test"'
+
+    def setUp(self):
+        super().setUp()
+        for rel, text in WORKSPACE.items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(text)
+        (self.root / "work" / "done").mkdir()
+        bindir = tempfile.TemporaryDirectory()
+        self.addCleanup(bindir.cleanup)
+        (Path(bindir.name) / "cargo").write_text(FAKE_CARGO)
+        (Path(bindir.name) / "cargo").chmod(0o755)
+        self.cargo_log = Path(bindir.name) / "log"
+        env = {"PATH": f"{bindir.name}{os.pathsep}{os.environ['PATH']}", "FAKE_CARGO_LOG": str(self.cargo_log)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def done(self, iid, *verify):
+        (self.root / "work" / "done" / f"{iid}-x.md").write_text(
+            item(iid, iid, status="done", anchors=["src/a.rs"], verify=verify, extra=self.CLOSED))
+
+    def cargo_runs(self):
+        return self.cargo_log.read_text().splitlines() if self.cargo_log.exists() else []
+
+    def test_lint_flags_unpassable_and_vacuous_verifies(self):
+        flagged = {
+            # gap-de8fdc: commands that can never pass,
+            "grep -q x crates/c/src/lib.rs (the fix must add a test)": "is not valid shell",
+            "grep -q x crates/c/src": "greps the directory crates/c/src without -r",
+            "cargo test -p c --test gone": "names test target gone, which does not exist",
+            # and commands that can never fail.
+            "! grep -q x crates/c/src/gone.rs": "checks nothing in crates/c/src/gone.rs",
+            "! test -f crates/c/src/gone.rs": "passes already: crates/c/src/gone.rs does not exist",
+            "python3 tools/paperlint.py --report docs/x.md": "runs paperlint with --report",
+            # a guard for another name (gap-ebd5e0's), a step behind VAR=value, a test in another target, a
+            # bare name under --exact, a guard on a file the target does not compile, a test built only on another OS.
+            "grep -rqw 'fn apply_tool_env' crates/c/src/lib.rs && cargo test -p c apply_tool_env_strips_github_env":
+                "names test `apply_tool_env_strips_github_env`, which does not exist yet",
+            "d=$(mktemp -d) && TMPDIR=$d cargo test -p c --lib not_written_yet": "`not_written_yet`, which does not exist",
+            "cargo test -p c --bin c plan_reads_its_tasks": "whose test is compiled into lib, not bin:c",
+            "cargo test -p c --lib -- --exact plan_reads_its_tasks": "runs `--exact plan_reads_its_tasks`, a bare name",
+            "grep -qw 'fn new_check' crates/c/src/cli.rs && cargo test -p c --lib new_check":
+                "its guard greps crates/c/src/cli.rs, which lib does not compile",
+            "cargo test -p c --lib jail_flags_are_read_only": f"whose test is built only on {OTHER_OS}",
+        }
+        for cmd, why in flagged.items():
+            warns = work.lint_verify(cmd)
+            self.assertTrue(any(why in w for w in warns), f"{cmd}\n{warns}")
+        for cmd in ("grep -rqw 'fn plan_writes_its_report' crates/c/ && cargo test -p c --lib plan_writes_its_report",
+                    "grep -rqw 'fn plan_writes_a_report' crates/c/src/ && cargo test -p c --lib plan_writes_",  # a prefix
+                    "cargo test -p c --lib -- --exact plan::tests::plan_reads_its_tasks",
+                    "cargo test -p c --lib commands::status::status_lists_runs",
+                    "cargo test -p c --test flows -- --exact a_flow_runs",
+                    "test -f crates/c/tests/new_flow.rs && cargo test -p c --test new_flow",
+                    "cargo test -p c --bin c cli_parses_flags",
+                    "! grep -rq 'old name' crates/c/src/ && grep -q 'mod plan;' crates/c/src/lib.rs"):
+            self.assertEqual(work.lint_verify(cmd), [], cmd)
+
+    def test_a_cargo_test_step_that_runs_no_test_fails_the_verify(self):
+        ran, waits = "cargo test -p c --lib plan_reads_its_tasks", "cargo test -p c --lib plan_waits_for_a_model"
+        self.assertEqual(work.run_verify(ran), (0, ""))
+        rc, why = work.run_verify(f"{ran} && {waits}")
+        self.assertEqual(rc, 1)
+        self.assertIn("a cargo test step ran no test", why)
+        self.assertIn("cargo test -p c --lib plan_waits_for_a_model", why)
+        self.assertNotIn("plan_reads_its_tasks", why)
+        # A compile check and doc tests are exempt; a step whose output goes elsewhere cannot be counted; the
+        # command's own failure comes first.
+        for cmd, want in ((f"cargo test -p c --lib --no-run && cargo test -p c --doc", (0, "")),
+                          (f"{waits} | tail -1", (0, "")), (f"{waits} >/dev/null", (0, "")),
+                          (f"{ran} && false", (1, ""))):
+            self.assertEqual(work.run_verify(cmd), want, cmd)
+        # Through the CLI: the step that runs no test fails, and a step that names a test the source no longer has
+        # fails without running cargo.
+        self.done("gap-dddddd", waits)
+        self.done("gap-eeeeee", "cargo test -p c --lib plan_reads_its_old_tasks")
+        self.commit("done items")
+        before = len(self.cargo_runs())
+        out = self.run_work("verify", "gap-dddddd", "gap-eeeeee", check=False)
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn(f"FAIL gap-dddddd (done): {waits}\n    a cargo test step ran no test", out.stdout)
+        self.assertIn("FAIL gap-eeeeee (done): cargo test -p c --lib plan_reads_its_old_tasks\n    "
+                      "`cargo test -p c --lib plan_reads_its_old_tasks` names `plan_reads_its_old_tasks`, which matches "
+                      "no test", out.stdout)
+        self.assertEqual(self.cargo_runs()[before:], ["test -p c --lib plan_waits_for_a_model"])
+
+    def test_close_and_check_refuse_a_verify_whose_test_is_gone(self):
+        # A done item's verify names a test a later change deleted: check names it and the fix.
+        self.done("gap-eeeeee", "grep -q 'mod plan;' crates/c/src/lib.rs && cargo test -p c --lib plan_reads_its_old_tasks",
+                  "cargo test -p c --lib plan_reads_its_tasks")
+        self.commit("a done item")
+        bad = self.run_work("check", check=False)
+        self.assertEqual(bad.returncode, 1, bad.stdout)
+        self.assertIn("work/done/gap-eeeeee-x.md: [[verify]] 1 checks nothing now: `cargo test -p c --lib "
+                      "plan_reads_its_old_tasks` names `plan_reads_its_old_tasks`, which matches no test", bad.stdout)
+        self.assertIn("work.py retire-verify gap-eeeeee --index 1 --reason", bad.stdout)
+        self.assertNotIn("[[verify]] 2", bad.stdout)
+        # retire-verify settles it from the source alone, so --static-only runs no cargo; then check passes.
+        self.run_work("retire-verify", "gap-eeeeee", "--index", "1", "--reason", "the test was deleted", "--static-only")
+        self.assertEqual(self.run_work("check").returncode, 0)
+        self.assertEqual(self.cargo_runs(), [])
+        # close refuses an open item whose verify names no test, unless forced; an unwritten test behind a guard is
+        # an open item's normal state, so check does not count it.
+        self.write("gap-cccccc", item("gap-cccccc", "C", anchors=["src/c.rs"],
+                                      verify=["cargo test -p c --lib plan_reads_its_new_tasks"]))
+        self.write("bug-bbbbbb", item("bug-bbbbbb", "B", anchors=["src/a.rs"], verify=[
+            "grep -rqw 'fn plan_reads_its_new_tasks' crates/c/ && cargo test -p c --lib plan_reads_its_new_tasks"]))
+        self.commit("open items")
+        self.assertEqual(self.run_work("check").returncode, 0)
+        refused = self.run_work("close", "gap-cccccc", "--evidence", "x", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("gap-cccccc: its [[verify]] checks nothing", refused.stderr)
+        self.assertIn("names `plan_reads_its_new_tasks`, which matches no test", refused.stderr)
+        self.run_work("close", "gap-cccccc", "--evidence", "x", "--force")
 
 
 class TestRetiredVerify(RepoTest):

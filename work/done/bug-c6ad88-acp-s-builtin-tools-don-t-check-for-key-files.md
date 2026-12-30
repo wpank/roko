@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-acp/builtin_tools"]
 created = 2026-09-29
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "39cd18049"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,11 @@ links = { depends_on = [], blocks = [], related = ["bug-a66941", "bug-0d9ac4", "
 
 [[verify]]
 command = "grep -rqw 'fn acp_builtin_tools_refuse_key_files' crates/roko-acp/src/ && cargo test -p roko-acp --lib acp_builtin_tools_refuse_key_files"
+superseded = "2026-12-30: 5169bccfb gave ACP sessions roko-std's file tools and renamed the test to builtin_file_tools_refuse_key_files_and_escapes; verify 2 names it"
+superseded_by = "5169bccfb"
+
+[[verify]]
+command = "grep -rqw 'fn builtin_file_tools_refuse_key_files_and_escapes' crates/roko-acp/src/ && cargo test -p roko-acp --lib bridge_events::tests::builtin_file_tools_refuse_key_files_and_escapes"
 
 [closed]
 at = 2026-09-30

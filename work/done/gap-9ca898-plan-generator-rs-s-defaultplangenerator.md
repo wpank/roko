@@ -9,7 +9,7 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/plan_generator"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "8768576d9"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = [], blocks = [], related = ["gap-0f3980"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn default_plan_generator_emits_task_rungs' crates/roko-cli/src/ && cargo test -p roko-cli --lib default_plan_generator_emits_task_rungs"
+superseded = "2026-12-30: b491719b1 deleted the dead DefaultPlanGenerator with this test; plan_generate is the one plan generator"
+superseded_by = "b491719b1"
 
 [closed]
 at = 2026-09-30

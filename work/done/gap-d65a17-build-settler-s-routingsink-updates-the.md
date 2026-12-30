@@ -9,7 +9,7 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-cli/graph_execution/feedback"]
 created = 2026-09-30
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "aec267cac"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = [], blocks = [], related = ["gap-2ce86f", "bug-84de98"], 
 
 [[verify]]
 command = "! grep -q 'struct RoutingSink' crates/roko-cli/src/graph_execution/feedback.rs || (grep -rqw 'fn routing_sink_journals_its_observations' crates/roko-cli/src/ && cargo test -p roko-cli --lib routing_sink_journals_its_observations)"
+superseded = "2026-12-30: 6b2118da1 deleted graph_execution/feedback.rs with RoutingSink, so the negated grep passes on a missing file and the guarded branch never runs; routing_sink_journals_its_observations was never written"
+superseded_by = "6b2118da1"
 
 [closed]
 at = 2026-10-01

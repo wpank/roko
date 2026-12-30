@@ -8,7 +8,7 @@ severity = "p3"
 goal = "tooling"
 subsystem = ["roko-cli/backlog"]
 created = 2026-09-28
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "tmp/work-management/03-roko-native-capabilities.md"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqE 'fn backlog_list_[A-Za-z0-9_]*' crates/roko-cli/ && cargo test -p roko-cli --bin roko backlog_list_"
+superseded = "2026-12-30: 853c874b8 removed roko backlog (its audit is roko plan audit) with the backlog_list_ tests"
+superseded_by = "853c874b8"
 
 [closed]
 at = 2026-10-01

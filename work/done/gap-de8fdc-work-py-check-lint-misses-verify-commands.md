@@ -2,16 +2,16 @@
 id = "gap-de8fdc"
 kind = "gap"
 title = "work.py check --lint misses verify commands that can never pass (syntax errors, grep on a directory, a missing cargo test target) or never fail (a negated grep over a missing file, a report mode that always exits 0)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["tools/work"]
 created = 2026-10-15
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "baf1ef6df"
 source = "status-quo-2026-10-15#finding-41"
 anchors = ["tools/work.py::lint_verify", "tools/test_work.py"]
 lane = "tracker"
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["find-d1a883", "q-61b3f8", "g
 
 [[verify]]
 command = "grep -qw 'def test_lint_flags_unpassable_and_vacuous_verifies' tools/test_work.py && python3 tools/test_work.py -k test_lint_flags_unpassable_and_vacuous_verifies"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T17:35:31Z"
+commit = "baf1ef6df"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "baf1ef6df: tools/work.py lint_verify flags the five kinds this item lists and the TQ-02 cases. Never passes: a command bash -n refuses, grep over a directory without -r, a --test target that does not exist and no test -f guard names. Never fails: ! grep or ! test over a missing path, paperlint --report. And a guard that names another test (gap-ebd5e0 shape), a cargo step behind VAR=value, env, a loop or subshell, --exact with a bare name, a test or guarded file outside the selected --lib/--bin/--test target, a test built only on another OS (lint_cargo_step, over crate_targets, a module-tree walk that finds every file with tests that a static index of all 15,700 tests puts in each target). test_lint_flags_unpassable_and_vacuous_verifies has a fixture per rule and eight clean verifies; it fails on c95f4bfc7. check --lint over the open items: 17 warnings, among them gap-ba9965 (! grep over showcase pages that are gone) of the items listed here; find-d1a883, gap-082a14 and spec-f8d196 have since had their verifies fixed, and gap-0132c2 is semantic. The verify passes; unittest discover over tools: 160 OK."
 +++
 
 ## Problem

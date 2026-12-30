@@ -10,7 +10,7 @@ rank = 30
 size = "L"
 subsystem = ["benchmarks/viabilitybench/analysis"]
 created = 2026-10-02
-updated = 2026-10-03
+updated = 2026-12-30
 last_verified = 2026-10-03
 last_verified_rev = "21edf3817"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK30"
@@ -24,9 +24,13 @@ command = "grep -qw 'def test_codex_runner_prices_turn_completed_usage' benchmar
 
 [[verify]]
 command = "grep -rqw 'fn serve_bench_archives_graded_workspaces' crates/roko-serve/ && cargo test -p roko-serve serve_bench_archives_graded_workspaces"
+superseded = "2026-12-30: 9608e617b deleted the bench routes and what only they used, with this test"
+superseded_by = "9608e617b"
 
 [[verify]]
 command = "grep -rqw 'fn serve_bench_prices_the_served_model' crates/roko-serve/ && cargo test -p roko-serve serve_bench_prices_the_served_model"
+superseded = "2026-12-30: 9608e617b deleted the bench routes and what only they used, with this test"
+superseded_by = "9608e617b"
 
 [[verify]]
 command = "grep -rqw 'fn bench_viability_passes_arguments_through' crates/roko-cli/ && cargo test -p roko-cli bench_viability_passes_arguments_through"

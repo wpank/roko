@@ -9,7 +9,7 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-compose/templates"]
 created = 2026-10-27
-updated = 2026-10-27
+updated = 2026-12-30
 last_verified = 2026-10-27
 last_verified_rev = "4337b91ca"
 source = "round-v7 roko-ladder, gap-744bd0's measurement on phase 5.2 (run 13260e60), the lead's wording"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = ["gap-744bd0", "gap-5db3d9"], 
 
 [[verify]]
 command = "grep -rqw 'fn implementer_may_read_what_the_prompt_lacks' crates/roko-compose/src && cargo test -p roko-compose implementer_may_read_what_the_prompt_lacks"
+superseded = "2026-12-30: b91b8b966 deleted the implementer template with this test, and the rule moved unchanged into the implementer's identity in roko-compose's role_identity.rs, which no test reads; verify 2 checks the identity for what the test asserted"
+superseded_by = "b91b8b966"
+
+[[verify]]
+command = "! grep -q 'use .read_file. only for' crates/roko-compose/src/role_identity.rs && grep -q 'read again what it shows' crates/roko-compose/src/role_identity.rs && grep -q 'anything else you need' crates/roko-compose/src/role_identity.rs"
 
 [closed]
 at = 2026-10-27

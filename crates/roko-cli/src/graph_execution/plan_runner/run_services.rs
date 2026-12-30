@@ -35,6 +35,9 @@ pub(super) struct ServiceInputs<'a> {
     pub(super) quiet: bool,
     pub(super) json: bool,
     pub(super) interrupt: &'a PlanRunInterruptHandle,
+    /// The process's run, which each run it opens records as an invocation
+    /// (gap-1ac9eb).
+    pub(super) part: &'a Arc<crate::graph_execution::run_manifest::RunPart>,
 }
 
 /// The object graph a plan run shares (see the module docs).
@@ -98,6 +101,7 @@ pub(super) async fn build(
         quiet,
         json,
         interrupt,
+        part,
     } = inputs;
     let roko_config = std::mem::take(&mut setup.roko_config);
     let fast = setup.fast.as_ref();
@@ -141,8 +145,11 @@ pub(super) async fn build(
     let roko_config = Arc::new(roko_config);
     // S01 P0-2: the harness build and config fingerprint every checkpoint
     // run's manifest records.
-    let mut run_manifests =
-        crate::graph_execution::run_manifest::RunManifests::capture(workdir, &roko_config);
+    let mut run_manifests = crate::graph_execution::run_manifest::RunManifests::capture(
+        workdir,
+        &roko_config,
+        Arc::clone(part),
+    );
     run_manifests.set_plan_cap(plan_budget_ceiling);
     let prompt_cache = Arc::new(crate::dispatch::PromptCache::load(workdir));
     // `--no-cascade`: the router picks no model; the run's feedback still

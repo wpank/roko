@@ -10,7 +10,8 @@
  * resume after a failed or cancelled one, which keeps the tasks that ended well and counts only them. Either way its
  * plan check starts over. Its spend (SPENT's parts, `./spend.ts`) starts over where the server's does: when a
  * `plan_set_loaded` announces the run. A `plan_started` with no plan set before it, a plan run again within its run
- * (gap-c002bb), keeps counting the run's spend; a resume's earlier spend comes back as `carriedUsd`.
+ * (gap-c002bb), keeps counting the run's spend; a resume's earlier spend comes back as `carriedUsd`, and its earlier
+ * parts' run time, which TIME adds (gap-2cd0ec), as `carriedMs`.
  */
 
 import { TASK_OUTCOME_BLOCKED } from '@/api/contracts';
@@ -240,12 +241,14 @@ export function planStarted(state: RunState, event: EventOf<'plan_started'>, now
     ? state.run
     : { startedAtMs: nowMs, durationMs: null, outcome: null };
 
-  // A resume carries what the run's earlier processes spent (gap-c1726f), which roko said before the page knew the
-  // plan (`./spend.ts`).
-  const carriedUsd = state.carried?.[event.plan_id];
-  if (carriedUsd !== undefined) plan = { ...plan, carriedUsd };
-  const carried = carriedUsd !== undefined ? { ...state.carried } : state.carried;
-  if (carried && carriedUsd !== undefined) delete carried[event.plan_id];
+  // A resume carries what the run's earlier processes spent (gap-c1726f) and how long they ran (gap-2cd0ec), which
+  // roko said before the page knew the plan (`./spend.ts`).
+  const said = state.carried?.[event.plan_id];
+  if (said !== undefined) {
+    plan = { ...plan, carriedUsd: said.usd, ...(said.ms !== undefined ? { carriedMs: said.ms } : {}) };
+  }
+  const carried = said !== undefined ? { ...state.carried } : state.carried;
+  if (carried && said !== undefined) delete carried[event.plan_id];
 
   return {
     ...state,

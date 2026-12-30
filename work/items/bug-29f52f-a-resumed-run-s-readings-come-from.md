@@ -68,3 +68,13 @@ A resumed run's TIME counts every part. While a resume runs, its plan check row 
 is to be written with the fix (no fix this round, the lead's call).
 
 2026-12-22 sweep (main 0fce7fe60): the live spend part is fixed (8aba09b6b, bug-80c642: run_readings reads SPENT from the checkpoint). What remains: TIME is still one index's last run_completed.duration_ms (diagnose.rs run_readings, RunIndex::read reads only the checkpoint run id's index; within one index a resume resets it to the last part), so a resumed run's TIME is not the sum of its parts; a serve resume's plan check row is in the index of its own run id, which RunInvocation (records.rs:1864) still does not name (gap-1ac9eb, gap-2cd0ec open).
+
+2026-12-30 (work/r4-resume-time): fixed with gap-1ac9eb and gap-2cd0ec. Each invocation is a part of the run and
+records its run time: the process's run starts a part (`graph_execution::run_manifest::RunPart`) at the instant its
+`run_completed.duration_ms` counts from, records it in the manifest with the index its events go to, and ends it with
+that same `duration_ms`. `roko plan status` (diagnose.rs `run_readings`) reads TIME from the manifest
+(`RunProvenanceManifest::run_time_ms`: the ended parts' run times plus the running part's time since roko accepted it),
+and reads the plan check row from the latest part's own index (`index_run_id`), the resume's serve run id. A manifest
+written before parts recorded their run time still reads TIME from its latest part's index, as before. §4.8 already
+says TIME is the sum of the parts. Test: `a_resumed_runs_time_counts_every_part` (red first: `11m 51s` for phase 6's
+shape, now `39m 34s`; the running resume's plan check row was missing).

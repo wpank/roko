@@ -102,6 +102,8 @@ export interface PlanRun {
   planChecks?: PlanCheckRun[];
   /** What earlier processes of a resumed run spent, which its SPENT counts with this process's (gap-c1726f). */
   carriedUsd?: number;
+  /** How long earlier processes of a resumed run ran, which its TIME counts with this process's (gap-2cd0ec). */
+  carriedMs?: number;
   /**
    * The run's running tries, keyed `"<task>/<attempt>"` as the server keys them: what each one's calls have cost so
    * far, until its own cost counts (`./spend.ts`). Absent or empty when none runs.
@@ -164,7 +166,13 @@ export interface RunState {
    * What a resume carried, by plan, for a plan the page did not know when roko said it (`budget_carried`, just
    * before `plan_started`): the plan takes it as it starts, and a `plan_set_loaded` drops it (gap-c1726f).
    */
-  carried?: Record<string, number>;
+  carried?: Record<string, Carried>;
+}
+
+/** What a resume carried of its run's earlier parts (`budget_carried`): their spend, and their run time when said. */
+export interface Carried {
+  usd: number;
+  ms?: number;
 }
 
 /** The dashboard event whose `type` is `T`. */

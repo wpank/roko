@@ -21,18 +21,21 @@ export interface RunClock {
 /**
  * TIME: from when roko accepted the run (`acceptedAtMs`, else when the plan's tasks began) to its end. Once ended,
  * it is the run's own duration as roko counted it (`run_completed.duration_ms`) when the run held this plan alone.
- * Null when the plan hasn't started.
+ * On a resume it adds the run time of the run's earlier parts, which roko said as the plan resumed
+ * (`budget_carried.carried_ms`, gap-2cd0ec): TIME is the sum of every part's run time, not the time the run sat
+ * stopped between them. `startedAtMs` stays this part's start. Null when the plan hasn't started.
  */
 export function runClock(run: RunState, planId: string, acceptedAtMs: number | null, nowMs: number): RunClock | null {
   const live = run.plans[planId];
   if (!live || live.startedAtMs === null) return null;
   const startedAtMs = acceptedAtMs ?? live.startedAtMs;
-  if (live.finishedAtMs === null) return { startedAtMs, ms: nowMs - startedAtMs, ended: false };
+  const carriedMs = live.carriedMs ?? 0;
+  if (live.finishedAtMs === null) return { startedAtMs, ms: carriedMs + nowMs - startedAtMs, ended: false };
   const aloneInRun = run.planSet
     ? run.planSet.planIds.length === 1 && run.planSet.planIds[0] === planId
     : run.run.startedAtMs !== null && run.run.startedAtMs === live.startedAtMs;
   const ms = aloneInRun && run.run.durationMs !== null ? run.run.durationMs : live.finishedAtMs - startedAtMs;
-  return { startedAtMs, ms, ended: true };
+  return { startedAtMs, ms: carriedMs + ms, ended: true };
 }
 
 /**

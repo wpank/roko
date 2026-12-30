@@ -1863,13 +1863,22 @@ impl RunProvenanceManifest {
     }
 }
 
-/// One process that worked on a run.
+/// One process that worked on a run: one part of it (the first start, each
+/// resume). A run's TIME is the sum of its parts' run times
+/// ([`RunProvenanceManifest::run_time_ms`], the design system's §4.8), so
+/// each part records when its process accepted the run, when and how its
+/// part ended, how long it ran, and where its events went (gap-1ac9eb,
+/// bug-29f52f). Manifests written before parts recorded their end read
+/// with those fields `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunInvocation {
     /// 1-based invocation ordinal.
     pub inv: u32,
-    /// ISO-8601 UTC start time.
+    /// ISO-8601 UTC time this invocation's process accepted the run: the
+    /// moment its run time ([`Self::duration_ms`]) counts from. Manifests
+    /// written before parts recorded their run time hold when the process
+    /// opened the manifest, a little later.
     pub started_at: String,
     /// Whether this invocation resumed the run.
     pub resumed: bool,
@@ -1891,6 +1900,29 @@ pub struct RunInvocation {
     /// it (gap-9bfb4e).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cap_micro_usd: Option<u64>,
+    /// The run id this invocation's events are indexed under
+    /// (`.roko/events-by-run/<sha256(id)>.jsonl`): the run's own id for the
+    /// part that started it under that id, the id `roko serve` gave a resume
+    /// it ran, or a command-line resume's own `graph-<uuid>` (gap-1ac9eb).
+    /// `None` in manifests written before invocations recorded it, whose
+    /// first part's events are under the run's own id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_run_id: Option<String>,
+    /// ISO-8601 UTC time this invocation's part of the run ended: its
+    /// process's run returned, or, for a process found gone, the run's last
+    /// sign of life. `None` while it runs, and for a process that died before
+    /// anything recorded its end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// How its part ended, in [`RunClosed::status`]'s words: `succeeded`,
+    /// `unverified`, `failed`, `cancelled` or `interrupted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// Its part's run time in milliseconds, from [`Self::started_at`] to
+    /// [`Self::ended_at`]: the `duration_ms` of the `run_completed` its
+    /// process published.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// The harness build behind a run.

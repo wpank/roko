@@ -555,13 +555,20 @@ pub enum DashboardEvent {
     },
     /// A plan the run resumed carried over what earlier processes of its
     /// run spent (bug-b7f6a8): its budget counts it, so its ceiling caps the
-    /// whole run, not each process. One per plan that resumed with spend.
+    /// whole run, not each process. It carries how long they ran too
+    /// (gap-2cd0ec): the run's TIME is the sum of its parts' run times. One
+    /// per plan that resumed with spend or run time.
     BudgetCarried {
         /// The plan.
         plan_id: String,
         /// What earlier processes of its run spent, in USD, the attempts a
         /// stopped process left included.
         carried_usd: f64,
+        /// How long earlier processes of its run ran, in milliseconds: the
+        /// run times its manifest records of the parts before this one. 0
+        /// when they recorded none.
+        #[serde(default, skip_serializing_if = "is_zero_ms")]
+        carried_ms: u64,
         /// Of it, what this resume charged the attempts a stopped process
         /// left in flight: their finished model calls, and each call in
         /// flight at its estimate.
@@ -1342,6 +1349,12 @@ pub struct PlanDisplayState {
     /// not resume.
     #[serde(default, skip_serializing_if = "is_zero_usd")]
     pub carried_usd: f64,
+    /// How long earlier processes of the plan's run ran, in milliseconds, as
+    /// the latest [`DashboardEvent::BudgetCarried`] said (gap-2cd0ec): a
+    /// resumed run's TIME adds it to this process's. 0 for a run that did
+    /// not resume.
+    #[serde(default, skip_serializing_if = "is_zero_ms")]
+    pub carried_ms: u64,
     /// The tries of the plan's latest run that are running, keyed
     /// `"<task>/<attempt>"`: what their model calls have cost so far, from
     /// their [`DashboardEvent::CallCost`] events. A try leaves when it
@@ -1425,6 +1438,10 @@ impl LiveTry {
 /// Whether an amount in USD is exactly zero, so the snapshot leaves it out.
 fn is_zero_usd(usd: &f64) -> bool {
     *usd == 0.0
+}
+
+fn is_zero_ms(ms: &u64) -> bool {
+    *ms == 0
 }
 
 /// How one step of a plan's own check ended, as
@@ -3019,6 +3036,7 @@ impl DashboardSnapshot {
                     plan.finished_at_ms = None;
                     plan.cost_usd = 0.0;
                     plan.carried_usd = 0.0;
+                    plan.carried_ms = 0;
                     plan.live_tries.clear();
                     plan.try_costs.clear();
                     plan.plan_checks.clear();
@@ -3991,17 +4009,20 @@ impl DashboardSnapshot {
             DashboardEvent::BudgetCarried {
                 plan_id,
                 carried_usd,
+                carried_ms,
                 detail,
                 ..
             } => {
                 // Said just before the resumed plan starts.
-                self.plans
+                let plan = self
+                    .plans
                     .entry(plan_id.clone())
                     .or_insert_with(|| PlanState {
                         plan_id: plan_id.clone(),
                         ..Default::default()
-                    })
-                    .carried_usd = *carried_usd;
+                    });
+                plan.carried_usd = *carried_usd;
+                plan.carried_ms = *carried_ms;
                 self.push_event_log(
                     ts,
                     "budget_carried".to_string(),
@@ -6198,7 +6219,8 @@ mod tests {
 
     /// gap-ae2586, bug-b7f6a8: a resumed run's SPENT counts what earlier
     /// processes of the run spent, which roko says just before the plan
-    /// starts again; a run that does not resume carries nothing.
+    /// starts again; a run that does not resume carries nothing. gap-2cd0ec:
+    /// TIME's carried part, how long they ran, moves the same way.
     #[test]
     fn run_spent_carries_what_a_resumes_earlier_processes_spent() {
         let mut snap = DashboardSnapshot::default();
@@ -6206,10 +6228,12 @@ mod tests {
         snap.apply(&DashboardEvent::BudgetCarried {
             plan_id: "p1".into(),
             carried_usd: 0.5,
+            carried_ms: 711_416,
             settled_usd: 0.125,
             ceiling_usd: Some(2.0),
             detail: "carried $0.50".into(),
         });
+        assert_eq!(snap.plans["p1"].carried_ms, 711_416);
         snap.apply(&DashboardEvent::PlanStarted {
             plan_id: "p1".into(),
             tasks_total: 2,
@@ -6220,6 +6244,7 @@ mod tests {
         assert_eq!(snap.plans["p1"].spent_usd(), 0.75);
         let wire = serde_json::to_value(&snap).expect("serialize snapshot");
         assert_eq!(wire["plans"]["p1"]["carried_usd"], 0.5);
+        assert_eq!(wire["plans"]["p1"]["carried_ms"], 711_416);
 
         // The next run, not a resume, carries nothing.
         snap.apply(&DashboardEvent::PlanCompleted {
@@ -6229,9 +6254,19 @@ mod tests {
         });
         snap.apply(&plan_set_event(&[("p1", 2)]));
         assert_eq!(snap.plans["p1"].carried_usd, 0.0);
+        assert_eq!(snap.plans["p1"].carried_ms, 0);
         assert_eq!(snap.run_spent_usd(), 0.0);
         let wire = serde_json::to_value(&snap).expect("serialize snapshot");
         assert!(wire["plans"]["p1"].get("carried_usd").is_none(), "{wire}");
+        assert!(wire["plans"]["p1"].get("carried_ms").is_none(), "{wire}");
+
+        // An event from a roko that carried no run time reads as none.
+        let older: DashboardEvent = serde_json::from_value(serde_json::json!({
+            "type": "budget_carried", "plan_id": "p1", "carried_usd": 0.5,
+        }))
+        .expect("an older budget_carried reads");
+        snap.apply(&older);
+        assert_eq!(snap.plans["p1"].carried_ms, 0);
     }
 
     /// gap-ae2586: a call the try's provider refused before the try failed

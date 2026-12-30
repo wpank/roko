@@ -74,3 +74,11 @@ disagrees with them, and with the other surfaces.
 - Round v8 portal-v8, agreeing bug-29f52f's definition with roko-recovery. bug-29f52f is the terminal's part.
 
 2026-12-22 sweep: still open at 0fce7fe60. The serve changes since 2026-11-18 (run table, RunStatus, typed plan DTOs) moved last_run into LastRunDto in crates/roko-serve/src/plan_types.rs, which still has no carried time; RunInvocation has no end or run time; runClock counts the latest part only.
+
+2026-12-30 (work/r4-resume-time): roko reports the earlier parts' run time as `carried_ms`, from the manifest's parts
+(gap-1ac9eb): on `budget_carried` (now said when a resume carries spend or run time, and kept in the hub snapshot's
+plan state as `carried_ms`), in the run summary and so MCP `run_status` (added beside `carried_usd`), and on
+`GET /api/plans/{id}`'s `last_run` (the parts before the one `last_run.started_at` names). It counts only earlier
+processes' parts, since a surface counts this process's time from when roko accepted it. The portal folds it
+(`carriedMs`) and `runClock` adds it, running and ended, so the glass, the chip and the list row read the sum. Hermes
+reads none of it yet: gap-7c1d04, in the plugin repo.

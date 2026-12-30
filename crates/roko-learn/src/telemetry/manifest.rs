@@ -2,10 +2,19 @@
 //! attempts its `attempts.jsonl` records.
 //!
 //! The manifest is rewritten atomically whenever a process starts or resumes
-//! the run ([`RunProvenanceManifest::begin_invocation`]) and when the run
-//! closes. Its closing counts come from the run's files
-//! ([`AttemptTally::read`]), so they cover every invocation, not just the
-//! last one.
+//! the run ([`RunProvenanceManifest::begin_invocation`]), when the run
+//! closes, and when a process's part of the run ends
+//! ([`RunProvenanceManifest::end_invocation`]) or is found gone
+//! ([`RunProvenanceManifest::record_interruption`]). Its closing counts come
+//! from the run's files ([`AttemptTally::read`]), so they cover every
+//! invocation, not just the last one.
+//!
+//! The parts' recorded run times are the run's TIME, by the rule every
+//! surface shares (the design system's §4.8): each ended part's run time
+//! plus the running part's time so far, never the time the run sat stopped
+//! between parts ([`RunProvenanceManifest::run_time_ms`]). A resume carries
+//! its earlier parts' ([`RunProvenanceManifest::run_time_before_ms`]), as it
+//! carries their spend.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -15,7 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::records::{
-    ATTEMPT_OPEN_SCHEMA, AttemptOutcome, MANIFEST_FILE, RunFile, RunInvocation,
+    ATTEMPT_OPEN_SCHEMA, AttemptOutcome, MANIFEST_FILE, RunFile, RunInterruption, RunInvocation,
     RunProvenanceManifest, VERDICT_SCHEMA,
 };
 use crate::error::LearnError;
@@ -99,6 +108,119 @@ impl RunProvenanceManifest {
         self.closed = None;
         inv
     }
+
+    /// The latest invocation: the part the run is on, or the one it ended
+    /// with.
+    #[must_use]
+    pub fn latest_invocation(&self) -> Option<&RunInvocation> {
+        self.invocations
+            .iter()
+            .max_by_key(|invocation| invocation.inv)
+    }
+
+    /// The invocation whose events are indexed under `index_run_id`
+    /// ([`RunInvocation::index_run_id`]).
+    #[must_use]
+    pub fn invocation_indexed_as(&self, index_run_id: &str) -> Option<&RunInvocation> {
+        self.invocations
+            .iter()
+            .find(|invocation| invocation.index_run_id.as_deref() == Some(index_run_id))
+    }
+
+    /// Record that invocation `inv`'s part of the run ended at `ended_at`
+    /// (ISO-8601 UTC) with `outcome`, after running `duration_ms`. Returns
+    /// whether the manifest has that invocation.
+    pub fn end_invocation(
+        &mut self,
+        inv: u32,
+        ended_at: impl Into<String>,
+        outcome: impl Into<String>,
+        duration_ms: u64,
+    ) -> bool {
+        let Some(invocation) = self
+            .invocations
+            .iter_mut()
+            .find(|invocation| invocation.inv == inv)
+        else {
+            return false;
+        };
+        invocation.ended_at = Some(ended_at.into());
+        invocation.outcome = Some(outcome.into());
+        invocation.duration_ms = Some(duration_ms);
+        true
+    }
+
+    /// Record `interruption`: the process of invocation `interruption.inv`
+    /// was found gone. Unless that part recorded its end already, it ended
+    /// `outcome` at the run's last sign of life (`interruption.at`), having
+    /// run from its start to then.
+    pub fn record_interruption(&mut self, interruption: RunInterruption, outcome: &str) {
+        let part = self
+            .invocations
+            .iter()
+            .find(|invocation| invocation.inv == interruption.inv)
+            .filter(|invocation| invocation.ended_at.is_none())
+            .map(|invocation| {
+                let ran = rfc3339_ms(&interruption.at)
+                    .zip(rfc3339_ms(&invocation.started_at))
+                    .map_or(0, |(at, started)| {
+                        u64::try_from(at.saturating_sub(started)).unwrap_or(0)
+                    });
+                (invocation.inv, ran)
+            });
+        if let Some((inv, ran)) = part {
+            self.end_invocation(inv, interruption.at.clone(), outcome, ran);
+        }
+        self.interruptions.push(interruption);
+    }
+
+    /// The run time of the parts before invocation `inv`, added up: what
+    /// the part that is invocation `inv` carries when it resumes the run
+    /// (gap-2cd0ec). 0 for the run's first part; `None` when an earlier part
+    /// recorded no run time.
+    #[must_use]
+    pub fn run_time_before_ms(&self, inv: u32) -> Option<u64> {
+        self.invocations
+            .iter()
+            .filter(|invocation| invocation.inv < inv)
+            .try_fold(0_u64, |total, invocation| {
+                Some(total.saturating_add(invocation.duration_ms?))
+            })
+    }
+
+    /// The run's TIME (the design system's §4.8, bug-29f52f): its parts'
+    /// run times added up. The latest part, while it records no end, counts
+    /// from its start to `now_ms` when that is given (the run is going). The
+    /// time the run sat stopped between parts doesn't count.
+    ///
+    /// `None` when the run has no part, when an ended part recorded no run
+    /// time (a manifest written before parts recorded it), or when the
+    /// latest part records no end and no `now_ms` is given. A part that
+    /// names no event index was recorded before parts recorded their run
+    /// time: its `started_at` is when its process opened the manifest, not
+    /// when roko accepted the run, so it is not counted from either.
+    #[must_use]
+    pub fn run_time_ms(&self, now_ms: Option<i64>) -> Option<u64> {
+        let latest = self.latest_invocation()?;
+        let running = match latest.duration_ms {
+            Some(ms) => ms,
+            // Recorded before parts recorded their run time.
+            None if latest.index_run_id.is_none() => return None,
+            None => {
+                let started = rfc3339_ms(&latest.started_at)?;
+                u64::try_from(now_ms?.saturating_sub(started)).unwrap_or(0)
+            }
+        };
+        self.run_time_before_ms(latest.inv)
+            .map(|before| before.saturating_add(running))
+    }
+}
+
+/// Milliseconds since the Unix epoch of RFC 3339 time `text`.
+fn rfc3339_ms(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
 }
 
 /// The attempts a run's `attempts.jsonl` records (S01 SC1:
@@ -350,6 +472,152 @@ mod tests {
         resumed.begin_invocation(RunInvocation::default());
         assert_eq!(resumed.closed, None, "a resumed run is open again");
         assert_eq!(resumed.interruptions, manifest.interruptions);
+    }
+
+    /// A part of `RUN` that roko accepted at `started_at`, its events under
+    /// `index_run_id`.
+    fn part(started_at: &str, index_run_id: &str) -> RunInvocation {
+        RunInvocation {
+            started_at: started_at.to_string(),
+            index_run_id: Some(index_run_id.to_string()),
+            ..RunInvocation::default()
+        }
+    }
+
+    /// bug-29f52f, gap-1ac9eb: each part records when and how it ended and
+    /// how long it ran; the run's TIME is their run times added up, the
+    /// running part's counted to now, and never the days the run sat stopped
+    /// between parts. A resume carries its earlier parts' run time.
+    #[test]
+    fn a_runs_time_is_the_sum_of_its_parts() {
+        let ms = |at: &str| rfc3339_ms(at).expect("an RFC 3339 time");
+        let mut manifest = RunProvenanceManifest::new(RUN, "plan_run");
+        assert_eq!(manifest.run_time_ms(Some(0)), None, "no part yet");
+        manifest.begin_invocation(part("2026-11-12T10:00:00.000Z", RUN));
+        let running = ms("2026-11-12T10:01:30.000Z");
+        assert_eq!(manifest.run_time_ms(Some(running)), Some(90_000));
+        assert_eq!(manifest.run_time_ms(None), None, "it runs");
+        assert!(manifest.end_invocation(1, "2026-11-12T10:11:51.416Z", "failed", 711_416));
+        assert!(!manifest.end_invocation(9, "2026-11-12T10:11:51.416Z", "failed", 1));
+
+        // Resumed two days later, under serve's id.
+        manifest.begin_invocation(part("2026-11-14T09:00:00.000Z", "serve-2"));
+        assert_eq!(manifest.run_time_before_ms(2), Some(711_416));
+        assert_eq!(manifest.run_time_before_ms(1), Some(0));
+        let now = ms("2026-11-14T09:00:05.000Z");
+        assert_eq!(manifest.run_time_ms(Some(now)), Some(716_416));
+        assert!(manifest.end_invocation(2, "2026-11-14T09:25:43.382Z", "succeeded", 1_543_382));
+        assert_eq!(manifest.run_time_ms(None), Some(2_254_798));
+        assert_eq!(manifest.run_time_ms(Some(now)), Some(2_254_798));
+        assert_eq!(
+            manifest
+                .invocation_indexed_as("serve-2")
+                .map(|part| part.inv),
+            Some(2)
+        );
+        assert!(manifest.invocation_indexed_as("serve-9").is_none());
+
+        // The file says how each part ended.
+        let dir = TempDir::new().expect("tempdir");
+        manifest.store(dir.path()).expect("store");
+        let loaded = RunProvenanceManifest::load(dir.path())
+            .expect("load")
+            .expect("the stored manifest");
+        let parts: Vec<_> = loaded
+            .invocations
+            .iter()
+            .map(|part| {
+                (
+                    part.index_run_id.as_deref(),
+                    part.outcome.as_deref(),
+                    part.duration_ms,
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (Some(RUN), Some("failed"), Some(711_416)),
+                (Some("serve-2"), Some("succeeded"), Some(1_543_382)),
+            ]
+        );
+    }
+
+    /// A manifest written before parts recorded their run time still loads,
+    /// and says it doesn't know the run's TIME rather than count one part.
+    #[test]
+    fn a_manifest_without_run_times_reads_and_knows_no_time() {
+        let old = serde_json::json!({
+            "schema_version": RUN_MANIFEST_SCHEMA,
+            "run_id": RUN,
+            "kind": "plan_run",
+            "invocations": [
+                {"inv": 1, "started_at": "2026-11-12T10:00:00.000Z", "pid": 41, "host": "local"},
+                {"inv": 2, "started_at": "2026-11-14T09:00:00.000Z", "resumed": true, "pid": 42,
+                 "host": "local"},
+            ],
+            "closed": {"ended_at": "2026-11-14T09:25:43.382Z", "status": "succeeded"},
+        });
+        let mut manifest: RunProvenanceManifest =
+            serde_json::from_value(old).expect("an old manifest reads");
+        assert!(
+            manifest
+                .invocations
+                .iter()
+                .all(|part| part.duration_ms.is_none()
+                    && part.ended_at.is_none()
+                    && part.index_run_id.is_none())
+        );
+        assert_eq!(manifest.run_time_ms(None), None);
+        assert_eq!(manifest.run_time_before_ms(2), None);
+        // Nor while its old part runs: its start is when it opened the
+        // manifest, not when roko accepted the run.
+        let mut running = RunProvenanceManifest::new(RUN, "plan_run");
+        running.begin_invocation(RunInvocation {
+            started_at: "2026-11-12T10:00:00.000Z".to_string(),
+            ..RunInvocation::default()
+        });
+        let later = rfc3339_ms("2026-11-12T10:01:00.000Z").expect("a time");
+        assert_eq!(running.run_time_ms(Some(later)), None);
+        // A resume by a newer roko records its own part; the earlier ones
+        // still say nothing.
+        manifest.begin_invocation(part("2026-11-15T09:00:00.000Z", "serve-3"));
+        manifest.end_invocation(3, "2026-11-15T09:01:00.000Z", "succeeded", 60_000);
+        assert_eq!(manifest.run_time_ms(None), None);
+    }
+
+    /// A part whose process was found gone ended interrupted at the run's
+    /// last sign of life, having run from its start to then; a part that
+    /// recorded its end keeps it.
+    #[test]
+    fn an_interrupted_part_ends_at_the_runs_last_sign_of_life() {
+        let mut manifest = RunProvenanceManifest::new(RUN, "plan_run");
+        manifest.begin_invocation(part("2026-11-12T10:00:00.000Z", RUN));
+        let gone = |inv: u32| RunInterruption {
+            at: "2026-11-12T10:04:10.500Z".to_string(),
+            detected_at: "2026-11-12T11:00:00.000Z".to_string(),
+            inv,
+            pid: 41,
+            reason: "roko stopped while this run was going".to_string(),
+        };
+        manifest.record_interruption(gone(1), "interrupted");
+        let first = &manifest.invocations[0];
+        assert_eq!(
+            (
+                first.ended_at.as_deref(),
+                first.outcome.as_deref(),
+                first.duration_ms
+            ),
+            (
+                Some("2026-11-12T10:04:10.500Z"),
+                Some("interrupted"),
+                Some(250_500)
+            )
+        );
+        assert_eq!(manifest.interruptions.len(), 1);
+        manifest.record_interruption(gone(1), "interrupted");
+        assert_eq!(manifest.invocations[0].duration_ms, Some(250_500));
+        assert_eq!(manifest.interruptions.len(), 2, "each finding is kept");
     }
 
     #[test]

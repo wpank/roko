@@ -213,10 +213,14 @@ export type WireDashboardEvent =
       attempt_cost_usd?: number;
     }
   | {
-      /** A resumed plan's run carried what its earlier processes spent (BudgetCarried in roko-core, bug-b7f6a8). */
+      /**
+       * A resumed plan's run carried what its earlier processes spent (BudgetCarried in roko-core, bug-b7f6a8), and
+       * how long they ran, in ms (gap-2cd0ec; absent on older servers).
+       */
       type: 'budget_carried';
       plan_id: string;
       carried_usd: number;
+      carried_ms?: number;
       settled_usd?: number;
       ceiling_usd?: number | null;
       detail?: string;
@@ -276,6 +280,8 @@ export interface WirePlanDisplayState {
   cost_usd?: number;
   /** What earlier processes of a resumed run spent, in USD (`budget_carried`); absent when nothing was carried. */
   carried_usd?: number;
+  /** How long earlier processes of a resumed run ran, in ms (`budget_carried`); absent when nothing was carried. */
+  carried_ms?: number;
   /** The run's running tries, keyed `"<task>/<attempt>"`: what their calls have cost so far; absent when none runs. */
   live_tries?: Record<string, WireLiveTry>;
   /**
@@ -530,6 +536,11 @@ export interface WireCheckpointRun {
    * `run_completed.duration_ms` does.
    */
   started_at?: string;
+  /**
+   * On a resumed run, the run time of its parts before the one `started_at` names, in ms (gap-2cd0ec): TIME adds it.
+   * Absent when nothing was carried, and on older servers.
+   */
+  carried_ms?: number;
 }
 
 /** Response body from GET /api/plans/{id}: the plan's summary, with its last run and the run a resume would continue. */

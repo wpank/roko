@@ -2694,8 +2694,9 @@ fn run_summary(
     // of each (bug-390e4b).
     let mut provider_exhausted = BTreeMap::<String, Value>::new();
     // What earlier processes of the run spent, by plan, the latest each plan
-    // said as it resumed (bug-b7f6a8).
+    // said as it resumed (bug-b7f6a8), and how long they ran (gap-2cd0ec).
     let mut carried = BTreeMap::<String, f64>::new();
+    let mut carried_ms = BTreeMap::<String, u64>::new();
     for (place, item) in events.iter().enumerate() {
         let value = &item.value;
         let kind = event_type(value).unwrap_or_default();
@@ -2703,6 +2704,7 @@ fn run_summary(
             && let Some(carried_usd) = decimal(value, "carried_usd")
         {
             let plan_id = event_plan_id(value).unwrap_or_default().to_string();
+            carried_ms.insert(plan_id.clone(), numeric(value, "carried_ms").unwrap_or(0));
             carried.insert(plan_id, carried_usd);
         }
         if kind == "provider_exhausted" {
@@ -2986,6 +2988,11 @@ fn run_summary(
         // (bug-b7f6a8). Summed from 0.0: an empty f64 sum is -0.0
         // (bug-f6cd5a).
         "carried_usd": carried.values().fold(0.0, |total, usd| total + usd),
+        // How long those processes ran, which the run's TIME adds to this
+        // one's (gap-2cd0ec, the design system's §4.8): the most any plan
+        // it resumed carried, as a run's plans run side by side; 0 when it
+        // resumed none.
+        "carried_ms": carried_ms.values().copied().max().unwrap_or(0),
         "tasks": {
             "total": tasks.len(),
             "passed": passed,
@@ -4008,6 +4015,7 @@ mod tests {
             DashboardEvent::BudgetCarried {
                 plan_id: "p1".into(),
                 carried_usd: 0.5,
+                carried_ms: 0,
                 settled_usd: 0.0,
                 ceiling_usd: None,
                 detail: String::new(),
@@ -4732,14 +4740,14 @@ mod tests {
         let index = |run_id: &str| {
             roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), run_id).unwrap()
         };
-        let carried = |plan_id: &str, usd: f64| json!({"type":"budget_carried","run_id":"r1","timestamp_ms":2,"plan_id":plan_id,"carried_usd":usd,"settled_usd":0.0});
+        let carried = |plan_id: &str, usd: f64, ms: u64| json!({"type":"budget_carried","run_id":"r1","timestamp_ms":2,"plan_id":plan_id,"carried_usd":usd,"carried_ms":ms,"settled_usd":0.0});
         write_rows(
             &index("r1"),
             &[
                 json!({"type":"run.started","run_id":"r1","timestamp_ms":1}),
-                carried("p1", 0.5),
-                carried("p2", 0.125),
-                carried("p1", 0.25),
+                carried("p1", 0.5, 30_000),
+                carried("p2", 0.125, 711_416),
+                carried("p1", 0.25, 60_000),
                 json!({"type":"run.completed","run_id":"r1","timestamp_ms":5,"outcome":"succeeded","total_cost_usd":0.05}),
             ],
         );
@@ -4750,7 +4758,10 @@ mod tests {
                 json!({"type":"run.completed","run_id":"r2","timestamp_ms":5,"outcome":"succeeded","total_cost_usd":0.05}),
             ],
         );
-        for (run_id, carried_usd) in [("r1", "0.375"), ("r2", "0.0")] {
+        // gap-2cd0ec: the run time its plans carried, which a host adds to
+        // the run's own: the most any plan carried, since they ran side by
+        // side, and 0 for a run that resumed nothing.
+        for (run_id, carried_usd, carried_ms) in [("r1", "0.375", 711_416), ("r2", "0.0", 0)] {
             let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path(run_id.into()))
                 .await
                 .unwrap();
@@ -4758,6 +4769,7 @@ mod tests {
             // As a host reads it: a run that carried nothing says 0.0, with
             // no sign (bug-f6cd5a).
             assert_eq!(summary["carried_usd"].to_string(), carried_usd, "{summary}");
+            assert_eq!(summary["carried_ms"], carried_ms, "{summary}");
         }
     }
 

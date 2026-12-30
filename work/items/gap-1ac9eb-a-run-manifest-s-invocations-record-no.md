@@ -59,3 +59,13 @@ when the invocation ended, how, or where its events went.
 
 The `[[verify]]` passes, and a resumed run's manifest says when and how each invocation ended and where its events
 are.
+
+2026-12-30 (work/r4-resume-time): `RunInvocation` records `index_run_id` (the run id its events are indexed under),
+`ended_at`, `outcome` (in `closed.status`'s words: the plan's own end when its close recorded one, else the process's)
+and `duration_ms` (the `run_completed.duration_ms` its process published), and its `started_at` is when the process
+accepted the run, the instant that duration counts from. A resume that finds the earlier process gone, and serve's
+settle, record that part's end at the run's last sign of life (`record_interruption`); serve's `run_completed` row for
+it goes to that part's own index, with its own run time. A plan run again within one process ends its part there, so
+no stretch counts twice. Spend per invocation (plan step 3, optional) is not recorded. Old manifests read with the new
+fields `None`. Test: `each_invocation_records_its_end_and_outcome` (phase 5.1's shape: inv 1 failed, inv 2 under its
+own index succeeded; each part's `duration_ms` is its index's `run_completed.duration_ms`).

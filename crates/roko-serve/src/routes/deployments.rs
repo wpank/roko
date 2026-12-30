@@ -3,7 +3,9 @@
 //! A deployment is torn down, and its logs read, by the backend that made it
 //! ([`backend_of`], bug-6274fc): serve's default, or one its request built for
 //! itself (a `backend` it named, or the caller's own Railway token), which the
-//! deployment keeps in memory only, since it may hold the caller's token.
+//! deployment keeps in memory only, since it may hold the caller's token. Every
+//! change to a deployment's record is written to `.roko/deployments.json`,
+//! which a serve reads back when it starts (bug-5919a2).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -350,7 +352,7 @@ async fn get_deployment(
 }
 
 /// `DELETE /api/deployments/:id` — tear down a deployment, with the backend
-/// that made it ([`backend_of`]).
+/// that made it ([`backend_of`]); one torn down already is left as it is.
 async fn teardown_deployment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -364,19 +366,24 @@ async fn teardown_deployment(
         .get(&id)
         .cloned()
         .ok_or_else(|| ApiError::not_found("deployment not found"))?;
+    if matches!(deployment.status, DeploymentStatus::TornDown) {
+        return Ok(Json(json!({ "id": id, "status": "torn_down" })));
+    }
 
     backend_of(&state, &deployment, "tear it down")?
         .teardown(&deployment)
         .await
         .map_err(|e| ApiError::internal(format!("teardown failed: {e}")))?;
 
-    // Update status
+    // Update the status, and write it down: a serve that restarts reads the
+    // worker torn down, not live (bug-5919a2).
     {
         let mut deps = state.deployments.write().await;
         if let Some(dep) = deps.get_mut(&id) {
             dep.status = DeploymentStatus::TornDown;
         }
     }
+    persist_deployments(&state).await;
 
     state
         .event_bus
@@ -1602,6 +1609,57 @@ mod tests {
             .insert(id.clone(), deployment);
         persist_deployments(state).await;
         Ok(id)
+    }
+
+    /// bug-5919a2: a teardown is written to `deployments.json`, so a serve
+    /// that restarts reads the worker torn down, not live; and a DELETE of a
+    /// torn-down deployment asks its backend nothing more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torn_down_deployment_stays_torn_down_after_a_reload()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let (url, railway) = crate::deploy::railway_api::stand_in::spawn().await;
+        let backend = Arc::new(railway_backend("serve-token", &url));
+        let deployment = backend.deploy(&reviewer_worker()).await?;
+        let id = deployment.id.clone();
+        let (_dir, state) = test_state(backend)?;
+        state
+            .deployments
+            .write()
+            .await
+            .insert(id.clone(), deployment);
+        persist_deployments(&state).await;
+        let uri = format!("/api/deployments/{id}");
+
+        let response = router(Arc::clone(&state))
+            .oneshot(bare_request("DELETE", &uri)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // A restart: serve reads its deployments from the file again.
+        state.deployments.write().await.clear();
+        load_persisted_deployments(&state).await;
+        let status = state.deployments.read().await[&id].status.clone();
+        assert!(
+            matches!(status, DeploymentStatus::TornDown),
+            "read back as {status:?}"
+        );
+
+        let again = router(Arc::clone(&state))
+            .oneshot(bare_request("DELETE", &uri)?)
+            .await?;
+        let code = again.status();
+        let body = json_body(again).await?;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "torn_down", "{body}");
+        let deletes = railway
+            .lock()
+            .expect("stand-in lock")
+            .operations
+            .iter()
+            .filter(|(operation, _)| operation == "ServiceDelete")
+            .count();
+        assert_eq!(deletes, 1, "the second DELETE asked Railway again");
+        Ok(())
     }
 
     /// bug-6274fc: a worker deployed with a backend of its request's own,

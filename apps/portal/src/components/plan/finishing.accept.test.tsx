@@ -51,7 +51,9 @@ describe('while the run that holds the plan finishes', () => {
     expect(textOf(document.querySelector('[data-reason]'))).toBe('roko is finishing the run');
 
     act(() => {
-      useDashboardStore.getState().applyEvent({ type: 'run_completed', outcome: 'succeeded', duration_ms: 900 });
+      useDashboardStore
+        .getState()
+        .applyEvent({ type: 'run_completed', outcome: 'succeeded', duration_ms: 900, ts_millis: Date.now() });
     });
     expect(key('revise').disabled).toBe(false);
     expect(key('run-again').disabled).toBe(false);

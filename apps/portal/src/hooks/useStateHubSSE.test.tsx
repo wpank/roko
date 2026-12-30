@@ -47,8 +47,9 @@ class FakeEventSource {
     this.onopen?.();
   }
 
+  /** Send `event` as roko serve does, stamped with when its hub published it. */
   send(event: WireDashboardEvent, id: string): void {
-    this.onmessage?.({ data: JSON.stringify(event), lastEventId: id });
+    this.onmessage?.({ data: JSON.stringify({ ...event, ts_millis: 1_000 + Number(id) }), lastEventId: id });
   }
 
   gap(snapshot: WireDashboardSnapshot, id: string): void {

@@ -239,9 +239,9 @@ export type WireDashboardEvent =
 
 /**
  * A dashboard event as `/api/events` sends it: the server stamps each data frame with the time its
- * hub published the event (gap-8a1fb3). Older servers send no stamp.
+ * hub published the event (gap-8a1fb3, `dashboard_event` in roko-serve's routes/sse.rs).
  */
-export type WireDashboardFrame = WireDashboardEvent & { ts_millis?: number };
+export type WireDashboardFrame = WireDashboardEvent & { ts_millis: number };
 
 // ---------------------------------------------------------------------------
 // Dashboard snapshot — fields the portal reads

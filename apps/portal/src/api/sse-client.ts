@@ -1,13 +1,14 @@
 /**
  * Roko Portal — Standalone SSE Client
  *
- * Connects to the roko-serve `/api/events` endpoint, parses `WireDashboardEvent`
+ * Connects to the roko-serve `/api/events` endpoint, parses `WireDashboardFrame`
  * payloads from SSE `data:` frames, and drives automatic reconnect with
  * exponential backoff and cursor-based replay.
  *
  * Protocol notes (from `roko-serve/src/routes/sse.rs`):
  *
- *  - Regular events:  `id: <seq>\ndata: <DashboardEvent JSON>\n\n`
+ *  - Regular events:  `id: <seq>\ndata: <DashboardEvent JSON>\n\n`, the JSON
+ *                     stamped with `ts_millis`, when the hub published it
  *  - Gap frames:      `event: gap\nid: <seq>\ndata: <GapPayload JSON>\n\n`
  *  - Keep-alive:      `event: keepalive\ndata: {}\n\n` every 8 s while idle
  *                     (it only resets the keepalive watchdog)
@@ -23,7 +24,7 @@
  */
 
 import type { ConnectionStatus, PortalStreamEvent } from '@/lib/bootstrap';
-import type { WireDashboardEvent, WireGapPayload } from '@/api/contracts';
+import type { WireDashboardFrame, WireGapPayload } from '@/api/contracts';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -273,7 +274,7 @@ export class SseClient {
       return;
     }
 
-    this.onEvent?.(parsed as WireDashboardEvent);
+    this.onEvent?.(parsed as WireDashboardFrame);
   }
 
   private handleGapFrame(data: string, eventId: string | null): void {

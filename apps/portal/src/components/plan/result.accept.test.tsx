@@ -151,7 +151,9 @@ describe('a passed run', () => {
 
     runEnded = true;
     act(() => {
-      useDashboardStore.getState().applyEvent({ type: 'run_completed', outcome: 'succeeded', duration_ms: 20_000 });
+      useDashboardStore
+        .getState()
+        .applyEvent({ type: 'run_completed', outcome: 'succeeded', duration_ms: 20_000, ts_millis: Date.now() });
     });
     await waitFor(() => expect(summaryText()).toContain('Ready to merge: 3 files changed'));
   });

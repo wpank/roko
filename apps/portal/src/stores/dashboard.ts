@@ -53,7 +53,7 @@ interface DashboardStore {
   replaceFromSnapshot(s: WireDashboardSnapshot): void;
   /**
    * Fold one incremental dashboard event into the state, at the time the server stamped on its
-   * frame, so a replayed event keeps its own time; an unstamped one folds at the time it arrives.
+   * frame, so a replayed event keeps its own time.
    */
   applyEvent(e: WireDashboardFrame): void;
   setConnection(s: ConnectionStatus): void;
@@ -79,7 +79,7 @@ export const useDashboardStore = create<DashboardStore>((set, get) => ({
 
   replaceFromSnapshot: (s) => set({ run: fromSnapshot(s) }),
 
-  applyEvent: (e) => set({ run: foldEvent(get().run, e, e.ts_millis ?? Date.now()) }),
+  applyEvent: (e) => set({ run: foldEvent(get().run, e, e.ts_millis) }),
 
   setConnection: (s) => set({ connection: s }),
 

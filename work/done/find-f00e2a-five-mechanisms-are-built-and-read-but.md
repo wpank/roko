@@ -2,19 +2,30 @@
 id = "find-f00e2a"
 kind = "finding"
 title = "Five mechanisms are built and read but never attached: their only setters have no caller (TUI process metrics, routing latency demotion, Hermes/OpenClaw gateway services, MCP error accumulation, skills in prompts)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli", "roko-agent", "roko-compose"]
 created = 2026-12-30
-updated = 2026-12-30
-last_verified = 2026-12-30
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "a5e5f5569"
 source = "found while doing find-57a76c (refactor round 4, 2026-12-30)"
 discovered_from = "item:find-57a76c"
 anchors = ["crates/roko-cli/src/tui/app/mod.rs::App::set_process_supervisor", "crates/roko-cli/src/dispatch/model_routing.rs::ModelRouter::with_latency_demotion", "crates/roko-agent/src/hermes/http_adapter.rs", "crates/roko-agent/src/openclaw/infer_agent.rs", "crates/roko-agent/src/mcp/handler.rs", "crates/roko-compose/src/role_prompts.rs"]
-links = { depends_on = [], blocks = [], related = ["find-57a76c", "find-2630b0", "spec-afe4aa"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["find-57a76c", "find-2630b0", "spec-afe4aa", "find-e585aa"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -rqwE 'set_process_supervisor|with_latency_demotion|HermesGatewayService|OpenClawGatewayService|McpErrorAccumulator|relevant_skills|relevant_techniques' crates --include='*.rs' && cargo check -p roko-cli -p roko-agent -p roko-compose -p roko-learn -p roko-acp --all-targets"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-30T23:32:25Z"
+commit = "a5e5f5569"
+forced = false
+evidence = "5 commits on work/r4-dead-code-2, one per mechanism, Rust -3351/+126 and docs and snapshots -1221/+98, each following the lead decision of 2026-12-30 recorded on the item: 5e1de3b9c MCP error accumulation deleted (McpErrorAccumulator, McpErrorRecord, both setters, the recording branch; the two error tests now check the call tool error). e326e3d73 Hermes and OpenClaw gateway services deleted: spec-afe4aa is open but its plan does not build on them (phase 5 adds a new LocalInferenceManager, its file list names neither service, phase 11A only notes the Hermes one exists); gone with the HarnessService contract and harness/service.rs, HarnessAdapter::service, HarnessProbe::service_status, the two service HarnessError variants and HermesConfig gateway settings nothing set or read. 032615dbd latency demotion deleted: nothing a plan run holds records latencies (latency-stats.json has no writer; serve fills an in-memory registry only from operator probes in its own process); gone with the CascadeRouter latency parameters and branch every caller passed None to. 04148ed04 TUI process metrics deleted: roko plan run --tui holds no ProcessSupervisor (only roko-serve builds one); gone with the collector branch and the Procs sub-tab, which could only show its empty state. a5e5f5569 skills in prompts deleted with the whole relevant_techniques section (its playbook half was never handed anything either), PromptBuild::playbook_hits, roko-learn skill_library and the dashboard SkillLibrary row; kept the task skills hint that reads a hand-written .roko/learn/skills.json (gap-404fdb); 26 prompt snapshots regenerated, the diff only the removed section and fixture sentence. Docs: 08-LEARNING loop 5, 06-COMPOSITION and depth pages, roko-learn and roko-compose READMEs. Checks on the branch tip: verify static part passes and its cargo check passes; rcargo check --workspace --all-targets 0 warnings; tests roko-agent 2216, roko-learn 1122, roko-acp 260, roko-compose 154, roko-cli 4416 passed, 0 failed; clippy --workspace --no-deps -D warnings and -p roko-cli -p roko-serve clean; nightly fmt --check clean; the 12 parked-feature checks CI runs pass with 0 warnings; work.py check 0 problems. Filed find-e585aa (GraphExecutionControlAdapter is test-only)."
 +++
 
 ## Problem

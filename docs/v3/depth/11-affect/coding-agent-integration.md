@@ -1,6 +1,13 @@
 # Coding Agent Integration
 
 > Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/11-coding-agent-integration.md`
+>
+> **Status:** design only. `DaimonState` keeps and persists the three records this
+> page describes (`crate_trackers`, `error_patterns`, `fatigue_detector`), but
+> nothing records into them or reads them, and no prompt shows them. The methods
+> sketched below (`crate_confidence`, `ErrorPatternTracker::familiarity` and
+> `scale_gate_failure`, `FatigueDetector::is_fatigued`, `fatigue_response`) had no
+> caller and were deleted (find-29396b).
 
 ---
 

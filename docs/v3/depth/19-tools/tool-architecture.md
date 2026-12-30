@@ -55,7 +55,6 @@ checked, so a tool with no flags runs under any grant. Named constructors:
 | `read_only()` | `read` | `read_file`, `grep`, `glob`, `ls` |
 | `writes()` | `read`, `write` | `write_file`, `edit_file`, `multi_edit`, `apply_patch`, `notebook_edit`, `task` |
 | `executes()` | `read`, `exec` | `bash`, `run_tests` |
-| `writes_and_executes()` | `read`, `write`, `exec` | none |
 | `git_ops()` | `read`, `write`, `exec`, `git` | none |
 | `networked()` | `read`, `network` | `web_fetch`, `web_search` |
 | `default()` | none | `todo_write`, `exit_plan_mode` |

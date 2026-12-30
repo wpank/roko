@@ -197,8 +197,8 @@ fn compress(&self, mut chunks: Vec<ContextChunk>) -> Vec<ContextChunk> {
 }
 ```
 
-HDC-based deduplication via `with_hdc_dedup()` on the PromptComposer is the
-more precise replacement.
+The fingerprint filter above is not implemented: the PromptComposer does not
+deduplicate candidates.
 
 ---
 

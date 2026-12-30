@@ -114,3 +114,29 @@ describe('an ended run', () => {
     expect(row()).toContain('$1.32');
   });
 });
+
+// gap-2cd0ec: a resumed run's TIME is the sum of its parts' run times. roko says what the earlier parts ran (12 min
+// here) as the plan resumes, beside what they spent; the time the run sat stopped doesn't count.
+describe('a resumed run', () => {
+  const resumed = (events: readonly WireDashboardEvent[]): WireDashboardEvent[] => [
+    { type: 'budget_carried', plan_id: 'p7-2', carried_usd: 1, carried_ms: 720_000, ceiling_usd: 5, detail: '' },
+    ...events.filter((event) => event.type !== 'budget_carried'),
+  ];
+
+  it('counts the earlier parts on the glass, the top bar and the list while it goes', async () => {
+    const now = Date.now();
+    renderRun(resumed(RUNNING), now - 100_000, now - 200_000, 'running');
+    await waitFor(() => expect(timeLabel()).toMatch(/^time: 15 minutes (19|20|21|22) seconds$/));
+    expect(chipLabel()).toMatch(/^15 minutes (19|20|21|22) seconds$/);
+    expect(row()).toMatch(/15:(19|20|21|22)/);
+    // "started" is when roko accepted this part.
+    expect(timeNote()).toBe(`started ${hhmm(now - 200_000)}`);
+  });
+
+  it('reads the earlier parts and roko’s own duration of this one once it has ended', async () => {
+    const now = Date.now();
+    renderRun(resumed(PASSED), now - 1_272_000, now - 1_333_000, 'succeeded');
+    await waitFor(() => expect(timeLabel()).toBe('time: 34 minutes 13 seconds'));
+    expect(row()).toContain('34m 13s');
+  });
+});

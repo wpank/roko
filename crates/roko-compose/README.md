@@ -73,8 +73,8 @@ let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000),
 
 ## Cargo features
 
-- `hdc` (default): turns on roko-neuro's `hdc` feature, and compiles `PromptComposer::with_hdc_dedup`, an opt-in
-  filter of duplicate sections that no caller in the workspace turns on.
+- `hdc` (default): turns on roko-neuro's `hdc` feature, and gives the parked memory functor roko-primitives' text
+  fingerprints.
 - `cross-cut-functors` (off by default; parked, decision 9201): the cross-cut functors (`cross_cut`,
   `memory_functor`, `daimon_functor`, `dreams_functor`, `safety_functor`, `natural_transforms`),
   `CrossCutArbitrator` with the arbitration it runs (`auction`), and `ComposeError` (`error`), which only the

@@ -13,7 +13,7 @@
 {"attempt":1,"attempt_cost_usd":0.125,"cache_read_tokens":0,"call":1,"cost_usd":0.125,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"greeting","reasoning_tokens":0,"task_id":"T2","ts_millis":1780000003000,"type":"call_cost","wall_ms":900}
 {"cleanup_degraded":false,"duration_ms":3750,"outcome":"cancelled","run_id":"5f0e8a43-9a1c-4f6b-8d2e-2b7c1a9e4d10","surviving_agent_ids":[],"surviving_agent_pids":[],"ts_millis":1780000003250,"type":"run_completed"}
 {"plans":[{"conflicts_with":[],"depends_on":[],"plan_id":"greeting","tasks_total":2,"title":"Say hello from the command line","wave":0}],"ts_millis":1780000003500,"type":"plan_set_loaded"}
-{"carried_usd":0.375,"ceiling_usd":3.0,"detail":"Resumed with $0.3750 spent before the restart ($0.1250 of it by 1 attempt a stopped process left); $2.6250 of its $3.0000 budget is left","plan_id":"greeting","settled_usd":0.125,"ts_millis":1780000003750,"type":"budget_carried"}
+{"carried_ms":3750,"carried_usd":0.375,"ceiling_usd":3.0,"detail":"Resumed with $0.3750 spent in 3s before the restart ($0.1250 of it by 1 attempt a stopped process left); $2.6250 of its $3.0000 budget is left","plan_id":"greeting","settled_usd":0.125,"ts_millis":1780000003750,"type":"budget_carried"}
 {"plan_id":"greeting","tasks_total":2,"ts_millis":1780000004000,"type":"plan_started"}
 {"phase":"implement","plan_id":"greeting","task_id":"T2","title":"Add the command-line entry point","ts_millis":1780000004250,"type":"task_started"}
 {"agent_id":"greeting/T2","attempt":2,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","role":"implementer","task_id":"T2","ts_millis":1780000004500,"type":"agent_spawned"}

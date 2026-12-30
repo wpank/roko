@@ -3,7 +3,8 @@
  * all read as the check's own word.
  */
 import { describe, expect, it } from 'vitest';
-import { becauseOf, checkWord } from '@/lib/runCard';
+import { becauseOf, checkWord, withSpendEstimate } from '@/lib/runCard';
+import type { Card, Reading } from '@/lib/runCard';
 import type { TryRun } from '@/lib/runState';
 
 describe('checkWord', () => {
@@ -29,5 +30,38 @@ describe('becauseOf', () => {
   it('falls back to the first line of what roko said, then to a plain clause', () => {
     expect(becauseOf(failed({ detail: 'timeout: the agent ran out of time\nmore' }))).toBe('the agent ran out of time');
     expect(becauseOf(failed({}))).toBe('it did not pass');
+  });
+});
+
+describe('withSpendEstimate', () => {
+  const reading = (text: string, label: string, note: string): Reading => ({ text, label, tone: 'on', note });
+  const card = (spentNote: string): Card => ({
+    state: 'passed',
+    pill: { signal: 'pass', word: 'passed' },
+    readings: {
+      tasks: reading('3/3', '3 of 3 tasks passed', ''),
+      time: reading('4:05', '4 minutes', ''),
+      spent: reading('$0.84', '$0.84 of $3.00', spentNote),
+      checks: reading('7/7', '7 of 7 checks passed', ''),
+    },
+    steps: [],
+    edges: [],
+    now: [],
+    rows: [],
+  });
+
+  it('marks a spend that holds estimates and keeps its number (gap-fc9855)', () => {
+    const marked = withSpendEstimate(card('of $3.00'), ['claude-fable-5-1']).readings.spent;
+    expect(marked.text).toBe('$0.84');
+    expect(marked.note).toBe('of $3.00 · estimate');
+    expect(marked.label).toBe(
+      '$0.84 of $3.00, with estimates: calls on a model with no price, counted at the rates of claude-fable-5-1',
+    );
+    expect(withSpendEstimate(card(''), ['claude-fable-5-1']).readings.spent.note).toBe('estimate');
+  });
+
+  it('leaves a spend with no estimate as it is', () => {
+    const plain = card('of $3.00');
+    expect(withSpendEstimate(plain, [])).toBe(plain);
   });
 });

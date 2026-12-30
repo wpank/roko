@@ -61,12 +61,6 @@ impl FailureKind {
         !self.requires_manual_repair()
     }
 
-    /// Whether this kind should auto-retry when the operator resumes.
-    #[must_use]
-    pub fn auto_retry_on_resume(&self) -> bool {
-        !self.requires_manual_repair()
-    }
-
     /// Per-kind cooldown before auto-retry, in seconds.
     ///
     /// Figures from Mori's `FailureKind::retry_cooldown_secs`.
@@ -255,17 +249,6 @@ pub const fn valid_transitions(from: PhaseKind) -> &'static [PhaseKind] {
         // Terminal — no transitions.
         Complete | Failed | Skipped => &[],
     }
-}
-
-/// Check whether transitioning from `from` to `to` is a valid monotonic
-/// progression according to the [`valid_transitions`] table.
-///
-/// Returns `true` when `to` appears in `valid_transitions(from.kind())`.
-/// This is a convenience wrapper for use by progress-enforcement code
-/// outside `roko-core` (for example, CLI runner progress reporting).
-#[must_use]
-pub fn is_monotonic_progression(from: &PlanPhase, to: &PlanPhase) -> bool {
-    valid_transitions(from.kind()).contains(&to.kind())
 }
 
 #[cfg(test)]

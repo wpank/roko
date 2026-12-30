@@ -4384,6 +4384,7 @@ mod tests {
                 model_reported: None,
                 attempt_key: None,
                 cache_hit: false,
+                priced_as: None,
             })
             .await
             .expect("record the model call");

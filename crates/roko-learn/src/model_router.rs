@@ -183,13 +183,6 @@ impl RoutingContext {
         self
     }
 
-    /// Parse and attach a temperament label to the routing context.
-    #[must_use]
-    pub fn with_temperament_label(mut self, label: &str) -> Self {
-        self.temperament = Temperament::from_label(label);
-        self
-    }
-
     /// Encode into a fixed-length feature vector of dimension [`CONTEXT_DIM`].
     #[must_use]
     pub fn to_features(&self) -> Vec<f64> {
@@ -808,81 +801,10 @@ impl LinUCBRouter {
         ModelSpec::from_slug(best_slug)
     }
 
-    /// Select the best model from a filtered candidate set.
-    ///
-    /// This preserves the existing LinUCB scoring logic while restricting the
-    /// eligible arms to `candidate_slugs`.
-    pub fn select_features_from_candidates(
-        &self,
-        ctx: &RoutingContext,
-        candidate_slugs: &[String],
-    ) -> ModelSpec {
-        let alpha = {
-            let state = self.state.read();
-            alpha_for_observations(state.total_observations)
-        };
-        self.select_features_from_candidates_with_alpha_adjuster(ctx, candidate_slugs, |_| alpha)
-    }
-
-    /// Select the best model from a filtered candidate set using a custom
-    /// exploration parameter per arm.
-    ///
-    /// This preserves the existing LinUCB scoring logic while allowing the
-    /// caller to down-weight exploration for a subset of arms.
-    pub fn select_features_from_candidates_with_alpha_adjuster<F>(
-        &self,
-        ctx: &RoutingContext,
-        candidate_slugs: &[String],
-        mut alpha_for_slug: F,
-    ) -> ModelSpec
-    where
-        F: FnMut(&str) -> f64,
-    {
-        if candidate_slugs.is_empty() {
-            return self.select_model(ctx);
-        }
-
-        let state = self.state.read();
-
-        // Cold start: use the filtered static table.
-        if state.total_observations < COLD_START_THRESHOLD {
-            let tier = complexity_to_tier(ctx.complexity);
-            let slug = pick_static_from_candidates(candidate_slugs, tier);
-            return ModelSpec::from_slug(slug);
-        }
-
-        let mut best_slug: Option<String> = None;
-        let mut best_score = f64::NEG_INFINITY;
-
-        for arm in &state.arms {
-            if !candidate_slugs
-                .iter()
-                .any(|candidate| slugs_match(&arm.slug, candidate))
-            {
-                continue;
-            }
-
-            let x = ctx.to_features_for_model(Some(&arm.slug));
-            let score = linucb_score(arm, &x, alpha_for_slug(&arm.slug));
-            if score > best_score {
-                best_score = score;
-                best_slug = Some(arm.slug.clone());
-            }
-        }
-
-        if let Some(slug) = best_slug {
-            drop(state);
-            return ModelSpec::from_slug(slug);
-        }
-
-        drop(state);
-        ModelSpec::from_slug(candidate_slugs[0].clone())
-    }
-
-    /// Compute raw LinUCB scores for a filtered candidate set.
-    ///
-    /// The returned scores use the same candidate filtering and per-arm feature
-    /// encoding as [`select_features_from_candidates_with_alpha_adjuster`].
+    /// Compute raw LinUCB scores for a filtered candidate set, scoring each
+    /// arm with its own per-arm features and the exploration `alpha_for_slug`
+    /// gives it. Before the router has enough observations (cold start), the
+    /// static table's pick scores 1.0 and every other candidate 0.0.
     #[must_use]
     pub fn score_features_from_candidates_with_alpha_adjuster<F>(
         &self,
@@ -1304,45 +1226,6 @@ impl LinUCBRouter {
 
         drop(state);
         ModelSpec::from_slug(fallback_slug)
-    }
-
-    /// Select the best model from a filtered candidate set, also
-    /// excluding candidates whose provider is unhealthy.
-    ///
-    /// Combines the candidate restriction of
-    /// [`select_features_from_candidates`] with
-    /// [`ProviderHealthTracker`]-based filtering.
-    pub fn select_from_candidates_with_health<F>(
-        &self,
-        ctx: &RoutingContext,
-        candidate_slugs: &[String],
-        health: &ProviderHealthTracker,
-        provider_of: F,
-    ) -> ModelSpec
-    where
-        F: Fn(&str) -> String,
-    {
-        if candidate_slugs.is_empty() {
-            return self.select_model(ctx);
-        }
-
-        // Filter candidates to healthy providers, with a fallback.
-        let healthy_candidates: Vec<String> =
-            health.filter_arms_or_best(candidate_slugs, &provider_of);
-
-        self.select_features_from_candidates(ctx, &healthy_candidates)
-    }
-
-    /// Return all arm slugs registered in the router.
-    ///
-    /// Useful for feeding into [`ProviderHealthTracker::filter_arms`].
-    pub fn arm_slugs(&self) -> Vec<String> {
-        self.state
-            .read()
-            .arms
-            .iter()
-            .map(|a| a.slug.clone())
-            .collect()
     }
 
     // ─── LinUCB snapshot export / import ─────────────────────────────────

@@ -3,6 +3,7 @@
  * system's §4.8 says how they count.
  */
 import { describe, expect, it } from 'vitest';
+import type { WireDashboardEvent } from '@/api/contracts';
 import { runClock, runSpentUsd } from '@/lib/runReadings';
 import { clock } from '@/lib/words';
 import { foldEvents } from '@/test/dom';
@@ -31,6 +32,39 @@ describe('runClock (TIME)', () => {
 
   it('is null until the plan starts', () => {
     expect(runClock(foldEvents([]), 'p', 4_000, 70_000)).toBeNull();
+  });
+
+  // gap-2cd0ec, bug-29f52f: a resumed run's TIME is the sum of its parts' run times. roko says what its earlier
+  // parts ran (`budget_carried.carried_ms`) before the plan starts again; the time it sat stopped doesn't count.
+  it('adds the run time a resume carried, while the run goes and once it has ended', () => {
+    const carried: WireDashboardEvent = {
+      type: 'budget_carried',
+      plan_id: 'p',
+      carried_usd: 1,
+      carried_ms: 711_416,
+      ceiling_usd: null,
+      detail: '',
+    };
+    const started: WireDashboardEvent = { type: 'plan_started', plan_id: 'p', tasks_total: 1 };
+    const running = foldEvents([carried, started], 10_000);
+    expect(runClock(running, 'p', 4_000, 70_000)).toEqual({ startedAtMs: 4_000, ms: 711_416 + 66_000, ended: false });
+
+    const ended = foldEvents(
+      [
+        carried,
+        started,
+        { type: 'plan_completed', plan_id: 'p', success: true },
+        { type: 'run_completed', outcome: 'succeeded', duration_ms: 1_543_382 },
+      ],
+      10_000,
+    );
+    const time = runClock(ended, 'p', 4_000, 99_999_999);
+    expect(time).toEqual({ startedAtMs: 4_000, ms: 711_416 + 1_543_382, ended: true });
+    expect(clock(time!.ms)).toBe('37:34');
+
+    // A roko that says no run time carries none.
+    const spendOnly: WireDashboardEvent = { type: 'budget_carried', plan_id: 'p', carried_usd: 1, detail: '' };
+    expect(runClock(foldEvents([spendOnly, started], 10_000), 'p', 4_000, 70_000)?.ms).toBe(66_000);
   });
 });
 

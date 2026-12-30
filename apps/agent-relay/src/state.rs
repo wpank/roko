@@ -510,25 +510,6 @@ impl RelayState {
         });
     }
 
-    /// Send a frame to a connected agent by ID.
-    ///
-    /// Returns `true` if the agent was found and the send succeeded,
-    /// `false` if the agent is unknown or has disconnected.
-    pub fn send_to_agent(&self, agent_id: &str, frame: RelayOutboundFrame) -> bool {
-        let inner = self.inner.read();
-        if let Some(handle) = inner.agents.get(agent_id) {
-            matches!(
-                handle.tx.send(frame),
-                Ok(crate::bus::DeliveryOutcome::Queued
-                    | crate::bus::DeliveryOutcome::Coalesced
-                    | crate::bus::DeliveryOutcome::Sampled
-                    | crate::bus::DeliveryOutcome::DroppedOldest)
-            )
-        } else {
-            false
-        }
-    }
-
     /// Publish a validated envelope and fan it out in global sequence order.
     pub fn try_publish_topic(
         &self,

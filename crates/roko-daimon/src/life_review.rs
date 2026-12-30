@@ -31,9 +31,6 @@
 //!
 //! # Use Cases
 //!
-//! - **Agent shutdown (Thanatopsis)**: when an agent is terminated, its life
-//!   review output populates the `EmotionalDeathTestament`, transferring
-//!   distilled experiential knowledge to successor agents via the neuro store.
 //! - **Periodic self-reflection**: a scheduled life review can surface early
 //!   warning signs (e.g. a `Tragic` or `Contaminating` arc) for the conductor
 //!   to act on.
@@ -135,20 +132,6 @@ pub enum NarrativeArc {
     Tragic,
     /// No clear direction. Stable throughout.
     Stable,
-}
-
-impl NarrativeArc {
-    /// Human-readable description of this arc type.
-    #[must_use]
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Redemptive => "Overcame early failures through learning and adaptation",
-            Self::Contaminating => "Initial success gave way to decline",
-            Self::Progressive => "Consistent growth and improvement throughout",
-            Self::Tragic => "Persistent challenges without recovery",
-            Self::Stable => "Steady performance without dramatic shifts",
-        }
-    }
 }
 
 /// The complete output of a life review.

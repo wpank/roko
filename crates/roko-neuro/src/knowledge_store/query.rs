@@ -8,7 +8,7 @@ use chrono::Utc;
 use crate::{KnowledgeEntry, KnowledgeKind, KnowledgeTier};
 
 #[cfg(feature = "hdc")]
-use crate::hdc::{ResonanceDetector, ResonancePair, RoleFillerEncoder};
+use crate::hdc::{ResonanceDetector, ResonancePair};
 #[cfg(feature = "hdc")]
 use anyhow::Context;
 #[cfg(feature = "hdc")]
@@ -38,48 +38,6 @@ impl KnowledgeStore {
             .into_iter()
             .map(|hit| hit.entry)
             .collect())
-    }
-
-    /// P1-34: Query with PAD affect state bias.
-    ///
-    /// Performs a standard keyword query, then re-scores results using PAD
-    /// similarity between the current affect state and each entry's emotional
-    /// provenance. Entries discovered in similar emotional states get a boost.
-    ///
-    /// The `pad_weight` parameter controls how much influence affect has:
-    /// 0.0 = no affect bias, 1.0 = strong affect bias.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the backing file cannot be read.
-    pub fn query_with_affect(
-        &self,
-        topic: &str,
-        limit: usize,
-        affect: &roko_core::affect::PadVector,
-        pad_weight: f64,
-    ) -> Result<Vec<KnowledgeEntry>> {
-        let pad_weight = pad_weight.clamp(0.0, 1.0);
-        // Fetch more candidates than needed so affect bias can reshuffle.
-        let oversampled = (limit * 2).max(10);
-        let mut hits = self.query_hits(topic, oversampled)?;
-
-        if pad_weight > f64::EPSILON {
-            for hit in &mut hits {
-                let pad_bonus = pad_affinity(affect, &hit.entry) * pad_weight * 0.25;
-                hit.total_score += pad_bonus;
-            }
-            hits.sort_by(|left, right| {
-                right
-                    .total_score
-                    .partial_cmp(&left.total_score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| left.entry.id.cmp(&right.entry.id))
-            });
-        }
-
-        hits.truncate(limit);
-        Ok(hits.into_iter().map(|hit| hit.entry).collect())
     }
 
     /// Query the store by a serialized 10,240-bit fingerprint.
@@ -237,19 +195,6 @@ impl KnowledgeStore {
         );
 
         Ok(hits)
-    }
-
-    /// Encode structured role/filler bindings and perform direct HDC lookup.
-    #[cfg(feature = "hdc")]
-    pub fn query_by_role_filler(
-        &self,
-        roles_and_fillers: &[(String, String)],
-        top_k: usize,
-    ) -> Result<Vec<KnowledgeQueryHit>> {
-        self.query_hdc(
-            &RoleFillerEncoder::encode_structured(roles_and_fillers),
-            top_k,
-        )
     }
 
     /// Detect structurally resonant entries that belong to different domains.

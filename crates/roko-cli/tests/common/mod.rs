@@ -761,6 +761,9 @@ pub struct ServeHandle {
 
 pub struct AgentServeConfig<'a> {
     pub agent_id: &'a str,
+    /// The control plane it registers with and reports to (`--serve-url`);
+    /// `None` names port 0, where nothing listens.
+    pub serve_url: Option<&'a str>,
     pub relay_url: Option<&'a str>,
     pub chain_rpc_url: Option<&'a str>,
     pub identity_registry: Option<&'a str>,
@@ -773,6 +776,7 @@ impl<'a> AgentServeConfig<'a> {
     pub fn new(agent_id: &'a str) -> Self {
         Self {
             agent_id,
+            serve_url: None,
             relay_url: None,
             chain_rpc_url: None,
             identity_registry: None,
@@ -853,9 +857,10 @@ pub fn spawn_roko_serve_on_random_port(workdir: &Path) -> ServeHandle {
 
 /// `roko agent serve` in `workdir` on a port the OS picks
 /// (`--bind 127.0.0.1:0`), once the workspace's `agents.json` records the URL
-/// it bound, with that URL. It registers with and reports to no control
-/// plane: its `--serve-url` names port 0, where nothing listens, rather than
-/// whatever `roko serve` runs on the machine's default port.
+/// it bound, with that URL. Unless `config` names a control plane, it
+/// registers with and reports to none: its `--serve-url` names port 0, where
+/// nothing listens, rather than whatever `roko serve` runs on the machine's
+/// default port.
 pub fn spawn_roko_agent_serve_on_random_port(
     workdir: &Path,
     config: AgentServeConfig<'_>,
@@ -869,7 +874,8 @@ pub fn spawn_roko_agent_serve_on_random_port(
         .arg("serve")
         .arg("--agent-id")
         .arg(config.agent_id)
-        .args(["--bind", "127.0.0.1:0", "--serve-url", "http://127.0.0.1:0"]);
+        .args(["--bind", "127.0.0.1:0", "--serve-url"])
+        .arg(config.serve_url.unwrap_or("http://127.0.0.1:0"));
 
     if let Some(relay_url) = config.relay_url {
         command.arg("--relay-url").arg(relay_url);

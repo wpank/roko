@@ -219,12 +219,6 @@ impl CostEstimate {
     pub fn projected_total_usd(&self) -> f64 {
         self.spent_usd + self.expected_usd
     }
-
-    /// Returns `true` when the projected total exceeds `budget_usd`.
-    #[must_use]
-    pub fn exceeds_budget(&self, budget_usd: f64) -> bool {
-        self.projected_total_usd() > budget_usd
-    }
 }
 
 /// Real-time cost projector for an in-progress plan execution.

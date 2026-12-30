@@ -250,6 +250,15 @@ pub fn lines(status: &PlanStatus, style: Style, now_ms: i64) -> Vec<String> {
     // (gap-9bfb4e).
     if let Some(readings) = status.readings(style) {
         out.insert(2, format!("  {readings}"));
+        // A spend that holds estimates says so; its number is SPENT's
+        // (gap-fc9855).
+        if let Some(note) = status
+            .run
+            .as_ref()
+            .and_then(|run| crate::status_view::estimate_note(&run.spent_priced_as))
+        {
+            out.insert(3, format!("  {}", style.paint(Role::Dim, note)));
+        }
     }
     let now = Instant::now();
     out.extend(run_view::table_lines(
@@ -664,6 +673,58 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
     /// run's cap; and CHECKS, every check the plan has, fixed from the start,
     /// of which those passed. Once the run ends, TIME is its
     /// `run_completed.duration_ms`.
+    /// gap-fc9855: a run some of whose calls were on a model roko has no
+    /// price for, counted at the fallback rate, says so wherever its SPENT
+    /// shows, and every surface reads the same number as without the
+    /// estimate: `roko plan status` under its readings, `roko status` with a
+    /// mark on the run's spend, and `roko diagnose` in its JSON.
+    #[tokio::test]
+    async fn every_view_marks_a_spend_that_holds_estimates() {
+        let (workspace, run_id, _lock) = run_of(&["T1"], GraphCheckpointStatus::Succeeded);
+        let root = workspace.path();
+        let before = text_of(&status_of(root).await);
+        let readings = before
+            .lines()
+            .nth(2)
+            .expect("the readings line")
+            .to_string();
+        let note = "The spend includes estimates: calls on a model with no price, counted at \
+                    the rates of claude-fable-5-1.";
+        assert!(!before.contains(note), "{before}");
+
+        let row = serde_json::json!({
+            "attempt_key": format!("{run_id}:demo:T1:1"),
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "model": "local-model", "provider": "local", "role": "implementer",
+            "plan_id": "demo", "task_id": "T1", "complexity_band": "focused",
+            "input_tokens": 1000, "output_tokens": 500, "cached_tokens": 0,
+            "cost_usd": 0.035, "duration_ms": 1000, "success": true, "session_id": "",
+            "priced": true, "priced_as": "claude-fable-5-1",
+        });
+        roko_core::io::append_jsonl(&RokoLayout::for_project(root).costs_path(), &row)
+            .expect("the cost row");
+
+        let text = text_of(&status_of(root).await);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[2], readings, "SPENT is the same number: {text}");
+        assert_eq!(lines[3], format!("  {note}"), "{text}");
+
+        let listed = crate::status_view::collect(root).await;
+        let run = listed
+            .runs
+            .iter()
+            .find(|run| run.plan_id == "demo")
+            .expect("roko status lists the run");
+        assert_eq!(run.priced_as, ["claude-fable-5-1"]);
+        let shown = crate::status_view::lines(&listed, Style::plain(), 0).join("\n");
+        let spent = format!("{}*", term_style::money(run.spent_usd));
+        assert!(shown.contains(&spent), "{shown}");
+
+        let report =
+            crate::commands::diagnose::build_report(root, "demo", false).expect("diagnose report");
+        assert_eq!(report.spent_priced_as, ["claude-fable-5-1"]);
+    }
+
     #[tokio::test]
     async fn plan_status_reads_like_the_glass() {
         let (workspace, run_id, _lock, ledger) =
@@ -779,6 +840,137 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
             readings, "  3/3 tasks · 6m 19s · $0.15 · 3/3 checks",
             "{text}"
         );
+    }
+
+    /// bug-29f52f, gap-1ac9eb: a resumed run's TIME counts every part, as its
+    /// SPENT and CHECKS count the whole run (the design system's §4.8): each
+    /// ended part's run time, which its invocation records, and the running
+    /// part's time since roko accepted it. The time the run sat stopped
+    /// between parts doesn't count. While a resume runs, its plan check is
+    /// read from the event index its invocation names, the run id serve gave
+    /// it. Phase 6's shape: three parts; the first one's events are under the
+    /// run's own id, each resume's under its own.
+    #[tokio::test]
+    async fn a_resumed_runs_time_counts_every_part() {
+        let rfc3339 = |ms: i64| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                .expect("a time")
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        // An invocation as the manifest records it: ended `(outcome, ms)`,
+        // or still going. Its process counts as alive (another host).
+        let part = |inv: u32, index_run_id: &str, started_ms: i64, end: Option<(&str, u64)>| {
+            let mut part = serde_json::json!({
+                "inv": inv,
+                "started_at": rfc3339(started_ms),
+                "resumed": inv > 1,
+                "pid": 0,
+                "host": "elsewhere",
+                "index_run_id": index_run_id,
+            });
+            if let Some((outcome, ms)) = end {
+                part["ended_at"] = serde_json::json!(rfc3339(started_ms + ms as i64));
+                part["outcome"] = serde_json::json!(outcome);
+                part["duration_ms"] = serde_json::json!(ms);
+            }
+            part
+        };
+        let write_manifest = |root: &Path, run_id: &str, parts: Vec<serde_json::Value>| {
+            let manifest = serde_json::json!({
+                "schema_version": "roko.run_manifest/1",
+                "run_id": run_id,
+                "kind": "plan_run",
+                "plan_ids": ["demo"],
+                "invocations": parts,
+            });
+            std::fs::write(
+                RokoLayout::for_project(root)
+                    .run_dir(run_id)
+                    .join("manifest.json"),
+                manifest.to_string(),
+            )
+            .expect("manifest");
+        };
+        let index = |root: &Path, index_run_id: &str, event: serde_json::Value| {
+            let paths = crate::runner::persist::PersistPaths::from_workdir(root).expect("paths");
+            crate::runner::persist::append_run_index_event(&paths, index_run_id, &event, true)
+                .expect("append to an event index");
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let day = 86_400_000;
+
+        // Ended: 11m 51s, then 2m 00s, then 25m 43s, days apart.
+        let (workspace, run_id, _lock) =
+            run_of(&["T1", "T2", "T3"], GraphCheckpointStatus::Succeeded);
+        let root = workspace.path();
+        write_manifest(
+            root,
+            &run_id,
+            vec![
+                part(1, &run_id, now - 3 * day, Some(("failed", 711_416))),
+                part(2, "serve-2", now - 2 * day, Some(("interrupted", 120_000))),
+                part(3, "serve-3", now - day, Some(("succeeded", 1_543_382))),
+            ],
+        );
+        // Each part's own events end with its own run_completed.
+        for (index_run_id, ms) in [(run_id.as_str(), 711_416), ("serve-3", 1_543_382)] {
+            index(
+                root,
+                index_run_id,
+                serde_json::json!({
+                    "type": "run_completed", "duration_ms": ms, "outcome": "succeeded",
+                    "run_id": index_run_id, "ts_millis": now,
+                }),
+            );
+        }
+        let text = text_of(&status_of(root).await);
+        let readings = text.lines().nth(2).expect("the readings line");
+        assert_eq!(
+            readings, "  3/3 tasks · 39m 34s · $0.15 · 3/3 checks",
+            "{text}"
+        );
+
+        // Running: the resume has gone 65 s since roko accepted it, and its
+        // plan check runs.
+        let (workspace, run_id, _lock) =
+            run_of(&["T1", "T2", "T3"], GraphCheckpointStatus::Running);
+        let root = workspace.path();
+        write_manifest(
+            root,
+            &run_id,
+            vec![
+                part(1, &run_id, now - day, Some(("failed", 711_416))),
+                part(2, "serve-2", now - 65_000, None),
+            ],
+        );
+        index(
+            root,
+            &run_id,
+            serde_json::json!({
+                "type": "run_completed", "duration_ms": 711_416, "outcome": "failed",
+                "run_id": run_id, "ts_millis": now - day + 711_416,
+            }),
+        );
+        index(
+            root,
+            "serve-2",
+            serde_json::json!({
+                "type": "plan_check_started", "plan_id": "demo", "stage": "regression",
+                "step": 1, "steps": 1, "name": "grep", "scope": "command",
+                "command": "grep -q parser README.md", "source": "authored",
+                "run_id": "serve-2", "ts_millis": now - 5_000,
+            }),
+        );
+        let text = text_of(&status_of(root).await);
+        let readings = text.lines().nth(2).expect("the readings line");
+        // 711.4 s and 65 s: 12m 56s, give or take the second the test takes.
+        assert!(readings.starts_with("  3/3 tasks · 12m 5"), "{text}");
+        let check = text
+            .lines()
+            .find(|line| line.contains("plan check"))
+            .unwrap_or_else(|| panic!("no plan check row: {text}"));
+        assert!(check.contains("grep -q parser README.md"), "{text}");
+        assert!(check.ends_with("checking"), "{text}");
     }
 
     /// bug-80c642: SPENT never falls as a try settles. Replayed in the order

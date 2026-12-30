@@ -38,6 +38,13 @@
 //! 9. [`GraphTaskDispatcher::land`]: a passed try is accepted onto its plan
 //!    branch, or its checkout handed on to the plan's gate.
 //!
+//! A plan run that began to stop launches no agent (spec-3cb55d): a try asks
+//! before it is admitted, once admitted, once its checkout is ready (which it
+//! then releases, kept), and before each provider call it would make, in
+//! phase 6 ([`GraphTaskDispatcher::stopped_before_launch`]). A try stopped
+//! before its attempt opened leaves no attempt; one stopped after settles its
+//! attempt `cancelled`, which teaches nothing.
+//!
 //! A try whose attempt opened ends through [`GraphTaskDispatcher::finish`],
 //! wherever it ends: the dashboard row closes if it is still open, the
 //! attempt settles once (settling consumes it), the learners hear the call
@@ -1985,15 +1992,24 @@ impl GraphTaskDispatcher {
         self.retain_failed_checkout(run).await;
     }
 
-    /// Keep the worktree of the failed try `run` for review: its release with
-    /// `RetainForFailure` protects it from idle reclamation, and the task's
-    /// next try continues in it. Without per-task worktrees there is none.
+    /// Keep the worktree of the failed try `run` for review
+    /// ([`Self::keep_checkout`]).
     async fn retain_failed_checkout(&self, run: &TryRun<'_>) {
-        let Some((provider, lease)) = self
-            .workspace_provider
-            .as_ref()
-            .zip(run.checkout.lease.as_ref())
-        else {
+        self.keep_checkout(&run.spec.plan_id, &run.task.id, run.checkout.lease.as_ref())
+            .await;
+    }
+
+    /// Release `lease`, the worktree a try of `plan_id`'s task `task_id`
+    /// ended in, kept: its release with `RetainForFailure` protects it from
+    /// idle reclamation, and the task's next try, or a resumed run's,
+    /// continues in it. Without per-task worktrees there is none.
+    pub(super) async fn keep_checkout(
+        &self,
+        plan_id: &str,
+        task_id: &str,
+        lease: Option<&roko_graph::workspace::WorkspaceLease>,
+    ) {
+        let Some((provider, lease)) = self.workspace_provider.as_ref().zip(lease) else {
             return;
         };
         if let Err(error) = provider
@@ -2004,11 +2020,11 @@ impl GraphTaskDispatcher {
             .await
         {
             tracing::warn!(
-                plan_id = %run.spec.plan_id,
-                task_id = %run.task.id,
+                %plan_id,
+                %task_id,
                 worktree = %lease.path.display(),
                 %error,
-                "could not mark the failed try's worktree kept"
+                "could not mark the try's worktree kept"
             );
         }
     }
@@ -2164,6 +2180,138 @@ mod tests {
             *provider.releases.lock(),
             [WorkspaceReleasePolicy::RetainForFailure],
             "the refused try's worktree is kept for review"
+        );
+    }
+
+    /// A worktree provider whose acquire says it started (`entered`) and
+    /// waits for `release` before it makes the worktree, as a slow checkout
+    /// does.
+    struct HeldAcquires {
+        inner: RecordsReleases,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl ExecutionWorkspaceProvider for HeldAcquires {
+        async fn acquire(
+            &self,
+            attempt_id: &WorkspaceAttemptId,
+        ) -> std::result::Result<WorkspaceLease, WorkspaceError> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.acquire(attempt_id).await
+        }
+
+        async fn reconcile(
+            &self,
+            lease: &WorkspaceLease,
+        ) -> std::result::Result<WorkspaceReconcileResult, WorkspaceError> {
+            self.inner.reconcile(lease).await
+        }
+
+        async fn reset_for_retry(
+            &self,
+            previous: &WorkspaceLease,
+            next_attempt_id: &WorkspaceAttemptId,
+        ) -> std::result::Result<WorkspaceLease, WorkspaceError> {
+            self.inner.reset_for_retry(previous, next_attempt_id).await
+        }
+
+        async fn release(
+            &self,
+            lease: &WorkspaceLease,
+            policy: WorkspaceReleasePolicy,
+        ) -> std::result::Result<WorkspaceLeaseState, WorkspaceError> {
+            self.inner.release(lease, policy).await
+        }
+
+        async fn accept(
+            &self,
+            lease: &WorkspaceLease,
+            request: &WorkspaceAcceptRequest,
+        ) -> std::result::Result<WorkspaceAcceptance, WorkspaceError> {
+            self.inner.accept(lease, request).await
+        }
+    }
+
+    /// spec-3cb55d: a try still preparing when its plan run begins to stop,
+    /// here waiting for its worktree, launches no provider. It fails with a
+    /// cancellation and opens no attempt, and its worktree is released and
+    /// kept, for a resume to continue in. It used to go on and launch its
+    /// agent after the stop's one SIGTERM sweep.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_try_stopped_while_preparing_launches_no_provider() {
+        let repo = tempdir().expect("repo");
+        git(repo.path(), &["init", "-b", "main"]);
+        for (key, value) in [
+            ("user.email", "operator@example.test"),
+            ("user.name", "Operator"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(repo.path(), &["config", key, value]);
+        }
+        std::fs::write(repo.path().join("README.md"), "base\n").expect("write README");
+        git(repo.path(), &["add", "README.md"]);
+        git(repo.path(), &["commit", "-m", "base"]);
+        let worktrees = tempdir().expect("worktrees");
+        let provider = Arc::new(HeldAcquires {
+            inner: RecordsReleases {
+                inner: WorktreeExecutionWorkspaceProvider::new(WorktreeManager::new(
+                    WorktreeConfig {
+                        repo_root: repo.path().to_path_buf(),
+                        base_branch: "HEAD".to_string(),
+                        worktrees_root: worktrees.path().to_path_buf(),
+                        max_live: None,
+                        idle_ttl: std::time::Duration::from_secs(3600),
+                    },
+                )),
+                releases: parking_lot::Mutex::new(Vec::new()),
+            },
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let calls = repo.path().join("provider-calls");
+        let script = format!(
+            "#!/bin/sh\necho call >> '{}'\n{}",
+            calls.display(),
+            VERIFY_PROVIDER.trim_start_matches("#!/bin/sh\n")
+        );
+        let runs = repo.path().join(".roko/runs");
+        let feedback = GraphFeedbackContext {
+            runs_dir: Some(runs.clone()),
+            ..GraphFeedbackContext::default()
+        };
+        let workspaces = Arc::clone(&provider);
+        let (dispatcher, task) =
+            make_test_dispatcher_with(&repo, &script, no_auto_fix, feedback, |dispatcher| {
+                dispatcher.with_workspace_provider(workspaces)
+            })
+            .await;
+        let spec = make_spec(&task);
+        let ctx = CellContext::new().with_run_id("stopped-run".to_string());
+
+        let stopping = async {
+            provider.entered.notified().await;
+            dispatcher.begin_stop();
+            provider.release.notify_one();
+        };
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), stopping);
+
+        let error = dispatched.expect_err("a stopped run launches no agent");
+        assert!(matches!(error, RokoError::Cancelled(_)), "{error}");
+        assert!(!calls.exists(), "the provider ran after the stop");
+        assert_eq!(
+            *provider.inner.releases.lock(),
+            [WorkspaceReleasePolicy::RetainForFailure],
+            "the stopped try's worktree is released and kept"
+        );
+        drop(dispatcher);
+        let attempts = runs.join("stopped-run").join("attempts.jsonl");
+        assert_eq!(
+            std::fs::read_to_string(&attempts).unwrap_or_default(),
+            "",
+            "no attempt opened"
         );
     }
 }

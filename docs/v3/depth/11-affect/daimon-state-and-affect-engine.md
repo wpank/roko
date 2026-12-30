@@ -470,17 +470,17 @@ neutral initial state described above.
 | `state` | `AffectState` | PAD + confidence + behavioral state + ALMA | `pad-vector.md`, `alma-three-layer-temporal.md` |
 | `somatic_landscape` | `SomaticLandscape` | k-d tree of emotional markers | `somatic-markers-damasio.md` |
 | `strategy_space` | `StrategySpaceDefinition` | 8D axis definitions | `8-dimensional-strategy-space.md` |
-| `crate_trackers` | `HashMap<String, CrateConfidence>` | Per-crate affect | `coding-agent-integration.md` |
+| `crate_trackers` | `HashMap<String, CrateConfidence>` | Per-crate affect (nothing records into it) | `coding-agent-integration.md` |
 | `contrarian_tracker` | `ContrarianTracker` | 15% opposite-valence floor | `15-percent-contrarian-retrieval.md` |
-| `error_patterns` | `ErrorPatternTracker` | Error familiarity scaling | `coding-agent-integration.md` |
-| `fatigue_detector` | `FatigueDetector` | Consecutive-failure detection | `coding-agent-integration.md` |
-| `borrowed_affect` | `Vec<BorrowedAffect>` | Peer contagion entries | `collective-emotional-contagion.md` |
+| `error_patterns` | `ErrorPatternTracker` | Error categories seen and resolved (nothing records into it) | `coding-agent-integration.md` |
+| `fatigue_detector` | `FatigueDetector` | Per-task failure streaks (nothing records into it) | `coding-agent-integration.md` |
+| `borrowed_affect` | `Vec<BorrowedAffect>` | Peer contagion entries (nothing appends to it) | `collective-emotional-contagion.md` |
 | `behavioral_tracker` | `BehavioralStateTracker` | Hysteresis + dwell time | `six-behavioral-states.md` |
 | `vitality_tracker` | `VitalityTracker` | Budget-derived lifecycle phase | `energy-accounting.md` |
 | `cognitive_energy` | `CognitiveEnergy` | Depletable energy pool | `energy-accounting.md` |
 | `goal_tree` | `GoalTree` | Emergent goal lifecycle | (E23 specification) |
 | `goal_seeds` | `Vec<GoalSeed>` | Pattern-to-goal promotion | (E23 specification) |
-| `novelty_filter` | `NoveltyFilter` | Suppress repeated triggers | (P1-04) |
+| `novelty_filter` | `NoveltyFilter` | Recent appraisal triggers (no appraisal path consults it) | (P1-04) |
 
 ---
 

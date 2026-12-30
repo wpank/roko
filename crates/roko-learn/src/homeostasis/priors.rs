@@ -15,8 +15,9 @@
 //!   priors (8117).
 //! - [`Prearm`] is the feedforward pre-arm, an ablation off by default
 //!   (`[homeostasis] feedforward_prearm`): when M3's predicted drive for the
-//!   next queued tasks rises by more than 0.2, the detectors' thresholds H
-//!   are halved for 10 resolutions ([`Controller::set_detector_tuning`]).
+//!   next queued tasks rises by more than 0.2, it returns the detector tuning
+//!   with the thresholds H halved, for 10 resolutions. Only its tests build
+//!   one, and nothing applies the tuning to a [`Controller`]'s detectors.
 //!
 //! The self-model forecasts per routing arm (S04.T04, `self_model`). In
 //! production the [`DrivePredictor`] is roko-cli's `SelfModelPredictor`
@@ -27,7 +28,7 @@
 //! before any task settles, or with the ladder off, it predicts nothing and
 //! the catalog-sign prior stands.
 //!
-//! [`Controller::set_detector_tuning`]: super::controller::Controller::set_detector_tuning
+//! [`Controller`]: super::controller::Controller
 
 use std::sync::Arc;
 
@@ -51,8 +52,6 @@ pub const ECE_PARTIAL: f64 = 0.10;
 pub const PREARM_RISE: f64 = 0.2;
 /// Resolutions a pre-arm lasts.
 pub const PREARM_RESOLUTIONS: u32 = 10;
-/// Queued tasks the pre-arm's prediction covers.
-pub const PREARM_QUEUE: usize = 10;
 
 /// What M3 predicts for the recent task mix under a θ.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -216,8 +215,8 @@ impl Prearm {
         }
     }
 
-    /// M3 predicts drive `predicted` for the next [`PREARM_QUEUE`] queued
-    /// tasks against `current`: a rise above [`PREARM_RISE`] arms, or
+    /// M3 predicts drive `predicted` for the next queued tasks against
+    /// `current`: a rise above [`PREARM_RISE`] arms, or
     /// re-arms, for [`PREARM_RESOLUTIONS`] resolutions. Returns the tuning
     /// to switch the detectors to when the pre-arm starts.
     pub fn observe_prediction(&mut self, current: f64, predicted: f64) -> Option<DetectorTuning> {

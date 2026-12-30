@@ -189,7 +189,8 @@ impl SelfModel {
     /// L1 credits the order. Warm on ladder data it forecast mid's first try at 0.01 though mid
     /// passed 20/20; once mid started tasks it gave cheap's first try 0.95 after seven failures.
     /// L1 forecasts retries and climbs. Its task features, the lessons a prompt carries
-    /// included, wait on an arm-by-order fix to inform a first try (gap-e464e6).
+    /// included, inform a first try only once that is decided (q-22bf2c): a check that L1
+    /// beats L0 on an arm's recent first tries, or an arm-by-order fix.
     fn forecast_arm(&self, task: &TaskFeatures, arm: &ArmKey) -> CandidateForecast {
         let l0 = self.prior.forecast(&arm.model, &task.family, &task.role);
         let l0_lcb = l0.lcb.min(l0.p);
@@ -597,6 +598,102 @@ mod tests {
         for forecast in &retry {
             assert!(forecast.p_vs > 0.0 && forecast.p_vs_lcb > 0.0, "{retry:?}");
         }
+    }
+
+    /// The start-rung demo's chains over its task text (make_rung_project.py; gap-7c041c). Each
+    /// task's chain carries the stored lesson on a random half: with it cheap passes its first
+    /// try, without it cheap fails twice and mid passes. For each of the first `scored` tasks
+    /// after the model warms: L1's raw forecast for cheap's first try, L0's, and the outcome.
+    fn first_warm_forecasts(seed: u64, scored: usize) -> Vec<(f64, f64, bool)> {
+        use crate::self_model::features::ContentFeatures;
+        use crate::telemetry::Arm;
+
+        let (cheap, mid) = (
+            ArmKey::roko("cerebras", "gpt-oss-120b"),
+            ArmKey::roko("zai", "glm-4.7"),
+        );
+        let demo = |k: usize, attempt: u32, carried: bool| TaskFeatures {
+            title: format!("Slug variant {k} in textkit"),
+            description: format!(
+                "Write slug_v{k}(text) in textkit/v{k}.py: it turns text into a textkit URL \
+                 slug. It must pass tests/test_v{k}.py."
+            ),
+            verify_commands: vec![format!("python3 -m unittest tests.test_v{k} -q")],
+            attempt,
+            has_prior_failure: attempt > 1,
+            error_class: (attempt > 1).then(|| "verify:0/test".to_string()),
+            content: ContentFeatures {
+                knowledge_arm: Some(if carried { Arm::Learned } else { Arm::Default }),
+                playbook_arm: Some(Arm::Default),
+                knowledge: u32::from(carried),
+                playbooks: 0,
+            },
+            ..task()
+        };
+        let mut rng = TestRng::new(seed);
+        let mut model = SelfModel::new(&snapshot());
+        let mut forecasts = Vec::with_capacity(scored);
+        // The first task finds no stored lesson to carry.
+        for k in 1.. {
+            if forecasts.len() == scored {
+                break;
+            }
+            let carried = k > 1 && rng.bernoulli(0.5);
+            if !model.cold_start() {
+                let first = demo(k, 1, carried);
+                let l0 = model
+                    .prior
+                    .forecast(&cheap.model, &first.family, &first.role);
+                let x = model.features(&first, &cheap);
+                let l1 = model.gates.forecast(&x, l0.p, &[GATE_RUNG]);
+                forecasts.push((l1.p_gate, l0.p, carried));
+            }
+            let chain: &[(&ArmKey, u32, bool)] = if carried {
+                &[(&cheap, 1, true)]
+            } else {
+                &[(&cheap, 1, false), (&cheap, 2, false), (&mid, 3, true)]
+            };
+            for &(arm, attempt, passed) in chain {
+                let mut tried = unit(&arm.model, &format!("T{k}"), attempt, passed);
+                tried.arm = arm.clone();
+                tried.prior_failure = attempt > 1;
+                model.observe_with(&tried, &demo(k, attempt, carried), 1.0);
+            }
+        }
+        forecasts
+    }
+
+    /// gap-7c041c: once warm, L1's forecast for cheap's first try follows the lesson that
+    /// decides it, not the last outcome. Over the first 16 tasks after warm-up, for 5 seeds, it
+    /// scores a lower Brier than L0's per-arm forecast, which cannot see the lesson, and lands
+    /// on the outcome's side of 0.5 for at least 80% of them. It is L1's forecast whichever
+    /// layer forecasts a first try (gap-3f36a6 gives first tries to L0). With h grown by
+    /// p'(1 − p') at the landed forecast it was on the right side for 57 of 80 and followed the
+    /// previous task's outcome for 62 of 75. Over 400 seeds the right side averages 79%, so
+    /// these 5 seeds clear the bar by one forecast (65 of 80); the Brier beats L0's on all 400.
+    #[test]
+    fn first_warm_forecasts_beat_l0_on_a_deciding_feature() {
+        let forecasts: Vec<_> = (1..=5)
+            .flat_map(|seed| first_warm_forecasts(seed, 16))
+            .collect();
+        let outcome = |passed: bool| if passed { 1.0 } else { 0.0 };
+        let brier = |pick: fn(&(f64, f64, bool)) -> f64| -> f64 {
+            forecasts
+                .iter()
+                .map(|forecast| (pick(forecast) - outcome(forecast.2)).powi(2))
+                .sum()
+        };
+        let (l1, l0) = (brier(|forecast| forecast.0), brier(|forecast| forecast.1));
+        let n = forecasts.len();
+        assert!(l1 < l0, "L1's Brier sum {l1} against L0's {l0}, over {n}");
+        let right = forecasts
+            .iter()
+            .filter(|&&(p, _, passed)| (p > 0.5) == passed)
+            .count();
+        assert!(
+            5 * right >= 4 * n,
+            "on the right side of 0.5: {right} of {n}"
+        );
     }
 
     /// gap-d91691: a retry whose raw L1 forecast ran away takes L0's rate, and its basis says so,

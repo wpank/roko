@@ -131,8 +131,9 @@ The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a chan
   fence in the reader's browser, so a fence Mermaid can't parse shows as an empty box, and building the site doesn't
   notice. The check reads the Mermaid fences of the files the link check reads, and Mermaid itself parses each one:
   the version `docs/v3`'s lock file installs, through `tools/docs_integrity/mermaid_parse.mjs`. It names the file and
-  line of each diagram that doesn't parse. To run it locally, put Node 22 on `PATH` and run `npm ci` in `docs/v3`
-  first; without them it exits 2.
+  line of each diagram that doesn't parse, and each line holding a `\n` that Mermaid prints as text: only a
+  flowchart's or block diagram's plain label breaks there, so a state or sequence diagram breaks a label's line with
+  `<br/>`. To run it locally, put Node 22 on `PATH` and run `npm ci` in `docs/v3` first; without them it exits 2.
 - **A list of stale phrases**, written in the workflow file, searched for in the Markdown of the files the link
   check reads. A dated version-history row (`| 3.2 | 2026-09-05 | ... |`) may name something removed later;
   nothing else may.

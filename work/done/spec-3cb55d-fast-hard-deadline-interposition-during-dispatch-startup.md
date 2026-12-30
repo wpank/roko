@@ -2,15 +2,15 @@
 id = "spec-3cb55d"
 kind = "spec"
 title = "FAST hard-deadline interposition during dispatch startup: kill-point matrix, written for the deleted Runner-v2"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/fast"]
 created = 2026-09-29
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "6c28c4055"
 source = "tmp/backlog/286-fast-hard-deadline-interposition.md"
 anchors = ["crates/roko-cli/src/graph_execution/time_limit.rs::arm", "crates/roko-cli/src/graph_execution/plan_runner.rs::terminate_in_flight_agents", "crates/roko-cli/src/graph_execution/plan_runner.rs::kill_in_flight_agents", "crates/roko-graph/src/engine.rs::FlowHandle::cancel", "crates/roko-cli/src/graph_task_dispatch.rs::GraphTaskDispatcher", "crates/roko-cli/src/graph_task_dispatch/try_run.rs"]
 goal = "core"
@@ -18,6 +18,17 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn dispatch_after_cancel_launches_no_provider' crates/roko-cli/ && cargo test -p roko-cli dispatch_after_cancel_launches_no_provider"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:44:44Z"
+commit = "6c28c4055"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-30T13:39:27Z"
+forced = false
+evidence = "Done in 6c28c4055 (the Runner-v2 startup control was deleted in 3d2f215ea, the run timer unified in e993e6abe). GraphTaskDispatcher::stopped_before_launch: a try asks before it is admitted, once admitted, once its checkout is ready (then releases it RetainForFailure, no worktree lock left), and run_bridge_with_failover asks before each provider call, failovers included; a try stopped before its attempt opens leaves no attempt, one stopped after settles cancelled. AgentStops (plan_runner.rs) replaces the single SIGTERM sweep: the stop sweep and each drain tick signal every run agent not yet signalled. Red at b983bde81, green after: dispatch_after_cancel_launches_no_provider (stopped run, counting fake CLI provider never runs, no attempt opened), a_try_stopped_while_preparing_launches_no_provider (stop while the worktree acquire is held). New: an_agent_that_starts_during_the_drain_gets_its_sigterm, and graph_timeout_matrix a_fast_run_stopped_in_agent_startup_resumes_once (FAST deadline during a hung agent startup: exit 143 within deadline plus drain, checkpoint interrupted by deadline, hung pid gone; the resume dispatches the passed task 0 times and checks it 0 times, the interrupted task once). roko-cli lib 3646 passed; graph_timeout_matrix 8 passed."
 +++
 
 ## Problem

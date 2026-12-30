@@ -472,7 +472,9 @@ impl GraphTaskDispatcher {
     /// model it ran on (bug-aa2044). Once failover passed a model over, the
     /// attempt's `dashboard` row names the model and provider that run.
     /// `theta`, the θ the attempt runs, orders the providers failover tries
-    /// (M1's `provider_order`, 8124).
+    /// (M1's `provider_order`, 8124). Once the plan run began to stop, no
+    /// call starts: the try ends with a cancellation instead
+    /// ([`Self::stopped_before_launch`], spec-3cb55d).
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_bridge_with_failover(
         &self,
@@ -606,6 +608,11 @@ impl GraphTaskDispatcher {
                     &target.model_slug,
                     &target.provider_id,
                 );
+            }
+            // The paid launch: a run that began to stop starts no provider,
+            // a try's first call or a failover's (spec-3cb55d).
+            if let Some(stopped) = self.stopped_before_launch(&spec.plan_id, task_id) {
+                return Err(stopped);
             }
             if let Some(progress) = progress {
                 progress.call_started(

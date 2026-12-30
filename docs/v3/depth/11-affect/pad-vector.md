@@ -209,42 +209,11 @@ impl PadVector {
 }
 ```
 
-### AffectOctant Enum
+### Octants in the code
 
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AffectOctant {
-    Excited,    // +P+A+D
-    Surprised,  // +P+A-D
-    Confident,  // +P-A+D
-    Relaxed,    // +P-A-D
-    Angry,      // -P+A+D
-    Anxious,    // -P+A-D
-    Bored,      // -P-A+D
-    Depressed,  // -P-A-D
-}
-
-impl AffectOctant {
-    pub const fn from_pad(pleasure: f64, arousal: f64, dominance: f64) -> Self {
-        if pleasure == 0.0 && arousal == 0.0 && dominance == 0.0 {
-            return Self::Relaxed;
-        }
-        let pp = !pleasure.is_sign_negative();
-        let pa = !arousal.is_sign_negative();
-        let pd = !dominance.is_sign_negative();
-        match (pp, pa, pd) {
-            (true, true, true)   => Self::Excited,
-            (true, true, false)  => Self::Surprised,
-            (true, false, true)  => Self::Confident,
-            (true, false, false) => Self::Relaxed,
-            (false, true, true)  => Self::Angry,
-            (false, true, false) => Self::Anxious,
-            (false, false, true) => Self::Bored,
-            (false, false, false) => Self::Depressed,
-        }
-    }
-}
-```
+No type names the octants. The daimon's `AffectOctant` classifier, which nothing
+called, was deleted (find-29396b); behavior follows the six behavioral states
+(`BehavioralState::classify` in roko-core) instead.
 
 ---
 

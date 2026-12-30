@@ -110,7 +110,7 @@ pub mod usage;
 pub use agent::{Agent, AgentResult};
 pub use chat_types::{ChatRequest, RequestOptions, ResponseFormat, ToolChoice};
 pub use claude_cli_agent::ClaudeCliAgent;
-pub use cost_table::{CostTable, ModelPricing};
+pub use cost_table::{CallPrice, CostTable, ModelPricing};
 pub use error::AgentError;
 pub use exec::{CodexOperationPolicy, CodexOperationType, ExecAgent};
 pub use gemini::{
@@ -167,9 +167,8 @@ pub use rate_limit::{
     RateLimitError,
 };
 pub use roko_core::{
-    BUILTIN_ROLE_POLICY_MANIFEST_PATH, BUILTIN_ROLE_POLICY_MANIFEST_TOML,
-    MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy, RolePolicyManifest,
-    RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
+    BUILTIN_ROLE_POLICY_MANIFEST_TOML, MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy,
+    RolePolicyManifest, RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
 };
 pub use runtime_events::AgentRuntimeEvent;
 pub use safety::{

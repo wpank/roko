@@ -2964,6 +2964,7 @@ fn spent_counts_a_running_tries_calls_and_a_resumes_carried_spend() {
     run.apply(&DashboardEvent::BudgetCarried {
         plan_id: "p1".to_string(),
         carried_usd: 0.5,
+        carried_ms: 0,
         settled_usd: 0.0,
         ceiling_usd: None,
         detail: String::new(),

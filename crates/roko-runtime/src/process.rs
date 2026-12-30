@@ -120,65 +120,6 @@ pub struct SpawnConfig {
     pub label: String,
 }
 
-/// Erlang/OTP-style supervision strategy for managed processes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SupervisionStrategy {
-    /// Restart only the failed process.
-    OneForOne {
-        /// Maximum restarts in the configured time window.
-        max_restarts: u32,
-        /// Sliding restart window in milliseconds.
-        within_ms: u64,
-        /// Fallback tier label for escalation.
-        fallback_tier: String,
-    },
-    /// Restart every managed process when one fails.
-    OneForAll {
-        /// Maximum restarts in the configured time window.
-        max_restarts: u32,
-    },
-    /// Restart the failed process and those started after it.
-    RestForOne {
-        /// Maximum restarts in the configured time window.
-        max_restarts: u32,
-    },
-}
-
-impl Default for SupervisionStrategy {
-    fn default() -> Self {
-        Self::OneForOne {
-            max_restarts: 0,
-            within_ms: 0,
-            fallback_tier: "standard".into(),
-        }
-    }
-}
-
-impl SupervisionStrategy {
-    const fn max_restarts(&self) -> u32 {
-        match self {
-            Self::OneForOne { max_restarts, .. }
-            | Self::OneForAll { max_restarts }
-            | Self::RestForOne { max_restarts } => *max_restarts,
-        }
-    }
-
-    const fn within_ms(&self) -> u64 {
-        match self {
-            Self::OneForOne { within_ms, .. } => *within_ms,
-            Self::OneForAll { .. } | Self::RestForOne { .. } => 0,
-        }
-    }
-
-    fn fallback_tier(&self) -> Option<&str> {
-        match self {
-            Self::OneForOne { fallback_tier, .. } => Some(fallback_tier.as_str()),
-            _ => None,
-        }
-    }
-}
-
 impl Default for SpawnConfig {
     fn default() -> Self {
         Self {
@@ -974,9 +915,7 @@ fn send_signal(watched: &Watched, signal: Signal) {
 /// Manages a pool of child processes with bulk lifecycle operations.
 pub struct ProcessSupervisor {
     handles: Arc<Handles>,
-    restart_history: Mutex<HashMap<String, Vec<Instant>>>,
     cancel: CancelToken,
-    strategy: SupervisionStrategy,
     /// The task that owns each child ([`watch_child`]), which also watches its
     /// cancellation token (gap-7b065c). Keeping the `JoinHandle`s lets
     /// `shutdown_all` wait for them and `Drop` stop them, and surfaces a
@@ -987,9 +926,7 @@ pub struct ProcessSupervisor {
 
 impl std::fmt::Debug for ProcessSupervisor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProcessSupervisor")
-            .field("strategy", &self.strategy)
-            .finish_non_exhaustive()
+        f.debug_struct("ProcessSupervisor").finish_non_exhaustive()
     }
 }
 
@@ -998,9 +935,7 @@ impl ProcessSupervisor {
     pub fn new(cancel: CancelToken) -> Self {
         Self {
             handles: Arc::new(Mutex::new(HashMap::new())),
-            restart_history: Mutex::new(HashMap::new()),
             cancel,
-            strategy: SupervisionStrategy::default(),
             background_tasks: Mutex::new(Vec::new()),
         }
     }
@@ -1029,19 +964,6 @@ impl ProcessSupervisor {
                 warn!("cancellation watcher panicked: {err}");
             }
         }
-    }
-
-    /// Override the supervision strategy.
-    #[must_use]
-    pub fn with_strategy(mut self, strategy: SupervisionStrategy) -> Self {
-        self.strategy = strategy;
-        self
-    }
-
-    /// Current supervision strategy.
-    #[must_use]
-    pub const fn strategy(&self) -> &SupervisionStrategy {
-        &self.strategy
     }
 
     /// Spawn a new managed process.
@@ -1336,89 +1258,6 @@ impl ProcessSupervisor {
             .filter_map(|handle| handle.os_pid.map(|pid| (pid, handle.label.clone())))
             .collect()
     }
-
-    /// Restart one process according to the configured strategy.
-    pub async fn restart_process(&self, id: ProcessId) -> Option<ProcessId> {
-        let mut handle = self.handles.lock().remove(&id)?;
-        let label = handle.label.clone();
-        let strategy = self.strategy.clone();
-        let fallback_tier = strategy.fallback_tier().unwrap_or("standard");
-
-        if !self.allow_restart(&label, strategy.max_restarts(), strategy.within_ms()) {
-            warn!(
-                id = %id,
-                label = %label,
-                strategy = ?strategy,
-                fallback_tier = %fallback_tier,
-                "restart budget exhausted"
-            );
-            return None;
-        }
-
-        let _ = handle.shutdown().await;
-        let config = handle.spawn_config.clone();
-        match self.spawn(config).await {
-            Ok(new_id) => {
-                info!(old_id = %id, new_id = %new_id, label = %label, "restarted process");
-                Some(new_id)
-            }
-            Err(err) => {
-                warn!(old_id = %id, label = %label, error = %err, "failed to restart process");
-                None
-            }
-        }
-    }
-
-    /// Restart the failed process and any peers selected by the strategy.
-    pub async fn restart_wave(&self, failed: ProcessId) -> Vec<ProcessId> {
-        let ids = self.recovery_targets(failed);
-        let mut restarted = Vec::new();
-        for id in ids {
-            if let Some(new_id) = self.restart_process(id).await {
-                restarted.push(new_id);
-            }
-        }
-        restarted
-    }
-
-    fn recovery_targets(&self, failed: ProcessId) -> Vec<ProcessId> {
-        let mut ids: Vec<ProcessId> = self.handles.lock().keys().copied().collect();
-        ids.sort_by_key(|id| id.0);
-
-        match self.strategy {
-            SupervisionStrategy::OneForOne { .. } => {
-                ids.into_iter().filter(|id| *id == failed).collect()
-            }
-            SupervisionStrategy::OneForAll { .. } => ids,
-            SupervisionStrategy::RestForOne { .. } => {
-                ids.into_iter().filter(|id| id.0 >= failed.0).collect()
-            }
-        }
-    }
-
-    fn allow_restart(&self, label: &str, max_restarts: u32, within_ms: u64) -> bool {
-        if max_restarts == 0 {
-            return false;
-        }
-
-        let mut history = self.restart_history.lock();
-        let entries = history.entry(label.to_string()).or_default();
-        let now = Instant::now();
-        if within_ms > 0 {
-            let window = Duration::from_millis(within_ms);
-            entries.retain(|ts| now.duration_since(*ts) <= window);
-        }
-
-        let max_restarts = usize::try_from(max_restarts).unwrap_or(usize::MAX);
-        if entries.len() >= max_restarts {
-            drop(history);
-            return false;
-        }
-
-        entries.push(now);
-        drop(history);
-        true
-    }
 }
 
 /// The log `name` of the child `label` names, in `dir`; `None` when there is
@@ -1618,76 +1457,6 @@ mod tests {
         let json = serde_json::to_string(&id).unwrap();
         let back: ProcessId = serde_json::from_str(&json).unwrap();
         assert_eq!(id, back);
-    }
-
-    #[test]
-    fn supervision_strategy_one_for_one_serde_roundtrip() {
-        let strategy = SupervisionStrategy::OneForOne {
-            max_restarts: 5,
-            within_ms: 60_000,
-            fallback_tier: "premium".into(),
-        };
-        let json = serde_json::to_string(&strategy).unwrap();
-        let back: SupervisionStrategy = serde_json::from_str(&json).unwrap();
-        assert_eq!(strategy, back);
-        assert!(json.contains("\"kind\":\"one_for_one\""));
-    }
-
-    #[test]
-    fn supervision_strategy_one_for_all_serde_roundtrip() {
-        let strategy = SupervisionStrategy::OneForAll { max_restarts: 3 };
-        let json = serde_json::to_string(&strategy).unwrap();
-        let back: SupervisionStrategy = serde_json::from_str(&json).unwrap();
-        assert_eq!(strategy, back);
-        assert!(json.contains("\"kind\":\"one_for_all\""));
-    }
-
-    #[test]
-    fn supervision_strategy_rest_for_one_serde_roundtrip() {
-        let strategy = SupervisionStrategy::RestForOne { max_restarts: 7 };
-        let json = serde_json::to_string(&strategy).unwrap();
-        let back: SupervisionStrategy = serde_json::from_str(&json).unwrap();
-        assert_eq!(strategy, back);
-        assert!(json.contains("\"kind\":\"rest_for_one\""));
-    }
-
-    #[test]
-    fn supervision_strategy_default_is_one_for_one() {
-        let strategy = SupervisionStrategy::default();
-        match &strategy {
-            SupervisionStrategy::OneForOne {
-                max_restarts,
-                within_ms,
-                fallback_tier,
-            } => {
-                assert_eq!(*max_restarts, 0);
-                assert_eq!(*within_ms, 0);
-                assert_eq!(fallback_tier, "standard");
-            }
-            other => panic!("expected OneForOne, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn supervision_strategy_accessors() {
-        let ofo = SupervisionStrategy::OneForOne {
-            max_restarts: 5,
-            within_ms: 10_000,
-            fallback_tier: "premium".into(),
-        };
-        assert_eq!(ofo.max_restarts(), 5);
-        assert_eq!(ofo.within_ms(), 10_000);
-        assert_eq!(ofo.fallback_tier(), Some("premium"));
-
-        let ofa = SupervisionStrategy::OneForAll { max_restarts: 3 };
-        assert_eq!(ofa.max_restarts(), 3);
-        assert_eq!(ofa.within_ms(), 0);
-        assert_eq!(ofa.fallback_tier(), None);
-
-        let rfo = SupervisionStrategy::RestForOne { max_restarts: 7 };
-        assert_eq!(rfo.max_restarts(), 7);
-        assert_eq!(rfo.within_ms(), 0);
-        assert_eq!(rfo.fallback_tier(), None);
     }
 
     #[test]

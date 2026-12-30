@@ -58,6 +58,9 @@ pub struct Reviewer {
     /// The agent that calls it, made for each review with what the review
     /// may spend.
     pub agent: ReviewAgent,
+    /// Whether a CLI agent runs the model, whose usage is the CLI's own
+    /// report and whose figure stands as the call's cost.
+    pub cli_backend: bool,
 }
 
 /// B3: one review by a model of another family, which only corroborates.
@@ -108,6 +111,7 @@ impl PhaseBCheck for B3 {
         let costing = Arc::new(Costing {
             inner: (reviewer.agent)(audit.usd_left),
             model: reviewer.model.clone(),
+            cli_backend: reviewer.cli_backend,
             calls: parking_lot::Mutex::new(Vec::new()),
         });
         let scored = Arc::new(Scored {
@@ -212,6 +216,8 @@ fn test_diff(repo: &Path, base: &str, result: &str) -> String {
 struct Costing {
     inner: Arc<dyn Agent>,
     model: String,
+    /// Whether a CLI agent runs `model` ([`Reviewer::cli_backend`]).
+    cli_backend: bool,
     calls: parking_lot::Mutex<Vec<CheckCall>>,
 }
 
@@ -219,11 +225,7 @@ struct Costing {
 impl Agent for Costing {
     async fn run(&self, input: &Signal, ctx: &Context) -> AgentResult {
         let result = self.inner.run(input, ctx).await;
-        let call = CheckCall {
-            model: self.model.clone(),
-            usage: result.usage,
-            success: result.success,
-        };
+        let call = CheckCall::of(&self.model, &result, self.cli_backend);
         self.calls.lock().push(call);
         result
     }
@@ -310,6 +312,7 @@ mod tests {
                 agent.limits.lock().push(usd_limit);
                 Arc::clone(&agent) as Arc<dyn Agent>
             }),
+            cli_backend: false,
         }
     }
 

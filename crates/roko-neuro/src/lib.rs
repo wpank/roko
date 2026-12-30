@@ -79,24 +79,6 @@ pub const CAUSAL_LINK_HALF_LIFE_DAYS: f64 = 60.0;
 /// in rapidly evolving codebases do become stale relatively quickly.
 pub const STRATEGY_FRAGMENT_HALF_LIFE_DAYS: f64 = 14.0;
 
-// ─── On-chain half-life constants (spec-aligned, in blocks) ─────────
-
-/// On-chain block time assumption: 1 block every 2 seconds.
-pub const BLOCKS_PER_DAY: u64 = 43_200;
-
-/// On-chain half-life for Insight entries: ~7 days (1,512,000 blocks at 2s/block).
-pub const INSIGHT_HALF_LIFE_BLOCKS: u64 = 7 * BLOCKS_PER_DAY;
-/// On-chain half-life for Heuristic entries: ~15 days.
-pub const HEURISTIC_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-/// On-chain half-life for Warning entries: ~3 minutes (90 blocks at 2s/block).
-pub const WARNING_HALF_LIFE_BLOCKS: u64 = 90;
-/// On-chain half-life for CausalLink entries: ~15 days.
-pub const CAUSAL_LINK_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-/// On-chain half-life for StrategyFragment entries: ~15 days.
-pub const STRATEGY_FRAGMENT_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-/// On-chain half-life for AntiKnowledge entries: ~15 days.
-pub const ANTI_KNOWLEDGE_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-
 /// Semantic category for a knowledge item.
 ///
 /// It reads and writes as its snake_case name ([`Self::as_str`]). A kind
@@ -371,79 +353,6 @@ impl EmotionalProvenance {
             "mid_arousal"
         };
         format!("{valence}_{arousal}")
-    }
-
-    /// Compute emotional diversity from a set of emotional tags (P1-29).
-    ///
-    /// Uses normalized Shannon entropy of coarse emotion labels.
-    /// Returns 0.0 for 0-1 tags, up to 1.0 for maximum diversity.
-    ///
-    /// This is used as a supplementary quality signal: knowledge validated
-    /// under diverse emotional conditions is more likely to be robust.
-    #[must_use]
-    pub fn compute_diversity(tags: &[EmotionalTag]) -> f64 {
-        if tags.len() <= 1 {
-            return 0.0;
-        }
-
-        // Count occurrences of each coarse emotion label.
-        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for tag in tags {
-            let label = Self::coarse_emotion_label(tag.pad);
-            *counts.entry(label).or_default() += 1;
-        }
-
-        let n = tags.len() as f64;
-        let k = counts.len();
-        if k <= 1 {
-            return 0.0;
-        }
-
-        // Shannon entropy.
-        let entropy: f64 = counts
-            .values()
-            .map(|&c| {
-                let p = c as f64 / n;
-                if p > 0.0 { -p * p.ln() } else { 0.0 }
-            })
-            .sum();
-
-        // Normalize by max possible entropy (log(k)).
-        let max_entropy = (k as f64).ln();
-        if max_entropy > 0.0 {
-            (entropy / max_entropy).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-
-    /// Build provenance from multiple emotional tags (e.g., all source episodes).
-    ///
-    /// Computes average PAD, diversity, and discovery emotion from the set.
-    #[must_use]
-    pub fn from_tags(tags: &[EmotionalTag]) -> Self {
-        if tags.is_empty() {
-            return Self {
-                average_pad: PadVector::neutral(),
-                discovery_emotion: "neutral_mid_arousal".to_string(),
-                validation_arc: None,
-                emotional_diversity: 0.0,
-            };
-        }
-
-        let n = tags.len() as f64;
-        let avg_pad = PadVector {
-            pleasure: tags.iter().map(|t| t.pad.pleasure).sum::<f64>() / n,
-            arousal: tags.iter().map(|t| t.pad.arousal).sum::<f64>() / n,
-            dominance: tags.iter().map(|t| t.pad.dominance).sum::<f64>() / n,
-        };
-
-        Self {
-            discovery_emotion: Self::coarse_emotion_label(tags[0].pad),
-            average_pad: avg_pad,
-            validation_arc: None,
-            emotional_diversity: Self::compute_diversity(tags),
-        }
     }
 }
 
@@ -798,29 +707,6 @@ impl KnowledgeEntry {
         boost.max(0.1)
     }
 
-    /// Backwards-compatible emotional reliability boost used by older call sites.
-    #[must_use]
-    pub fn emotional_reliability_boost(&self) -> f64 {
-        self.emotional_consolidation_boost()
-    }
-
-    /// Enrich this entry with emotional metadata from a source episode.
-    ///
-    /// Call this when creating knowledge entries from episodes to ensure
-    /// the emotional retrieval boost is active (otherwise `emotional_tag`
-    /// stays `None` and the boost is always 1.0).
-    ///
-    /// If the entry already has an `emotional_tag`, this is a no-op.
-    pub fn enrich_from_emotional_tag(&mut self, tag: EmotionalTag) {
-        if self.emotional_tag.is_none() {
-            // Build provenance from the tag if not already present.
-            if self.emotional_provenance.is_none() {
-                self.emotional_provenance = Some(EmotionalProvenance::from_tag(&tag));
-            }
-            self.emotional_tag = Some(tag);
-        }
-    }
-
     /// NEURO-10: Apply a reinforcement signal to bump this entry's balance.
     ///
     /// The bump is `signal.base_value() * (1.0 + novelty)` where `novelty`
@@ -882,9 +768,6 @@ impl KnowledgeEntry {
 
 /// Hourly demurrage rate deducted from knowledge entry balances.
 pub const DEMURRAGE_RATE_PER_HOUR: f64 = 0.005;
-
-/// Default balance floor below which entries are frozen by GC.
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 
 /// Default starter balance for thawed entries.
 pub const THAW_STARTER_BALANCE: f64 = 0.3;
@@ -1288,10 +1171,9 @@ pub use episode_completion::{
 #[cfg(feature = "hdc")]
 pub use hdc::ResonancePair;
 pub use knowledge_store::{
-    AntiKnowledgeConflict, BackupHeader, DEFAULT_GC_MIN_CONFIDENCE, ExportBundle, ExportFilter,
-    FalsifierOutcome, ImportOptions, ImportResult, KnowledgeConfirmationRecord,
-    KnowledgeQueryBreakdown, KnowledgeQueryHit, KnowledgeSimilarityHit, KnowledgeStats,
-    KnowledgeStore, QUERY_SCORE_FLOOR,
+    BackupHeader, DEFAULT_GC_MIN_CONFIDENCE, ExportFilter, FalsifierOutcome, ImportOptions,
+    ImportResult, KnowledgeConfirmationRecord, KnowledgeQueryBreakdown, KnowledgeQueryHit,
+    KnowledgeSimilarityHit, KnowledgeStats, KnowledgeStore, QUERY_SCORE_FLOOR,
 };
 #[cfg(feature = "hdc")]
 pub use knowledge_store::{MemoryHit, MemoryIndex};

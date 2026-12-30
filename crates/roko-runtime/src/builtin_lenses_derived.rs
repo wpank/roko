@@ -505,9 +505,6 @@ pub struct CollectiveIntelligenceLens {
     state: Mutex<CollectiveState>,
 }
 
-/// Concise alias for [`CollectiveIntelligenceLens`].
-pub type CFactorLens = CollectiveIntelligenceLens;
-
 #[derive(Default)]
 struct CollectiveState {
     agents: BTreeSet<String>,

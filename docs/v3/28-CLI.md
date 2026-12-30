@@ -2208,7 +2208,7 @@ roko daemon status
 roko daemon logs [-f] [-n <lines>]
 roko daemon reload
 roko daemon restart [--port <port>]
-roko daemon install
+roko daemon install [--port <port>]
 roko daemon uninstall
 ```
 
@@ -2220,8 +2220,8 @@ roko daemon uninstall
 | `logs` | Show logs. `-f` follows. `-n` sets line count (default: 50). |
 | `reload` | SIGHUP equivalent -- re-scan subscriptions and templates without restart. |
 | `restart` | Restart the daemon. |
-| `install` | Generate and install the macOS launchd plist. |
-| `uninstall` | Remove the macOS launchd plist. |
+| `install` | Keep this project's daemon running: a launchd login item (`dev.nunchi.roko.serve.<id>`) on macOS, a systemd user service (`roko-serve-<id>.service`) on Linux, one per project, run in the project with `--workdir`. `--port` defaults to the project's `[server] port`; a port another project's login item uses is refused. |
+| `uninstall` | Remove this project's login item or user service; other projects' stay. |
 
 ### `roko deploy`
 

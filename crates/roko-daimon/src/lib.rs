@@ -32,8 +32,8 @@ pub mod goals;
 /// Life review pipeline: Butler 1963 emotional memory retrieval, turning
 /// point detection, and McAdams narrative arc classification (P0-23).
 pub mod life_review;
-/// Mortality emotions (Jonas/Dane/Heidegger), Nietzsche behavioral phases
-/// (Camel/Lion/Child), and EmotionalDeathTestament (P0-24, P1-26, P1-28).
+/// Mortality emotions (Jonas/Dane/Heidegger) and Nietzsche behavioral phases
+/// (Camel/Lion/Child) (P0-24, P1-26).
 pub mod mortality;
 mod phase2_stubs;
 /// AffectPolicy adapter for WorkflowEngine integration.
@@ -46,14 +46,11 @@ pub mod somatic_ta;
 
 pub use self::goals::{GoalNode, GoalSeed, GoalStatus, GoalTree};
 pub use self::phase2_stubs::{
-    AffectBehaviorModulation, AffectBehaviorStrategy, AffectOctant, AgentId,
-    BehavioralStateThresholds, BehavioralStateTracker, BorrowedAffect, ContagionEvent,
-    ContagionTrigger, ContrarianConfig, ContrarianTracker, CrateConfidence, CrateFatigueSuggestion,
-    DimensionDef, DimensionSource, DimensionWeights, DomainRegistration, EfficiencyEvent,
-    EmotionalProvenance, ErrorPatternTracker, FatigueAction, FatigueDetector, FatigueState,
-    ResourcePressure, SomaticField, SomaticMarkerFiredEvent, StrategyTransferMapper, TierBias,
+    AgentId, BehavioralStateThresholds, BehavioralStateTracker, BorrowedAffect, ContrarianConfig,
+    ContrarianTracker, CrateConfidence, DimensionWeights, EfficiencyEvent, EmotionalProvenance,
+    ErrorPatternTracker, FatigueDetector, FatigueState, ResourcePressure, SomaticField, TierBias,
     TierThresholds, ValidationArc, adjusted_thresholds, contagion, contagion_susceptibility,
-    fatigue_response, pad_cosine_similarity,
+    pad_cosine_similarity,
 };
 #[cfg(feature = "cross-cut-functors")]
 pub use self::somatic_ta::{
@@ -102,58 +99,6 @@ pub fn affect_size_multiplier(pleasure: f64, arousal: f64, dominance: f64) -> f6
     let arousal_factor = 1.0 - arousal * 0.5;
     let pleasure_factor = 1.0 + pleasure * 0.25;
     (arousal_factor * pleasure_factor).clamp(0.25, 1.5)
-}
-
-// ─── P1-43: Yerkes-Dodson arousal curve ──────────────────────────────
-//
-// The Yerkes-Dodson law (1908) states that performance peaks at moderate
-// arousal. Very low arousal => understimulated (can handle complex tasks
-// but low motivation). Very high arousal => overstimulated (only simple
-// tasks are safe). The inverted-U maps arousal to a max complexity ceiling.
-
-/// Yerkes-Dodson complexity ceiling derived from arousal level.
-///
-/// Returns a value in `[0.0, 1.0]` representing the recommended maximum
-/// task complexity as a fraction. 1.0 = any complexity is acceptable,
-/// 0.0 = only the simplest tasks should be attempted.
-///
-/// The curve is an inverted-U centered at moderate arousal (~0.3-0.5):
-///
-/// ```text
-///   1.0  ─────╮         ╭──────
-///              ╲       ╱
-///   0.5         ╲     ╱
-///                ╲   ╱
-///   0.0  ────────╰─╯────────
-///       -1.0    0.0    1.0  arousal
-/// ```
-#[must_use]
-pub fn yerkes_dodson_complexity_ceiling(arousal: f64) -> f64 {
-    let a = arousal.clamp(-1.0, 1.0);
-    // Gaussian-like curve peaked at arousal = 0.35 (moderate activation).
-    // Width chosen so the ceiling degrades gracefully at extremes.
-    let optimal = 0.35;
-    let width = 0.6;
-    let deviation = (a - optimal) / width;
-    (1.0 - 0.5 * deviation * deviation).clamp(0.25, 1.0)
-}
-
-/// Map a Yerkes-Dodson complexity ceiling to a `TaskComplexityBand` label.
-///
-/// Used at dispatch time to select the appropriate complexity band based
-/// on the current arousal state.
-#[must_use]
-pub fn yerkes_dodson_max_complexity(arousal: f64) -> &'static str {
-    let ceiling = yerkes_dodson_complexity_ceiling(arousal);
-    if ceiling >= 0.85 {
-        "complex"
-    } else if ceiling >= 0.6 {
-        "standard"
-    } else if ceiling >= 0.4 {
-        "simple"
-    } else {
-        "trivial"
-    }
 }
 
 // ─── Four-Factor Retrieval Model (P0-20) ────────────────────────────
@@ -1854,200 +1799,10 @@ pub enum AffectEvent {
     },
 }
 
-// ─── OCC Appraisal Dimensions (P0-19) ───────────────────────────────
-
-/// Structured appraisal result from the OCC/Scherer evaluation.
+/// Novelty filter state from the daimon spec (section 3.2): a window of
+/// recent appraisal triggers, persisted with [`DaimonState`].
 ///
-/// Per spec (PRD 03-daimon/01-appraisal.md): events are evaluated along
-/// three primary dimensions before mapping to PAD vectors. This replaces
-/// the hardcoded PAD delta approach with principled emotion generation.
-///
-/// Three dimensions from OCC (Ortony, Clore & Collins 1988) + Scherer (2001):
-/// - **Desirability**: Was this event good or bad for the agent's goals?
-/// - **Likelihood**: How expected or unexpected was this event?
-/// - **Coping potential**: How well-equipped is the agent to handle this?
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AppraisalResult {
-    /// Goal-congruence in [-1.0, 1.0]. Positive = good for goals, negative = bad.
-    pub desirability: f64,
-    /// Expectedness in [0.0, 1.0]. 0 = completely unexpected (surprise), 1 = fully expected.
-    pub likelihood: f64,
-    /// Coping ability in [0.0, 1.0]. 0 = helpless, 1 = fully in control.
-    pub coping_potential: f64,
-    /// Trigger category that produced this appraisal.
-    pub trigger: AppraisalTrigger,
-    /// Whether this event crossed the novelty threshold to warrant appraisal.
-    pub novel: bool,
-}
-
-/// Trigger categories for appraisal events.
-///
-/// Per spec: 10 categories, each mapping to different appraisal weights.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AppraisalTrigger {
-    /// Verify or test result (performance feedback).
-    Performance,
-    /// Task completion or failure.
-    TaskOutcome,
-    /// External dependency or blocking event.
-    Blocked,
-    /// Temporal pressure.
-    TimePressure,
-    /// Resource or queue contention.
-    ResourceWait,
-    /// Dream cycle outcome.
-    Dream,
-    /// Anomaly or unexpected pattern.
-    Anomaly,
-    /// Periodic curator self-assessment (every ~50 ticks).
-    Curator,
-}
-
-impl AppraisalResult {
-    /// Map OCC appraisal dimensions to PAD vector deltas.
-    ///
-    /// Per spec formulas:
-    /// - Pleasure ← desirability (60%) + outcome direction (40%)
-    /// - Arousal  ← (1 - likelihood) × magnitude (surprise drives arousal)
-    /// - Dominance ← coping_potential (70%) + trend direction (30%)
-    ///
-    /// The negativity bias of 1.6x means negative desirability weighs heavier
-    /// (matching Kahneman-Tversky prospect theory).
-    #[must_use]
-    pub fn to_pad_delta(&self) -> PadVector {
-        if !self.novel {
-            return PadVector::neutral();
-        }
-
-        // Negativity bias: losses hurt ~1.6x more than equivalent gains feel good.
-        let negativity_bias = if self.desirability < 0.0 { 1.6 } else { 1.0 };
-
-        // Pleasure: primarily from desirability, scaled by bias.
-        let pleasure = self.desirability * negativity_bias * 0.15;
-
-        // Arousal: surprise (1 - likelihood) × magnitude of desirability.
-        let surprise = 1.0 - self.likelihood;
-        let arousal = surprise * self.desirability.abs() * 0.20;
-
-        // Dominance: coping potential is the primary driver.
-        let dominance = (self.coping_potential - 0.5) * 0.10;
-
-        PadVector {
-            pleasure: pleasure.clamp(-1.0, 1.0),
-            arousal: arousal.clamp(-1.0, 1.0),
-            dominance: dominance.clamp(-1.0, 1.0),
-        }
-    }
-
-    /// Evaluate structured appraisal from an AffectEvent.
-    ///
-    /// This layers principled OCC evaluation on top of the event, producing
-    /// dimensions that can be mapped to PAD or used directly.
-    #[must_use]
-    pub fn from_event(event: &AffectEvent, confidence: f64) -> Self {
-        match event {
-            AffectEvent::GateResult { passed, rung, .. } => Self {
-                desirability: if *passed {
-                    0.3 + 0.1 * (*rung as f64).min(3.0)
-                } else {
-                    -0.5 - 0.1 * (*rung as f64).min(3.0)
-                },
-                likelihood: if *passed { 0.7 } else { 0.4 }, // failures slightly more surprising
-                coping_potential: confidence.clamp(0.0, 1.0),
-                trigger: AppraisalTrigger::Performance,
-                novel: true,
-            },
-            AffectEvent::TaskOutcome { succeeded, .. } => Self {
-                desirability: if *succeeded { 0.8 } else { -0.9 },
-                likelihood: if *succeeded { 0.6 } else { 0.3 },
-                coping_potential: confidence.clamp(0.0, 1.0),
-                trigger: AppraisalTrigger::TaskOutcome,
-                novel: true,
-            },
-            AffectEvent::Blocked { blocker_count, .. } => {
-                let severity = (*blocker_count as f64 / 5.0).min(1.0);
-                Self {
-                    desirability: -0.3 * severity,
-                    likelihood: 0.5, // blocking is moderately expected
-                    coping_potential: (1.0 - severity * 0.5).max(0.1),
-                    trigger: AppraisalTrigger::Blocked,
-                    novel: *blocker_count > 1,
-                }
-            }
-            AffectEvent::TimePressure {
-                deadline_proximity, ..
-            } => Self {
-                desirability: -0.2 * deadline_proximity,
-                likelihood: 0.8, // time pressure is expected
-                coping_potential: (1.0 - deadline_proximity).max(0.1),
-                trigger: AppraisalTrigger::TimePressure,
-                novel: *deadline_proximity > 0.7,
-            },
-            AffectEvent::QueueWait { wait_hours, .. } => Self {
-                desirability: -0.1 * (wait_hours / 4.0).min(1.0),
-                likelihood: 0.6,
-                coping_potential: 0.5,
-                trigger: AppraisalTrigger::ResourceWait,
-                novel: *wait_hours > 2.0,
-            },
-            AffectEvent::DreamFailure { failure_count, .. } => Self {
-                desirability: -0.2 * (*failure_count as f64 / 5.0).min(1.0),
-                likelihood: 0.4,
-                coping_potential: confidence.clamp(0.0, 1.0) * 0.8,
-                trigger: AppraisalTrigger::Dream,
-                novel: *failure_count >= 2,
-            },
-            AffectEvent::DreamOutcome {
-                knowledge_entries,
-                regressions_detected,
-                episodes_processed,
-                ..
-            } => {
-                let positive = *knowledge_entries as f64;
-                let negative = *regressions_detected as f64;
-                let scale = (*episodes_processed as f64).sqrt().max(1.0);
-                Self {
-                    desirability: (positive - negative * 2.0) / scale * 0.3,
-                    likelihood: 0.5,
-                    coping_potential: confidence.clamp(0.0, 1.0),
-                    trigger: AppraisalTrigger::Dream,
-                    novel: *knowledge_entries > 0 || *regressions_detected > 0,
-                }
-            }
-            AffectEvent::Shutdown {
-                vitality,
-                total_episodes,
-                graceful,
-            } => {
-                // P1-31: Mortality-aware emotional processing at shutdown.
-                // Use the mortality module's VitalityPhase to determine the
-                // emotional signature. Low vitality (Child phase) produces
-                // creative acceptance; high vitality (Camel) produces duty
-                // fulfillment; Lion produces existential urgency.
-                use crate::mortality::{MortalityEmotion, VitalityPhase};
-                let phase = VitalityPhase::from_vitality(*vitality);
-                let phase_pad = phase.pad_baseline();
-                // Blend Stochastic Dread intensity with the outcome quality.
-                let dread_intensity = MortalityEmotion::StochasticDread.intensity(0.0, 24.0, 0.0);
-                let life_quality = (*total_episodes as f64).sqrt().min(10.0) / 10.0;
-                Self {
-                    desirability: phase_pad.pleasure - dread_intensity * 0.3
-                        + if *graceful { life_quality * 0.2 } else { -0.3 },
-                    likelihood: if *graceful { 0.8 } else { 0.2 },
-                    coping_potential: *vitality,
-                    trigger: AppraisalTrigger::TaskOutcome,
-                    novel: true, // Shutdown is always novel
-                }
-            }
-        }
-    }
-}
-
-/// Novelty filter to prevent emotional flooding (spec section 3.2).
-///
-/// Tracks recent appraisal triggers to suppress duplicate emotions within
-/// a short window. Only events that cross a novelty threshold or are of
-/// a new category trigger full appraisal.
+/// No appraisal path consults or records into it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoveltyFilter {
     /// Recent trigger types (ring buffer of last N triggers).
@@ -2062,26 +1817,6 @@ impl NoveltyFilter {
         Self {
             recent_triggers: Vec::new(),
             window_size: window_size.max(1),
-        }
-    }
-
-    /// Check if a trigger is novel (not seen recently in the same category).
-    pub fn is_novel(&self, trigger: &AppraisalTrigger) -> bool {
-        let key = format!("{trigger:?}");
-        !self
-            .recent_triggers
-            .iter()
-            .rev()
-            .take(self.window_size)
-            .any(|t| t == &key)
-    }
-
-    /// Record a trigger (call after appraisal fires).
-    pub fn record(&mut self, trigger: &AppraisalTrigger) {
-        let key = format!("{trigger:?}");
-        self.recent_triggers.push(key);
-        if self.recent_triggers.len() > self.window_size * 2 {
-            self.recent_triggers.drain(..self.window_size);
         }
     }
 
@@ -2546,52 +2281,6 @@ impl DaimonState {
             .enforce_active_limit(self.behavioral_phase().max_active_goals());
     }
 
-    /// Appraise an event through the novelty filter (P1-04).
-    ///
-    /// Returns `Some(pad)` if the event was novel and appraisal fired,
-    /// `None` if the novelty filter suppressed it.
-    pub fn appraise_if_novel(&mut self, event: AffectEvent) -> Option<PadVector> {
-        let appraisal = AppraisalResult::from_event(&event, self.state.confidence);
-        if !self.novelty_filter.is_novel(&appraisal.trigger) {
-            tracing::debug!(trigger = ?appraisal.trigger, "novelty filter suppressed appraisal");
-            return None;
-        }
-        self.novelty_filter.record(&appraisal.trigger);
-        Some(self.appraise(event))
-    }
-
-    /// Check whether a specific task is fatigued (P1-05).
-    #[must_use]
-    pub fn is_task_fatigued(&self, task_id: &str) -> bool {
-        self.fatigue_detector.is_fatigued(task_id)
-    }
-
-    /// Record a task failure into the fatigue detector (P1-05).
-    pub fn record_fatigue_failure(&mut self, task_id: &str) {
-        let now = chrono::Utc::now();
-        let entry = self
-            .fatigue_detector
-            .task_failures
-            .entry(task_id.to_string())
-            .or_insert_with(|| FatigueState {
-                consecutive_failures: 0,
-                first_failure_at: now,
-                last_failure_at: now,
-                pleasure_at_start: self.state.pad.pleasure,
-                current_pleasure: self.state.pad.pleasure,
-            });
-        entry.consecutive_failures += 1;
-        entry.last_failure_at = now;
-        entry.current_pleasure = self.state.pad.pleasure;
-        self.autosave();
-    }
-
-    /// Record a task success into the fatigue detector (clear streak).
-    pub fn record_fatigue_success(&mut self, task_id: &str) {
-        self.fatigue_detector.task_failures.remove(task_id);
-        self.autosave();
-    }
-
     /// Construct a state with a custom half-life.
     #[must_use]
     pub fn with_half_life_hours(half_life_hours: f64) -> Self {
@@ -2669,33 +2358,10 @@ impl DaimonState {
             .query(strategy_coords, DEFAULT_SOMATIC_NEIGHBORS)
     }
 
-    /// Record a task outcome into the somatic landscape using the current affect state.
-    pub fn record_somatic_outcome(
-        &mut self,
-        strategy_coords: StrategyCoordinates,
-        episode_hash: ContentHash,
-    ) {
-        let now = Utc::now();
-        self.somatic_landscape.record_outcome(
-            strategy_coords,
-            self.state.pad.pleasure,
-            self.state.pad.arousal,
-            episode_hash,
-            now,
-        );
-        self.autosave();
-    }
-
     /// Record a synthesized somatic marker directly into the landscape.
     pub fn record_somatic_marker(&mut self, marker: SomaticMarker) {
         self.somatic_landscape.record_marker(marker);
         self.autosave();
-    }
-
-    /// Summarize the current somatic landscape for display and telemetry.
-    #[must_use]
-    pub fn somatic_summary(&self) -> SomaticSummary {
-        self.somatic_landscape.summary()
     }
 
     /// Modulate dispatch parameters using both the global affect state and the
@@ -3241,148 +2907,6 @@ pub fn mood_congruent_score(
     // Weighted blend: valence 0.35, arousal 0.15, recency 0.20, relevance 0.30
     let score = 0.35 * valence_match + 0.15 * arousal_match + 0.20 * recency + 0.30 * relevance;
     score.clamp(0.0, 1.0)
-}
-
-// ---------------------------------------------------------------------------
-// DAIM-04: Somatic marker creation from dream replay episodes.
-// ---------------------------------------------------------------------------
-
-/// Create a somatic marker from an emotionally significant episode.
-///
-/// The episode's PAD state is mapped to valence (pleasure) and intensity
-/// (arousal magnitude). Positive markers bias future decisions toward approach;
-/// negative markers bias toward avoidance.
-#[must_use]
-pub fn create_somatic_marker(
-    episode_hash: ContentHash,
-    pad: &PadVector,
-    strategy_coords: StrategyCoordinates,
-) -> SomaticMarker {
-    SomaticMarker {
-        strategy_coords: strategy_coords.clamped(),
-        valence: pad.pleasure.clamp(-1.0, 1.0),
-        intensity: pad.arousal.abs().clamp(0.0, 1.0),
-        episodes: vec![episode_hash],
-        updated_at: Utc::now(),
-    }
-    .clamped()
-}
-
-/// Create somatic markers from a batch of dream replay results.
-///
-/// Only episodes whose PAD signal exceeds the configured intensity and
-/// valence thresholds produce markers; sub-threshold episodes are skipped.
-pub fn create_somatic_markers_from_dreams(
-    dream_results: &[(ContentHash, PadVector, StrategyCoordinates)],
-) -> Vec<SomaticMarker> {
-    dream_results
-        .iter()
-        .filter(|(_, pad, _)| {
-            pad.arousal.abs() >= SOMATIC_EVENT_INTENSITY_THRESHOLD
-                && pad.pleasure.abs() >= SOMATIC_EVENT_VALENCE_THRESHOLD
-        })
-        .map(|(hash, pad, coords)| create_somatic_marker(*hash, pad, *coords))
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// DAIM-05: Full 8D behavioral strategy extraction from PAD octants.
-// ---------------------------------------------------------------------------
-
-/// Behavioral strategy derived from PAD octant mapping.
-///
-/// Each of the eight PAD octants maps to a distinct behavioral approach
-/// that influences agent behavior guidance and prompt composition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BehavioralStrategy {
-    /// (+P, +A, +D) Exuberant: aggressive exploration, high risk tolerance.
-    Exuberant,
-    /// (+P, +A, -D) Dependent: seek guidance, follow proven playbooks.
-    Dependent,
-    /// (+P, -A, +D) Relaxed: consolidate gains, exploit known patterns.
-    Relaxed,
-    /// (+P, -A, -D) Docile: passive acceptance, minimal intervention.
-    Docile,
-    /// (-P, +A, +D) Hostile: forceful correction, escalate resources.
-    Hostile,
-    /// (-P, +A, -D) Anxious: cautious probing, defensive validation.
-    Anxious,
-    /// (-P, -A, +D) Disdainful: selective engagement, skip low-value work.
-    Disdainful,
-    /// (-P, -A, -D) Bored: idle maintenance, background consolidation.
-    Bored,
-}
-
-impl BehavioralStrategy {
-    /// Human-readable guidance text for prompt composition.
-    #[must_use]
-    pub const fn guidance(self) -> &'static str {
-        match self {
-            Self::Exuberant => {
-                "Explore aggressively. Try novel approaches and accept higher risk for potential breakthroughs."
-            }
-            Self::Dependent => {
-                "Seek guidance from existing patterns. Follow proven playbooks and ask for clarification when uncertain."
-            }
-            Self::Relaxed => {
-                "Consolidate recent gains. Exploit known-good patterns rather than exploring new territory."
-            }
-            Self::Docile => {
-                "Make minimal changes. Accept current state and avoid unnecessary intervention."
-            }
-            Self::Hostile => {
-                "Apply forceful correction. Escalate model tier, increase retries, and push through blockers."
-            }
-            Self::Anxious => {
-                "Proceed cautiously. Add extra validation, prefer conservative strategies, and verify assumptions."
-            }
-            Self::Disdainful => {
-                "Be selective. Focus only on high-value tasks and skip marginal work items."
-            }
-            Self::Bored => {
-                "Run background maintenance. Trigger dream cycles, consolidate knowledge, and clean up technical debt."
-            }
-        }
-    }
-
-    /// Map this strategy to a dispatch strategy for the agent loop.
-    #[must_use]
-    pub const fn dispatch_strategy(self) -> DispatchStrategy {
-        match self {
-            Self::Exuberant => DispatchStrategy::Exploratory,
-            Self::Dependent => DispatchStrategy::Conservative,
-            Self::Relaxed => DispatchStrategy::Balanced,
-            Self::Docile => DispatchStrategy::Conservative,
-            Self::Hostile => DispatchStrategy::Escalating,
-            Self::Anxious => DispatchStrategy::Conservative,
-            Self::Disdainful => DispatchStrategy::Balanced,
-            Self::Bored => DispatchStrategy::Proactive,
-        }
-    }
-}
-
-/// Extract the full 8D behavioral strategy from a PAD vector.
-///
-/// Maps the PAD vector's sign pattern to one of eight behavioral strategies,
-/// each derived from the corresponding octant of the PAD space.
-#[must_use]
-pub fn strategy_from_pad(pad: &PadVector) -> BehavioralStrategy {
-    // Treat near-zero values as the positive side (approach default).
-    let positive_pleasure = pad.pleasure >= 0.0;
-    let positive_arousal = pad.arousal >= 0.0;
-    let positive_dominance = pad.dominance >= 0.0;
-
-    match (positive_pleasure, positive_arousal, positive_dominance) {
-        (true, true, true) => BehavioralStrategy::Exuberant,
-        (true, true, false) => BehavioralStrategy::Dependent,
-        (true, false, true) => BehavioralStrategy::Relaxed,
-        (true, false, false) => BehavioralStrategy::Docile,
-        (false, true, true) => BehavioralStrategy::Hostile,
-        (false, true, false) => BehavioralStrategy::Anxious,
-        (false, false, true) => BehavioralStrategy::Disdainful,
-        (false, false, false) => BehavioralStrategy::Bored,
-    }
 }
 
 fn apply_somatic_bias(params: &mut DispatchParams, state: &AffectState, signal: &SomaticSignal) {

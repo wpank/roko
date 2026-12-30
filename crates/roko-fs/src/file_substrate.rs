@@ -117,31 +117,26 @@ impl FileSubstrate {
     /// This is the durable form of [`Store::prune`] — it shrinks the log
     /// file on disk after pruning decayed signals from the in-memory index.
     ///
+    /// The log is replaced atomically and durably
+    /// ([`roko_core::io::atomic_write_bytes_async`]), staged under a name of
+    /// this compaction's own: compactions run without the writer lock, so two
+    /// at once, in this process or another, must not share a staging file.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the temp-file swap fails.
+    /// Returns an error if a signal cannot be encoded or the log cannot be
+    /// replaced.
     pub async fn compact(&self) -> Result<()> {
         let snapshot: Vec<Signal> = self.index.read().values().cloned().collect();
         let log_path = self.log_path();
-        let tmp_path = self.root.join("signals.jsonl.tmp");
 
-        {
-            let mut tmp = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&tmp_path)
-                .await?;
-            for sig in &snapshot {
-                let line = serde_json::to_string(sig).map_err(RokoError::body_encode)?;
-                tmp.write_all(line.as_bytes()).await?;
-                tmp.write_all(b"\n").await?;
-            }
-            tmp.flush().await?;
-            tmp.sync_all().await?;
+        let mut rows = Vec::new();
+        for sig in &snapshot {
+            let line = serde_json::to_string(sig).map_err(RokoError::body_encode)?;
+            rows.extend_from_slice(line.as_bytes());
+            rows.push(b'\n');
         }
-
-        fs::rename(&tmp_path, &log_path).await?;
+        roko_core::io::atomic_write_bytes_async(&log_path, &rows).await?;
 
         // Re-open the log writer to point at the compacted file.
         let new_writer = OpenOptions::new()
@@ -644,8 +639,15 @@ mod tests {
         sub.put(sig(Kind::Task, "keep_me", 0)).await.unwrap();
         sub.compact().await.unwrap();
 
-        // Still queryable after compaction.
+        // Still queryable after compaction, and no staging file is left.
         assert_eq!(sub.len().await.unwrap(), 1);
+        let staged: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(staged.is_empty(), "staging files left: {staged:?}");
 
         // Still queryable after restart.
         drop(sub);

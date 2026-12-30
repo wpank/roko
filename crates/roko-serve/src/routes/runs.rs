@@ -325,21 +325,27 @@ pub(super) async fn summarize_run(state: &Arc<AppState>, run_id: &str) -> Result
     // gap-0af587: the tasks the gaming screen left unverified, and why.
     let workdir = state.workdir.clone();
     let io_run_id = run_id.to_string();
-    let (rungs, checkout_written, gaming_flagged) = blocking_io(move || {
+    let (rungs, checkout_written, gaming_flagged, priced_as) = blocking_io(move || {
         let layout = roko_fs::RokoLayout::for_project(&workdir);
         let dir = layout.runs_dir().join(&io_run_id);
         let records = roko_learn::telemetry::report::RunRecords::load(&dir).unwrap_or_default();
+        let costs = layout.learn_dir().join("costs.jsonl");
         // A rung's refused calls count on it (gap-5cfa9c).
         Ok((
             roko_learn::telemetry::rung_stats::RungReport::of_with_costs(
                 std::slice::from_ref(&records),
-                &layout.learn_dir().join("costs.jsonl"),
+                &costs,
             ),
             records.checkout_writes(),
             records.gaming_flags(),
+            roko_learn::costs_log::run_priced_as(&costs, &io_run_id),
         ))
     })
     .await?;
+    // gap-fc9855: the models whose rates estimated some of the run's calls,
+    // on models roko has no price for (SL-02): its `cost_usd` includes
+    // estimates when this names any, and is the same number either way.
+    summary["cost_priced_as"] = json!(priced_as);
     summary["rungs"] = json!(rungs.rows);
     summary["misordered"] = json!(rungs.misordered.map(|misorder| misorder.line));
     summary["checkout_written"] = json!(checkout_written);
@@ -2694,8 +2700,9 @@ fn run_summary(
     // of each (bug-390e4b).
     let mut provider_exhausted = BTreeMap::<String, Value>::new();
     // What earlier processes of the run spent, by plan, the latest each plan
-    // said as it resumed (bug-b7f6a8).
+    // said as it resumed (bug-b7f6a8), and how long they ran (gap-2cd0ec).
     let mut carried = BTreeMap::<String, f64>::new();
+    let mut carried_ms = BTreeMap::<String, u64>::new();
     for (place, item) in events.iter().enumerate() {
         let value = &item.value;
         let kind = event_type(value).unwrap_or_default();
@@ -2703,6 +2710,7 @@ fn run_summary(
             && let Some(carried_usd) = decimal(value, "carried_usd")
         {
             let plan_id = event_plan_id(value).unwrap_or_default().to_string();
+            carried_ms.insert(plan_id.clone(), numeric(value, "carried_ms").unwrap_or(0));
             carried.insert(plan_id, carried_usd);
         }
         if kind == "provider_exhausted" {
@@ -2986,6 +2994,11 @@ fn run_summary(
         // (bug-b7f6a8). Summed from 0.0: an empty f64 sum is -0.0
         // (bug-f6cd5a).
         "carried_usd": carried.values().fold(0.0, |total, usd| total + usd),
+        // How long those processes ran, which the run's TIME adds to this
+        // one's (gap-2cd0ec, the design system's §4.8): the most any plan
+        // it resumed carried, as a run's plans run side by side; 0 when it
+        // resumed none.
+        "carried_ms": carried_ms.values().copied().max().unwrap_or(0),
         "tasks": {
             "total": tasks.len(),
             "passed": passed,
@@ -4008,6 +4021,7 @@ mod tests {
             DashboardEvent::BudgetCarried {
                 plan_id: "p1".into(),
                 carried_usd: 0.5,
+                carried_ms: 0,
                 settled_usd: 0.0,
                 ceiling_usd: None,
                 detail: String::new(),
@@ -4732,14 +4746,14 @@ mod tests {
         let index = |run_id: &str| {
             roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), run_id).unwrap()
         };
-        let carried = |plan_id: &str, usd: f64| json!({"type":"budget_carried","run_id":"r1","timestamp_ms":2,"plan_id":plan_id,"carried_usd":usd,"settled_usd":0.0});
+        let carried = |plan_id: &str, usd: f64, ms: u64| json!({"type":"budget_carried","run_id":"r1","timestamp_ms":2,"plan_id":plan_id,"carried_usd":usd,"carried_ms":ms,"settled_usd":0.0});
         write_rows(
             &index("r1"),
             &[
                 json!({"type":"run.started","run_id":"r1","timestamp_ms":1}),
-                carried("p1", 0.5),
-                carried("p2", 0.125),
-                carried("p1", 0.25),
+                carried("p1", 0.5, 30_000),
+                carried("p2", 0.125, 711_416),
+                carried("p1", 0.25, 60_000),
                 json!({"type":"run.completed","run_id":"r1","timestamp_ms":5,"outcome":"succeeded","total_cost_usd":0.05}),
             ],
         );
@@ -4750,7 +4764,10 @@ mod tests {
                 json!({"type":"run.completed","run_id":"r2","timestamp_ms":5,"outcome":"succeeded","total_cost_usd":0.05}),
             ],
         );
-        for (run_id, carried_usd) in [("r1", "0.375"), ("r2", "0.0")] {
+        // gap-2cd0ec: the run time its plans carried, which a host adds to
+        // the run's own: the most any plan carried, since they ran side by
+        // side, and 0 for a run that resumed nothing.
+        for (run_id, carried_usd, carried_ms) in [("r1", "0.375", 711_416), ("r2", "0.0", 0)] {
             let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path(run_id.into()))
                 .await
                 .unwrap();
@@ -4758,6 +4775,7 @@ mod tests {
             // As a host reads it: a run that carried nothing says 0.0, with
             // no sign (bug-f6cd5a).
             assert_eq!(summary["carried_usd"].to_string(), carried_usd, "{summary}");
+            assert_eq!(summary["carried_ms"], carried_ms, "{summary}");
         }
     }
 
@@ -5459,6 +5477,58 @@ mod tests {
         assert_eq!(slow[0]["rung"], "mid", "{summary}");
         assert_eq!(slow[0]["reason"], "time_bound", "{summary}");
         assert_eq!(slow[0]["bound_secs"], 900, "{summary}");
+        assert_eq!(summary["cost_priced_as"], json!([]), "{summary}");
+    }
+
+    /// gap-fc9855: a run some of whose calls were on a model roko has no
+    /// price for, counted at the fallback rate, says so in its summary:
+    /// `cost_priced_as` names the model whose rates estimated them, once,
+    /// whatever another run's rows say. Its `cost_usd` is unchanged.
+    #[tokio::test]
+    async fn run_summary_names_the_rates_that_estimated_its_spend() {
+        use roko_learn::telemetry::records::AttemptKey;
+
+        let dir = tempfile::tempdir().unwrap();
+        let deploy_backend = Arc::from(
+            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let state = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                roko_core::config::schema::RokoConfig::default(),
+                deploy_backend,
+            )
+            .expect("AppState::new"),
+        );
+        let index =
+            roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), "r9").unwrap();
+        write_rows(
+            &index,
+            &[
+                json!({"type":"run.started","run_id":"r9","timestamp_ms":1,"plan_id":"p1"}),
+                json!({"type":"run.completed","run_id":"r9","timestamp_ms":3,"outcome":"succeeded","total_cost_usd":0.6}),
+            ],
+        );
+        let key = |run: &str, task: &str| AttemptKey::new(run, "p1", task, 1).attempt_key();
+        write_rows(
+            &state.layout.learn_dir().join("costs.jsonl"),
+            &[
+                json!({"attempt_key": key("r9", "T1"), "role": "implementer", "model": "local-model", "cost_usd": 0.035, "priced": true, "priced_as": "claude-fable-5-1"}),
+                json!({"attempt_key": key("r9", "T2"), "role": "implementer", "model": "local-model", "cost_usd": 0.02, "priced": true, "priced_as": "claude-fable-5-1"}),
+                json!({"attempt_key": key("r9", "T3"), "role": "implementer", "model": "glm-4.7", "cost_usd": 0.01, "priced": true}),
+                json!({"attempt_key": key("r1", "T1"), "role": "implementer", "model": "other-model", "cost_usd": 0.5, "priced": true, "priced_as": "gpt-5.5"}),
+            ],
+        );
+
+        let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path("r9".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            summary["cost_priced_as"],
+            json!(["claude-fable-5-1"]),
+            "{summary}"
+        );
     }
 
     /// bug-74164c: a plan that did not finish delivered only its verified tasks, so

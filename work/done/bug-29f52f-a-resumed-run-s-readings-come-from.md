@@ -2,16 +2,16 @@
 id = "bug-29f52f"
 kind = "bug"
 title = "A resumed run's readings come from its first part only: plan status's TIME is the first invocation's run_completed (phase 6: 11m 51s of three parts), and a resume's plan check and live spend are in the event index of its serve run id, which nothing on disk links to the run"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-11-13
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "502060c9b"
 source = "round v8 lead, on gap-9bfb4e's phase 6 reading (6/6 tasks · 11m 51s · $5.77 · 7/7 checks)"
 discovered_from = "agent:team-lead (round v8)"
 anchors = ["crates/roko-cli/src/commands/diagnose.rs::RunIndex", "crates/roko-cli/src/commands/diagnose.rs::run_readings", "crates/roko-learn/src/telemetry/records.rs::RunInvocation"]
@@ -19,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["gap-9bfb4e", "gap-1ac9eb", "
 
 [[verify]]
 command = "grep -rqw 'fn a_resumed_runs_time_counts_every_part' crates/roko-cli/src && cargo test -p roko-cli --lib a_resumed_runs_time_counts_every_part"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:38:02Z"
+commit = "502060c9b"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-30T13:39:39Z"
+forced = false
+evidence = "A resumed run TIME is the sum of its parts: each invocation records its run time (RunPart in roko-cli graph_execution/run_manifest.rs ends each part with the run_completed duration_ms) and RunProvenanceManifest::run_time_ms (roko-learn telemetry/manifest.rs) adds them, the running part counted to now. roko plan status and roko diagnose read TIME from it (diagnose.rs run_readings) and read the plan check row from the latest part index (index_run_id). a_resumed_runs_time_counts_every_part was red on main (3/3 tasks 11m 51s for phase 6 shape; no plan check row for a running serve resume) and passes (39m 34s; the row reads checking). Full roko-cli suite 4433 passed; roko-learn, roko-core, roko-serve suites pass."
 +++
 
 ## Problem
@@ -68,3 +79,13 @@ A resumed run's TIME counts every part. While a resume runs, its plan check row 
 is to be written with the fix (no fix this round, the lead's call).
 
 2026-12-22 sweep (main 0fce7fe60): the live spend part is fixed (8aba09b6b, bug-80c642: run_readings reads SPENT from the checkpoint). What remains: TIME is still one index's last run_completed.duration_ms (diagnose.rs run_readings, RunIndex::read reads only the checkpoint run id's index; within one index a resume resets it to the last part), so a resumed run's TIME is not the sum of its parts; a serve resume's plan check row is in the index of its own run id, which RunInvocation (records.rs:1864) still does not name (gap-1ac9eb, gap-2cd0ec open).
+
+2026-12-30 (work/r4-resume-time): fixed with gap-1ac9eb and gap-2cd0ec. Each invocation is a part of the run and
+records its run time: the process's run starts a part (`graph_execution::run_manifest::RunPart`) at the instant its
+`run_completed.duration_ms` counts from, records it in the manifest with the index its events go to, and ends it with
+that same `duration_ms`. `roko plan status` (diagnose.rs `run_readings`) reads TIME from the manifest
+(`RunProvenanceManifest::run_time_ms`: the ended parts' run times plus the running part's time since roko accepted it),
+and reads the plan check row from the latest part's own index (`index_run_id`), the resume's serve run id. A manifest
+written before parts recorded their run time still reads TIME from its latest part's index, as before. §4.8 already
+says TIME is the sum of the parts. Test: `a_resumed_runs_time_counts_every_part` (red first: `11m 51s` for phase 6's
+shape, now `39m 34s`; the running resume's plan check row was missing).

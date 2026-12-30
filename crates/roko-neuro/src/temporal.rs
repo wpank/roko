@@ -432,46 +432,6 @@ impl TemporalIndex {
         ids
     }
 
-    /// Find entries having `relation` from `entry_id` to the result entry.
-    #[must_use]
-    pub fn query_related(&self, entry_id: &str, relation: AllenRelation) -> Vec<String> {
-        let Some(interval) = self.entries.get(entry_id) else {
-            return Vec::new();
-        };
-        let mut ids = self
-            .entries
-            .iter()
-            .filter(|(id, other)| {
-                id.as_str() != entry_id && interval.allen_relation(other) == relation
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        ids.sort();
-        ids
-    }
-
-    /// Find older/overlapping entries superseded by `entry_id`.
-    #[must_use]
-    pub fn find_superseded(&self, entry_id: &str) -> Vec<String> {
-        let Some(interval) = self.entries.get(entry_id) else {
-            return Vec::new();
-        };
-        let mut ids = self
-            .entries
-            .iter()
-            .filter(|(id, other)| {
-                id.as_str() != entry_id
-                    && matches!(
-                        other.allen_relation(interval),
-                        AllenRelation::Before | AllenRelation::Meets | AllenRelation::Overlaps
-                    )
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        ids.sort();
-        ids
-    }
-
     /// Find all entries whose validity interval contains the given timestamp.
     #[must_use]
     pub fn entries_at(&self, timestamp: i64) -> Vec<&str> {

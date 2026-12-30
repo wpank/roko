@@ -375,15 +375,6 @@ impl ConnectorRuntime {
         })
     }
 
-    /// Execute an immediate real transport health check.
-    pub async fn refresh_health(&self, name: &str) -> Result<ConnectorRuntimeStatus> {
-        let entry = self.entry(name).await?;
-        let health = probe_health(&entry).await;
-        set_state_after_probe(&entry, &health).await;
-        update_canonical(&self.registry, &entry, health, None, false).await;
-        self.status(name).await
-    }
-
     /// Reset the retry budget and reconnect an existing transport.
     pub async fn restart(&self, name: &str) -> Result<ConnectorRuntimeStatus> {
         let _lifecycle = self.lifecycle.lock().await;

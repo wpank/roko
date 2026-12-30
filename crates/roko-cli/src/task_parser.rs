@@ -8,8 +8,6 @@
 //! to select models, assemble context, and verify results.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use crate::task_accept::TaskAccept;
@@ -1819,28 +1817,14 @@ impl TasksFile {
         };
     }
 
-    /// Atomically write this [`TasksFile`] to `path` using a tmp-then-rename
-    /// strategy so a crash mid-write does not corrupt the plan file.
+    /// Write this [`TasksFile`] to `path`, atomically and durably
+    /// ([`roko_core::io::atomic_write_bytes`]): a crash mid-write does not
+    /// corrupt the plan file, and another writer of it, such as the plan
+    /// editor's save, never shares its staging file.
     pub fn write(&self, path: &Path) -> Result<()> {
         let serialized = toml::to_string_pretty(self).context("serialize TasksFile to TOML")?;
-
-        let parent = path
-            .parent()
-            .with_context(|| format!("no parent directory for {}", path.display()))?;
-
-        // Write to a sibling tmp file, then rename for crash safety.
-        let tmp_path = parent.join(".tasks.toml.tmp");
-        {
-            let mut f = fs::File::create(&tmp_path)
-                .with_context(|| format!("create tmp file {}", tmp_path.display()))?;
-            f.write_all(serialized.as_bytes())
-                .with_context(|| format!("write tmp file {}", tmp_path.display()))?;
-            f.flush()
-                .with_context(|| format!("flush tmp file {}", tmp_path.display()))?;
-        }
-        fs::rename(&tmp_path, path)
-            .with_context(|| format!("rename {} -> {}", tmp_path.display(), path.display()))?;
-        Ok(())
+        roko_core::io::atomic_write_bytes(path, serialized.as_bytes())
+            .with_context(|| format!("write {}", path.display()))
     }
 }
 
@@ -3915,12 +3899,15 @@ depends_on = ["T2"]
         });
         tasks.write(&path).expect("write should succeed");
 
-        // Verify the file was created and the tmp file was cleaned up.
+        // The file was created and no staging file was left behind.
         assert!(path.exists(), "tasks.toml should exist");
-        assert!(
-            !dir.path().join(".tasks.toml.tmp").exists(),
-            "tmp file should be cleaned up after rename"
-        );
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging files left: {leftovers:?}");
 
         // Parse the written file back and verify the mutation persisted.
         let reloaded = TasksFile::parse(&path).expect("parse round-trip");
@@ -3928,6 +3915,28 @@ depends_on = ["T2"]
         assert_eq!(t1.status, "done");
         assert_eq!(reloaded.meta.done, 2); // T1 + T3
         fs::remove_dir_all(dir).ok();
+    }
+
+    /// bug-8c6119: `write` stages the file under a name of its own, so
+    /// another writer's half-written stage of the same `tasks.toml` (one left
+    /// at the name it once shared with the plan editor's save) is neither
+    /// overwritten nor renamed into place.
+    #[test]
+    fn writing_leaves_another_writers_staging_file_alone() {
+        const ANOTHER_WRITERS_STAGE: &str = ".tasks.toml.tmp";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tasks.toml");
+        let staged = dir.path().join(ANOTHER_WRITERS_STAGE);
+        std::fs::write(&staged, "[meta]\nplan = \"half-writ").expect("plant a stage");
+        let tasks = TasksFile::parse_str(MUTATION_TEST_TASKS).unwrap();
+
+        tasks.write(&path).expect("write should succeed");
+
+        assert_eq!(TasksFile::parse(&path).expect("parse").tasks.len(), 3);
+        assert_eq!(
+            std::fs::read_to_string(&staged).expect("the stage stays"),
+            "[meta]\nplan = \"half-writ"
+        );
     }
 
     fn caps(read: bool, write: bool, execute: bool) -> RoleCapabilities {

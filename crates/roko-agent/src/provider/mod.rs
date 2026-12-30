@@ -93,6 +93,7 @@ pub use cerebras::CerebrasAdapter;
 pub use claude_cli::{ClaudeCliAdapter, CodexCliAdapter};
 pub use contract_support::{
     ContractEnforcement, ContractRestriction, Unenforced, searches_the_web, unenforced_restriction,
+    web_search_refusal,
 };
 pub use cursor_acp::CursorAcpAdapter;
 pub use cursor_cli::CursorCliAdapter;

@@ -81,6 +81,7 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState {
       finishedAtMs: p.finished_at_ms ?? null,
       costUsd: p.cost_usd ?? 0,
       ...(p.carried_usd ? { carriedUsd: p.carried_usd } : {}),
+      ...(p.carried_ms ? { carriedMs: p.carried_ms } : {}),
       ...(p.live_tries ? { liveTries: liveTriesOf(p.live_tries) } : {}),
       planChecks: (p.plan_checks ?? []).map((c) => ({
         step: c.step,

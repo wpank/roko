@@ -146,9 +146,11 @@ pub fn validate_plan_source(
 ///
 /// Validation is performed by [`validate_plan_source`].  On any validation
 /// error the report is returned and the file at `tasks_path` is left
-/// completely untouched.  On success the text is written exactly as given
-/// using a tmp-file-then-rename strategy so a crash mid-write cannot corrupt
-/// the plan file.
+/// completely untouched.  On success the text is written exactly as given,
+/// atomically and durably ([`roko_core::io::atomic_write_bytes`]): a crash
+/// mid-write cannot corrupt the plan file, and another writer of it, such as
+/// [`TasksFile::write`](crate::task_parser::TasksFile::write), never shares
+/// its staging file.
 pub fn save_plan_source(
     workdir: &Path,
     tasks_path: &Path,
@@ -163,14 +165,8 @@ pub fn save_plan_source(
         return Ok(report);
     }
 
-    // Atomically write via a sibling temp file then rename.
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create directory {}", parent.display()))?;
-    let tmp_path = parent.join(".tasks.toml.tmp");
-    std::fs::write(&tmp_path, toml)
-        .with_context(|| format!("write temp file {}", tmp_path.display()))?;
-    std::fs::rename(&tmp_path, tasks_path)
-        .with_context(|| format!("rename {} -> {}", tmp_path.display(), tasks_path.display()))?;
+    roko_core::io::atomic_write_bytes(tasks_path, toml.as_bytes())
+        .with_context(|| format!("write {}", tasks_path.display()))?;
 
     Ok(report)
 }
@@ -1053,6 +1049,32 @@ fail_msg = "must pass"
 
         let saved = std::fs::read_to_string(&tasks_path).unwrap();
         assert_eq!(saved, toml, "saved file must be byte-identical to input");
+    }
+
+    /// bug-8c6119: the editor's save stages the plan under a name of its own,
+    /// so another writer's half-written stage of the same `tasks.toml` (one
+    /// left at the name both writers once shared) is neither overwritten nor
+    /// renamed into place.
+    #[test]
+    fn saving_a_plan_leaves_another_writers_staging_file_alone() {
+        const ANOTHER_WRITERS_STAGE: &str = ".tasks.toml.tmp";
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path().join("workspace");
+        let plan_dir = workdir.join("plans").join("my-plan");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        let tasks_path = plan_dir.join("tasks.toml");
+        let staged = plan_dir.join(ANOTHER_WRITERS_STAGE);
+        std::fs::write(&staged, "[meta]\nplan = \"half-writ").unwrap();
+        let toml = minimal_valid_toml("my-plan");
+
+        let report = save_plan_source(&workdir, &tasks_path, &toml, &empty_models()).unwrap();
+
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert_eq!(std::fs::read_to_string(&tasks_path).unwrap(), toml);
+        assert_eq!(
+            std::fs::read_to_string(&staged).unwrap(),
+            "[meta]\nplan = \"half-writ"
+        );
     }
 
     /// An unknown dependency gives an error naming that task; the file is untouched.

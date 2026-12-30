@@ -220,7 +220,7 @@ maximum of 2 times. After 2 failures, it is permanently marked as requiring huma
 intervention.
 
 ```
-MAX_PLAN_FAILURES (2) x MAX_ITERATION_LOOP (3) = 6 max attempts ever
+MAX_PLAN_FAILURES (2) x MAX_IMPLEMENTER_ATTEMPTS (3) = 6 max attempts ever
 ```
 
 This prevents infinite retry loops (max 2 failures), token burn on doomed plans (6

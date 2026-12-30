@@ -127,16 +127,6 @@ impl PartialOrd for FinalityLevel {
     }
 }
 
-/// Origin contributing facts to a merged agent discovery view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentDiscoverySource {
-    Relay,
-    A2A,
-    Chain,
-    Deployment,
-}
-
 /// Hosting environment for a directly reachable agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

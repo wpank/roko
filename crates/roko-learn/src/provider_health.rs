@@ -396,26 +396,6 @@ impl ProviderHealth {
         self.recent_outcomes.clear();
     }
 
-    /// P3-09: Record a failure with associated cost attribution.
-    ///
-    /// Delegates to [`Self::record_failure`] and adds the cost to `wasted_cost_usd`.
-    pub fn record_failure_with_cost(&mut self, error: ErrorClass, now_ms: i64, cost_usd: f64) {
-        self.record_failure(error, now_ms);
-        self.wasted_cost_usd += cost_usd;
-    }
-
-    /// P3-09: Ratio of wasted cost to an estimated total spend.
-    ///
-    /// Returns `0.0` when `total_spend_usd` is zero.
-    #[must_use]
-    pub fn wasted_cost_ratio(&self, total_spend_usd: f64) -> f64 {
-        if total_spend_usd <= 0.0 {
-            0.0
-        } else {
-            (self.wasted_cost_usd / total_spend_usd).min(1.0)
-        }
-    }
-
     /// Return whether the provider can receive a request at `now_ms`.
     ///
     /// When an open circuit's cooldown expires, the state advances to

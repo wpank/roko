@@ -79,15 +79,6 @@ impl CodingOracle {
         history.push_back(record);
     }
 
-    /// Record a complexity delta observation.
-    pub fn observe_complexity(&self, delta: f64) {
-        let mut history = self.complexity_history.write();
-        if history.len() >= self.max_history {
-            history.pop_front();
-        }
-        history.push_back(delta);
-    }
-
     /// Predict build time based on trend analysis.
     fn predict_build_time(&self) -> (f64, f64) {
         let history = self.build_history.read();

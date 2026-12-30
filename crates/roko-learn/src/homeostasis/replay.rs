@@ -466,13 +466,6 @@ impl Evaluator {
         }
     }
 
-    /// The evaluator with M3's predictions, for A3-gated and A3-mis.
-    #[must_use]
-    pub fn with_predictions(mut self, predictions: Box<dyn Predictions>) -> Self {
-        self.predictions = Some(predictions);
-        self
-    }
-
     /// The evaluator with `config`'s controller constants; the mode stays
     /// `on`.
     #[must_use]

@@ -32,8 +32,8 @@ pub use hypnagogia::{
     DaliInterrupt, ExecutiveLoosener, HomuncularObserver, HypnagogiaEngine, ThalamicGate,
 };
 pub use imagination::{
-    CausalModel, CounterfactualQuery, ImaginationMode, ImaginationOutcome, counterfactual_episode,
-    imagine, synthesize_hypotheses,
+    CausalModel, CounterfactualQuery, ImaginationMode, ImaginationOutcome, imagine,
+    synthesize_hypotheses,
 };
 pub use replay::{
     DreamReplayBatch, DreamReplayMode, DreamReplayPolicy, MattarDawConfig, ReplayUtility,
@@ -46,7 +46,7 @@ pub use routing_advice::{
     relevant_pattern_summaries, save_dream_routing_advice,
 };
 pub use runner::{
-    BusPulseTriggerConfig, DREAM_ROLE, DreamAgentConfig, DreamBudget, DreamConfig, DreamEngine,
+    BusPulseTriggerConfig, DREAM_ROLE, DreamAgentConfig, DreamBudget, DreamEngine,
     DreamHeartbeatPolicy, DreamHeartbeatReport, DreamLoopConfig, DreamReport, DreamRunner,
     DreamRuntimeControls, DreamSchedulePolicy, DreamSkipped, DreamTrigger, Episode, Insight,
     IntensiveMode, PlanCompletionTriggerPolicy, build_dream_review_dispatcher,

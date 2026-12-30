@@ -483,31 +483,10 @@ impl StateHub {
     }
 
     /// Whether the hub appends the events it publishes to an on-disk event
-    /// log itself ([`Self::with_event_log`], [`Self::enable_event_log`]).
+    /// log itself ([`Self::with_event_log`]).
     #[must_use]
     pub fn persists_events(&self) -> bool {
         self.event_log.is_some()
-    }
-
-    /// Enable event log persistence on an existing hub.
-    pub fn enable_event_log(&mut self, log_path: &Path) {
-        match EventLog::open(log_path, EVENT_LOG_MAX_LINES) {
-            Ok(log) => self.event_log = Some(log),
-            Err(e) => tracing::warn!(
-                path = %log_path.display(),
-                error = %e,
-                "failed to open event log"
-            ),
-        }
-        let projection_history_path = projection_history_log_path(log_path);
-        match EventLog::open(&projection_history_path, EVENT_LOG_MAX_LINES) {
-            Ok(log) => self.projection_history_log = Some(log),
-            Err(error) => tracing::warn!(
-                path = %projection_history_path.display(),
-                %error,
-                "failed to open projection history log"
-            ),
-        }
     }
 
     /// Wait at most `wait` until the lines of the events published (and
@@ -565,18 +544,6 @@ impl StateHub {
         for (line, event) in events {
             queue_line(self.event_log.as_ref(), line);
             self.event_bus.emit(event);
-        }
-    }
-
-    /// Publish a [`CoreEvent`] (= [`RuntimeEvent`]) by translating it to zero
-    /// or more [`DashboardEvent`]s using the canonical bridge mapping.
-    ///
-    /// Delegates to [`publish_batch`] after translation so snapshot updates
-    /// and broadcasts are atomic.
-    pub fn publish_core_event(&self, event: &roko_core::RuntimeEvent) {
-        let events = roko_core::core_event::core_event_to_dashboard_events(event);
-        if !events.is_empty() {
-            self.publish_batch(events);
         }
     }
 
@@ -969,42 +936,6 @@ impl StateHubSender {
         }
         queue_line(self.event_log.as_ref(), line);
         self.bus_sender.emit(event)
-    }
-
-    /// Publish a [`CoreEvent`] (= [`RuntimeEvent`]) by translating it to zero
-    /// or more [`DashboardEvent`]s and publishing each one through the hub.
-    ///
-    /// This is the bridge between [`CoreEvent`] producers (Graph engine,
-    /// runner, ACP) and the `DashboardEvent`-consuming StateHub.  Uses the
-    /// canonical mapping from [`roko_core::core_event::core_event_to_dashboard_events`].
-    pub fn publish_core_event(&self, event: &roko_core::RuntimeEvent) {
-        let events = roko_core::core_event::core_event_to_dashboard_events(event)
-            .into_iter()
-            .map(|event| (log_line(self.event_log.as_ref(), &event), event))
-            .collect::<Vec<_>>();
-        if !events.is_empty() {
-            let _publish = self
-                .publish_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.snapshot_tx.send_modify(|snap| {
-                for (_, ev) in &events {
-                    snap.apply(ev);
-                }
-            });
-            {
-                let mut provenance = self
-                    .provenance
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                provenance.live_events_applied = true;
-                provenance.revision = provenance.revision.saturating_add(1);
-            }
-            for (line, ev) in events {
-                queue_line(self.event_log.as_ref(), line);
-                self.bus_sender.emit(ev);
-            }
-        }
     }
 
     /// Replace one projection's current value and advance its version.

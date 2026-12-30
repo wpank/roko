@@ -128,36 +128,6 @@ impl CFactorGovernance {
         self.snapshots.push_back(cfactor);
     }
 
-    /// Linear endpoint trend for one agent over snapshots where it appears.
-    #[must_use]
-    pub fn agent_trend(&self, agent_id: &str) -> Option<f64> {
-        let values = self
-            .snapshots
-            .iter()
-            .filter_map(|snapshot| snapshot.agent_contribution(agent_id))
-            .map(|contribution| contribution.contribution_score)
-            .collect::<Vec<_>>();
-        (values.len() >= 2).then(|| values[values.len() - 1] - values[0])
-    }
-
-    /// P3-03: Returns `true` when the most recent `n` snapshots show a
-    /// monotonically declining overall score.
-    #[must_use]
-    pub fn is_declining_streak(&self, n: usize) -> bool {
-        if self.snapshots.len() < n {
-            return false;
-        }
-        let recent: Vec<f64> = self
-            .snapshots
-            .iter()
-            .rev()
-            .take(n)
-            .map(|s| s.overall)
-            .collect();
-        // Check monotonic decline (most recent first, so reversed order).
-        recent.windows(2).all(|w| w[0] < w[1])
-    }
-
     /// Compute non-binding recommendations from sustained evidence.
     #[must_use]
     pub fn recommendations(&self) -> Vec<CFactorRecommendation> {

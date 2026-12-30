@@ -48,15 +48,6 @@ impl Query {
         }
     }
 
-    /// Query for any of several kinds.
-    #[must_use]
-    pub fn of_kinds(kinds: impl IntoIterator<Item = Kind>) -> Self {
-        Self {
-            kinds: Some(kinds.into_iter().collect()),
-            ..Default::default()
-        }
-    }
-
     /// Filter to signals with this author.
     #[must_use]
     pub fn with_author(mut self, author: impl Into<String>) -> Self {
@@ -152,13 +143,6 @@ impl Budget {
     #[must_use]
     pub const fn with_max_bytes(mut self, n: usize) -> Self {
         self.max_bytes = Some(n);
-        self
-    }
-
-    /// Set a wall-clock millisecond cap.
-    #[must_use]
-    pub const fn with_max_wall_ms(mut self, ms: u64) -> Self {
-        self.max_wall_ms = Some(ms);
         self
     }
 

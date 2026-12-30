@@ -1,11 +1,11 @@
 # 32-deployment/06 -- Daemon Mode: systemd (Linux)
 
 > systemd user unit file, restart policies, journal integration,
-> watchdog, security hardening, lingering, and differences from macOS.
+> security hardening, lingering, and differences from macOS.
 
 **Parent:** [32-DEPLOYMENT](../../32-DEPLOYMENT.md)
 
-**Source:** `crates/roko-cli/src/commands/daemon.rs`
+**Source:** `crates/roko-cli/src/daemon.rs`, `crates/roko-cli/src/daemon/systemd.rs`
 
 ---
 
@@ -19,15 +19,13 @@ Unix socket, and event streaming. The difference is the service manager
 The `roko daemon` subcommand detects the platform at runtime:
 
 ```rust
-fn daemon_install(config: &DaemonConfig) -> Result<()> {
+pub fn daemon_install(workdir: &Path, port: u16) -> Result<()> {
+    let project = workdir.canonicalize()?;
     #[cfg(target_os = "macos")]
-    return install_launchd(config);
-
+    return daemon_install_launchd(&project, port);
     #[cfg(target_os = "linux")]
-    return install_systemd(config);
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    anyhow::bail!("Daemon mode requires macOS (launchd) or Linux (systemd)");
+    return systemd::install_systemd(&project, port);
+    // other hosts: an error
 }
 ```
 
@@ -35,20 +33,23 @@ fn daemon_install(config: &DaemonConfig) -> Result<()> {
 
 ## 2. systemd Unit File
 
-The generated unit lives at `~/.config/systemd/user/roko.service`. It
-uses the user-level systemd instance (no root required).
+The daemon serves one workspace, so the unit is per project (bug-6d651d):
+`~/.config/systemd/user/roko-serve-<id>.service`, where `<id>` is the first
+12 hex digits of the sha256 of the project's path
+(`daemon::project_service_id`). It uses the user-level systemd instance (no
+root required).
 
 ```ini
 [Unit]
-Description=Roko cognitive agent daemon
+Description=roko daemon for /home/USER/work/my-project
 Documentation=https://github.com/nunchi/roko
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/home/USER/.cargo/bin/roko daemon run \
-    --socket %t/roko-daemon.sock
+ExecStart=/home/USER/.cargo/bin/roko --workdir /home/USER/work/my-project daemon start --foreground --port 6677
+WorkingDirectory=/home/USER/work/my-project
 
 Restart=on-failure
 RestartSec=10
@@ -57,22 +58,21 @@ RestartSteps=5
 
 Environment=RUST_LOG=info
 Environment=HOME=/home/USER
-EnvironmentFile=-%h/.config/roko/daemon.env
+EnvironmentFile=-/home/USER/.roko/daemon.env
 
 LimitNOFILE=4096
 
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.roko %h/.local/state/roko %h/.config/roko
+ReadWritePaths=/home/USER/work/my-project /home/USER/.roko /home/USER/.local/state/roko
 PrivateTmp=true
-
-WorkingDirectory=%h
-WatchdogSec=60
 
 [Install]
 WantedBy=default.target
 ```
+
+A project path with a space is quoted on `ExecStart` and `ReadWritePaths`.
 
 ---
 
@@ -85,9 +85,8 @@ WantedBy=default.target
 | `RestartSec=10` | Initial backoff delay | Prevents restart storms |
 | `RestartMaxDelaySec=300` | 5-minute cap on backoff | Bounded recovery time |
 | `RestartSteps=5` | 5 steps from 10s to 300s | Exponential backoff |
-| `%t/roko-daemon.sock` | XDG_RUNTIME_DIR socket | Per-user, tmpfs, auto-cleaned |
 | `EnvironmentFile=-` | `-` prefix = ignore if missing | Optional daemon.env |
-| `WatchdogSec=60` | Ping every 60s or killed | Detects hung daemon |
+| (no `WatchdogSec`) | The daemon sends no `sd_notify` pings | A watchdog nobody feeds kills the service every interval |
 
 ### Security Hardening
 
@@ -95,7 +94,7 @@ WantedBy=default.target
 - `ProtectSystem=strict` -- mounts entire filesystem read-only except
   explicitly allowed paths
 - `ProtectHome=read-only` -- read-only home directory
-- `ReadWritePaths=...` -- write access only to Roko state directories
+- `ReadWritePaths=...` -- write access only to the project and Roko's state directories
 - `PrivateTmp=true` -- private /tmp namespace
 
 ### Unit File Generation
@@ -145,26 +144,17 @@ file does not exist.
 ### Install and Enable
 
 ```bash
-$ roko daemon install
-
-[1/4] Generating systemd unit file...
-[2/4] Writing to ~/.config/systemd/user/roko.service
-[3/4] Enabling service (systemctl --user enable roko)...
-[4/4] Starting service (systemctl --user start roko)...
-
-Roko daemon installed and running.
-  PID:      12345
-  Socket:   /run/user/1000/roko-daemon.sock
-  Logs:     journalctl --user-unit roko -f
+$ cd ~/work/my-project
+$ roko daemon install            # or: roko daemon install --port 6680
 ```
 
-The install function runs `systemctl --user daemon-reload`, then `enable`,
-then `start`.
+Writes the project's unit, then runs `systemctl --user daemon-reload`,
+`enable` and `restart` on it, so installing again picks up the new unit.
 
 ### Uninstall
 
-Stops the service, disables it, removes the unit file, and runs
-`daemon-reload`.
+Stops the project's service, disables it, removes its unit file, and runs
+`daemon-reload`. Other projects' units stay.
 
 ### Status
 
@@ -192,11 +182,11 @@ systemd's journald captures all stdout/stderr. No separate log files
 needed -- the journal handles rotation, compression, and retention.
 
 ```bash
-roko daemon logs                       # journalctl --user-unit roko -f
+roko daemon logs                       # journalctl --user-unit 'roko-serve-*' -f
 roko daemon logs --lines 100           # -n 100
 roko daemon logs --boot                # -b (since last boot)
-journalctl --user-unit roko -o json    # Machine-parseable output
-journalctl --user-unit roko --since "2026-04-10" --until "2026-04-11"
+journalctl --user-unit 'roko-serve-*' -o json    # Machine-parseable output
+journalctl --user-unit 'roko-serve-*' --since "2026-04-10" --until "2026-04-11"
 ```
 
 ### Structured Logging
@@ -211,28 +201,19 @@ warn!(subscription = %sub_id, error = %err, "Subscription check failed");
 Structured fields are queryable via journalctl:
 
 ```bash
-journalctl --user-unit roko REPO=/home/user/dev/project-a
+journalctl --user-unit 'roko-serve-*' REPO=/home/user/dev/project-a
 ```
 
 ---
 
 ## 7. Watchdog Integration
 
-The unit file sets `WatchdogSec=60`. The daemon must ping systemd every
-60 seconds or be considered hung and restarted.
-
-```rust
-use sd_notify::NotifyState;
-
-// In the main event loop (every tick)
-let _ = sd_notify::notify(false, &[NotifyState::Watchdog]);
-
-// On startup, notify ready
-let _ = sd_notify::notify(false, &[NotifyState::Ready]);
-```
-
-Uses the `sd-notify` crate (lightweight, no C dependency). On macOS,
-these calls are no-ops.
+The unit sets no `WatchdogSec` (bug-6d651d). A watchdog needs the daemon to
+send `WATCHDOG=1` over `$NOTIFY_SOCKET` within each interval, and roko sends
+no `sd_notify` messages, so systemd would kill and restart a healthy daemon
+every interval. `Restart=on-failure` brings back a daemon that exits with an
+error; a hung one is found by `roko daemon status`, whose `/health` probe
+fails.
 
 ---
 
@@ -288,12 +269,13 @@ tmpfs-backed, and cleaned up on logout.
 |---------|-----------------|-----------------|
 | Unit location | `~/Library/LaunchAgents/` | `~/.config/systemd/user/` |
 | Start on login | `RunAtLoad = true` | `WantedBy=default.target` + enable |
-| Restart on crash | `KeepAlive.SuccessfulExit = false` | `Restart=on-failure` |
+| Restart | `KeepAlive = true` (whenever it stops) | `Restart=on-failure` |
 | Restart backoff | Flat `ThrottleInterval` | Exponential `RestartSec` |
 | Logs | Custom log files | journald (built-in rotation) |
 | Socket path | `/tmp/roko-daemon.sock` | `/run/user/$UID/roko-daemon.sock` |
 | Security | Sandbox profiles (limited) | Namespaces, capabilities |
-| Watchdog | Not built-in | `WatchdogSec` + `sd_notify` |
+| One per project | `dev.nunchi.roko.serve.<id>` | `roko-serve-<id>.service` |
+| Watchdog | None | None (no `sd_notify` pings) |
 | Without login | Always for user agents | Requires `enable-linger` |
 
 The daemon provides identical functionality on both platforms. The

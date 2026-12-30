@@ -168,15 +168,6 @@ pub(crate) fn low_confidence_tier_bonus(tier: ModelTier) -> f64 {
     }
 }
 
-pub(crate) fn routing_tier_bias_factor(tier: ModelTier) -> f64 {
-    match tier {
-        ModelTier::Fast => 1.10,
-        ModelTier::Standard => 1.0,
-        ModelTier::Premium => 0.85,
-        _ => 1.0,
-    }
-}
-
 pub(crate) fn cost_pressure_factor(tier: ModelTier) -> f64 {
     match tier {
         ModelTier::Fast => 1.20,

@@ -29,6 +29,16 @@ pub(super) fn host_extension(key: &str, value: serde_json::Value) -> Result<Chec
     })
 }
 
+/// The [`DELIVERY_EXTENSION`] value of `receipt`: its summary, and the whole
+/// receipt under `receipt`, which a resume continues the delivery from.
+fn delivery_value(
+    receipt: &roko_graph::delivery::CompletionDeliveryReceiptV1,
+) -> Result<serde_json::Value> {
+    let mut delivery = roko_graph::delivery::delivery_extension_value(receipt);
+    delivery["receipt"] = serde_json::to_value(receipt).context("serialize delivery receipt")?;
+    Ok(delivery)
+}
+
 impl PreparedGraphCheckpoint {
     /// Run ID shared by telemetry, the manifest, and JSONL records.
     #[must_use]
@@ -176,6 +186,30 @@ impl PreparedGraphCheckpoint {
         set_stop_cause(&mut self.manifest, by)
     }
 
+    /// Name the plan's run batch, `record` (its run, branch and base), under
+    /// [`BATCH_EXTENSION`], and commit it now, before any of the plan's work
+    /// (bug-f6d1a3): a run that dies before the plan's end then resumes on
+    /// that batch, not a new one. A record of the same batch stays as it is,
+    /// since it may say how the plan's delivery into it went.
+    pub fn record_batch(&mut self, record: serde_json::Value) -> Result<()> {
+        let same_batch = self
+            .manifest
+            .extensions
+            .get(BATCH_EXTENSION)
+            .is_some_and(|recorded| {
+                recorded.value["run_id"] == record["run_id"]
+                    && recorded.value["branch"] == record["branch"]
+            });
+        if same_batch {
+            return Ok(());
+        }
+        self.manifest.extensions.insert(
+            BATCH_EXTENSION.to_string(),
+            host_extension(BATCH_EXTENSION, record)?,
+        );
+        self.persist_manifest()
+    }
+
     /// Record how the plan was delivered into its run's batch branch
     /// (spec-f830c4): `batch` under [`BATCH_EXTENSION`], and the whole
     /// `receipt` under [`DELIVERY_EXTENSION`] so a resume can continue that
@@ -185,15 +219,32 @@ impl PreparedGraphCheckpoint {
         batch: serde_json::Value,
         receipt: &roko_graph::delivery::CompletionDeliveryReceiptV1,
     ) -> Result<()> {
-        let mut delivery = roko_graph::delivery::delivery_extension_value(receipt);
-        delivery["receipt"] =
-            serde_json::to_value(receipt).context("serialize delivery receipt")?;
-        for (key, value) in [(DELIVERY_EXTENSION, delivery), (BATCH_EXTENSION, batch)] {
+        for (key, value) in [
+            (DELIVERY_EXTENSION, delivery_value(receipt)?),
+            (BATCH_EXTENSION, batch),
+        ] {
             self.manifest
                 .extensions
                 .insert(key.to_string(), host_extension(key, value)?);
         }
         Ok(())
+    }
+
+    /// Record `receipt`, the state the plan's delivery into its run's batch
+    /// just reached, under [`DELIVERY_EXTENSION`], and commit it now, before
+    /// the delivery's next step (bug-f6d1a3): a run that dies mid-delivery
+    /// leaves the step it reached, which its resume continues
+    /// ([`Self::recorded_delivery`]). [`Self::record_batch_delivery`] records
+    /// how the delivery ended.
+    pub fn record_delivery_step(
+        &mut self,
+        receipt: &roko_graph::delivery::CompletionDeliveryReceiptV1,
+    ) -> Result<()> {
+        self.manifest.extensions.insert(
+            DELIVERY_EXTENSION.to_string(),
+            host_extension(DELIVERY_EXTENSION, delivery_value(receipt)?)?,
+        );
+        self.persist_manifest()
     }
 
     /// Record what the plan's run left on its plan branch, `work`, under

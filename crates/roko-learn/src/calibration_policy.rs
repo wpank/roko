@@ -46,8 +46,6 @@ pub struct CalibrationPolicy {
     min_samples: usize,
     /// Pending predictions waiting for outcomes, keyed by task_id.
     pending: HashMap<String, PendingPrediction>,
-    /// Corrections emitted since last reset.
-    corrections: Vec<CalibrationCorrection>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,7 +64,6 @@ impl CalibrationPolicy {
             bias_threshold: 0.15,
             min_samples: 10,
             pending: HashMap::new(),
-            corrections: Vec::new(),
         }
     }
 
@@ -143,15 +140,13 @@ impl CalibrationPolicy {
                     if samples >= self.min_samples {
                         let bias = self.tracker.mean_bias(&pending.model, category);
                         if bias.abs() > self.bias_threshold {
-                            let c = CalibrationCorrection {
+                            correction = Some(CalibrationCorrection {
                                 model: pending.model,
                                 category: category.to_string(),
                                 mean_bias: bias,
                                 correction: -bias,
                                 sample_count: samples,
-                            };
-                            self.corrections.push(c.clone());
-                            correction = Some(c);
+                            });
                         }
                     }
                 }
@@ -160,11 +155,6 @@ impl CalibrationPolicy {
             }
             _ => None,
         }
-    }
-
-    /// Drain all accumulated corrections.
-    pub fn drain_corrections(&mut self) -> Vec<CalibrationCorrection> {
-        std::mem::take(&mut self.corrections)
     }
 
     /// Return a reference to the underlying tracker.

@@ -16,7 +16,7 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `EventBus` (`src/event_bus.rs`): a typed, bounded broadcast channel with a replay ring and monotonic sequence
   numbers. An event takes its number, enters the ring and is broadcast under one lock, so the three orders agree;
   `subscribe_from` takes the retained events and a live receiver at one point, so a late subscriber misses nothing
-  and sees nothing twice. `global_event_bus` and `runtime_event_bus` are process-wide buses;
+  and sees nothing twice. `runtime_event_bus` gives the process-wide bus of an event type;
   `emit_runtime_event_with_cursor` publishes a runtime event with the per-run cursor its durable consumer returned.
 - `PulseBus` (`src/pulse_bus.rs`): the kernel `Bus` implementation, an `EventBus` of `Pulse`s with topic filters.
 - `CancelToken` (`src/cancel.rs`): cooperative, hierarchical cancellation; cancelling a parent cancels its children.

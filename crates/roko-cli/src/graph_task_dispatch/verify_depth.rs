@@ -1221,6 +1221,7 @@ mod tests {
                 ..roko_core::Usage::default()
             },
             success: true,
+            ..CheckCall::default()
         };
         let calls = [call(100, 0.25), call(200, 0.5)];
         dispatcher

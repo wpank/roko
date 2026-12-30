@@ -2,8 +2,13 @@
 //!
 //! Implements [`DeployBackend`] by calling Railway's GraphQL API directly
 //! using `reqwest`. Mutations: `serviceCreate`, `variableCollectionUpsert`,
-//! `serviceInstanceDeploy`, plus project/service/volume helpers for the CLI
-//! deployment flow.
+//! `serviceInstanceDeployV2` and `serviceDelete`, plus project/service/volume
+//! helpers for the CLI deployment flow.
+//!
+//! A worker is a Railway service and a deployment of it, with an id each. A
+//! [`Deployment`]'s `id` is the deployment's, which `status` and `logs` read
+//! it by; it keeps its service's in `service_id`, since `serviceDelete` takes
+//! a service's id and teardown deletes the service.
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -94,6 +99,9 @@ struct RailwayVolumeInstanceSummary {
 /// Deploy backend that calls Railway's GraphQL API directly.
 pub struct RailwayApiBackend {
     client: reqwest::Client,
+    /// Where the GraphQL requests go: [`RAILWAY_API_URL`], or a test's
+    /// stand-in.
+    api_url: String,
     api_token: String,
     project_id: Option<String>,
     environment_id: Option<String>,
@@ -111,10 +119,18 @@ impl RailwayApiBackend {
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .unwrap_or_default(),
+            api_url: RAILWAY_API_URL.to_string(),
             api_token,
             project_id,
             environment_id,
         }
+    }
+
+    /// Send the GraphQL requests to `api_url` instead of Railway's.
+    #[cfg(test)]
+    pub(crate) fn with_api_url(mut self, api_url: impl Into<String>) -> Self {
+        self.api_url = api_url.into();
+        self
     }
 
     /// Query a project's services and environments.
@@ -576,6 +592,27 @@ impl RailwayApiBackend {
         Ok(deployment_id)
     }
 
+    /// The id of the service the deployment `deployment_id` runs in, as
+    /// Railway says.
+    async fn deployment_service(&self, deployment_id: &str) -> Result<String> {
+        let query = r"
+            query DeploymentService($id: String!) {
+                deployment(id: $id) {
+                    serviceId
+                }
+            }
+        ";
+
+        let resp = self
+            .graphql(query, json!({ "id": deployment_id }))
+            .await
+            .context("look up the deployment's service")?;
+        resp["data"]["deployment"]["serviceId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("Railway names no service for deployment {deployment_id}"))
+    }
+
     /// Deploy the Roko app, wait for healthcheck success, and return the live deployment.
     ///
     /// # Errors
@@ -678,12 +715,17 @@ impl RailwayApiBackend {
             .await?;
 
         let deployment = self
-            .wait_for_ready(&deployment_id, &spec.service_name)
+            .wait_for_ready(&deployment_id, &service_id, &spec.service_name)
             .await?;
         Ok((deployment, project))
     }
 
-    async fn wait_for_ready(&self, deployment_id: &str, service_name: &str) -> Result<Deployment> {
+    async fn wait_for_ready(
+        &self,
+        deployment_id: &str,
+        service_id: &str,
+        service_name: &str,
+    ) -> Result<Deployment> {
         let started_at = Utc::now();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(900);
         let mut delay = std::time::Duration::from_secs(5);
@@ -697,6 +739,7 @@ impl RailwayApiBackend {
                         status: DeploymentStatus::Ready { url: url.clone() },
                         url: Some(url),
                         created_at: started_at,
+                        service_id: Some(service_id.to_string()),
                         callback_id: None,
                         callback_token: None,
                         callback_token_hash: None,
@@ -727,7 +770,7 @@ impl RailwayApiBackend {
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
         let resp = self
             .client
-            .post(RAILWAY_API_URL)
+            .post(&self.api_url)
             .bearer_auth(&self.api_token)
             .json(&json!({
                 "query": query,
@@ -838,6 +881,7 @@ impl DeployBackend for RailwayApiBackend {
             status: DeploymentStatus::Creating,
             url: None,
             created_at: Utc::now(),
+            service_id: Some(service_id),
             callback_id: None,
             callback_token: None,
             callback_token_hash: None,
@@ -884,19 +928,26 @@ impl DeployBackend for RailwayApiBackend {
         }
     }
 
-    async fn teardown(&self, deployment_id: &str) -> Result<()> {
-        // Try to delete the service (deployment_id may be a service ID)
+    /// Delete the service `deployment` runs in, which stops the worker.
+    /// Railway deletes a service by the service's own id, not a deployment's
+    /// (bug-d42109): the one the deployment recorded, else the one Railway
+    /// says the deployment belongs to.
+    async fn teardown(&self, deployment: &Deployment) -> Result<()> {
+        let service_id = match &deployment.service_id {
+            Some(service_id) => service_id.clone(),
+            None => self.deployment_service(&deployment.id).await?,
+        };
         let query = r"
             mutation ServiceDelete($id: String!) {
                 serviceDelete(id: $id)
             }
         ";
 
-        self.graphql(query, json!({ "id": deployment_id }))
+        self.graphql(query, json!({ "id": service_id }))
             .await
             .context("serviceDelete failed")?;
 
-        info!(%deployment_id, "torn down Railway service");
+        info!(deployment_id = %deployment.id, %service_id, "torn down Railway service");
         Ok(())
     }
 
@@ -930,5 +981,214 @@ impl DeployBackend for RailwayApiBackend {
             .unwrap_or_default();
 
         Ok(logs)
+    }
+}
+
+/// A stand-in for Railway's GraphQL API, for tests: it keeps the services
+/// and deployments the backend makes, answers each operation as Railway
+/// does (a service or deployment it does not know is an error), and keeps
+/// every operation it was asked.
+#[cfg(test)]
+pub(crate) mod stand_in {
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::State;
+    use axum::{Json, Router};
+    use serde_json::{Value, json};
+
+    /// What the stand-in holds, and what it has been asked.
+    #[derive(Debug, Default)]
+    pub(crate) struct Railway {
+        /// The ids of the services that exist.
+        pub(crate) services: Vec<String>,
+        /// Each deployment's id, with its service's.
+        pub(crate) deployments: Vec<(String, String)>,
+        /// Each request's operation name and variables, in order.
+        pub(crate) operations: Vec<(String, Value)>,
+    }
+
+    /// Serve a stand-in on a port of its own: the URL to send the GraphQL
+    /// requests to, and what it holds.
+    pub(crate) async fn spawn() -> (String, Arc<Mutex<Railway>>) {
+        let railway = Arc::new(Mutex::new(Railway::default()));
+        let app = Router::new()
+            .route("/graphql/v2", axum::routing::post(answer))
+            .with_state(Arc::clone(&railway));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the stand-in");
+        let url = format!(
+            "http://{}/graphql/v2",
+            listener.local_addr().expect("the stand-in's address")
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve the stand-in");
+        });
+        (url, railway)
+    }
+
+    async fn answer(
+        State(railway): State<Arc<Mutex<Railway>>>,
+        Json(request): Json<Value>,
+    ) -> Json<Value> {
+        let query = request["query"].as_str().unwrap_or_default();
+        let variables = request["variables"].clone();
+        // `mutation ServiceDelete($id: String!) { … }` is `ServiceDelete`.
+        let operation = query
+            .split_whitespace()
+            .skip_while(|word| *word != "query" && *word != "mutation")
+            .nth(1)
+            .and_then(|name| name.split('(').next())
+            .unwrap_or_default()
+            .to_string();
+        let not_found = |what: &str| json!({ "data": null, "errors": [{ "message": format!("{what} not found") }] });
+        let mut railway = railway.lock().expect("stand-in lock");
+        railway
+            .operations
+            .push((operation.clone(), variables.clone()));
+        let id = variables["id"].as_str().unwrap_or_default().to_string();
+        Json(match operation.as_str() {
+            "ServiceCreate" => {
+                let service = format!("svc-{}", railway.services.len() + 1);
+                railway.services.push(service.clone());
+                let name = &variables["input"]["name"];
+                json!({ "data": { "serviceCreate": { "id": service, "name": name } } })
+            }
+            "VariableCollectionUpsert" => json!({ "data": { "variableCollectionUpsert": true } }),
+            "ServiceInstanceDeployV2" => {
+                let service = variables["serviceId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                if railway.services.contains(&service) {
+                    let deployment = format!("dep-{}", railway.deployments.len() + 1);
+                    railway.deployments.push((deployment.clone(), service));
+                    json!({ "data": { "serviceInstanceDeployV2": deployment } })
+                } else {
+                    not_found("Service")
+                }
+            }
+            "DeploymentStatus" | "DeploymentService" => {
+                match railway
+                    .deployments
+                    .iter()
+                    .find(|(deployment, _)| *deployment == id)
+                {
+                    Some((deployment, service)) => json!({ "data": { "deployment": {
+                        "id": deployment,
+                        "serviceId": service,
+                        "status": "SUCCESS",
+                        "staticUrl": "worker.up.railway.app",
+                    } } }),
+                    None => not_found("Deployment"),
+                }
+            }
+            "ServiceDelete" => match railway.services.iter().position(|service| *service == id) {
+                Some(at) => {
+                    railway.services.remove(at);
+                    json!({ "data": { "serviceDelete": true } })
+                }
+                None => not_found("Service"),
+            },
+            other => not_found(&format!("Operation {other}")),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker as `POST /api/deployments` asks for one.
+    fn worker(name: &str) -> DeploySpec {
+        DeploySpec {
+            name: name.to_string(),
+            image: "roko-worker:latest".to_string(),
+            env_vars: std::collections::HashMap::from([(
+                "ROKO_TEMPLATE_JSON".to_string(),
+                "e30=".to_string(),
+            )]),
+            region: None,
+        }
+    }
+
+    /// A backend for the stand-in at `url`, in its project and environment.
+    fn backend(url: &str) -> RailwayApiBackend {
+        RailwayApiBackend::new(
+            "railway-token".to_string(),
+            Some("project".to_string()),
+            Some("environment".to_string()),
+        )
+        .with_api_url(url)
+    }
+
+    /// bug-d42109: tearing a deployment down deletes the service it runs in.
+    /// `deploy` answers the deployment id `serviceInstanceDeployV2` gives,
+    /// which `status` and `logs` read the deployment by; Railway deletes a
+    /// service by the service's own id, which `serviceCreate` gave. The
+    /// stand-in, like Railway, knows no service by a deployment's id.
+    #[tokio::test]
+    async fn railway_api_teardown_deletes_the_deployments_service() {
+        let (url, railway) = stand_in::spawn().await;
+        let backend = backend(&url);
+        let deployment = backend
+            .deploy(&worker("roko-worker-reviewer"))
+            .await
+            .expect("deploy the worker");
+        assert_eq!(deployment.id, "dep-1", "the deployment's own id");
+        assert_eq!(deployment.service_id.as_deref(), Some("svc-1"));
+        assert!(matches!(
+            backend.status(&deployment.id).await,
+            Ok(DeploymentStatus::Ready { .. })
+        ));
+
+        backend
+            .teardown(&deployment)
+            .await
+            .expect("tear the worker down");
+        let railway = railway.lock().expect("stand-in lock");
+        assert!(
+            railway.services.is_empty(),
+            "the worker's service is gone: {railway:?}"
+        );
+        assert_eq!(
+            railway.operations.last(),
+            Some(&("ServiceDelete".to_string(), json!({ "id": "svc-1" }))),
+            "{railway:?}"
+        );
+    }
+
+    /// bug-d42109: tearing down a deployment whose record keeps no service
+    /// id deletes the service Railway says the deployment belongs to.
+    #[tokio::test]
+    async fn railway_api_teardown_looks_up_the_service_of_a_record_without_one() {
+        let (url, railway) = stand_in::spawn().await;
+        let backend = backend(&url);
+        let mut deployment = backend
+            .deploy(&worker("roko-worker-reviewer"))
+            .await
+            .expect("deploy the worker");
+        deployment.service_id = None;
+
+        backend
+            .teardown(&deployment)
+            .await
+            .expect("tear the worker down");
+        let railway = railway.lock().expect("stand-in lock");
+        assert!(
+            railway.services.is_empty(),
+            "the worker's service is gone: {railway:?}"
+        );
+        let teardown = &railway.operations[railway.operations.len() - 2..];
+        assert_eq!(
+            teardown,
+            [
+                ("DeploymentService".to_string(), json!({ "id": "dep-1" })),
+                ("ServiceDelete".to_string(), json!({ "id": "svc-1" })),
+            ],
+            "{railway:?}"
+        );
     }
 }

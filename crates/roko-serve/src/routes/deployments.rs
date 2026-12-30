@@ -343,18 +343,19 @@ async fn teardown_deployment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Verify it exists
-    {
-        let deps = state.deployments.read().await;
-        if !deps.contains_key(&id) {
-            return Err(ApiError::not_found("deployment not found"));
-        }
-    }
+    // The record as serve keeps it: the backend tears the deployment down by
+    // what it recorded at deploy time, such as its Railway service.
+    let deployment = state
+        .deployments
+        .read()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("deployment not found"))?;
 
-    // Teardown via backend
     state
         .deploy_backend
-        .teardown(&id)
+        .teardown(&deployment)
         .await
         .map_err(|e| ApiError::internal(format!("teardown failed: {e}")))?;
 
@@ -696,6 +697,7 @@ mod tests {
                 },
                 url: self.next_url.clone(),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: None,
                 callback_token: None,
                 callback_token_hash: None,
@@ -712,7 +714,7 @@ mod tests {
             })
         }
 
-        async fn teardown(&self, _deployment_id: &str) -> Result<()> {
+        async fn teardown(&self, _deployment: &Deployment) -> Result<()> {
             Ok(())
         }
 
@@ -1009,6 +1011,7 @@ mod tests {
             },
             url: Some(worker_url.to_string()),
             created_at: chrono::Utc::now(),
+            service_id: None,
             callback_id: None,
             callback_token: None,
             callback_token_hash: None,
@@ -1133,6 +1136,7 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: Some(token.clone()),
                 callback_token_hash: Some(callback_token_hash(&token)),
@@ -1216,6 +1220,7 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: None,
                 callback_token_hash: Some(callback_token_hash(token)),
@@ -1327,6 +1332,7 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: None,
                 callback_token_hash: Some(callback_token_hash(token)),
@@ -1394,6 +1400,7 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: Some(token.to_string()),
                 callback_token_hash: Some(callback_token_hash(token)),
@@ -1443,6 +1450,59 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    /// bug-d42109: `DELETE /api/deployments/{id}` tears a Railway worker down
+    /// by deleting the service its deployment runs in, against a stand-in
+    /// for Railway's API.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_a_railway_deployment_deletes_its_service()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let (url, railway) = crate::deploy::railway_api::stand_in::spawn().await;
+        let backend = Arc::new(
+            crate::deploy::railway_api::RailwayApiBackend::new(
+                "railway-token".to_string(),
+                Some("project".to_string()),
+                Some("environment".to_string()),
+            )
+            .with_api_url(url),
+        );
+        let deployment = backend
+            .deploy(&DeploySpec {
+                name: "roko-worker-reviewer".to_string(),
+                image: "roko-worker:latest".to_string(),
+                env_vars: HashMap::new(),
+                region: None,
+            })
+            .await?;
+        let id = deployment.id.clone();
+        let (_dir, state) = test_state(backend)?;
+        state
+            .deployments
+            .write()
+            .await
+            .insert(id.clone(), deployment);
+
+        let response = router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/deployments/{id}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let status = response.status();
+        let body = json_body(response).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            railway.lock().expect("stand-in lock").services.is_empty(),
+            "the worker's service is gone"
+        );
+        assert!(matches!(
+            state.deployments.read().await[&id].status,
+            DeploymentStatus::TornDown
+        ));
         Ok(())
     }
 }

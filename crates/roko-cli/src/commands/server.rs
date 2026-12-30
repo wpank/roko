@@ -24,9 +24,16 @@ pub(crate) enum DaemonCmd {
         #[arg(long, default_value_t = roko_cli::DEFAULT_SERVE_PORT)]
         port: u16,
     },
-    Install,
-    // macOS launchd plist generation
-    Uninstall, // remove launchd plist
+    /// Keep this project's daemon running: a launchd login item on macOS, a
+    /// systemd user service on Linux, one per project.
+    Install {
+        /// The port its serve listens on; default the project's `[server]
+        /// port`.
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Remove this project's login item or user service.
+    Uninstall,
 }
 
 /// `roko serve status|stop|restart|link` (gap-fb1594, gap-385e79).
@@ -894,12 +901,18 @@ pub(crate) async fn cmd_daemon(cli: &Cli, cmd: DaemonCmd) -> Result<i32> {
             roko_cli::daemon::daemon_restart(&workdir, port).await?;
             Ok(EXIT_SUCCESS)
         }
-        DaemonCmd::Install => {
-            roko_cli::daemon::daemon_install()?;
+        DaemonCmd::Install { port } => {
+            let port = port.unwrap_or_else(|| {
+                roko_core::config::loader::load_config_unified(&workdir)
+                    .unwrap_or_default()
+                    .server
+                    .port
+            });
+            roko_cli::daemon::daemon_install(&workdir, port)?;
             Ok(EXIT_SUCCESS)
         }
         DaemonCmd::Uninstall => {
-            roko_cli::daemon::daemon_uninstall()?;
+            roko_cli::daemon::daemon_uninstall(&workdir)?;
             Ok(EXIT_SUCCESS)
         }
     }

@@ -33,7 +33,7 @@ import type {
   WirePlanTasks,
 } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
-import { runSpentUsd } from '@/lib/runReadings';
+import { runClock, runSpentUsd } from '@/lib/runReadings';
 import { applyEvent, fromSnapshot, initialRunState } from '@/lib/runState';
 import type { RunState } from '@/lib/runState';
 import { setStore, stubFetch } from '@/test/dom';
@@ -160,6 +160,21 @@ describe('SPENT around a resume (bug-1b238f)', () => {
     // The stopped process's spend, carried; the plan run again within the fresh run.
     expect(counted).toContain(0.375);
     expect(counted.at(-1)).toBe(0.375);
+  });
+
+  // gap-2cd0ec: TIME's carried part rides on the same `budget_carried`: the stopped process ran 3 750 ms (its
+  // `run_completed`), the resume 4 250 ms, and TIME is their sum.
+  it('TIME adds the run time the resume carried, live and after a reload', () => {
+    const carriedAt = RESUME.findIndex((frame) => frame.type === 'budget_carried');
+    const resumeEnd = RESUME.findIndex((frame, i) => i > carriedAt && frame.type === 'run_completed');
+    expect(RESUME[carriedAt]).toMatchObject({ carried_ms: 3_750 });
+    const live = liveRun(RESUME.slice(0, resumeEnd + 1));
+    expect(runClock(live, PLAN, null, 0)).toMatchObject({ ms: 3_750 + 4_250, ended: true });
+    // The hub's snapshot holds it from the resume to the fresh run's plan set, which starts the plan over.
+    const nextSet = RESUME.findIndex((frame, i) => i > resumeEnd && frame.type === 'plan_set_loaded');
+    expect(reloadedAfter(carriedAt).plans[PLAN]?.carriedMs).toBe(3_750);
+    expect(reloadedAfter(resumeEnd).plans[PLAN]?.carriedMs).toBe(3_750);
+    expect(reloadedAfter(nextSet).plans[PLAN]?.carriedMs).toBeUndefined();
   });
 
   it("SPENT matches the server's after a resume, live and after a reload, at every event", () => {

@@ -19,7 +19,7 @@ lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-aed6f1"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rqi 're-queue drifted' crates/roko-cli/src/commands/plan.rs crates/roko-cli/src/resolved_overrides.rs crates/roko-execution/src/overrides.rs && grep -B3 'force_resume: bool,' crates/roko-cli/src/commands/plan.rs | grep -qi 'archiv'"
+command = "! grep -rqi 're-queue drifted' crates/roko-cli/src/ && grep -B3 'force_resume: bool,' crates/roko-cli/src/commands/plan.rs | grep -qi 'archiv'"
 +++
 
 ## Problem
@@ -67,3 +67,11 @@ Found by the research-paper review (gap-aed6f1), whose §7.4 had repeated the re
 edited plan is refused and a forced resume runs every task again.
 
 2026-12-22 sweep (main 0fce7fe60): still open, smaller. The one stale doc left is PlanRunArgs::force_resume at commands/plan.rs:321 (the flag moved into PlanRunArgs in b4d8ee639). crates/roko-cli/src/resolved_overrides.rs and crates/roko-execution/src/overrides.rs are deleted (370be42a2, fcce1cf84), so plan steps 2 is moot. prepare_graph_checkpoint_for_run is now in graph_checkpoint/resume.rs, and its tests in graph_checkpoint/tests.rs (preview_refuses_an_edited_plan_unless_forced :780, force_resume_archives_drifted_state_and_starts_new_run :1278).
+
+2026-12-30 (refactor round 4, work/r4-docs-site): the `[[verify]]` no longer names
+crates/roko-cli/src/resolved_overrides.rs and crates/roko-execution/src/overrides.rs, which are deleted: grep exits 2
+on a missing file and `!` turned that into a pass, so `work.py check --lint` flagged the verify. Its first half now
+greps all of crates/roko-cli/src/ for the stale phrase, which also follows the flag's doc if it moves again; the
+second half, the archive named above `force_resume: bool,` in commands/plan.rs, is unchanged. It still fails on main
+(9d6877e56): commands/plan.rs:322 says "Re-queue drifted tasks". Seen while checking: runner/types.rs's
+`force_resume` field doc says the same flag "skips task-drift validation and reuses the snapshot state as-is".

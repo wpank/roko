@@ -175,22 +175,65 @@ impl AuditUnit {
     }
 }
 
-/// One model call a phase-B check made.
+/// One model call a phase-B check made, with what its cost row needs of the
+/// call's result to say what it cost the way a dispatch's row says it
+/// (bug-b8d3cf): where its usage came from and, for a CLI agent, the agent's
+/// own figure.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CheckCall {
     /// The model's slug.
     pub model: String,
     /// What the call used and cost.
     pub usage: roko_core::Usage,
+    /// Where `usage` came from (S01 §4.4): `unknown` for a call whose agent
+    /// reported no usage at all, whose cost is then unknown once it ran.
+    pub cost_source: roko_learn::telemetry::CostSource,
+    /// What its CLI agent said the call cost, which stands as its cost;
+    /// `None` for a call roko priced.
+    pub agent_cost: Option<f64>,
+    /// The model calls its agent reported making, when it reported a count.
+    pub turns: Option<u32>,
     /// Whether it succeeded.
     pub success: bool,
 }
 
 impl CheckCall {
+    /// The call behind `result`, to `model`, on a CLI agent backend when
+    /// `cli_backend`.
+    #[must_use]
+    pub fn of(model: &str, result: &roko_agent::AgentResult, cli_backend: bool) -> Self {
+        let observation = result.usage_obs.as_ref();
+        Self {
+            model: model.to_string(),
+            usage: result.usage,
+            cost_source: observation.map_or(
+                roko_learn::telemetry::CostSource::Unknown,
+                |observation| {
+                    roko_learn::telemetry::CostSource::from_usage_source(
+                        &observation.source,
+                        cli_backend,
+                    )
+                },
+            ),
+            agent_cost: cli_backend.then(|| observation?.cost_usd).flatten(),
+            turns: result
+                .output
+                .tag("num_turns")
+                .and_then(|turns| turns.parse().ok()),
+            success: result.success,
+        }
+    }
+
     /// What the call cost, in USD.
     #[must_use]
     pub fn cost_usd(&self) -> f64 {
         f64::from(self.usage.cost_usd)
+    }
+
+    /// Whether the call ran: it succeeded, or its agent made a turn.
+    #[must_use]
+    pub fn ran(&self) -> bool {
+        self.success || self.turns.is_some_and(|turns| turns > 0)
     }
 }
 

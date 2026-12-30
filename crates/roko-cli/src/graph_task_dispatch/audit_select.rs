@@ -640,6 +640,9 @@ impl super::GraphTaskDispatcher {
                 Reviewer {
                     model: profile.slug.clone(),
                     agent,
+                    cli_backend: super::served_model::is_cli_backend(
+                        roko_core::agent::resolve_model(&self.config, key).provider_kind,
+                    ),
                 }
             })
             .collect()
@@ -1611,6 +1614,7 @@ mod tests {
                 model: "glm-4.7".to_string(),
                 usage: priced_check_usage(),
                 success: true,
+                ..CheckCall::default()
             };
             CheckOutcome {
                 labels: AuditLabels {
@@ -1877,6 +1881,7 @@ mod tests {
                 ..roko_core::Usage::default()
             },
             success: true,
+            ..CheckCall::default()
         };
 
         let log = chat_run.audit_call_log();

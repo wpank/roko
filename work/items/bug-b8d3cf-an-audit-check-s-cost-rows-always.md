@@ -9,12 +9,15 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/audit"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-30
 last_verified = 2026-12-28
 source = "work/r3-spend-pricing worker, 2026-12-28 (bug-c67afc follow-up)"
 discovered_from = "bug-c67afc"
 anchors = ["crates/roko-cli/src/audit/worker.rs::CheckCall", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs::of_check"]
 links = { depends_on = [], blocks = [], related = ["bug-c67afc", "gap-73c98e", "gap-dd9c2e"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn an_audit_check_call_says_where_its_usage_came_from' crates/roko-cli/src && cargo test -p roko-cli --lib an_audit_check_call_says_where_its_usage_came_from"
 +++
 
 ## Problem

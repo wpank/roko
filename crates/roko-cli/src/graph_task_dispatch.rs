@@ -124,6 +124,7 @@ pub(crate) use ladder::{FAILURES_PER_RUNG, LADDER_MIN_RETRIES, MAX_ESCALATIONS};
 pub use operator_directives::OperatorDirectives;
 pub use operator_stop::OperatorStops;
 pub(crate) use retry_budget::TaskRetryBudgets;
+pub(crate) use served_model::is_cli_backend;
 pub use supervision::{ConductorStop, ConductorTicker, SUPERVISION_INTERVAL};
 pub use wiring::{LoopWiring, WiringComponent, WiringKind, WiringReport};
 

@@ -2,15 +2,16 @@
 id = "find-1a0e9b"
 kind = "finding"
 title = "Six library crates still hold unused public items that round 3's orphans appendix does not list"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-core", "roko-compose", "roko-graph", "roko-runtime", "roko-fs", "roko-gate"]
 created = 2026-12-30
-updated = 2026-12-30
-last_verified = 2026-12-30
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "977ffa75b"
 source = "found while doing find-089c1b (refactor round 4, 2026-12-30)"
 discovered_from = "item:find-089c1b"
 anchors = ["crates/roko-core/src/config/cache.rs::new_static", "crates/roko-core/src/job.rs::JobType", "crates/roko-graph/src/workspace.rs::total_lease_count", "crates/roko-runtime/src/lifecycle.rs::HealthProbeConfig", "crates/roko-compose/src/attention.rs::ModelAttentionCurves", "crates/roko-gate/src/benchmark_gate.rs"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["find-089c1b"], supersedes = 
 
 [[verify]]
 command = "! grep -rqwE 'new_static|try_reload|total_lease_count|with_base_branch|JobPriority|UnavailableTrigger|ModelAttentionCurves|HealthProbeConfig' crates --include='*.rs' && cargo check -p roko-core -p roko-compose -p roko-graph -p roko-runtime"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-30T23:03:53Z"
+commit = "977ffa75b"
+forced = false
+evidence = "6 commits on work/r4-dead-code-2, one per crate, Rust -956/+41 and docs -113/+54: e846a1e06 roko-core (ConfigCache::new_static, ConfigSection::as_key, try_reload with try_reload_with, JobType, JobPriority, UnavailableTrigger, NoOpAffectPolicy), 0d46d4e7c roko-graph (in-memory provider with_base_branch and total_lease_count; the test-only AgentCellConfig and ComposeCellConfig from_node_config), 456d4fe88 roko-runtime (HealthProbeConfig with the ProbeSpec and ProbeHandler only it held), f5e9b75e2 roko-fs (test-only RetentionPolicy, SinkTelemetry, SinkTelemetrySnapshot), 29a61d75d roko-compose (ModelAttentionCurves, the PositionAttentionModel only it held, test-only placement_adjusted_score; dynamic_placement stays), 977ffa75b roko-gate (BenchmarkRegressionGate bench_args and baseline_dir with the Verify path that was their only reader and that nothing ran; judge_output, the one production use, unchanged). Each re-checked at 9d6877e56 with rg over crates apps tests chain demo fuzz benchmarks, type-aware for the masked ones. Kept on purpose, test-only, as the lead asked for a path a learning or event item may want: core_event_to_dashboard_events and SystemPromptBuilder::with_section_effectiveness (noted on the item). Docs fixed: 21-CONFIG and the hot-reload depth page, 14-FEEDS-RECIPES and the feed-sources page, 06-COMPOSITION and the lost-in-the-middle page, roko-compose README. Checks on the branch tip: verify static part passes; rcargo check --workspace --all-targets 0 warnings; tests roko-core 2036, roko-graph 551, roko-runtime 183, roko-fs 161, roko-compose 154, roko-gate 615, roko-cli 4416 passed, 0 failed; clippy --workspace --no-deps -D warnings clean; nightly fmt; work.py check 0 problems. Filed find-8d08f1 (AgentCell and ComposeCell are test-only)."
 +++
 
 ## Problem

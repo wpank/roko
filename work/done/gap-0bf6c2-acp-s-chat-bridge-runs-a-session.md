@@ -2,7 +2,7 @@
 id = "gap-0bf6c2"
 kind = "gap"
 title = "ACP's chat bridge runs a session's role on a model that searches the web, in tool loops of its own outside the agent factory, and dispatch paths without a contract keep provider-side search and Gemini grounding"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -10,7 +10,8 @@ size = "M"
 subsystem = ["roko-acp/dispatch"]
 created = 2026-12-28
 updated = 2026-12-30
-last_verified = 2026-12-28
+last_verified = 2026-12-30
+last_verified_rev = "060c61d5c"
 source = "found while fixing bug-cf376b (refactor round 3, 2026-12-28)"
 discovered_from = "work:bug-cf376b"
 anchors = ["crates/roko-acp/src/bridge_events/dispatch.rs::run_openai_compat_cognitive_task", "crates/roko-agent/src/model_call_service.rs::build_agent_options", "crates/roko-serve/src/dispatch.rs::build_agent"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-cf376b", "gap-1149ce", "
 
 [[verify]]
 command = "grep -rqw 'fn an_acp_session_off_the_network_never_runs_a_model_that_searches_the_web' crates/roko-acp/src && cargo test -p roko-acp --lib an_acp_session_off_the_network_never_runs_a_model_that_searches_the_web"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:53:52Z"
+commit = "060c61d5c"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+claimed_at = "2026-12-30T13:35:42Z"
+forced = false
+evidence = "060c61d5c, on Will 2026-12-29 decision (hold role paths, leave role-less): roko-agent web_search_refusal(resolved, contract) is the agent factory refusal for the network ban alone (searches_the_web and role_network), naming the role, the provider and the model. ModelCallService::with_role_network holds a service to a role network: the planned model that searches the web is refused before any request, a fallback one is passed over, and its config grounds no model in Google Search; nothing else of the contract applies, and role-less services (chat, serve prompts, helper calls) are unchanged. ACP run_openai_compat_cognitive_task refuses such a model before either tool loop or the fallback, with a failure event for the editor, and both cognitive tasks hold their ModelCallService fallback to the session role network. Red first: an_acp_session_off_the_network_never_runs_a_model_that_searches_the_web (the verify) failed on main dispatch (a strategist prompt on sonar-pro reached a stand-in Sonar server through the ACP tool loop); green after on both paths, and a researcher session still reaches the model. a_service_held_to_a_role_off_the_network_runs_no_model_that_searches_the_web checks the service (planned refused, fallback passed over, no grounding for a strategist, grounding kept for a researcher and role-less). roko-agent and roko-acp lib+integration pass (6100 passed across six crates); clippy -D warnings clean; docs/v3/12-SAFETY.md updated."
 +++
 
 ## Problem

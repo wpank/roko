@@ -2,7 +2,7 @@
 id = "find-186205"
 kind = "finding"
 title = "A knowledge entry's distinct_contexts grows by a string per confirming context forever, scanned linearly per confirmation, though promotion reads only its length (performance audit PERF-08)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "learning"
@@ -11,6 +11,7 @@ subsystem = ["roko-neuro/knowledge_store"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "cacf0aa23"
 source = "audit performance PERF-08 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-08"
 anchors = ["crates/roko-neuro/src/lib.rs::KnowledgeEntry", "crates/roko-neuro/src/knowledge_store/pending.rs::confirm_by_surfacing", "crates/roko-neuro/src/tier_progression.rs::promotion"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'fn promotion_counts_the_contexts_an_entry_no_longer_lists' crates/roko-neuro/src/knowledge_store/pending.rs && grep -q 'fn an_older_binary_s_long_context_list_reads_and_a_rewrite_bounds_it' crates/roko-neuro/src/knowledge_store/tests.rs && grep -q 'fn an_entry_lists_its_newest_contexts_and_counts_them_all' crates/roko-neuro/src/lib.rs && cargo test -p roko-neuro --lib -- promotion_counts_the_contexts_an_entry_no_longer_lists an_older_binary_s_long_context_list_reads_and_a_rewrite_bounds_it an_entry_lists_its_newest_contexts_and_counts_them_all"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:18:49Z"
+commit = "e7bde801a"
+forced = false
+evidence = "KnowledgeEntry keeps distinct_context_count beside distinct_contexts, which lists the newest RECENT_CONTEXTS (32): add_context at the four confirmation sites, PromotionRule reads context_count, and rewrite_all trims a longer list from an older binary and keeps its count (e7bde801a). The verify passes (new tests an_entry_lists_its_newest_contexts_and_counts_them_all, promotion_counts_the_contexts_an_entry_no_longer_lists with working_contexts 64, an_older_binary_s_long_context_list_reads_and_a_rewrite_bounds_it). roko knowledge gc --threshold 0 on a synthetic 2,000-entry store shaped like this workspace: 23.2 MB to 13.0 MB, counts up to 452 kept, recall replies byte-identical. rcargo test -p roko-neuro with and without hdc, -p roko-dreams, -p roko-compose, -p roko-cli --test learning_wiring_census (4 passed) and the roko-cli knowledge and prompt lib tests (147) pass; clippy -D warnings and nightly fmt clean. A context older than the newest 32 would count again if it came back (only when one pass reaches a sink twice): flagged in the body for Will."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "find-c893ec"
 kind = "finding"
 title = "MCP recall and every ranked knowledge query parse the whole knowledge.jsonl on every call, HDC vectors and context lists included (performance audit PERF-07)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "hermes"
@@ -11,6 +11,7 @@ subsystem = ["roko-neuro/knowledge_store", "roko-serve/mcp"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "cacf0aa23"
 source = "audit performance PERF-07 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-07"
 anchors = ["crates/roko-neuro/src/knowledge_store/query.rs::query_hits_filtered", "crates/roko-neuro/src/knowledge_store/snapshot.rs::snapshot", "crates/roko-serve/src/routes/neuro.rs::query_knowledge"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'fn a_settled_store_is_parsed_once_until_one_of_its_files_changes' crates/roko-neuro/src/knowledge_store/snapshot.rs && grep -q 'fn mcp_recall_answers_the_same_from_the_store_s_snapshot' crates/roko-serve/src/routes/mcp.rs && cargo test -p roko-neuro --features hdc --lib knowledge_store::snapshot && cargo test -p roko-serve --lib mcp_recall_answers_the_same_from_the_store_s_snapshot"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:18:54Z"
+commit = "a3b12ad74"
+forced = false
+evidence = "Ranked queries and hot_entries read KnowledgeStore::snapshot (knowledge_store/snapshot.rs): kept per store path, reused while knowledge.jsonl and the retirement ledger keep their stamps (device, inode, length, mtime), kept only for files last written 3 s or more before the read, dropped by the writes of the store itself; the query topic is encoded once per query (a3b12ad74). Through roko serve and MCP recall, old and new debug binaries back to back on synthetic stores: 205 entries 16 ms to 2.7 ms per call, 2,000 entries 160 ms to 9 ms per call, every reply result byte-identical. The verify passes (snapshot.rs tests and roko-serve mcp_recall_answers_the_same_from_the_store_s_snapshot); rcargo test -p roko-neuro with and without hdc, -p roko-serve (lib 976 and every integration test), -p roko-compose and the learning_wiring_census test pass; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

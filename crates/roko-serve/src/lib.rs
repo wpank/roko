@@ -2760,7 +2760,9 @@ fn emit_lens_observation(state: &AppState, event: roko_core::ObservableEvent) {
 ///  1. Opens the hot `FileSubstrate`.
 ///  2. Queries for signals older than 7 days (default).
 ///  3. Batch-archives them to `ArchiveColdSubstrate`.
-///  4. Applies retention compaction on observability artifacts.
+///  4. Applies the retention policies to the observability logs
+///     ([`retention`]), on the blocking pool: rotating a log waits for its
+///     appenders' lock.
 ///
 /// Failures are logged but never crash the server.
 fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
@@ -2821,13 +2823,21 @@ fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
                 }
             }
 
-            // -- Phase 2: apply retention compaction -------------------------
-            let actions = retention::apply_retention(workdir, false);
+            // -- Phase 2: apply retention ------------------------------------
+            let retention_workdir = workdir.clone();
+            let actions = tokio::task::spawn_blocking(move || {
+                retention::apply_retention(&retention_workdir, false)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%error, "retention tick failed");
+                Vec::new()
+            });
             for action in &actions {
                 info!(
                     artifact = %action.artifact,
                     action = ?action.action,
-                    "retention compaction applied"
+                    "retention applied"
                 );
             }
         }

@@ -1,8 +1,11 @@
 //! Size-based JSONL log rotation for `.roko/` data files.
 //!
 //! When episodes.jsonl, signals.jsonl, efficiency.jsonl, or other JSONL files
-//! exceed a configurable size threshold, they are atomically renamed to a
-//! timestamped archive and a fresh empty live file is created.
+//! exceed a configurable size threshold, their appenders atomically rename
+//! them to a timestamped archive and create a fresh empty live file.
+//! `roko serve`'s retention rotates some logs sooner, through the same locked
+//! [`rotate_if_needed_sync`], and deletes their old archives
+//! ([`expired_generations`]).
 //!
 //! # Archive naming
 //!
@@ -16,6 +19,8 @@
 //! Rotation never splits a JSONL record. The rename-then-recreate sequence
 //! is atomic at the filesystem level: the old file is renamed (preserving
 //! all complete lines), and a new empty file is created at the original path.
+//! It runs under the lock every appender takes ([`lock_jsonl`]), so a record
+//! being appended is finished first, in the generation it started in.
 //!
 //! # Secrets
 //!
@@ -32,6 +37,7 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::layout::RokoLayout;
 use fs2::FileExt;
@@ -222,7 +228,15 @@ pub fn replace_jsonl_generations_sync(path: &Path, contents: &[u8]) -> std::io::
     Ok(())
 }
 
-fn rotate_if_needed_sync(path: &Path, max_mb: u64) -> std::io::Result<Option<RotationResult>> {
+/// [`rotate_if_needed`], on the calling thread: under the log's lock, rotate
+/// it if it holds `max_mb` MiB or more. Returns `Ok(None)` when it is smaller
+/// or missing.
+///
+/// # Errors
+///
+/// When the lock cannot be taken, or the metadata, rename or file creation
+/// fails.
+pub fn rotate_if_needed_sync(path: &Path, max_mb: u64) -> std::io::Result<Option<RotationResult>> {
     if let Some(parent) = path.parent() {
         roko_core::roko_dir::create_dir_all(parent)?;
     }
@@ -398,6 +412,78 @@ pub fn discover_archives_sync(live_path: &Path) -> std::io::Result<Vec<PathBuf>>
     // Sort by filename — ISO-8601 timestamps sort chronologically.
     archives.sort();
     Ok(archives)
+}
+
+/// One archive generation of a JSONL log, as [`archive_generations_sync`]
+/// lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveGeneration {
+    /// Where it is: `{stem}.{timestamp}.jsonl` beside the live log.
+    pub path: PathBuf,
+    /// When it was last written: just before it was rotated out.
+    pub modified: SystemTime,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+/// `live`'s archive generations that are regular files, oldest written
+/// first. A link or a directory with an archive's name is not one, and a
+/// log whose directory is a link has none: what is listed here may be
+/// deleted.
+///
+/// # Errors
+///
+/// When the log's directory cannot be read.
+pub fn archive_generations_sync(live: &Path) -> std::io::Result<Vec<ArchiveGeneration>> {
+    let in_real_directory = live
+        .parent()
+        .and_then(|parent| std::fs::symlink_metadata(parent).ok())
+        .is_some_and(|metadata| metadata.is_dir());
+    if !in_real_directory {
+        return Ok(Vec::new());
+    }
+    let mut generations = Vec::new();
+    for path in discover_archives_sync(live)? {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.is_file() {
+            generations.push(ArchiveGeneration {
+                modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                size: metadata.len(),
+                path,
+            });
+        }
+    }
+    generations
+        .sort_by(|left, right| (left.modified, &left.path).cmp(&(right.modified, &right.path)));
+    Ok(generations)
+}
+
+/// Of a log's archive `generations`, oldest written first as
+/// [`archive_generations_sync`] lists them, the ones a retention of `max_age`
+/// lets go at `now`: each last written `max_age` or longer ago, except the
+/// newest, which is kept whatever its age so the records rotated out last stay
+/// readable. `roko serve`'s retention and `roko cache prune` delete these.
+///
+/// An archive is immutable: no appender writes one once its log is rotated,
+/// so deleting it needs no lock.
+#[must_use]
+pub fn expired_generations(
+    generations: &[ArchiveGeneration],
+    max_age: Duration,
+    now: SystemTime,
+) -> &[ArchiveGeneration] {
+    let older = generations
+        .iter()
+        .take_while(|generation| {
+            now.duration_since(generation.modified)
+                .is_ok_and(|age| age >= max_age)
+        })
+        .count();
+    &generations[..older.min(generations.len().saturating_sub(1))]
 }
 
 /// Construct a timestamped archive path from a live JSONL path.
@@ -788,6 +874,51 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&live).unwrap(), "consolidated\n");
         assert!(discover_archives(&live).await.unwrap().is_empty());
+    }
+
+    /// A retention lets go of the archives last written at least its age ago,
+    /// never the newest, and lists only regular files: a link or a directory
+    /// named like an archive is never deleted.
+    #[cfg(unix)]
+    #[test]
+    fn expired_generations_are_the_old_archives_but_the_newest() {
+        let tmp = TempDir::new().expect("tempdir");
+        let live = tmp.path().join("episodes.jsonl");
+        std::fs::write(&live, "live\n").unwrap();
+        let now = SystemTime::now();
+        let days_ago = |days: u64| now - Duration::from_hours(24 * days);
+        let archive = |stamp: &str, written: SystemTime| {
+            let path = tmp.path().join(format!("episodes.{stamp}.jsonl"));
+            std::fs::write(&path, "{}\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+            path
+        };
+        let oldest = archive("20260101T000000Z", days_ago(30));
+        let old = archive("20260201T000000Z", days_ago(20));
+        let recent = archive("20260301T000000Z", days_ago(1));
+        std::os::unix::fs::symlink(&oldest, tmp.path().join("episodes.20250101T000000Z.jsonl"))
+            .unwrap();
+        std::fs::create_dir(tmp.path().join("episodes.20250201T000000Z.jsonl")).unwrap();
+
+        let generations = archive_generations_sync(&live).unwrap();
+        let listed: Vec<&Path> = generations.iter().map(|g| g.path.as_path()).collect();
+        assert_eq!(listed, [&oldest, &old, &recent]);
+
+        let week = Duration::from_hours(24 * 7);
+        let expired: Vec<&Path> = expired_generations(&generations, week, now)
+            .iter()
+            .map(|generation| generation.path.as_path())
+            .collect();
+        assert_eq!(expired, [&oldest, &old]);
+        // The newest is kept however old it is.
+        let all_old = &generations[..2];
+        assert_eq!(expired_generations(all_old, week, now).len(), 1);
+        assert!(expired_generations(&[], week, now).is_empty());
     }
 
     #[test]

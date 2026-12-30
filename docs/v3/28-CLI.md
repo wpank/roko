@@ -2634,10 +2634,16 @@ roko vision-loop <target-file> --goal <text> --url <url>
 | `--target-score <f>` | 9.0 | Score threshold (1-10) for early stopping. |
 | `--consecutive-target <n>` | 2 | Consecutive target hits before stopping. |
 | `--regression-threshold <f>` | 3.0 | Score drop from peak that triggers rollback. |
-| `--model <model>` | auto | Vision model key from `roko.toml`. |
+| `--model <model>` | auto | Vision model key from `roko.toml` (the global `--model`). |
 | `--viewport-width <px>` | 1280 | Viewport width in pixels. |
 | `--viewport-height <px>` | 720 | Viewport height in pixels. |
 | `--wait-ms <ms>` | 2000 | HMR settle time in milliseconds. |
+
+It exits 0 only when the score held at the target; 1 when the loop stopped short of it (the
+iterations spent, a regression rolled back, the day's budget spent). `--json` prints the whole
+result: the stop reason, the iterations with their scores, the best one and the run id. The
+workspace `--workdir` or `--repo` names keeps the loop's checkpoints and cost records and holds a
+relative target file; without either, the project the target file is in does.
 
 ---
 

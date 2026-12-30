@@ -1635,7 +1635,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Login(args) => commands::auth::cmd_login(args).await,
         Command::Logout => commands::auth::cmd_logout(),
         Command::Whoami => commands::auth::cmd_whoami().await,
-        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(args).await,
+        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(cli, args).await,
         Command::Resume { run_id, max_tasks } => {
             commands::plan::cmd_resume(cli, run_id, max_tasks).await
         }

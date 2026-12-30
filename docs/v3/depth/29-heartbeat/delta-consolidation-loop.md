@@ -124,7 +124,7 @@ Cost: $0.00 (pure computation).
 | Transient | 0.1x base | (initial state) |
 | Working | 0.5x base | `transient_confirmations` confirmations (default 2) and confidence >= 0.50 |
 | Consolidated | 1.0x base | `working_contexts` distinct contexts (default 3) and confidence >= 0.60 |
-| Persistent | 5.0x base | No promotion reaches it; the dream cycle writes the playbooks it compiles at this tier |
+| Persistent | 5.0x base | No promotion reaches it, and a dream writes no playbook there (bug-7e0556, bug-d97983) |
 
 One rule promotes an entry, `PromotionRule` (`crates/roko-neuro/src/tier_progression.rs`). Every path
 that confirms or re-tiers an entry applies it (after a confidence change, `KnowledgeStore::maybe_adjust_tier`),

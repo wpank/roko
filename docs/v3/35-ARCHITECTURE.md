@@ -685,7 +685,7 @@ The feedback loop that makes the system improve over time.
 |-------|-------------|-----------|
 | **roko-learn** | Episode logging, when/then playbooks, multi-armed bandits, cascade model routing, prompt A/B experiments, efficiency tracking, HDC clustering, hindsight adjustments, c-factor governance. | `CascadeRouter`, `EpisodeLogger`, `PlaybookStore`, `SkillLibrary` |
 | **roko-neuro** | Durable knowledge store. Entries have types (fact, insight, heuristic, procedure, constraint, anti-knowledge), half-lives, and tier progression (transient -> working -> reference). | `KnowledgeStore`, `KnowledgeEntry`, `ContextAssembler` |
-| **roko-dreams** | Offline consolidation: batch episodes, cluster by shape, distill knowledge, promote playbooks. Adaptive idle scheduling in daemon mode. | `DreamCycle`, `Hypnagogia`, `Imagination` |
+| **roko-dreams** | Offline consolidation: batch episodes, cluster by shape, distill knowledge. Adaptive idle scheduling in daemon mode. | `DreamCycle`, `Hypnagogia`, `Imagination` |
 | **roko-daimon** | Affect engine: three timescales of emotional state (fast emotion, medium mood, slow temperament). Adjusts model temperature, turn budget, and exploration rate based on recent outcomes. | `DaimonState`, `SomaticMarkers`, `DispatchModulation` |
 
 ### Tier 5: External Interfaces

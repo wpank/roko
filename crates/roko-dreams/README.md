@@ -1,14 +1,13 @@
 # roko-dreams
 
-Offline consolidation: a dream replays past episodes, has a model distil them into knowledge, builds playbooks, and
-writes a report.
+Offline consolidation: a dream replays past episodes, has a model distil them into knowledge, and writes a report.
 
 ## What it is
 
 A dream is an offline batch over the episode log. It clusters completed episodes by plan and task shape, asks a model
-to review each batch, writes what the model distilled into durable knowledge (roko-neuro), promotes reliable success
-clusters into playbooks (roko-learn), and writes a JSON report. It is a layer 2 library (`[package.metadata.roko] layer = 2`) over
-roko-core, roko-neuro, roko-learn, roko-agent and roko-primitives.
+to review each batch, writes what the model distilled into durable knowledge (roko-neuro), and writes a JSON report,
+which also holds the playbook it drafts for each reliable success cluster. It is a layer 2 library
+(`[package.metadata.roko] layer = 2`) over roko-core, roko-neuro, roko-learn, roko-agent and roko-primitives.
 
 Dependents: roko-cli, roko-serve, roko-acp and roko-compose. Dreams run only when something asks for one:
 
@@ -52,6 +51,10 @@ No plan run starts a dream.
   builds from templates stay in its report and staging buffer (bug-7e0556). Prompts keep a dream's entry out until a
   run's lesson confirms it, and a dream's entry confirms no other. Besides its entries, `DreamRunner::consolidate`
   merges similar entries, then runs the store's `decay`, a fixed balance tax (`demurrage`) and `gc_with_freeze`.
+- A dream saves no playbook. The one it drafts for a cluster of more than three successes is a template of the
+  cluster's ids, model and gates, so it stays in the cluster's report (`DreamClusterReport::playbook`), and the
+  report's `playbooks_created` stays 0 (bug-d97983). Prompts read playbooks from `.roko/learn/playbooks/`, which
+  Graph runs' verified passes write.
 - Each dream's journal entry records the trigger its caller gave (`consolidate_now` and `consolidate_async` take
   one), the tokens its review calls spent and how long it and its compression took; an entry that cannot be written
   fails the dream (bug-7257cb).
@@ -63,7 +66,6 @@ Files:
 |---|---|
 | `.roko/episodes.jsonl` | read: the episodes a dream replays |
 | `.roko/neuro/knowledge.jsonl` | written: distilled and merged entries, and the consolidation pass |
-| `.roko/learn/playbooks/` | written: playbooks from reliable success clusters |
 | `.roko/dreams/dream-<ms>.json`, `.roko/dreams/cross-episode/` | written: cycle reports |
 | `.roko/dreams/counterfactuals.jsonl` | written: counterfactual episodes |
 | `.roko/dreams/staging-buffer.json`, `.roko/dreams/journal.jsonl` | written: staged insights, the journal |

@@ -346,7 +346,7 @@ and work down only when you need to.
 | **roko-learn** | Episodes, cascade routing, playbooks, experiments, efficiency |
 | **roko-neuro** | Durable knowledge store with tier progression |
 | **roko-daimon** | Affect engine: PAD state adjusts dispatch parameters |
-| **roko-dreams** | Offline consolidation: episodes -> knowledge -> playbooks |
+| **roko-dreams** | Offline consolidation: episodes -> distilled knowledge |
 | **roko-conductor** | Reactive watchers that supervise a Graph run's attempts, circuit breaker, diagnosis |
 | **roko-fs** | Append-only JSONL substrate on disk, GC, workspace layout |
 

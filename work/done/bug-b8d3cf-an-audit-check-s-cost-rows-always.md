@@ -2,7 +2,7 @@
 id = "bug-b8d3cf"
 kind = "bug"
 title = "An audit check's cost rows always say cost_source unknown, because CheckCall does not carry where its usage came from"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
@@ -10,7 +10,8 @@ size = "S"
 subsystem = ["roko-cli/audit"]
 created = 2026-12-28
 updated = 2026-12-30
-last_verified = 2026-12-28
+last_verified = 2026-12-30
+last_verified_rev = "2f228650c"
 source = "work/r3-spend-pricing worker, 2026-12-28 (bug-c67afc follow-up)"
 discovered_from = "bug-c67afc"
 anchors = ["crates/roko-cli/src/audit/worker.rs::CheckCall", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs::of_check"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-c67afc", "gap-73c98e", "
 
 [[verify]]
 command = "grep -rqw 'fn an_audit_check_call_says_where_its_usage_came_from' crates/roko-cli/src && cargo test -p roko-cli --lib an_audit_check_call_says_where_its_usage_came_from"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:52:51Z"
+commit = "2f228650c"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+claimed_at = "2026-12-30T13:36:18Z"
+forced = false
+evidence = "2f228650c: CheckCall::of builds an audit check call from its AgentResult: its usage source (cli_usage on a CLI backend, provider_usage otherwise, estimated, unknown when no usage was reported), a CLI agent own figure, and its turns. B1 SuiteAuthor::write returns the CheckCall (from the dispatch result and its provider kind); B3 Reviewer::cli_backend (from the model provider) lets Costing build each call from its result. SideCall::of_check counts it as from_result counts a helper call: cost_source as reported, call_is_priced with the call own reported and ran facts (a call that ran and reported no usage is unpriced), fallback_priced_as with the CLI figure, and the turns. Red first: an_audit_check_call_says_where_its_usage_came_from (the added verify) failed on the unchanged of_check with cost_source Unknown and priced true for a provider-reported call; green after, with cli_usage for a CLI backend and an unpriced unknown row for a call that answered with no usage. rcargo test -p roko-cli: lib 3644 passed (8 ignored), bin 424 passed, view integration files pass; clippy -D warnings clean."
 +++
 
 ## Problem

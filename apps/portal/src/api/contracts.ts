@@ -711,7 +711,6 @@ export interface WireSourceSaved {
 // Operations and run control
 // ---------------------------------------------------------------------------
 
-/** Status of an async operation (e.g. plan import, run start). */
 /** One key a revision changed, each side as TOML text; `null` where absent. */
 export interface WireKeyChange {
   key: string;
@@ -733,18 +732,32 @@ export interface WirePlanDiff {
   changed: WireTaskChange[];
 }
 
-export interface WireOperation {
+/** What a plan write that completed made (`crates/roko-serve/src/routes/plans/authoring.rs`): its plan. */
+export interface WireWriteResult {
+  slug: string;
+  task_count: number;
+  /** A revision's plan diff (3229), null when it has none; a generate sends none. */
+  diff?: WirePlanDiff | null;
+  /** What a generate's planner calls cost, in USD. */
+  cost_usd?: number;
+}
+
+/**
+ * A plan write's operation as `GET /api/operations/{id}` reports it (`status_json` in roko-serve's operations.rs):
+ * `running`; `completed`, with what it made; `failed`, with why when serve knows; or `cancelled`, a write that was
+ * stopped (bug-36ce72).
+ */
+export type WireOperation = {
   id: string;
   kind?: string;
-  /** `running`, `completed`, `failed`, or `cancelled` for a plan write that was stopped (bug-36ce72). */
-  status: string;
-  /** A revision's result also carries its plan diff (3229). */
-  result?: { slug?: string; task_count?: number; diff?: WirePlanDiff | null; cost_usd?: number } | null;
-  error?: string | null;
   elapsed_secs?: number;
   /** What a plan write is doing, as it last said (gap-11d870); it stays once the write ends. */
   progress?: WireWriteProgress | null;
-}
+} & (
+  | { status: 'running' | 'cancelled' }
+  | { status: 'completed'; result: WireWriteResult }
+  | { status: 'failed'; error?: string | null }
+);
 
 /** A plan write's progress (PlanProgress in roko-cli's plan_generate): its stage, and what its settled calls cost. */
 export interface WireWriteProgress {
@@ -771,8 +784,7 @@ export interface WireWriteCancelled {
 }
 
 /**
- * Response body from a generate/run acceptance endpoint.
- * - plan_id:            the newly created plan's identifier
+ * Response body from a run's start: `POST /api/plans/execute` (a plan set) or `POST /api/plans/{id}/execute`.
  * - order:             plan execution order for a multi-plan run
  * - resume:            whether this resumes a prior run
  * - max_parallel_plans: effective concurrency limit for the run
@@ -780,12 +792,20 @@ export interface WireWriteCancelled {
  */
 export interface WireAccepted {
   id: string;
-  plan_id?: string;
   order?: string[];
   resume?: boolean;
   max_parallel_plans?: number;
   set_aside?: WireCheckpointRun | null;
-  /** A plan write's cap, in USD (gap-33d458); null when nothing caps it. */
+}
+
+/**
+ * Response body from a plan write's start, `POST /api/plans/generate` or `POST /api/plans/{id}/revise`: the write's
+ * operation id and its plan's id, which a generate names before it writes the plan.
+ */
+export interface WireWriteAccepted {
+  id: string;
+  plan_id: string;
+  /** A generate's cap, in USD (gap-33d458); null when nothing caps it. A revise sends none. */
   max_usd?: number | null;
 }
 

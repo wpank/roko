@@ -24,7 +24,7 @@ import React, {
 } from 'react';
 import { useGeneratePlan, useRevisePlan, useWorkspace } from '@/api/queries';
 import { ApiError } from '@/api/client';
-import type { WireAccepted, WirePlanDiff } from '@/api/contracts';
+import type { WirePlanDiff, WireWriteAccepted } from '@/api/contracts';
 import { Fold } from '@/components/kit/Fold';
 import { Key } from '@/components/kit/Key';
 import { Notice } from '@/components/primitives/Notice';
@@ -116,7 +116,7 @@ export function PromptPanel({
   const [errorRaw, setErrorRaw] = useState<string | null>(null);
   const { data: workspaceInfo } = useWorkspace();
   // The write roko serve took, which the writing view follows.
-  const [accepted, setAccepted] = useState<WireAccepted | null>(null);
+  const [accepted, setAccepted] = useState<WireWriteAccepted | null>(null);
   // The request is on its way to roko serve: the writing view shows at once.
   const [submitting, setSubmitting] = useState(false);
   const waiting = submitting || accepted !== null;

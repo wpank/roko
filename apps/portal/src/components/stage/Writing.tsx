@@ -13,7 +13,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
-import type { WireAccepted, WirePlanDiff, WireWriteCancelled } from '@/api/contracts';
+import type { WirePlanDiff, WireWriteAccepted, WireWriteCancelled } from '@/api/contracts';
 import { fetchOperation, planExists, useCancelPlan } from '@/api/queries';
 import { Key } from '@/components/kit/Key';
 import { ReadingCell } from '@/components/plan/Readout';
@@ -29,7 +29,7 @@ export interface WritingProps {
   /** The request, in the person's words. */
   request: string;
   /** The write's start answer: its operation id, its plan's id and its cap; null while the request is on its way. */
-  accepted: WireAccepted | null;
+  accepted: WireWriteAccepted | null;
   /** How long the write had run when this view opened, in ms: a write opened from its row in the plan list. */
   sinceMs?: number;
   /** The plan is written: `diff` is a revision's plan diff, when the server sent one (3229). */

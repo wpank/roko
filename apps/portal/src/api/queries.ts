@@ -33,6 +33,7 @@ import type {
   WireStatus,
   WireSourceSaved,
   WireAccepted,
+  WireWriteAccepted,
   WireOperation,
   WireTaskDiff,
   WireReviewDecision,
@@ -196,9 +197,9 @@ export function useSavePlanSource() {
 
 export function useGeneratePlan() {
   const queryClient = useQueryClient();
-  return useMutation<WireAccepted, ApiError, { prompt: string }>({
+  return useMutation<WireWriteAccepted, ApiError, { prompt: string }>({
     mutationFn: ({ prompt }) =>
-      api.post<WireAccepted>('/api/plans/generate', { prompt }),
+      api.post<WireWriteAccepted>('/api/plans/generate', { prompt }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.plans });
     },
@@ -207,9 +208,9 @@ export function useGeneratePlan() {
 
 export function useRevisePlan() {
   const queryClient = useQueryClient();
-  return useMutation<WireAccepted, ApiError, { id: string; feedback: string }>({
+  return useMutation<WireWriteAccepted, ApiError, { id: string; feedback: string }>({
     mutationFn: ({ id, feedback }) =>
-      api.post<WireAccepted>(
+      api.post<WireWriteAccepted>(
         `/api/plans/${encodeURIComponent(id)}/revise`,
         { feedback },
       ),

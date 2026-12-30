@@ -17,6 +17,12 @@ message, and exits 2 when it cannot run Mermaid: no `node` on PATH, or no docs/v
 `npm ci` in docs/v3). It parses and does not draw, so a diagram that parses but fails to lay out in a
 browser passes.
 
+It also names each line that holds a `\\n` (a backslash and an n) that Mermaid prints as those two
+characters (bug-437240). Mermaid breaks the line of a flowchart's or block diagram's plain label at
+`\\n`, but every other diagram type, state and sequence diagrams among them, prints it, and so does a
+markdown string ("`...`") in any type. `<br/>` breaks the line in all of those but a timeline, which
+reads only `<br>`. Mermaid 11.17's drawing, checked in a browser, is the source of these rules.
+
 Docs Lint installs docs/v3's packages and runs it. Given paths (repository-relative Markdown files,
 directories or globs), it checks those instead.
 """
@@ -45,6 +51,12 @@ PARSER = Path(__file__).resolve().parent / "mermaid_parse.mjs"
 _OPENING = re.compile(r"^(?P<indent> {0,3})(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 # The end of a Mermaid fence's opening line, wherever on the line it starts.
 _MERMAID_OPENING = re.compile(r"(?:`{3,}|~{3,})[ \t]*mermaid[ \t]*$")
+# The diagram types whose plain labels Mermaid breaks at a `\n`: it draws them through
+# nonMarkdownToHTML, which turns `\n` into a line break. The flowchart family and block diagrams.
+_BREAKS_AT_BACKSLASH_N = frozenset({"graph", "flowchart", "flowchart-elk", "block", "block-beta"})
+# A markdown string label, which prints `\n` in every diagram type.
+_MARKDOWN_STRING = re.compile(r'"`.*?`"', re.DOTALL)
+_BACKSLASH_N = re.compile(r"\\n")
 
 
 class MermaidUnavailable(Exception):
@@ -99,6 +111,46 @@ def diagrams(text: str) -> tuple[list[tuple[int, str]], list[int]]:
 def _dedent(line: str, indent: int) -> str:
     """`line` without up to `indent` leading spaces."""
     return line[min(indent, len(line) - len(line.lstrip(" "))) :]
+
+
+def _body_start(lines: list[str]) -> int:
+    """The index of a diagram's first line after its front matter (a `---` line, settings, a `---` line)."""
+    if lines and lines[0].rstrip() == "---":
+        for index in range(1, len(lines)):
+            if lines[index].rstrip() == "---":
+                return index + 1
+    return 0
+
+
+def diagram_type(text: str) -> str | None:
+    """The keyword a diagram opens with (`flowchart`, `stateDiagram-v2`, ...), after its front matter and `%%` lines."""
+    lines = text.split("\n")
+    for line in lines[_body_start(lines) :]:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("%%"):
+            return stripped.split()[0]
+    return None
+
+
+def printed_newlines(text: str) -> list[int]:
+    """The lines of a diagram's text, from 1, that hold a `\\n` Mermaid prints as text (see the module doc).
+
+    A `%%` comment line is not drawn, nor is the front matter.
+    """
+    lines = text.split("\n")
+    start = _body_start(lines)
+    body = "\n".join(lines[start:])
+    if diagram_type(text) in _BREAKS_AT_BACKSLASH_N:
+        spans = [match.span() for match in _MARKDOWN_STRING.finditer(body)]
+    else:
+        spans = [(0, len(body))]
+    found: set[int] = set()
+    for begin, end in spans:
+        for match in _BACKSLASH_N.finditer(body, begin, end):
+            index = start + body.count("\n", 0, match.start())
+            if not lines[index].lstrip().startswith("%%"):
+                found.add(index + 1)
+    return sorted(found)
 
 
 def collect(root: Path, inputs: list[str]) -> tuple[list[Diagram], list[str]]:
@@ -161,6 +213,13 @@ def check(root: Path, inputs: list[str], site: Path) -> tuple[list[str], str]:
         if error is not None:
             message = "\n".join(f"    {line}" for line in error.strip().splitlines())
             problems.append(f"{diagram.path}:{diagram.line}: this Mermaid diagram does not parse:\n{message}")
+        kind = diagram_type(diagram.text)
+        label = f"{kind} markdown string" if kind in _BREAKS_AT_BACKSLASH_N else f"{kind} label"
+        problems += [
+            f"{diagram.path}:{diagram.line + line}: Mermaid prints this {label}'s \\n as text: "
+            f"break the line with {'<br>' if kind == 'timeline' else '<br/>'}"
+            for line in printed_newlines(diagram.text)
+        ]
     files = len({diagram.path for diagram in found})
     return problems, f"{_count(len(found), 'Mermaid diagram')} in {_count(files, 'file')}, parsed with mermaid {version}"
 
@@ -188,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
             print(problem, file=sys.stderr)
         print(f"Mermaid check failed with {len(problems)} problem(s) ({checked}).", file=sys.stderr)
         return 1
-    print(f"Every diagram parses: {checked}.")
+    print(f"Every diagram parses, and no label holds a \\n that Mermaid prints: {checked}.")
     return 0
 
 

@@ -2,16 +2,16 @@
 id = "gap-7c041c"
 kind = "gap"
 title = "Once warm, the self-model's first L1 forecasts are saturated and follow the last outcome, not the lesson: worse than the L0 forecast they replace, and the calibration gate stays shut for 24 tasks"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "cybernetic"
 size = "S"
 subsystem = ["roko-learn/self_model"]
 created = 2026-10-17
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "f2a80b21e"
 source = "round-v6-learning-research#5.2"
 discovered_from = "agent:learning-research (round v6, 2026-10-17, lessons-on start-rung demo on roko-92cc56-3f36a6-merged at 5ca1cb3ac)"
 anchors = ["crates/roko-learn/src/self_model/logit.rs::OnlineLogit::update", "crates/roko-learn/src/self_model/model.rs::N_MIN", "crates/roko-learn/src/self_model/features.rs::feature_vector", "crates/roko-learn/src/self_model/recal.rs::Recalibrator"]
@@ -21,6 +21,17 @@ links = { depends_on = ["gap-e464e6"], blocks = [], related = ["gap-3f36a6", "bu
 
 [[verify]]
 command = "grep -rqw 'fn first_warm_forecasts_beat_l0_on_a_deciding_feature' crates/roko-learn/ && cargo test -p roko-learn first_warm_forecasts_beat_l0_on_a_deciding_feature"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:25:47Z"
+commit = "f2a80b21e"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-30T13:40:38Z"
+forced = false
+evidence = "f2a80b21e: with the gap-e464e6 bound in L1, first_warm_forecasts_beat_l0_on_a_deciding_feature passes as the plan describes it: the start-rung demo chains (make_rung_project.py task text) through SelfModel::observe_with, the lesson on a random half; L1 raw forecast for the first try of cheap (GateForecaster with the L0 offset) on the first 16 tasks after N_MIN, seeds 1-5 pooled: right side of 0.5 for 65 of 80 (bar 64; per seed 12, 14, 13, 13, 13 of 16), Brier 0.134 against 0.306 for L0, lower on each seed. Red on the main rule: 57 of 80, Brier 0.194. Over 400 seeds (a measurement not committed): right side 79.2% (main rule 69.3%), so the bar sits at the mean of the bound and 41 of 80 five-seed sets pass both bars (main rule 0 of 80); Brier 0.143 against 0.297 for L0, lower on 400 of 400 seeds; saturated (above 0.94 or below 0.01) 91 of 6400 (main rule 465); on the side of the previous outcome 68% (main rule 80%); warm tasks 17-32 on the right side 94.5%. Plan step 3, a Brier handover, was not needed and scored worse in the Python replica (76% right side, Brier 0.168, against 80% and 0.144 over 200 seeds). Step 4, the fix-lessons-h50 demo, was not run: since 74946738a (gap-3f36a6) L0 forecasts every first try, and 9 of the 10 h50 runs since then never made the gate eligible, so the series cannot exercise L1 first-try forecasts; whether first tries go back to L1 is q-22bf2c. The verify passes at f2a80b21e (1 test run)."
 +++
 
 ## Problem

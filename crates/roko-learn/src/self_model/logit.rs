@@ -8,7 +8,7 @@
 //! v = Σ x_j²/(h_j + λ2)
 //! d: d = v(y − σ(z + d))            the implicit step, p' = σ(z + d)
 //! w_j += (y − p')x_j/(h_j + λ2)
-//! h_j += p'(1 − p')x_j²
+//! h_j += x_j²/4                      Böhning's bound on p(1 − p)x_j²
 //! p_lcb = σ((z − Φ⁻¹(1 − δ)√v)/√(1 + πv/8))
 //! ```
 //!
@@ -16,8 +16,17 @@
 //! starts. An explicit step moves the score by about v(y − p), and a task text of dozens of
 //! words is dozens of fresh `bow:` features, each adding about 1 to v, so one outcome threw the
 //! score tens of logits past its target: 57 of 66 forecasts in Undertow's model ended below
-//! 1e-6 or above 1 − 1e-6, and saturated p(1 − p) then kept h from growing. The implicit step
-//! moves the forecast toward the outcome and never past it.
+//! 1e-6 or above 1 − 1e-6. The implicit step moves the forecast toward the outcome and never
+//! past it.
+//!
+//! The curvature grows by Böhning's bound, x_j²/4, the most p(1 − p)x_j² can be, rather than
+//! by the Laplace curvature at the forecast (gap-e464e6, decided 2026-10-15). The Laplace
+//! curvature is small wherever the forecast is confident, so h barely grows there and the next
+//! step stays large: with dozens of features on for every task of a family, each outcome then
+//! pulls the forecast toward itself instead of letting it settle. Under the bound each
+//! feature's step shrinks like 1/n, as a running mean's does, wherever the forecast sits. Away
+//! from p = 1/2 the bound overstates the curvature, so v, and the lower bound's width with it,
+//! is smaller there than the Laplace approximation's.
 //!
 //! λ2 is also the prior precision, so a feature never seen has variance 1/λ2. `p_gate` is the
 //! product of the rungs' forecasts, which handles fail-fast censoring: a rung after the first
@@ -113,7 +122,8 @@ impl OnlineLogit {
     }
 
     /// Learn outcome `y` of weight `w` for `x` above `offset`, by the implicit step: the score
-    /// moves by `d` where `d = w·v·(y − σ(z + d))`.
+    /// moves by `d` where `d = w·v·(y − σ(z + d))`, and each feature's curvature grows by
+    /// `w·x_j²/4`.
     pub fn update(&mut self, x: &FeatureVector, offset: f64, y: bool, w: f64) {
         let z = self.score(x, offset);
         let target = if y { 1.0 } else { 0.0 };
@@ -133,7 +143,7 @@ impl OnlineLogit {
         for (name, value) in x.pairs() {
             let h = self.curvature.entry(name.to_string()).or_insert(0.0);
             let step = w * (target - landed) * value / (*h + LAMBDA2);
-            *h += w * landed * (1.0 - landed) * value * value;
+            *h += w * value * value / 4.0;
             *self.weights.entry(name.to_string()).or_insert(0.0) += step;
         }
         self.updates += w;
@@ -269,6 +279,31 @@ mod tests {
         let early = learn_synthetic(50, 11, &truth).forecast(&x, 0.0, LCB_DELTA);
         let late = model.forecast(&x, 0.0, LCB_DELTA);
         assert!(late.p - late.lcb < early.p - early.lcb, "{late:?}");
+    }
+
+    /// gap-e464e6: 24 features on for every outcome share the credit for each one. At a fixed,
+    /// mixed pass rate the forecast settles near the rate instead of swinging with the last
+    /// outcome: at 0.6 it stays within [0.2, 0.9] from outcome 100 to 400 for 5 seeds (the
+    /// 2026-10-15 decision's acceptance), and at 0.9 above 0.7 from outcome 300 on. With h grown
+    /// by p'(1 − p') at the landed forecast, seed 1 reached 0.906 at 0.6 and seed 4 fell to 0.672
+    /// at 0.9: a confident forecast barely grows h, so each step stays large.
+    #[test]
+    fn forecast_settles_at_a_fixed_mixed_pass_rate() {
+        let x = FeatureVector::from_pairs((0..24).map(|j| (format!("on{j}"), 1.0)));
+        for (rate, from, band) in [(0.6, 100, 0.2..=0.9), (0.9, 300, 0.7..=1.0)] {
+            for seed in 1..=5 {
+                let mut rng = TestRng::new(seed);
+                let mut model = OnlineLogit::default();
+                for outcome in 1..=400 {
+                    model.update(&x, 0.0, rng.bernoulli(rate), 1.0);
+                    let p = model.forecast(&x, 0.0, LCB_DELTA).p;
+                    assert!(
+                        outcome < from || band.contains(&p),
+                        "rate {rate}, seed {seed}, outcome {outcome}: {p}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

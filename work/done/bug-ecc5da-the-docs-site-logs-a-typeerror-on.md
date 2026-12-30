@@ -2,20 +2,35 @@
 id = "bug-ecc5da"
 kind = "bug"
 title = "The docs site logs a TypeError on the crate map, and on the architecture page once its fallback is opened: VitePress's link prefetch reads pathname from the SVG links that Mermaid click lines draw"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "83417bca6"
 source = "refactor round 3 worker r3-docs-followups, checking bug-6a1f05 in headless Chromium, 2026-12-28"
 discovered_from = "bug-6a1f05"
-anchors = ["docs/v3/explorer/crate-map.md", "docs/v3/explorer/architecture.md", "tools/docs_integrity/crate_graph.py::render_section"]
+anchors = ["docs/v3/explorer/crate-map.md", "docs/v3/explorer/architecture.md", "tools/docs_integrity/crate_graph.py::render_section", "docs/v3/.vitepress/theme/index.ts"]
 lane = "docs"
 links = { depends_on = [], blocks = [], related = ["bug-98516c", "bug-acba66"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qF \"Object.defineProperty(SVGAElement.prototype, 'pathname'\" docs/v3/.vitepress/theme/index.ts"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T14:43:13Z"
+commit = "83417bca6"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-30T13:41:02Z"
+forced = false
+evidence = "Commit 83417bca6: docs/v3/.vitepress/theme/index.ts gives SVGAElement the pathname an HTML link has (read from its href, guarded for the server build), so VitePress 1.6 usePrefetch observer reads the SVG links Mermaid click lines draw instead of calling pathToFile(undefined); VitePress 2 reads the href itself (getRoutableLinkUrl), and the comment says to drop the patch then. Upgrading was no option (1.6.4 is the latest stable, only 2.0.0-alpha.21 has the fix). Red: in headless Chromium on the built site the crate map threw TypeError: Cannot read properties of undefined (reading replace) once its diagram was on screen, and the architecture page did once its fallback was opened; 0 of their 30 and 29 SVG links had a pathname. Green: across 42 pages no console error or exception, all 59 links have a pathname, a click on the crate map node and on the fallback node still navigates in the app to /01-SIGNAL, and both pages now prefetch from the diagram links (43 and 38 chunks, 28 each before). Verify added (a static check for the patch, red on main, green here)."
 +++
 
 ## Problem
@@ -67,3 +82,7 @@ the diagrams' links still navigate (or are gone, with option 2).
 
 A `_blank` click target does not avoid it: on an SVG link `target` is an `SVGAnimatedString` too, so VitePress's
 `link.target !== '_blank'` test lets the link through.
+
+2026-12-30 (work/r4-docs): the item had no `[[verify]]`; the one added checks that the theme gives SVG links a
+`pathname` (option 3, the fix taken). CI runs no browser, so the browser check of the console is in the closure's
+evidence.

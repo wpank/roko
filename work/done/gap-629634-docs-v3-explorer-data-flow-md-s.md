@@ -2,15 +2,16 @@
 id = "gap-629634"
 kind = "gap"
 title = "docs/v3/explorer/data-flow.md's Gate Validation scenario draws GateFailureReplan, which roko does not have: a failed check retries the task with its feedback, and nothing replans"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "dd0dd514a"
 source = "refactor round 3 worker r3-docs-followups, closing gap-093a02, 2026-12-28"
 discovered_from = "gap-093a02"
 anchors = ["docs/v3/explorer/data-flow.md:186"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-093a02"], supersedes = [
 
 [[verify]]
 command = "! grep -qE 'GateFailureReplan|failure-to-replan|Revised plan' docs/v3/explorer/data-flow.md"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T14:43:52Z"
+commit = "dd0dd514a"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-30T13:41:14Z"
+forced = false
+evidence = "Commit dd0dd514a: docs/v3/explorer/data-flow.md Gate Validation scenario is redrawn from the code. TaskExecutorCell (roko-graph) asks GraphTaskDispatcher (roko-cli) for one try; the prompt carries the feedback the last try left (retry_feedback.rs), on the model ladder rung; the pre-verify screen, then the task verify steps and the workspace [[gates.rungs]] as ShellGates, fail-fast, with one auto-fix and re-run, pack rungs of other kinds after (verification.rs); the per-rung pass-rate EMA sets retry budgets and decides no verdict (retry_budget.rs); a pass clears the feedback and lands on the plan branch, a failure leaves feedback and the engine retries, the ladder climbing after two agent-blamed failures (ladder.rs). No GateFailureReplan, no replan, and the 7-rung ladder named as the rich-topology and audit path it is. Phase 2 check step and failure branch say the same. Verify: fails on HEAD (GateFailureReplan, failure-to-replan, Revised plan), passes here; check_mermaid.py parses the page; in headless Chromium the page draws all its diagrams with no console error. The rest of Phase 2 and the Agent Dispatch scenario is gap-a076c8."
 +++
 
 ## Problem

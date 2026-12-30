@@ -322,7 +322,7 @@ or Approve. The policy itself depends on the answer:
 | Answer | `Content-Security-Policy` |
 |--------|---------------------------|
 | A portal HTML document | `default-src 'self'`; scripts from serve's origin and by the SHA-256 hash of each inline script the document carries (Next.js's hydration data, the theme script), worked out from the document as it is served, never `'unsafe-inline'`; inline styles; `data:` images |
-| The demo app (`/demo`) | `frame-ancestors 'none'; object-src 'none'; base-uri 'none'` only: the app loads stylesheets and fonts from three CDNs and renders `<style>` elements |
+| The demo app (`/demo`) | `default-src 'self'`; scripts from serve's origin only; stylesheets from serve, Google Fonts (`fonts.googleapis.com`) and Fontshare (`api.fontshare.com`), and inline (components render `<style>` elements); fonts from those two CDNs' font hosts (`fonts.gstatic.com`, `cdn.fontshare.com`); `data:` images |
 | Everything else (JSON, the share page, errors) | `default-src 'none'; style-src 'unsafe-inline'`: a document loads nothing and runs no script |
 
 ---

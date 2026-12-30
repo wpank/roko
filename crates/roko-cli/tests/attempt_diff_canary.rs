@@ -334,7 +334,7 @@ worktree_per_task = false
                 .unwrap_or_default();
         assert_eq!(recorded, failed, "checkpoint: {checkpoint:#}");
         let (checkpoint_status, plan_status) = if failed.is_empty() {
-            ("succeeded", "complete")
+            ("succeeded", "passed")
         } else {
             ("failed", "failed")
         };
@@ -342,7 +342,10 @@ worktree_per_task = false
             checkpoint["status"], checkpoint_status,
             "checkpoint: {checkpoint:#}"
         );
-        assert_eq!(status["status"], plan_status, "plan status: {status:#}");
+        assert_eq!(
+            status["run"]["state"], plan_status,
+            "plan status: {status:#}"
+        );
     }
 }
 

@@ -379,7 +379,8 @@ command = "grep -q 'pub fn quad' b/src/lib.rs"
         .output()
         .expect("plan status");
     let status: Value = serde_json::from_slice(&status.stdout).expect("plan status JSON");
-    let failure = status["plan_check_failure"].as_str().unwrap_or_default();
+    assert_eq!(status["plan_check"]["state"], "failed", "{status}");
+    let failure = status["plan_check"]["reason"].as_str().unwrap_or_default();
     for expected in [
         "ended regression_failed",
         "regression failed for c4",
@@ -387,7 +388,7 @@ command = "grep -q 'pub fn quad' b/src/lib.rs"
     ] {
         assert!(failure.contains(expected), "{expected}: {status}");
     }
-    assert_ne!(status["status"], "complete", "plan status: {status}");
+    assert_ne!(status["run"]["state"], "passed", "plan status: {status}");
     assert_eq!(operator_state(&repo), before);
 }
 

@@ -518,7 +518,7 @@ pub fn last_run_failure_context(workdir: &Path, plan_id: &str, budget: usize) ->
     use crate::commands::diagnose::{TaskState, build_report};
 
     let report = build_report(workdir, plan_id, false).ok()?;
-    if report.status != "failed" {
+    if report.state() != Some(crate::status_view::RunState::Failed) {
         return None;
     }
     let sections: Vec<String> = report

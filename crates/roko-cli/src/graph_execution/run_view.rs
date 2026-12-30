@@ -166,8 +166,10 @@ impl RunHeader {
     }
 }
 
-/// Where a task stands, in the design system's words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a task stands, in the design system's words; `roko plan status
+/// --json` gives each task's in snake case (`not_checked`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskState {
     /// Not started.
     Waiting,
@@ -266,10 +268,12 @@ impl TaskRow {
         Some(self.ended.unwrap_or(now).saturating_duration_since(started))
     }
 
-    /// What it has spent, every try together.
+    /// What it has spent, every try together. The sum starts at +0.0: a float
+    /// sum of nothing is -0.0 (so is a recorded task's with no tries), which
+    /// `roko plan status --json` would print for a task that spent nothing.
     #[must_use]
     pub fn spent(&self) -> f64 {
-        self.spend.values().sum()
+        self.spend.values().fold(0.0, |sum, usd| sum + usd)
     }
 
     /// `1 try`, `2 tries`.

@@ -1369,15 +1369,19 @@ async fn plan_status(cli: &Cli, plan_dir: Option<PathBuf>) -> Result<i32> {
 
     let status_path = roko_fs::RokoLayout::for_project(&wd).runner_status_path();
     if !status_path.is_file() {
+        // No plan has run here: a view with nothing to show, as `roko status`
+        // and `roko plan status <dir>` say it for a workspace or a plan that
+        // never ran, on stdout and exit 0 (CLI-02). `--json` says the latest
+        // run is none.
         if cli.json {
+            println!("{}", serde_json::json!({ "run_id": null }));
+        } else {
             println!(
                 "{}",
-                serde_json::json!({"error": "no status file found — is a plan running?"})
+                no_plan_run_lines(roko_cli::term_style::Style::stdout()).join("\n")
             );
-        } else {
-            tracing::warn!(path = %status_path.display(), "no status file found; start a plan run with: roko plan run plans/");
         }
-        return Ok(EXIT_FAILURE);
+        return Ok(EXIT_SUCCESS);
     }
     let value = latest_run_status(&status_path)?;
     if cli.json {
@@ -1386,6 +1390,19 @@ async fn plan_status(cli: &Cli, plan_dir: Option<PathBuf>) -> Result<i32> {
         print!("{}", latest_run_status_text(&value));
     }
     Ok(EXIT_SUCCESS)
+}
+
+/// What `roko plan status` says when no plan has run in the workspace, in
+/// the run view's style: what it found, and how to start a run.
+fn no_plan_run_lines(style: roko_cli::term_style::Style) -> Vec<String> {
+    let mut lines = roko_cli::term_style::header(
+        style,
+        "plan status",
+        "No plan has run here yet. Run one with `roko run plans/<plan>`.",
+    );
+    // The header ends with the blank line a table would follow; nothing does.
+    lines.pop();
+    lines
 }
 
 /// The latest run's progress, from its status file at `status_path`
@@ -1473,29 +1490,9 @@ fn latest_run_status_text(value: &serde_json::Value) -> String {
 // Plan-directory status helper
 // ---------------------------------------------------------------------------
 
-/// `roko plan status`'s label for a plan: its Graph checkpoint's status when
-/// it has one (`succeeded` reads `complete`, and an interrupted or cancelled
-/// run shows as such, gap-20ab07), else what its task counts say.
-fn plan_status_label(
-    checkpoint: Option<roko_cli::graph_checkpoint::GraphCheckpointStatus>,
-    done_tasks: usize,
-    total_tasks: usize,
-) -> &'static str {
-    use roko_cli::graph_checkpoint::GraphCheckpointStatus;
-
-    match checkpoint {
-        Some(GraphCheckpointStatus::Succeeded) => "complete",
-        Some(status) => status.as_str(),
-        None if total_tasks > 0 && done_tasks == total_tasks => "complete",
-        None if done_tasks == 0 => "not started",
-        None => "in progress",
-    }
-}
-
-/// Show task-level status for a specific plan directory.
-///
-/// Reads `tasks.toml` in the plan directory and, when executor state is
-/// available, overlays runtime completion counts from the snapshot.
+/// Show a plan's last run: each task as the run left it, read from the run
+/// rather than from `tasks.toml` (gap-5043c6, bug-5013e8), in the run view's
+/// table, or with `--json` the same values (CLI-01).
 async fn cmd_plan_dir_status(
     cli: &Cli,
     workdir: &std::path::Path,
@@ -1529,86 +1526,12 @@ async fn cmd_plan_dir_status(
         plan_id_from_toml
     };
 
-    let total_tasks = tasks_file.tasks.len();
-    let done_from_toml = tasks_file
-        .tasks
-        .iter()
-        .filter(|t| {
-            t.status.eq_ignore_ascii_case("done") || t.status.eq_ignore_ascii_case("complete")
-        })
-        .count();
-
-    let effective_total = total_tasks;
-    // A run whose process died reads interrupted, as serve says it
-    // (bug-df0e79).
-    let graph_status =
-        roko_cli::graph_checkpoint::canonical_checkpoint_status_now(workdir, plan_id);
-    let done_tasks = tasks_done_by_run(
-        workdir,
-        plan_id,
-        graph_status,
-        done_from_toml,
-        effective_total,
-    );
-
-    // Derive the human-readable status string.
-    let status_str = plan_status_label(graph_status, done_tasks, effective_total);
-
-    // Why the plan's whole-plan check failed, when it did (gap-60233f).
-    let plan_check_failure =
-        roko_cli::graph_checkpoint::recorded_plan_check_failure(workdir, &plan_id);
-    // Where a delivered plan's work is, and how to take it into the checkout,
-    // which the run never changes (gap-4ec59f).
-    let delivery = roko_cli::graph_checkpoint::recorded_batch_delivery(workdir, plan_id);
-    let merge_command = match &delivery {
-        Some(delivery) => {
-            roko_cli::graph_execution::batch::merge_command(workdir, &delivery.branch).await
-        }
-        None => None,
-    };
-
+    let status =
+        roko_cli::plan_status_view::PlanStatus::collect(workdir, &plan_dir, plan_id, &tasks_file)
+            .await;
     if cli.json {
-        let task_entries: Vec<serde_json::Value> = tasks_file
-            .tasks
-            .iter()
-            .map(|t| {
-                serde_json::json!({
-                    "id": t.id,
-                    "title": t.title,
-                    "status": t.status,
-                    "role": t.role,
-                    "tier": t.tier,
-                    "depends_on": t.depends_on,
-                })
-            })
-            .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "plan_id": plan_id,
-                "plan_dir": plan_dir,
-                "tasks_done": done_tasks,
-                "tasks_total": effective_total,
-                "completed": status_str == "complete",
-                "status": status_str,
-                "plan_check_failure": plan_check_failure,
-                "delivery": delivery
-                    .as_ref()
-                    .map(|delivery| delivery_json(delivery, merge_command.as_deref())),
-                "tasks": task_entries,
-            }))?
-        );
+        println!("{}", serde_json::to_string_pretty(&status.report())?);
     } else {
-        // gap-5043c6, bug-5013e8: each task as the run left it, read from the
-        // run, in the run view's table.
-        let tasks = tasks_file
-            .tasks
-            .iter()
-            .map(|task| (task.id.clone(), task.title.clone()))
-            .collect();
-        let status =
-            roko_cli::plan_status_view::PlanStatus::collect(workdir, &plan_dir, plan_id, tasks)
-                .await;
         let style = roko_cli::term_style::Style::stdout();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let lines = roko_cli::plan_status_view::lines(&status, style, now_ms);
@@ -1628,56 +1551,6 @@ fn report_missing_tasks_toml(json: bool, plan_dir: &std::path::Path) {
     .with_hint("run `roko plan list` to see available plans")
     .with_code("not_found");
     roko_cli::cli_output::report_error(&failure.into(), json);
-}
-
-/// How many of a plan's `total` tasks are done: those `tasks.toml` marks
-/// done, or every one when its Graph run succeeded without marking them,
-/// or as many as the run's checkpoint committed a pass for (bug-df0e79).
-/// The Graph engine writes its state to `.roko/state/graph/<plan>/`, not to
-/// `tasks.toml`, so `plan status` reads it as `plan list` does.
-fn tasks_done_by_run(
-    workdir: &std::path::Path,
-    plan_id: &str,
-    graph_status: Option<roko_cli::graph_checkpoint::GraphCheckpointStatus>,
-    done_in_toml: usize,
-    total: usize,
-) -> usize {
-    let succeeded =
-        graph_status == Some(roko_cli::graph_checkpoint::GraphCheckpointStatus::Succeeded);
-    if succeeded && done_in_toml == 0 && total > 0 {
-        return total;
-    }
-    match roko_cli::graph_checkpoint::inspect_canonical_checkpoint(workdir, plan_id) {
-        Ok(Some(inspection)) => done_in_toml.max(inspection.passed_tasks()),
-        _ => done_in_toml,
-    }
-}
-
-/// Where a delivered plan's work is, and how to take it into the checkout,
-/// as `roko plan status --json` gives it: its branch and merge, the
-/// whole-plan checks it ran (backlog 3111) and what they started from, such
-/// as a cold check (bug-2f70cd).
-fn delivery_json(
-    delivery: &roko_cli::graph_checkpoint::RecordedBatchDelivery,
-    merge_command: Option<&str>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "branch": delivery.branch,
-        "merge_commit": delivery.merge_commit,
-        "partial": delivery.partial,
-        "merge_command": merge_command,
-        "checks": delivery
-            .checks
-            .iter()
-            .map(|check| serde_json::json!({
-                "command": check.command,
-                "source": check.source,
-                "exit_code": check.exit_code,
-            }))
-            .collect::<Vec<_>>(),
-        "check_log": delivery.check_log,
-        "build_trees": delivery.build_trees,
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3160,83 +3033,6 @@ mod tests {
             roko_cli::spec_red_on_base::Outcome::Pass
         );
         assert_ne!(outcome(None), roko_cli::spec_red_on_base::Outcome::Pass);
-    }
-
-    /// gap-20ab07: `plan status` shows an interrupted or cancelled Graph run
-    /// as such, not through the task statuses in tasks.toml.
-    #[test]
-    fn plan_status_reports_interrupted_and_cancelled_checkpoints() {
-        let dir = tempdir().expect("tempdir");
-        let checkpoint_dir = dir.path().join(".roko/state/graph/demo-plan");
-        std::fs::create_dir_all(&checkpoint_dir).expect("checkpoint dir");
-        for (recorded, label) in [
-            ("interrupted", "interrupted"),
-            ("cancelled", "cancelled"),
-            ("succeeded", "complete"),
-            ("failed", "failed"),
-        ] {
-            let checkpoint = format!(r#"{{"status":"{recorded}"}}"#);
-            std::fs::write(checkpoint_dir.join("checkpoint.json"), checkpoint).expect("checkpoint");
-            let status =
-                roko_cli::graph_checkpoint::canonical_checkpoint_status(dir.path(), "demo-plan");
-            // tasks.toml says one of two tasks is done.
-            assert_eq!(plan_status_label(status, 1, 2), label, "{recorded}");
-        }
-
-        assert_eq!(plan_status_label(None, 0, 2), "not started");
-        assert_eq!(plan_status_label(None, 1, 2), "in progress");
-        assert_eq!(plan_status_label(None, 2, 2), "complete");
-    }
-
-    /// bug-df0e79: `plan status` says a plan whose run's process died
-    /// stopped, `interrupted`, as `roko serve` and `plan list` say it, and a
-    /// plan whose run's process lives running.
-    #[test]
-    fn plan_status_reports_a_dead_runs_interruption() {
-        use roko_learn::telemetry::RunProvenanceManifest;
-        use roko_learn::telemetry::records::RunInvocation;
-
-        let dir = tempdir().expect("tempdir");
-        let checkpoint_dir = dir.path().join(".roko/state/graph/demo-plan");
-        std::fs::create_dir_all(&checkpoint_dir).expect("checkpoint dir");
-        std::fs::write(
-            checkpoint_dir.join("checkpoint.json"),
-            r#"{"status":"running","run_id":"run-a"}"#,
-        )
-        .expect("checkpoint");
-        let run_by = |pid: u32, started_at: String| {
-            let mut manifest = RunProvenanceManifest::new("run-a", "plan_run");
-            manifest.begin_invocation(RunInvocation {
-                started_at,
-                pid,
-                host: "local".to_string(),
-                ..RunInvocation::default()
-            });
-            manifest
-                .store(&RokoLayout::for_project(dir.path()).run_dir("run-a"))
-                .expect("store the run manifest");
-        };
-        let status_now = || {
-            let status = roko_cli::graph_checkpoint::canonical_checkpoint_status_now(
-                dir.path(),
-                "demo-plan",
-            );
-            // tasks.toml says one of two tasks is done.
-            plan_status_label(status, 1, 2)
-        };
-        let mut gone = std::process::Command::new("true")
-            .spawn()
-            .expect("spawn true");
-        let dead_pid = gone.id();
-        gone.wait().expect("reap true");
-
-        run_by(
-            dead_pid,
-            (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
-        );
-        assert_eq!(status_now(), "interrupted");
-        run_by(std::process::id(), chrono::Utc::now().to_rfc3339());
-        assert_eq!(status_now(), "running");
     }
 
     /// bug-df0e79: without a plan, `roko plan status` reads the latest run's

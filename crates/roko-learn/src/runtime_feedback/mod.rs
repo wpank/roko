@@ -44,7 +44,7 @@ pub mod records;
 
 // ── Re-exports (the flat public API) ──────────────────────────────────
 
-pub use cfactor_snapshot::refresh_cfactor_snapshot;
+pub use cfactor_snapshot::{compute_cfactor_snapshot, refresh_cfactor_snapshot};
 pub use persistence::{
     ProjectLearningSnapshot, project_episode_paths, read_efficiency_events,
     read_efficiency_summaries, read_gate_outcomes, read_knowledge_seeds,

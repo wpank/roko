@@ -39,7 +39,7 @@
 //! [`costs_log`].
 //!
 //! Other crates: [`conductor`] (roko-conductor),
-//! [`heuristics`] and [`pattern_discovery`] (roko-dreams, roko-neuro),
+//! [`pattern_discovery`] (roko-dreams, roko-neuro),
 //! [`hdc_clustering`] (roko-neuro), [`skill_library`] (prompting, roko-compose).
 //!
 //! Internal helpers: [`bandits`] (the EWC regularizer LinUCB's arms carry),
@@ -140,8 +140,6 @@ pub mod guarded_commit;
 pub mod hdc_clustering;
 /// HDC fingerprint helpers for episode memory.
 pub mod hdc_fingerprint;
-/// Heuristic, worldview, and research-provenance shells for learning parity.
-pub mod heuristics;
 /// Append-only hindsight corrections for recent episode outcomes.
 pub mod hindsight;
 /// M1, the ultrastable controller (S06): task resolutions, essential

@@ -1,7 +1,6 @@
 //! End-to-end integration tests using Ollama (llama3.2) as a real LLM backend.
 //!
-//! **Gated** behind `ROKO_TEST_OLLAMA=1`. When the env var is absent every test
-//! in this module is silently skipped.
+//! Ignored by default: run them with `--ignored` against a local Ollama.
 //!
 //! Prerequisites:
 //!   - Ollama running locally on port 11434
@@ -14,11 +13,6 @@ use assert_cmd::Command;
 use std::fs;
 use std::time::Duration;
 use tempfile::TempDir;
-
-/// Returns `true` when the Ollama test gate is open.
-fn ollama_gate() -> bool {
-    std::env::var("ROKO_TEST_OLLAMA").is_ok()
-}
 
 /// Write a `roko.toml` that routes through Ollama via the provider registry.
 fn write_ollama_config(workdir: &std::path::Path) {
@@ -65,11 +59,8 @@ fn roko_cmd(workdir: &std::path::Path) -> Command {
 // -----------------------------------------------------------------------
 
 #[test]
+#[ignore = "live: needs a local Ollama with llama3.2; run with --ignored"]
 fn ollama_e2e_init_creates_workspace() {
-    if !ollama_gate() {
-        return;
-    }
-
     let tmp = TempDir::new().unwrap();
     let workdir = tmp.path();
 
@@ -88,11 +79,8 @@ fn ollama_e2e_init_creates_workspace() {
 // -----------------------------------------------------------------------
 
 #[test]
+#[ignore = "live: needs a local Ollama with llama3.2; run with --ignored"]
 fn ollama_e2e_run_produces_signals() {
-    if !ollama_gate() {
-        return;
-    }
-
     let tmp = TempDir::new().unwrap();
     let workdir = tmp.path();
 
@@ -142,11 +130,8 @@ fn ollama_e2e_run_produces_signals() {
 // -----------------------------------------------------------------------
 
 #[test]
+#[ignore = "live: needs a local Ollama with llama3.2; run with --ignored"]
 fn ollama_e2e_status_returns_valid_output() {
-    if !ollama_gate() {
-        return;
-    }
-
     let tmp = TempDir::new().unwrap();
     let workdir = tmp.path();
 

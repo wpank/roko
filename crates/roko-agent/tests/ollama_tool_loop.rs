@@ -1,7 +1,7 @@
 //! Integration test: Ollama tool loop via OpenAI-compatible endpoint.
 //!
-//! Verify: only runs when `ROKO_TEST_OLLAMA=1` is set. Requires a local
-//! Ollama instance at `http://localhost:11434` with `llama3.2` pulled.
+//! Ignored by default: run it with `--ignored` against a local Ollama
+//! instance at `http://localhost:11434` with `llama3.2` pulled.
 //!
 //! Tests the full tool-loop cycle:
 //!   1. Configure `OpenAiCompatLlmBackend` pointed at Ollama
@@ -24,12 +24,6 @@ use roko_std::tool::handlers::handler_for;
 use roko_std::tool::registry::StaticToolRegistry;
 use tempfile::tempdir;
 
-fn ollama_enabled() -> bool {
-    std::env::var("ROKO_TEST_OLLAMA")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-}
-
 fn read_tools() -> Vec<ToolDef> {
     vec![read_file::tool_def()]
 }
@@ -41,12 +35,8 @@ fn tool_context(worktree: &std::path::Path) -> ToolContext {
 /// Full tool-loop cycle: Ollama calls `read_file`, receives the result,
 /// and produces a final text answer.
 #[tokio::test]
+#[ignore = "live: needs a local Ollama with llama3.2; run with --ignored"]
 async fn ollama_tool_loop_read_file() {
-    if !ollama_enabled() {
-        eprintln!("skipping ollama_tool_loop_read_file: set ROKO_TEST_OLLAMA=1 to run");
-        return;
-    }
-
     // Seed a temp file for the LLM to read.
     let tempdir = tempdir().expect("tempdir");
     let file_path = tempdir.path().join("test.txt");

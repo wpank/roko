@@ -1,8 +1,9 @@
 //! Tests below each spin up a throwaway git repo in a
 //! [`tempfile::TempDir`]. Every test that needs `git` first checks
 //! the binary via [`git_available`]; if git isn't on `$PATH`, the
-//! test returns early so `cargo test` still succeeds on machines
-//! without git (for instance minimal CI images).
+//! test says it skipped and returns early, so `cargo test` still
+//! succeeds on a machine without git. Under CI (`CI` set), which
+//! provides git, a missing git fails the test instead of skipping it.
 
 #![allow(clippy::unwrap_used)]
 
@@ -149,12 +150,23 @@ fn workspace_walk_rejects_deleted_and_recreated_directory() {
     assert!(error.to_string().contains("directory changed"), "{error}");
 }
 
+/// Whether `git` is on `PATH`. Without it the calling test is skipped, and
+/// says so, except under CI, where git is expected: there it fails, so a
+/// skipped test never counts as passed.
 fn git_available() -> bool {
-    StdCommand::new("git")
+    let found = StdCommand::new("git")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !found {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "git is not on PATH, and CI provides it"
+        );
+        eprintln!("skipping: git not on PATH");
+    }
+    found
 }
 
 fn init_repo(dir: &Path) {
@@ -212,7 +224,6 @@ fn clear_group_and_world_write(path: &Path) {
 
 fn make_manager() -> Option<(TempDir, WorktreeManager)> {
     if !git_available() {
-        eprintln!("skipping: git not on PATH");
         return None;
     }
     let tmp = TempDir::new().unwrap();
@@ -232,7 +243,6 @@ fn make_manager() -> Option<(TempDir, WorktreeManager)> {
 
 fn make_manager_with_budget(max_live: usize) -> Option<(TempDir, WorktreeManager)> {
     if !git_available() {
-        eprintln!("skipping: git not on PATH");
         return None;
     }
     let tmp = TempDir::new().unwrap();

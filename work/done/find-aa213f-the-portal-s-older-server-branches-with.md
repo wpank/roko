@@ -2,14 +2,16 @@
 id = "find-aa213f"
 kind = "finding"
 title = "The portal's older-server branches with no other reader (the session's unavailable result, OUTDATED_SERVER, validation unavailable, NO_STOP) can never run: the portal ships inside its own serve"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "2b86a2023"
 source = "audit portal PORTAL-12 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-12"
 anchors = ["apps/portal/src/lib/bootstrap.ts::SessionResult", "apps/portal/src/lib/apiErrors.ts::describeRequestError", "apps/portal/src/components/stage/ValidationBadge.tsx::ValidationBadge", "apps/portal/src/components/stage/Writing.tsx::Writing"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE \"OUTDATED_SERVER|NO_STOP|validation unavailable|'unavailable'\" apps/portal/src && cd apps/portal && npm run typecheck && npx vitest run src/lib/bootstrap.test.ts src/lib/helpers.accept.test.ts src/components/stage/validation.test.tsx src/components/stage/writing.accept.test.tsx"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T17:57:45Z"
+commit = "2b86a2023"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "2b86a2023: removed the portal branches only an older serve could reach that no other file reads: SessionResult unavailable (bootstrap.ts; any answer but 204 reads rejected), OUTDATED_SERVER and its invalid_json branch (apiErrors.ts; serve message shows), validation unavailable (ValidationBadge.tsx; reads validation failed with the reason), NO_STOP and the hidden stop key (Writing.tsx; serve reason shows, key stays). Tests that pinned the old words pin the new behaviour (bootstrap.test.ts, helpers.accept, noticeClose.accept, authoring.accept, validation.test, writing.accept; the badge tests left missingRoutes.accept). apps/portal: tsc clean, vitest 86 files 797 tests passed; grep finds none of the four in apps/portal/src. The rest of PORTAL-12 is find-351f94."
 +++
 
 ## Problem

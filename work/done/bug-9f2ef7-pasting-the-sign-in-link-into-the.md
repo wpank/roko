@@ -2,14 +2,16 @@
 id = "bug-9f2ef7"
 kind = "bug"
 title = "Pasting the sign-in link into the open, signed-out portal tab does nothing and leaves serve's launch token in the address bar"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "visibility"
 size = "S"
 subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "9796e4fcf"
 source = "audit portal PORTAL-02 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-02"
 anchors = ["apps/portal/src/lib/bootstrap.ts::startLiveState", "apps/portal/src/hooks/useStateHubSSE.ts::useStateHubSSE"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'signIn(hash: string): void' apps/portal/src/lib/bootstrap.ts && cd apps/portal && npx vitest run src/lib/bootstrap.test.ts src/lib/bootstrap.signIn.test.tsx -t 'pasted into the open tab'"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T17:56:41Z"
+commit = "9796e4fcf"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "9796e4fcf: startLiveState (apps/portal/src/lib/bootstrap.ts) returns a handle with signIn(hash), which runs the three startup steps again (sign in, snapshot, stream) under the new session, an epoch dropping whatever the earlier start left going; useStateHubSSE hands each hashchange to it and removes the listener on unmount. Red first: the new bootstrap.test.ts signIn tests failed (handle.signIn is not a function) and the bootstrap.signIn.test.tsx hook test saw no POST /api/auth/session after location.hash changed. Green: npx vitest run src/lib/bootstrap.test.ts src/lib/bootstrap.signIn.test.tsx, 44 passed; the portal suite (86 files, 797 tests) and tsc pass on the branch. Headless Chrome (Playwright 1.59) against the real export served with the serve headers: pasting the link into a signed-out tab sent exactly one exchange, left no fragment and signed the tab in."
 +++
 
 ## Problem

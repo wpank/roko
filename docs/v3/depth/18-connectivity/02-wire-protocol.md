@@ -203,8 +203,6 @@ pub enum BackpressureStrategy {
     Lossless,
     Sample { every_nth: u64 },
 }
-
-pub type RelayBackpressure = BackpressureStrategy;
 ```
 
 ### 5.1 EventBackpressureConfig

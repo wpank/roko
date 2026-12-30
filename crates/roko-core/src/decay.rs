@@ -126,10 +126,6 @@ impl Decay {
     pub const THREAT: Self = Self::HalfLife {
         half_life_ms: 7_200_000,
     };
-    /// OPPORTUNITY pheromone half-life (4 hours).
-    pub const OPPORTUNITY: Self = Self::HalfLife {
-        half_life_ms: 14_400_000,
-    };
     /// WISDOM pheromone half-life (24 hours).
     pub const WISDOM: Self = Self::HalfLife {
         half_life_ms: 86_400_000,

@@ -262,10 +262,4 @@ impl Default for WatcherPathConfig {
     }
 }
 
-impl WatcherPathConfig {
-    /// Returns `true` when no include/exclude filters are configured.
-    #[must_use]
-    pub fn filters_are_empty(&self) -> bool {
-        self.include.is_empty() && self.exclude.is_empty()
-    }
-}
+impl WatcherPathConfig {}

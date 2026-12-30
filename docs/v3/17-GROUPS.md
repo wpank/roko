@@ -93,8 +93,8 @@ pub struct MemberPermissions {
 }
 ```
 
-`MemberPermissions` provides two named constants: `FULL` (read + write +
-execute, the default) and `READ_ONLY` (read only). The `Group` struct
+`MemberPermissions` provides one named constant, `FULL` (read + write +
+execute, the default). The `Group` struct
 exposes convenience methods `can_read(agent_id)` and `can_write(agent_id)`
 that look up the member and check its permissions.
 
@@ -456,13 +456,9 @@ an Observer.
 One agent (the leader) coordinates the group. It receives all group events,
 makes assignment decisions, and dispatches tasks to follower agents.
 
-```rust
-pub struct LeaderConfig {
-    pub leader_agent: String,
-    pub assignment_strategy: AssignmentStrategy,
-    pub max_concurrent_tasks: usize,
-}
-```
+A `[[groups]]` entry with `coordination = "leader_follower"` names its
+`leader`, which must be one of its `members`, and may set an
+`assignment_strategy`; reconciliation in `group_runtime.rs` checks both.
 
 #### Leader Assignment Strategies
 
@@ -497,19 +493,18 @@ The leader publishes `TaskAssigned` events to
 same sub-room:
 
 ```rust
-pub struct TaskAssignment {
-    pub task_id: String,
-    pub assigned_to: String,
-    pub assigned_by: String,
-    pub description: String,
-    pub deadline: Option<DateTime<Utc>>,
-}
-
-pub struct TaskCompletion {
-    pub task_id: String,
-    pub completed_by: String,
-    pub result_id: Option<String>,
-    pub duration_secs: u64,
+pub enum GroupEvent {
+    // ...
+    TaskAssigned {
+        task_id: String,
+        assigned_to: String,
+        assigned_by: String,
+    },
+    TaskCompleted {
+        task_id: String,
+        completed_by: String,
+        result: serde_json::Value,
+    },
 }
 ```
 

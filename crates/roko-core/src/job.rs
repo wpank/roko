@@ -242,47 +242,6 @@ impl FromStr for JobType {
     }
 }
 
-/// Typed submission payload for a job.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct JobSubmission {
-    #[serde(default)]
-    pub agent_id: String,
-    #[serde(default)]
-    pub result_summary: String,
-    #[serde(default)]
-    pub artifacts: Vec<String>,
-    #[serde(default)]
-    pub gate_results: Vec<JobGateResult>,
-    #[serde(default)]
-    pub submitted_at: String,
-}
-
-/// Result of a gate check within a job submission.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct JobGateResult {
-    #[serde(default)]
-    pub gate: String,
-    #[serde(default)]
-    pub passed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
-/// Typed evaluation payload for a job.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct JobEvaluation {
-    #[serde(default)]
-    pub evaluator: String,
-    #[serde(default)]
-    pub accepted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub score: Option<f64>,
-    #[serde(default)]
-    pub feedback: String,
-    #[serde(default)]
-    pub evaluated_at: String,
-}
-
 /// Diagnostic emitted when a job JSON file cannot be parsed.
 #[derive(Debug, Clone)]
 pub struct MalformedJobFile {

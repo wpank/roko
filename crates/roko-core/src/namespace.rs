@@ -254,11 +254,6 @@ impl NamespaceRegistry {
             .get(target_ns)
             .is_some_and(|ns| ns.has_channel_from(source_ns))
     }
-
-    /// Return all namespace IDs.
-    pub fn namespace_ids(&self) -> impl Iterator<Item = &str> {
-        self.namespaces.keys().map(String::as_str)
-    }
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────

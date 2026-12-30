@@ -101,24 +101,6 @@ pub struct OperatingFrequencyScheduleContext {
 }
 
 impl OperatingFrequencyScheduleContext {
-    /// Construct a scheduling context from a read-only affect view.
-    #[must_use]
-    pub fn from_affect(
-        time_since_last_theta: Duration,
-        active_tasks: usize,
-        completion_rate: f64,
-        affect: &impl OperatingFrequencyAffect,
-    ) -> Self {
-        Self {
-            time_since_last_theta,
-            active_tasks,
-            completion_rate,
-            confidence: affect.confidence(),
-            arousal: affect.arousal(),
-            dominance: affect.dominance(),
-        }
-    }
-
     /// Returns `true` when the system has no active tasks.
     #[must_use]
     pub const fn is_idle(self) -> bool {
@@ -167,28 +149,6 @@ impl OperatingFrequencyScheduler {
             theta_interval: Duration::from_secs(180),
             delta_interval: Duration::from_secs(30 * 60),
         }
-    }
-
-    /// Override the base theta interval.
-    #[must_use]
-    pub fn with_theta_interval(mut self, theta_interval: Duration) -> Self {
-        assert!(
-            theta_interval > Duration::ZERO,
-            "theta interval must be positive"
-        );
-        self.theta_interval = theta_interval;
-        self
-    }
-
-    /// Override the delta consolidation interval.
-    #[must_use]
-    pub fn with_delta_interval(mut self, delta_interval: Duration) -> Self {
-        assert!(
-            delta_interval > Duration::ZERO,
-            "delta interval must be positive"
-        );
-        self.delta_interval = delta_interval;
-        self
     }
 
     /// Choose the next loop to run.

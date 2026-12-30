@@ -162,16 +162,9 @@ assigns tasks to follower agents and tracks their completion.
 
 ### 5.1 Leader Configuration
 
-```rust
-pub struct LeaderConfig {
-    pub leader_agent: String,
-    pub assignment_strategy: AssignmentStrategy,
-    pub max_concurrent_tasks: usize,
-}
-```
-
-The configured leader must be a member of the group. This is
-validated at reconciliation time:
+A `[[groups]]` entry (section 6) names the leader in `leader` and may set
+an `assignment_strategy`. The configured leader must be a member of the
+group. This is validated at reconciliation time:
 
 ```rust
 if coordination == CoordinationMode::LeaderFollower {
@@ -206,24 +199,22 @@ pub enum AssignmentStrategy {
 Task assignment and completion flow through typed events:
 
 ```rust
-pub struct TaskAssignment {
-    pub task_id: String,
-    pub assigned_to: String,
-    pub assigned_by: String,
-    pub description: String,
-    pub deadline: Option<DateTime<Utc>>,
-}
-
-pub struct TaskCompletion {
-    pub task_id: String,
-    pub completed_by: String,
-    pub result_id: Option<String>,
-    pub duration_secs: u64,
+pub enum GroupEvent {
+    // ...
+    TaskAssigned {
+        task_id: String,
+        assigned_to: String,
+        assigned_by: String,
+    },
+    TaskCompleted {
+        task_id: String,
+        completed_by: String,
+        result: serde_json::Value,
+    },
 }
 ```
 
-These are published as `GroupEvent::TaskAssigned` and
-`GroupEvent::TaskCompleted` to the `group:{id}:coordination` room.
+Both are published to the `group:{id}:coordination` room.
 
 ---
 
@@ -266,7 +257,7 @@ TOML declarations. Declarative groups use `owner = "local"` and
 
 | File | What it contains |
 |------|------------------|
-| `crates/roko-core/src/groups.rs` | `CoordinationMode`, `AssignmentStrategy`, `LeaderConfig`, `TaskAssignment`, `TaskCompletion` |
+| `crates/roko-core/src/groups.rs` | `CoordinationMode`, `AssignmentStrategy`, `GroupEvent::TaskAssigned`, `GroupEvent::TaskCompleted` |
 | `crates/roko-serve/src/group_runtime.rs` | Mode validation, leader configuration checks, reconciliation |
 
 ---

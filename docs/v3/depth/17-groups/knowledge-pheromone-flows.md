@@ -308,17 +308,11 @@ pub async fn aggregated_pheromones(&self, ...) -> ... {
 
 ---
 
-## 7. Pheromone Field Summary
+## 7. Pheromone Field Size
 
-For efficient polling, the API provides a lightweight summary:
-
-```rust
-pub struct PheromoneFieldSummary {
-    pub group_id: GroupId,
-    pub count: usize,
-    pub types: Vec<String>,
-}
-```
+`GET /api/groups/{id}/pheromones` returns the live field with its size,
+`{ "group_id", "pheromones", "field_size" }`, so a poller needs no separate
+summary call.
 
 ---
 
@@ -343,7 +337,7 @@ attention allocation for prompt context (see
 
 | File | What it contains |
 |------|------------------|
-| `crates/roko-core/src/groups.rs` | `GroupPheromone`, `PheromoneDeposit`, `PheromoneQuery`, `PheromoneFieldSummary`, `KnowledgePolicy`, `GroupEvent::KnowledgePublished`, `GroupEvent::KnowledgeValidated`, `GroupEvent::PheromoneDeposited`, `GroupEvent::PheromoneDecayed` |
+| `crates/roko-core/src/groups.rs` | `GroupPheromone`, `KnowledgePolicy`, `GroupEvent::KnowledgePublished`, `GroupEvent::KnowledgeValidated`, `GroupEvent::PheromoneDeposited`, `GroupEvent::PheromoneDecayed` |
 | `crates/roko-serve/src/group_runtime.rs` | `StoredPheromone`, `PheromoneView`, `deposit_pheromone`, `pheromones`, `aggregated_pheromones`, decay calculation |
 
 ---

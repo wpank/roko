@@ -46,7 +46,6 @@ No tool roko ships is in `Git`.
 | `read_only()` | `read` |
 | `writes()` | `read`, `write` |
 | `executes()` | `read`, `exec` |
-| `writes_and_executes()` | `read`, `write`, `exec` |
 | `git_ops()` | `read`, `write`, `exec`, `git` |
 | `networked()` | `read`, `network` |
 | `default()` | none |

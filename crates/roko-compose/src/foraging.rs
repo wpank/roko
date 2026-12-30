@@ -214,7 +214,8 @@ pub fn should_stop_searching_calibrated(
     mvt_ratio <= threshold || sufficiency >= sufficiency_threshold
 }
 
-/// Derive a calibration factor from a [`CalibrationTracker`] summary.
+/// Derive a calibration factor from a calibration summary's `recent_accuracy`
+/// and `confidence` ([`roko_core::PredictionCalibrationSummary`]).
 ///
 /// Maps `recent_accuracy` (0.0..1.0) to a factor that adjusts the MVT stopping
 /// threshold. High accuracy (>0.7) produces a factor >1.0 (stop sooner);

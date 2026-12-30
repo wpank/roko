@@ -695,12 +695,6 @@ impl TodoDag {
         Ok(())
     }
 
-    /// Return all items as a vec (unordered).
-    #[must_use]
-    pub fn all_items(&self) -> Vec<TodoItem> {
-        self.inner.read().items.values().cloned().collect()
-    }
-
     /// Validate the entire DAG: no cycles in parent or dependency edges,
     /// and all referenced parents/dependencies exist.
     #[must_use]

@@ -79,7 +79,7 @@ const GITHUB_CHANNEL_CAPACITY: usize = 256;
 /// Once signals reach the ingest loop they match against the configured
 /// `[[subscriptions]]` entries in `roko.toml`.  Add an entry whose `trigger`
 /// glob matches the desired signal kind (e.g.
-/// `"github:workflow_run:completed"`) and point `template` at the agent
+/// `"github:workflow_run"`) and point `template` at the agent
 /// template that should run the plan.
 pub struct GitHubEventSource {
     /// Receiver half of the webhook bridge channel.

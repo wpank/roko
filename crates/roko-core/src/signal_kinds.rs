@@ -16,8 +16,6 @@ pub const GITHUB_ISSUE_ASSIGNED: &str = "github:issues:assigned";
 pub const GITHUB_ISSUE_COMMENTED: &str = "github:issue_comment:created";
 /// A GitHub Actions `workflow_run` event (any action).
 pub const GITHUB_WORKFLOW_RUN: &str = "github:workflow_run";
-/// A GitHub Actions `workflow_run` event with `action=completed`.
-pub const GITHUB_WORKFLOW_RUN_COMPLETED: &str = "github:workflow_run:completed";
 /// A GitHub `check_suite` event (any action).
 pub const GITHUB_CHECK_SUITE: &str = "github:check_suite";
 /// A completed GitHub check event. GitHub currently delivers this through the
@@ -29,14 +27,6 @@ pub const GITHUB_CHECK_SUITE_COMPLETED: &str = GITHUB_CHECK_COMPLETED;
 pub const GITHUB_PLAN_EXECUTION_REQUESTED: &str = "github:plan:execution_requested";
 /// A validated GitHub PR review requested replanning of its plan branch.
 pub const GITHUB_REPLAN_REQUESTED: &str = "github:plan:replan_requested";
-/// A GitHub `create` event (branch or tag created).
-pub const GITHUB_CREATE: &str = "github:create";
-/// A GitHub `delete` event (branch or tag deleted).
-pub const GITHUB_DELETE: &str = "github:delete";
-/// A GitHub `release` event (any action).
-pub const GITHUB_RELEASE: &str = "github:release";
-/// A GitHub `release` event with `action=published`.
-pub const GITHUB_RELEASE_PUBLISHED: &str = "github:release:published";
 /// A GitHub `deployment` event (any action).
 pub const GITHUB_DEPLOYMENT: &str = "github:deployment";
 /// A GitHub `deployment_status` event for a deployment that is pending.
@@ -58,10 +48,7 @@ pub const GITHUB_CI_FAILED: &str = "github:ci:failed";
 pub const PLAN_APPROVED: &str = "plan.approved";
 pub const SLACK_MESSAGE: &str = "slack:message";
 pub const SLACK_REACTION: &str = "slack:reaction_added";
-pub const CRON_TICK: &str = "scheduler:cron";
-pub const FS_CHANGED: &str = "fswatcher:changed";
 pub const FS_CREATED: &str = "fswatcher:created";
 pub const FS_MODIFIED: &str = "fswatcher:modified";
 pub const FS_DELETED: &str = "fswatcher:deleted";
 pub const FS_RENAMED: &str = "fswatcher:renamed";
-pub const MANUAL_TRIGGER: &str = "manual:trigger";

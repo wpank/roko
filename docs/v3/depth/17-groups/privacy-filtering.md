@@ -214,9 +214,6 @@ impl MemberPermissions {
     pub const FULL: Self = Self {
         read: true, write: true, execute: true,
     };
-    pub const READ_ONLY: Self = Self {
-        read: true, write: false, execute: false,
-    };
 }
 ```
 
@@ -313,8 +310,7 @@ cargo test --package roko-core -- \
 cargo test --package roko-compose -- group_context
 
 # Permission structs
-grep -n 'pub const FULL\|pub const READ_ONLY' \
-  crates/roko-core/src/groups.rs
+grep -n 'pub const FULL' crates/roko-core/src/groups.rs
 
 # Runtime permission checks
 grep -n 'require_view\|require_owner\|Forbidden' \

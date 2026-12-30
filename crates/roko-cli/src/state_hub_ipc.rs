@@ -309,8 +309,10 @@ mod unix {
 
     /// Write `token` to `path`, readable and writable only by its owner.
     ///
-    /// The file is created with mode `0600` under a temporary name and then
-    /// renamed into place, so it is never wider than `0600`, even briefly.
+    /// The file is created with mode `0600` under a staging name of this
+    /// write's own and then renamed into place
+    /// ([`roko_core::io::atomic_write_owner_only`]), so it is never wider than
+    /// `0600`, even briefly, and two starts never share the staging file.
     pub(crate) fn write_hub_token(path: &Path, token: &str) -> Result<()> {
         write_owner_only(path, token, "hub token")
     }
@@ -318,27 +320,8 @@ mod unix {
     /// Write `contents` to `path` as [`write_hub_token`] writes a token;
     /// `what` names the file in errors.
     fn write_owner_only(path: &Path, contents: &str, what: &str) -> Result<()> {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-
-        let mut tmp = path.as_os_str().to_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        // A leftover from a crashed start; `create_new` below refuses to
-        // reuse it (or to follow a link planted in its place).
-        let _ = std::fs::remove_file(&tmp);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .with_context(|| format!("create {what} {}", tmp.display()))?;
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("write {what} {}", tmp.display()))?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-            .with_context(|| format!("install {what} {}", path.display()))?;
-        Ok(())
+        roko_core::io::atomic_write_owner_only(path, contents.as_bytes())
+            .with_context(|| format!("write {what} {}", path.display()))
     }
 
     /// Compare two tokens without stopping at the first differing byte.

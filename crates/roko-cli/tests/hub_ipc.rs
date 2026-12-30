@@ -301,6 +301,39 @@ async fn hub_token_file_has_mode_0600_and_changes_per_run() {
     second_shutdown.cancel();
 }
 
+/// bug-8c6119: the server stages its token under a name of its own, so a
+/// staging file another start left at the name every start once shared is
+/// neither deleted nor renamed into place.
+#[tokio::test]
+async fn hub_token_write_leaves_another_writers_staging_file_alone() {
+    let workdir = tmp_workdir();
+    let token_path = hub_token_path(workdir.path());
+    std::fs::create_dir_all(token_path.parent().expect("a runtime dir")).expect("runtime dir");
+    let mut staged = token_path.clone().into_os_string();
+    staged.push(".tmp");
+    let staged = std::path::PathBuf::from(staged);
+    std::fs::write(&staged, "another start's token").expect("plant a stage");
+
+    let shutdown = CancellationToken::new();
+    let _server = start_hub_ipc_server(
+        SharedStateHub::new_in_process(),
+        workdir.path(),
+        shutdown.clone(),
+    )
+    .expect("bind IPC server");
+
+    assert_eq!(
+        std::fs::read_to_string(&staged).expect("the stage stays"),
+        "another start's token"
+    );
+    let token = std::fs::read_to_string(&token_path).expect("read token");
+    assert!(
+        token.trim().len() >= 32,
+        "hub token must be a long random string"
+    );
+    shutdown.cancel();
+}
+
 // ── T8: a deep checkout still gets a socket (1224) ──────────────────────────
 
 /// 1224: a workspace whose socket path is longer than a Unix socket allows

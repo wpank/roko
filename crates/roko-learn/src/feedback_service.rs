@@ -300,29 +300,6 @@ impl FeedbackService {
         Ok(())
     }
 
-    /// Record evaluated prompt-section and knowledge provenance for a model request.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `request_id` is empty, the data directory cannot be
-    /// created, the JSONL event cannot be written, or scores cannot be updated.
-    pub fn record_prompt_knowledge_outcome(
-        &self,
-        request_id: &str,
-        prompt_section_ids: &[String],
-        knowledge_ids: &[String],
-        outcome: KnowledgeOutcome,
-    ) -> Result<()> {
-        self.record_prompt_knowledge_outcome_for(
-            None,
-            Some("model_call"),
-            request_id,
-            prompt_section_ids,
-            knowledge_ids,
-            outcome,
-        )
-    }
-
     /// Record how attempt `attempt_key` of run `run_id` ended for the
     /// knowledge entries its prompt included (bug-0a7ec1).
     ///

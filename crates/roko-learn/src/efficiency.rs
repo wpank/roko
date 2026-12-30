@@ -506,24 +506,9 @@ impl<T> ExecutedRow<T> {
     }
 }
 
-/// An efficiency row whose turn fields may be unknown. `turns_unknown`
-/// marks a row whose `iteration` and `turn_number` are 0 because the agent
-/// reported no count (bug-ad5487); [`ExecutedRow`] carries the same marker
-/// on an attempt's dispatch row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TurnsRow<T> {
-    /// The row.
-    #[serde(flatten)]
-    pub row: T,
-    /// The agent reported no turn count.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub turns_unknown: bool,
-}
-
 /// An efficiency row whose time to first token may be unknown.
 /// `ttft_unknown` marks a row whose `time_to_first_token_ms` is 0 because no
-/// stream showed model output, not because the first token came at once;
-/// [`TurnsRow`] marks unknown turns the same way.
+/// stream showed model output, not because the first token came at once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TtftRow<T> {
     /// The row.

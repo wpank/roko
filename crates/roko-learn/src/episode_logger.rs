@@ -576,9 +576,6 @@ impl EpisodePriorityTier {
     }
 }
 
-/// Compatibility alias for the decomposed importance score components.
-pub type ImportanceComponents = EpisodeImportanceComponents;
-
 /// Aggregate importance record for one episode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EpisodeImportance {
@@ -604,69 +601,6 @@ impl EpisodeImportance {
             tier: importance_tier(episode, history),
         }
     }
-}
-
-/// Configuration for future hot/warm/cold episode compaction tiers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EpisodeStorageConfig {
-    /// Days to keep episodes in the hot JSONL tier.
-    pub hot_retention_days: u32,
-    /// Days to keep episodes in the warm compressed tier.
-    pub warm_retention_days: u32,
-    /// Compression level for the warm tier.
-    pub zstd_level: i32,
-    /// Maximum cold-tier summaries per slice.
-    pub cold_max_summaries: usize,
-}
-
-/// Cold-tier summary of many compressed episodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CompressedEpisodeSummary {
-    /// HDC superposition across the summarized episodes.
-    pub hdc_superposition: HdcVector,
-    /// Number of merged episodes.
-    pub episode_count: u32,
-    /// Aggregate pass rate.
-    pub pass_rate: f64,
-    /// Average cost in USD across summarized episodes.
-    pub avg_cost_usd: f64,
-    /// Average duration in milliseconds across summarized episodes.
-    pub avg_duration_ms: f64,
-}
-
-/// Configuration for future cluster-level consolidation of episodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EpisodeClusterConfig {
-    /// Minimum similarity required to join a cluster.
-    pub min_similarity: f64,
-    /// Minimum number of members before surfacing a cluster.
-    pub min_cluster_size: usize,
-}
-
-/// Cluster of structurally similar episodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EpisodeCluster {
-    /// Stable cluster identifier.
-    pub cluster_id: String,
-    /// Episode ids assigned to the cluster.
-    pub episode_ids: Vec<String>,
-    /// Medoid fingerprint representing the cluster.
-    pub medoid: Option<HdcVector>,
-    /// Aggregate pass rate for cluster members.
-    pub pass_rate: f64,
-}
-
-/// Summary of how an episode cluster changed over time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClusterEvolution {
-    /// Cluster identifier.
-    pub cluster_id: String,
-    /// Number of members in the prior snapshot.
-    pub previous_size: usize,
-    /// Number of members in the new snapshot.
-    pub current_size: usize,
-    /// Whether the cluster remained active.
-    pub still_active: bool,
 }
 
 /// Derive a stable episode id by hashing `(agent_id, task_id, timestamp)`.
@@ -1124,13 +1058,6 @@ impl EpisodeLogger {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.inner.path
-    }
-
-    /// Number of episodes successfully appended through this logger
-    /// instance. Safe to call from any thread.
-    #[must_use]
-    pub fn write_count(&self) -> u64 {
-        *self.inner.writes.lock()
     }
 
     /// Append a single episode to the log. The write is held under a

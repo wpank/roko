@@ -297,22 +297,6 @@ impl CostsLog {
         Ok(out)
     }
 
-    /// Return today's total cost in USD (calendar day in UTC).
-    ///
-    /// Convenience wrapper around [`daily_cost(1)`](Self::daily_cost).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying log cannot be read.
-    pub async fn cost_today(&self) -> io::Result<f64> {
-        Ok(self
-            .daily_cost(1)
-            .await?
-            .last()
-            .map(|(_, cost)| *cost)
-            .unwrap_or(0.0))
-    }
-
     /// What the log recorded on `day` (UTC calendar day), rotated archives
     /// included: the priced spend, and how many calls have an unknown cost.
     /// Records whose timestamp does not parse belong to no day.

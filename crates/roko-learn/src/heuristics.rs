@@ -6,7 +6,6 @@
 //! behavior to future work.
 
 use chrono::{DateTime, Utc};
-use globset::Glob;
 use roko_core::project::Language;
 use roko_primitives::hdc::HdcVector;
 
@@ -170,49 +169,6 @@ pub enum Predicate {
 }
 
 impl Predicate {
-    /// Create a language predicate.
-    #[must_use]
-    pub const fn language_is(language: Language) -> Self {
-        Self::LanguageIs(language)
-    }
-
-    /// Create a file-matching predicate from a glob pattern.
-    ///
-    /// Validates the pattern at construction time and stores the string form
-    /// so that the predicate is cheaply serializable.
-    pub fn file_matches(pattern: impl AsRef<str>) -> Result<Self, globset::Error> {
-        // Validate that the pattern is well-formed.
-        Glob::new(pattern.as_ref())?;
-        Ok(Self::FileMatches(pattern.as_ref().to_owned()))
-    }
-
-    /// Create a tool-availability predicate.
-    #[must_use]
-    pub fn tool_available(tool_id: impl Into<ToolId>) -> Self {
-        Self::ToolAvailable(tool_id.into())
-    }
-
-    /// Create a recent-gate-failure predicate.
-    #[must_use]
-    pub fn gate_recently_failed(gate_id: impl Into<GateId>) -> Self {
-        Self::GateRecentlyFailed(gate_id.into())
-    }
-
-    /// Create an agent-role predicate.
-    #[must_use]
-    pub fn agent_role_is(role: impl Into<Role>) -> Self {
-        Self::AgentRoleIs(role.into())
-    }
-
-    /// Create a similarity predicate.
-    #[must_use]
-    pub fn similar_to(fingerprint: HdcVector, threshold: f64) -> Self {
-        Self::SimilarTo {
-            fingerprint: Box::new(fingerprint),
-            threshold,
-        }
-    }
-
     /// Conjoin a set of predicates.
     #[must_use]
     pub fn and(predicates: Vec<Self>) -> Self {
@@ -223,12 +179,6 @@ impl Predicate {
     #[must_use]
     pub fn or(predicates: Vec<Self>) -> Self {
         Self::Or(predicates)
-    }
-
-    /// Negate a predicate.
-    #[must_use]
-    pub fn logical_not(predicate: Self) -> Self {
-        Self::Not(Box::new(predicate))
     }
 }
 
@@ -285,16 +235,6 @@ impl Heuristic {
     pub fn with_falsifier(mut self, falsifier: Predicate) -> Self {
         self.falsifier = Some(falsifier);
         self
-    }
-
-    /// Add a receipt hash that supports the heuristic.
-    pub fn add_receipt(&mut self, receipt: impl Into<EpisodeHash>) {
-        self.receipts.push(receipt.into());
-    }
-
-    /// Add a heuristic ancestor to the lineage.
-    pub fn add_ancestor(&mut self, ancestor: impl Into<HeuristicId>) {
-        self.lineage.push(ancestor.into());
     }
 }
 

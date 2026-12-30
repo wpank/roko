@@ -1184,8 +1184,9 @@ failure updates only the model's success-rate statistics.
 (`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`); they are the only
 experiments roko runs. A concluded experiment's winner fills its section in every
 later prompt of a Graph run, and reaches no static table: `ExperimentStore`'s
-`apply_winners` and `promote_all_to_config`, and `CascadeRouter`'s
-`load_static_overrides` and `set_static_role_model`, have no production caller.
+`apply_winners_to` and `CascadeRouter`'s `load_static_overrides` and
+`set_static_role_model` have no production caller, and the `apply_winners` and
+`promote_all_to_config` wrappers, which nothing called, were deleted (find-29396b).
 Model experiments, which no dispatch path consulted, were deleted with
 `roko config experiments` (find-2b05a1).
 

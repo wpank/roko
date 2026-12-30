@@ -23,9 +23,6 @@ use crate::loop_audit::cs::DifferenceCs;
 use crate::telemetry::assign::draw;
 use crate::telemetry::{AssignmentUnit, AttemptKey};
 
-/// Default path for persisted static overrides derived from concluded experiments.
-pub const DEFAULT_STATIC_OVERRIDES_PATH: &str = ".roko/learn/static-overrides.json";
-
 /// The layer prompt experiments draw their variants on (S03 §4.2).
 pub const PROMPT_VARIANT_LAYER: &str = "prompt_variant";
 
@@ -904,13 +901,6 @@ impl ExperimentStore {
         self.experiments.get(experiment_id)
     }
 
-    /// Find a running experiment for the given prompt section name.
-    pub fn active_for_section(&self, section_name: &str) -> Option<&PromptExperiment> {
-        self.experiments
-            .values()
-            .find(|e| e.section_name == section_name && e.status == ExperimentStatus::Running)
-    }
-
     /// Assign a variant for a given prompt section, if an active experiment exists.
     ///
     /// Returns `(variant_id, variant_content)` or `None` if no experiment.
@@ -921,26 +911,6 @@ impl ExperimentStore {
             .find(|e| e.experiment_id == experiment_name || e.section_name == experiment_name)?;
         let variant = experiment.assign_variant()?;
         Some((variant.id.clone(), variant.content.clone()))
-    }
-
-    /// Assign a variant for a given prompt section, if an active experiment exists.
-    ///
-    /// Returns `(variant_id, section_name, variant_content)` so callers can
-    /// perform canonical section replacement rather than appending.
-    pub fn assign_variant_with_section(
-        &self,
-        experiment_name: &str,
-    ) -> Option<(String, String, String)> {
-        let experiment = self
-            .experiments
-            .values()
-            .find(|e| e.experiment_id == experiment_name || e.section_name == experiment_name)?;
-        let variant = experiment.assign_variant()?;
-        Some((
-            variant.id.clone(),
-            experiment.section_name.clone(),
-            variant.content.clone(),
-        ))
     }
 
     /// Assign a variant for a given prompt section, if an active experiment exists.
@@ -1428,30 +1398,6 @@ impl ExperimentStore {
         winners
     }
 
-    /// Return the winning variant of a concluded experiment, if it reached
-    /// statistical significance (confidence >= 0.95).
-    ///
-    /// This is a convenience accessor for callers that need the winning
-    /// variant's content directly.
-    pub fn promote_winner(&self, experiment_id: &str) -> Option<ExperimentWinner> {
-        let experiment = self.experiments.get(experiment_id)?;
-        let winner = experiment.concluded_winner()?;
-        if winner.confidence >= 0.95 {
-            Some(winner)
-        } else {
-            None
-        }
-    }
-
-    /// Write concluded winners to the static-overrides file.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the static-overrides file cannot be written.
-    pub fn apply_winners(&self, winners: &[ExperimentWinner]) -> io::Result<()> {
-        self.apply_winners_to(winners, Path::new(DEFAULT_STATIC_OVERRIDES_PATH))
-    }
-
     /// Write concluded winners to `path`.
     ///
     /// # Errors
@@ -1485,35 +1431,6 @@ impl ExperimentStore {
         let map = serde_json::from_str::<HashMap<String, String>>(&contents)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         Ok(map)
-    }
-
-    /// Promote all concluded experiment winners to the static config overrides
-    /// file (INT-10: Experiments -> Static config).
-    ///
-    /// Returns the number of winners promoted. Only winners with confidence
-    /// >= 0.95 are written.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the static-overrides file cannot be written.
-    pub fn promote_all_to_config(&self) -> io::Result<usize> {
-        self.promote_all_to_config_at(Path::new(DEFAULT_STATIC_OVERRIDES_PATH))
-    }
-
-    /// Promote all concluded experiment winners to a specific path.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the overrides file cannot be written.
-    pub fn promote_all_to_config_at(&self, path: &Path) -> io::Result<usize> {
-        let winners = self.concluded_winners();
-        let promotable: Vec<_> = winners
-            .into_iter()
-            .filter(|w| w.confidence >= 0.95)
-            .collect();
-        let count = promotable.len();
-        self.apply_winners_to(&promotable, path)?;
-        Ok(count)
     }
 
     /// Record an outcome by `variant_id` (searches all experiments).

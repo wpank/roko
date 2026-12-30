@@ -639,9 +639,9 @@ prompt-experiment arms (`crates/roko-cli/src/graph_task_dispatch/prompt_experime
 and a concluded experiment's winner fills its section in every later prompt, as
 a treatment that counts no trial. An experiment exists only when someone creates
 one (`roko learn experiments create`). Nothing writes a winner into static
-config or the cascade router's static role table: `ExperimentStore::apply_winners`,
-`promote_all_to_config` and `CascadeRouter::load_static_overrides` have no
-production caller. roko has no model A/B experiments; prompt experiments are the
+config or the cascade router's static role table: `ExperimentStore::apply_winners_to`
+and `CascadeRouter::load_static_overrides` have no production caller (the
+`apply_winners` and `promote_all_to_config` wrappers were deleted, find-29396b). roko has no model A/B experiments; prompt experiments are the
 only ones it runs.
 
 ### 10.1 Data Flow

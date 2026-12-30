@@ -56,10 +56,9 @@ use crate::cascade::helpers::{
     cost_pressure_factor, default_latency_sla, default_role_model_table, estimate_total_cost_usd,
     fallback_chain_for_model, low_confidence_tier_bonus, model_tier_rank, pareto_adjusted_alpha,
     pareto_cost_proxy, pareto_latency_proxy, parse_agent_role, pick_tier_extreme,
-    routing_tier_bias_factor, select_with_hysteresis, slug_to_tier, slugs_match,
-    stage_for_observations, static_slug_for_tier, target_tier_rank,
-    temperament_exploration_multiplier, temperament_tier_shift, thinking_filtered_candidates,
-    thinking_preference,
+    select_with_hysteresis, slug_to_tier, slugs_match, stage_for_observations,
+    static_slug_for_tier, target_tier_rank, temperament_exploration_multiplier,
+    temperament_tier_shift, thinking_filtered_candidates, thinking_preference,
 };
 use crate::cascade::persistence::{
     CascadeSnapshot, PersistedModelStats, detect_version_changes, merge_learning,
@@ -72,7 +71,6 @@ use crate::cascade::types::{
     PerplexityObservationTotals, StageTracking,
 };
 use crate::cfactor::{AgentDispatchBias, CFactor};
-use crate::latency::LatencyTracker;
 use crate::model_router::{
     CONTEXT_DIM, CandidateArmScore, LinUCBRouter, RoutingContext,
     compute_routing_reward_with_weights,
@@ -549,23 +547,6 @@ impl CascadeRouter {
         true
     }
 
-    /// Override the `LinUCB` router (builder pattern, for injecting pre-trained state).
-    #[must_use]
-    pub fn with_linucb(mut self, linucb: LinUCBRouter) -> Self {
-        self.linucb = linucb;
-        self
-    }
-
-    /// Set the blend weight used when mixing verdict quality into arm scores.
-    ///
-    /// `weight` must be in `[0.0, 1.0]`.  0.0 disables verdict blending entirely
-    /// and falls back to pure UCB/Confidence scores.  Default is 0.2.
-    #[must_use]
-    pub fn with_verdict_blend_weight(mut self, weight: f32) -> Self {
-        self.verdict_blend_weight = weight.clamp(0.0, 1.0);
-        self
-    }
-
     /// Set the list of provider IDs to unconditionally exclude from routing.
     ///
     /// Models backed by a disabled provider are filtered out before any
@@ -734,76 +715,6 @@ impl CascadeRouter {
             OperatingFrequency::Delta => {
                 Some(self.bias_model_for_cfactor(self.strongest_model(), cfactor, agent_id))
             }
-        }
-    }
-
-    /// Select a model for a given operating frequency from a candidate subset.
-    #[must_use]
-    pub fn select_for_frequency_among(
-        &self,
-        frequency: OperatingFrequency,
-        ctx: Option<&RoutingContext>,
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        candidates: &[String],
-    ) -> Option<ModelSpec> {
-        let candidates = if candidates.is_empty() {
-            &self.model_slugs
-        } else {
-            candidates
-        };
-
-        match frequency {
-            OperatingFrequency::Gamma => None,
-            OperatingFrequency::Theta => ctx.map(|ctx| {
-                self.route_with_cfactor_among(ctx, candidates, cfactor, agent_id)
-                    .primary
-            }),
-            OperatingFrequency::Delta => Some(self.bias_model_for_cfactor_among(
-                self.strongest_model_among(candidates),
-                cfactor,
-                agent_id,
-                candidates,
-            )),
-        }
-    }
-
-    /// Select a model for a given operating frequency from a candidate subset,
-    /// incorporating knowledge-informed routing advice into the selection.
-    ///
-    /// This is the knowledge-aware variant of [`Self::select_for_frequency_among`].
-    /// When knowledge advice is provided and the frequency is `Theta`, the router
-    /// uses [`Self::route_with_knowledge_among`] so that neuro knowledge store
-    /// hints bias candidate scores **during** selection rather than only in
-    /// post-hoc explanation enrichment.
-    #[must_use]
-    pub fn select_for_frequency_among_with_knowledge(
-        &self,
-        frequency: OperatingFrequency,
-        ctx: Option<&RoutingContext>,
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        candidates: &[String],
-        knowledge: Option<&KnowledgeRoutingAdvice>,
-    ) -> Option<ModelSpec> {
-        let candidates = if candidates.is_empty() {
-            &self.model_slugs
-        } else {
-            candidates
-        };
-
-        match frequency {
-            OperatingFrequency::Gamma => None,
-            OperatingFrequency::Theta => ctx.map(|ctx| {
-                self.route_with_knowledge_among(ctx, candidates, cfactor, agent_id, knowledge)
-                    .primary
-            }),
-            OperatingFrequency::Delta => Some(self.bias_model_for_cfactor_among(
-                self.strongest_model_among(candidates),
-                cfactor,
-                agent_id,
-                candidates,
-            )),
         }
     }
 
@@ -1373,27 +1284,6 @@ impl CascadeRouter {
             .unwrap_or_default()
     }
 
-    /// Apply a routing bias to scored candidates.
-    pub fn apply_bias(&self, candidates: &mut [(String, f64)], bias: &RoutingBias) {
-        if bias.deprioritize.is_empty() && !bias.prefer_cheaper {
-            return;
-        }
-
-        for (slug, score) in candidates.iter_mut() {
-            if bias
-                .deprioritize
-                .iter()
-                .any(|blocked| slugs_match(slug, blocked))
-            {
-                *score *= 0.5;
-            }
-
-            if bias.prefer_cheaper {
-                *score *= routing_tier_bias_factor(slug_to_tier(slug, &self.tier_map));
-            }
-        }
-    }
-
     /// Apply cost pressure to scored candidates.
     ///
     /// P3-07: Added hysteresis via `cool_down_until`. When a cost spike is
@@ -1470,43 +1360,6 @@ impl CascadeRouter {
         Ok(applied)
     }
 
-    /// Compute a latency penalty using actual wall-clock latency.
-    #[must_use]
-    pub fn latency_penalty(actual_ms: f64, expected_ms: f64) -> f64 {
-        if expected_ms <= 0.0 {
-            return 0.0;
-        }
-        0.1 * (actual_ms / expected_ms - 1.0).max(0.0)
-    }
-
-    /// Convert a quality score into a latency-adjusted reward.
-    #[must_use]
-    pub fn reward_with_latency(
-        quality_score: f64,
-        actual_ms: Option<f64>,
-        expected_ms: f64,
-    ) -> f64 {
-        let penalty = actual_ms
-            .map(|actual_ms| Self::latency_penalty(actual_ms, expected_ms))
-            .unwrap_or(0.0);
-        (quality_score - penalty).max(0.0)
-    }
-
-    /// Convert a tracker-backed latency observation into a reward signal.
-    #[must_use]
-    pub fn reward_with_tracker_latency(
-        &self,
-        quality_score: f64,
-        model: &str,
-        tracker: &LatencyTracker,
-        expected_ms: f64,
-    ) -> f64 {
-        let actual_ms = tracker
-            .mean_latency(model)
-            .or_else(|| tracker.p95_latency(model));
-        Self::reward_with_latency(quality_score, actual_ms, expected_ms)
-    }
-
     /// Route a context through the cascade, optionally biasing by C-Factor.
     pub fn route_with_cfactor(
         &self,
@@ -1519,18 +1372,6 @@ impl CascadeRouter {
             CascadeStage::Confidence => self.route_confidence(ctx, cfactor, agent_id),
             CascadeStage::Ucb => self.route_ucb(ctx, cfactor, agent_id),
         }
-    }
-
-    /// Route a context through the cascade, optionally biasing by C-Factor and knowledge hints.
-    pub fn route_with_knowledge(
-        &self,
-        ctx: &RoutingContext,
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        knowledge: Option<&KnowledgeRoutingAdvice>,
-    ) -> CascadeModel {
-        let route = self.route_with_cfactor(ctx, cfactor, agent_id);
-        self.apply_knowledge_to_route(ctx, route, &self.model_slugs, knowledge)
     }
 
     /// Route a context through the cascade over a candidate subset.
@@ -1557,9 +1398,8 @@ impl CascadeRouter {
     }
 
     /// Re-rank `route`, which another selector picked among `candidates`,
-    /// with knowledge `advice`: the knowledge step of
-    /// [`Self::route_with_knowledge_among`], for a route a health- or
-    /// bias-aware selector produced (reg-ff6e1a). A candidate that beats the
+    /// with knowledge `advice`, for a route a health- or bias-aware selector
+    /// produced (reg-ff6e1a). A candidate that beats the
     /// pick by more than 0.1 once the advice is counted replaces it. Before
     /// the router has learned anything (its static stage), the advice alone
     /// ranks the candidates.
@@ -1572,24 +1412,6 @@ impl CascadeRouter {
         advice: Option<&KnowledgeRoutingAdvice>,
     ) -> CascadeModel {
         self.apply_knowledge_to_route(ctx, route, candidates, advice)
-    }
-
-    /// Route a context through the cascade over a candidate subset with knowledge hints.
-    pub fn route_with_knowledge_among(
-        &self,
-        ctx: &RoutingContext,
-        candidates: &[String],
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        knowledge: Option<&KnowledgeRoutingAdvice>,
-    ) -> CascadeModel {
-        let route = self.route_with_cfactor_among(ctx, candidates, cfactor, agent_id);
-        let candidates = if candidates.is_empty() {
-            &self.model_slugs
-        } else {
-            candidates
-        };
-        self.apply_knowledge_to_route(ctx, route, candidates, knowledge)
     }
 
     /// Explain a routing decision over the supplied candidate set.
@@ -1843,57 +1665,6 @@ impl CascadeRouter {
             entry.successes += 1;
         }
         true
-    }
-
-    /// Apply a calibration correction to adjust confidence stats for a model.
-    ///
-    /// When the `CalibrationPolicy` detects systematic bias (overconfidence or
-    /// underconfidence), it produces a `CalibrationCorrection`. This method
-    /// adjusts the model's empirical pass rate by injecting synthetic
-    /// observations that counteract the detected bias.
-    ///
-    /// For an overconfident model (positive `mean_bias`): inject virtual failures
-    /// to lower the empirical pass rate.
-    /// For an underconfident model (negative `mean_bias`): inject virtual successes
-    /// to raise the empirical pass rate.
-    ///
-    /// The number of synthetic observations is proportional to both the magnitude
-    /// of the correction and the existing sample count, capped to avoid
-    /// overwhelming real data.
-    pub fn apply_calibration_correction(
-        &self,
-        correction: &crate::calibration_policy::CalibrationCorrection,
-    ) {
-        let mut stats = self.confidence_stats.lock();
-        let entry = stats.entry(correction.model.clone()).or_default();
-
-        // Determine how many synthetic trials to inject. We use a fraction of
-        // the existing trial count scaled by the correction magnitude. Cap at
-        // 10% of existing trials to avoid overwhelming real observations.
-        let existing_trials = entry.trials.max(1) as f64;
-        let magnitude = correction.mean_bias.abs().clamp(0.0, 1.0);
-        let synthetic_count = (existing_trials * magnitude * 0.1).ceil() as u64;
-
-        if synthetic_count == 0 {
-            return;
-        }
-
-        if correction.mean_bias > 0.0 {
-            // Overconfident: inject synthetic failures (add trials but not successes).
-            entry.trials += synthetic_count;
-        } else {
-            // Underconfident: inject synthetic successes (add both trials and successes).
-            entry.trials += synthetic_count;
-            entry.successes += synthetic_count;
-        }
-
-        tracing::debug!(
-            model = %correction.model,
-            bias = correction.mean_bias,
-            synthetic_trials = synthetic_count,
-            new_pass_rate = entry.pass_rate(),
-            "calibration correction applied to confidence stats"
-        );
     }
 
     /// Record the outcome of a manual model override (UX34).

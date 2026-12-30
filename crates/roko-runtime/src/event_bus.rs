@@ -360,14 +360,8 @@ impl<E: Clone + Send + Sync + 'static> BusSender<E> {
     }
 }
 
-static ROKO_EVENT_BUS: OnceLock<EventBus<RokoEvent>> = OnceLock::new();
 static RUNTIME_EVENT_BUSES: OnceLock<Mutex<HashMap<TypeId, &'static (dyn Any + Send + Sync)>>> =
     OnceLock::new();
-
-/// Returns the process-local shared runtime event bus for `RokoEvent`.
-pub fn global_event_bus() -> &'static EventBus<RokoEvent> {
-    ROKO_EVENT_BUS.get_or_init(|| EventBus::new(1024))
-}
 
 /// Global event bus for workflow runtime events.
 ///
@@ -396,16 +390,6 @@ where
     let bus: &'static EventBus<RuntimeEvent> = Box::leak(Box::new(EventBus::new(2048)));
     buses.insert(type_id, bus);
     bus
-}
-
-/// Emit a RuntimeEvent to the global runtime bus.
-/// Convenience wrapper around `runtime_event_bus().emit(event)`.
-pub fn emit_runtime_event<RuntimeEvent>(event: RuntimeEvent) -> u64
-where
-    RuntimeEvent: Clone + Send + Sync + 'static,
-{
-    let bus = runtime_event_bus::<RuntimeEvent>();
-    bus.emit(event)
 }
 
 /// Emit a RuntimeEvent after its durable consumer returns a per-run cursor.

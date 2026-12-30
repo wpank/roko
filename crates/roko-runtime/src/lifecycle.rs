@@ -5,7 +5,7 @@
 //! provides the runtime-side data structures for those transitions without
 //! depending on higher-level agent, Neuro, Mesh, or chain crates.
 
-use std::{collections::HashMap, marker::PhantomData, time::Duration};
+use std::{marker::PhantomData, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,24 +50,6 @@ pub enum DegradationStage {
     MonitoringOnly,
     /// Cognitive loop is paused until the budget window resets.
     BudgetPaused,
-}
-
-/// Hosted-machine lifecycle state for compute provisioning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineLifecycleState {
-    /// Manifest validated and resources requested.
-    Provisioning,
-    /// VM or local process has been spawned and is booting.
-    Booting,
-    /// Health checks pass and the agent can accept work.
-    Ready,
-    /// Deletion requested; work is draining before shutdown.
-    Draining,
-    /// Resources have been released.
-    Destroyed,
-    /// Supervisor restart budget was exceeded.
-    Crashed,
 }
 
 /// Reason a lifecycle transition was requested or observed.
@@ -133,46 +115,6 @@ impl LifecycleTransition {
             to,
             reason,
             occurred_at: chrono::Utc::now(),
-        }
-    }
-}
-
-/// OCI-inspired lifecycle hooks for agent creation and deletion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct LifecycleHooks {
-    /// Executes after manifest validation and before resource allocation.
-    pub before_provision: Vec<HookSpec>,
-    /// Executes after provisioning completes and before the cognitive loop starts.
-    pub before_start: Vec<HookSpec>,
-    /// Executes after the first cognitive loop iteration completes.
-    pub after_start: Vec<HookSpec>,
-    /// Executes after deletion is requested and before graceful shutdown begins.
-    pub before_stop: Vec<HookSpec>,
-    /// Executes after the agent is deleted and resources are released.
-    pub after_stop: Vec<HookSpec>,
-}
-
-/// A lifecycle hook command specification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookSpec {
-    /// Program or executable to invoke.
-    pub command: String,
-    /// Arguments passed to the hook command.
-    pub args: Vec<String>,
-    /// Environment variables injected into the hook process.
-    pub env: HashMap<String, String>,
-    /// Maximum runtime for the hook in seconds.
-    pub timeout_secs: u64,
-}
-
-impl HookSpec {
-    /// Create a hook command with default timeout and no arguments.
-    pub fn new(command: impl Into<String>) -> Self {
-        Self {
-            command: command.into(),
-            args: Vec::new(),
-            env: HashMap::new(),
-            timeout_secs: 30,
         }
     }
 }

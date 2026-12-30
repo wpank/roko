@@ -188,11 +188,9 @@ pub use crate::runtime_event::{
 /// Variants that require two dashboard events (e.g. `WorkflowStarted` →
 /// `PlanStarted` + `TaskStarted`) return multiple elements.
 ///
-/// This is the canonical bridge between the `RuntimeEvent` producer side and
-/// the `DashboardEvent` consumer side (TUI, SSE, StateHub).  The
-/// `DashboardEventBridge` in `roko-serve` uses the same mapping for the
-/// `WorkflowEngine` path; callers that have a `StateHubSender` should prefer
-/// [`StateHubSender::publish_core_event`] which calls this internally.
+/// It maps the `RuntimeEvent` producer side onto the `DashboardEvent`
+/// consumer side (TUI, SSE, StateHub). roko-serve's `DashboardEventBridge`
+/// keeps a mapping of its own.
 ///
 /// # Example
 ///

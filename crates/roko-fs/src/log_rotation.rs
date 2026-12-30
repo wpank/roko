@@ -42,9 +42,10 @@ use std::time::{Duration, SystemTime};
 use crate::layout::RokoLayout;
 use fs2::FileExt;
 
-/// The size, in MiB, at which the appenders of `.roko/`'s JSONL logs rotate
-/// them: the `max_mb` they pass to [`append_jsonl_line_sync`] unless a log
-/// has a bound of its own.
+/// The size, in MiB, at which `.roko/`'s JSONL logs rotate.
+///
+/// It is the `max_mb` their appenders pass to [`append_jsonl_line_sync`],
+/// unless a log has a bound of its own.
 pub const ROTATE_AT_MB: u64 = 100;
 
 /// Result of a single log file rotation.
@@ -200,9 +201,10 @@ pub fn compact_jsonl_to_latest_sync(path: &Path, max_lines: usize) -> std::io::R
     Ok(removed)
 }
 
-/// [`rotate_if_needed`], on the calling thread: under the log's lock, rotate
-/// it if it holds `max_mb` MiB or more. Returns `Ok(None)` when it is smaller
-/// or missing.
+/// [`rotate_if_needed`], on the calling thread.
+///
+/// Under the log's lock, rotate it if it holds `max_mb` MiB or more. Returns
+/// `Ok(None)` when it is smaller or missing.
 ///
 /// # Errors
 ///
@@ -398,10 +400,10 @@ pub struct ArchiveGeneration {
     pub size: u64,
 }
 
-/// `live`'s archive generations that are regular files, oldest written
-/// first. A link or a directory with an archive's name is not one, and a
-/// log whose directory is a link has none: what is listed here may be
-/// deleted.
+/// `live`'s archive generations that are regular files, oldest written first.
+///
+/// A link or a directory with an archive's name is not one, and a log whose
+/// directory is a link has none: what is listed here may be deleted.
 ///
 /// # Errors
 ///
@@ -434,11 +436,13 @@ pub fn archive_generations_sync(live: &Path) -> std::io::Result<Vec<ArchiveGener
     Ok(generations)
 }
 
-/// Of a log's archive `generations`, oldest written first as
-/// [`archive_generations_sync`] lists them, the ones a retention of `max_age`
-/// lets go at `now`: each last written `max_age` or longer ago, except the
-/// newest, which is kept whatever its age so the records rotated out last stay
-/// readable. `roko serve`'s retention and `roko cache prune` delete these.
+/// The archive generations a retention of `max_age` lets go at `now`.
+///
+/// `generations` are one log's, oldest written first, as
+/// [`archive_generations_sync`] lists them. Each one last written `max_age` or
+/// longer ago goes, except the newest, which is kept whatever its age so the
+/// records rotated out last stay readable. `roko serve`'s retention and
+/// `roko cache prune` delete these.
 ///
 /// An archive is immutable: no appender writes one once its log is rotated,
 /// so deleting it needs no lock.

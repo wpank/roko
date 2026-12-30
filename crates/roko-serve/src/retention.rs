@@ -319,7 +319,7 @@ fn expired_archives(policy: &ArtifactRetentionPolicy, path: &Path) -> Vec<Archiv
     match roko_fs::log_rotation::archive_generations_sync(path) {
         Ok(generations) => roko_fs::log_rotation::expired_generations(
             &generations,
-            Duration::from_hours(policy.max_age_hours),
+            Duration::from_secs(policy.max_age_hours.saturating_mul(3600)),
             SystemTime::now(),
         )
         .to_vec(),
@@ -678,7 +678,7 @@ mod tests {
             .write(true)
             .open(path)
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_hours(hours))
+            .set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
             .unwrap();
     }
 

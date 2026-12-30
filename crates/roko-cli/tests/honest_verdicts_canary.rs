@@ -272,7 +272,7 @@ fn honest_verdicts_canary() {
     );
 
     // ── `roko plan status`: the plan's status, from its checkpoint ─────────
-    for (plan, expected) in [(CHECKED_PLAN, "unverified"), (REJECTED_PLAN, "failed")] {
+    for (plan, expected) in [(CHECKED_PLAN, "not_checked"), (REJECTED_PLAN, "failed")] {
         let status = roko(
             &workspace,
             &[
@@ -285,8 +285,7 @@ fn honest_verdicts_canary() {
             ],
         );
         let status = parse(&status.stdout, &context);
-        assert_eq!(status["status"], expected, "{status:#}");
-        assert_eq!(status["completed"], false, "{status:#}");
+        assert_eq!(status["run"]["state"], expected, "{status:#}");
     }
 
     // ── Run metrics: one passed task ───────────────────────────────────────

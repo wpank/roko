@@ -420,8 +420,14 @@ roko status [--workdir <path>] [--details] [--quick] [--cfactor]
 |---|---|---|
 | `--workdir <path>` | cwd | Directory containing `.roko/`. |
 | `--details` | false | Also print roko's internals: signal counts, efficiency events, experiments, gate thresholds, cost by model and plan. |
-| `--quick` | false | Print a compact 3-line health summary (provider, learning state, workspace). |
-| `--cfactor` | false | Compute and persist the latest C-Factor snapshot, and print it with the internals. |
+| `--quick` | false | Print a compact 3-line health summary (provider, learning state, workspace); exit 1 when no provider is set up or there is no `roko.toml`. With `--json`, the same values: `provider` (null when none), `learning`, `workspace`, `roko_toml`, `healthy`. Not with `--details` or `--cfactor`. |
+| `--cfactor` | false | Compute the C-Factor now and print it, with its last week's trend, below the internals. Nothing is recorded: `roko status` only reads. |
+
+`--json` prints the same report: `project`, `plans`, `today_usd`, `month_usd`, `unpriced_calls`, `next` (the Next
+command), and `runs`, every run on record, newest first, each with `plan_id`, `name`, `state` (`running`, `passed`,
+`not_checked`, `failed`, `stopped` or `interrupted`), `at_ms`, `tasks` (`{"passed": .., "total": ..}`), `spent_usd`,
+`priced_as` (when its spend holds estimates), `dir` and `merge_command`. `roko plan status --json` and `roko diagnose
+--json` give a run's state, tasks and spend in the same words and under the same keys.
 
 ```bash
 roko status
@@ -527,8 +533,9 @@ roko diagnose <plan-id> [--verbose] [--workdir <path>] [--json]
 The report is built from the plan's Graph checkpoint under `.roko/state/graph/<plan-id>/`
 (status, completed tasks, spend), the plan's `tasks.toml`, the run's verdicts in `.roko/runs/<run>/attempts.jsonl`
 (one per try), and the run's rows in `.roko/learn/costs.jsonl` (provider calls),
-`.roko/learn/gate-failures.jsonl` (failed verify steps) and `.roko/episodes.jsonl` (failure reasons). Its JSON lists
-every task as `completed`, `failed`,
+`.roko/learn/gate-failures.jsonl` (failed verify steps) and `.roko/episodes.jsonl` (failure reasons). Its JSON gives
+the run as `run`, with its `state`, `tasks` and `spent_usd` in the words and under the keys `roko status --json`
+uses, lists every task as `completed`, `failed`,
 `incomplete` or `never_ran` (with the failed dependencies that blocked it), and previews what
 `roko plan run <plan dir>` would resume. A plan without a Graph checkpoint has no run to report.
 
@@ -1106,7 +1113,8 @@ roko plan budget raise <plan-id> --to <usd> [--workdir <path>]
 Show a plan's last run in the run view's style, from the run's records, from any terminal while the run goes or
 after it ended. Without a plan directory, it prints the latest run's progress from `.roko/state/status.json`: its
 id, phase, plans done, agents running, time and last event; when the roko process that wrote the file is gone, the
-phase reads `interrupted`, with that process and the phase it stopped in, and no agent runs. With one, it shows:
+phase reads `interrupted`, with that process and the phase it stopped in, and no agent runs. When no plan has run
+in the workspace, it says so and how to start one, and exits 0 (`--json`: `{"run_id": null}`). With one, it shows:
 - how its last run ended and when;
 - the run's four readings, by the rule every surface shares (the round's design system, §4.8):
   - its tasks, `3/3 tasks`;
@@ -1124,7 +1132,16 @@ phase reads `interrupted`, with that process and the phase it stopped in, and no
 - **Next**: `roko diagnose <plan>` after a failure, `roko run <plan-dir> --resume-plan` after a stop, the merge
   command for delivered work, or `roko run <plan-dir>` for a plan that never ran.
 
-`--json` prints the plan's status, its delivery and its tasks as before.
+`--json` prints the same values:
+- `plan_id` and `dir`;
+- `run`, its last run (null when it never ran), as `roko status --json` gives a run: `run_id`, `state`, `at_ms`,
+  `tasks` (`{"passed": .., "total": ..}`) and `spent_usd`, with `time_ms` (TIME), `cap_usd`, `checks` (CHECKS,
+  `{"passed": .., "total": ..}`) and `priced_as` when its spend holds estimates;
+- `tasks`, each as the run left it: `id`, `title`, `state` (`waiting`, `running`, `passed`, `not_checked`,
+  `failed`, `skipped` or `stopped`), `authored_status` (what `tasks.toml` says, which a run never changes),
+  `tries`, `time_ms`, `spent_usd`, and the `failed_check` and `failure` of one that failed or did not run;
+- `plan_check` (`command`, `state`, `reason`), `delivery` (`branch`, `merge_commit`, `partial`, `merge_command`,
+  `checks`, `check_log`, `build_trees`) and `next`.
 
 It lists the plan's tasks and nothing else. The records roko keeps of writing the plan (the planner call's spend and
 episode) are not tasks. While the run goes, a task whose try has started reads running, with how long the try has

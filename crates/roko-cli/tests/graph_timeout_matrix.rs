@@ -328,7 +328,12 @@ fn plan_status(workspace: &ScriptedPlanWorkspace) -> String {
     let output = command.output().expect("run roko plan status");
     serde_json::from_slice::<Value>(&output.stdout).map_or_else(
         |error| format!("unreadable ({error})"),
-        |status| status["status"].as_str().unwrap_or_default().to_string(),
+        |status| {
+            status["run"]["state"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        },
     )
 }
 
@@ -670,7 +675,7 @@ fn terminal_projections_agree() {
             "pass",
             Task::new("T1", "test -d .", 60),
             edit(),
-            Projections::expected(0, "succeeded", "succeeded", "complete"),
+            Projections::expected(0, "succeeded", "succeeded", "passed"),
         ),
         Ending::new(
             "failed verify step",

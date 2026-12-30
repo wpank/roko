@@ -282,6 +282,6 @@ fn run_canary(extra_config: &str, args: &[&str]) -> Value {
         &roko(workdir, &["--json", "plan", "status", "plans/canary"]),
         "plan status",
     );
-    assert_eq!(status["status"], "failed", "plan status: {status:#}");
+    assert_eq!(status["run"]["state"], "failed", "plan status: {status:#}");
     json(&run, "plan run")
 }

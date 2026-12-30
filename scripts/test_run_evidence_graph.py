@@ -253,7 +253,7 @@ class GraphBundleScenarios(GraphRunCase):
         self.assertEqual(plan["failed_task"]["task_id"], "T01")
         self.assertIn("exit 3", plan["failed_task"]["last_error"])
         diagnosis = read_json(bundle / plan["diagnose"]["artifact"])
-        self.assertEqual(diagnosis["status"], "failed")
+        self.assertEqual(diagnosis["run"]["state"], "failed")
         self.assert_derived_only(bundle)
 
     def test_gate_timeout_timing_and_kind_agree_and_the_ledger_is_checked(self) -> None:

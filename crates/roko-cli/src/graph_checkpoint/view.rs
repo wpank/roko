@@ -107,6 +107,12 @@ impl CheckpointView {
         self.manifest["plan_id"].as_str()
     }
 
+    /// When the manifest was last written, as Unix milliseconds.
+    #[must_use]
+    pub fn updated_at_ms(&self) -> Option<i64> {
+        self.manifest["updated_at_ms"].as_i64()
+    }
+
     /// The extensions the manifest records; `None` when they do not read as
     /// extensions.
     #[must_use]

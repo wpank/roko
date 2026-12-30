@@ -2170,7 +2170,8 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
 /// Files under `.roko/` that no code writes or reads any more, relative to
 /// `.roko/`, each with its size in bytes (backlog 2128): Runner-v2's run
 /// ledger and gate verdict log, the tool metrics and Lens samples nothing
-/// read (backlog 2123, 2124), and files no code names. The per-run taint
+/// read (backlog 2123, 2124), the `.old` copies roko serve's retention once
+/// renamed logs to (bug-77381a), and files no code names. The per-run taint
 /// graphs under `custody/` count as one entry.
 fn orphan_state_files(layout: &RokoLayout) -> Vec<(String, u64)> {
     const ORPHANS: &[&str] = &[
@@ -2181,6 +2182,9 @@ fn orphan_state_files(layout: &RokoLayout) -> Vec<(String, u64)> {
         "metrics/telemetry-observations.jsonl",
         "metrics/prometheus.txt",
         "metrics/registry_snapshot.json",
+        "roko.old",
+        "chain-watcher.old",
+        "engrams.old",
     ];
     let root = layout.root();
     let mut orphans: Vec<(String, u64)> = ORPHANS
@@ -4715,6 +4719,7 @@ mod tests {
         };
         let ledger = write("state/run-ledger.jsonl", 2 * 1024 * 1024);
         let verdicts = write("gate-verdicts.jsonl", 100);
+        write("roko.old", 3 * 1024);
         write("custody/taint-graph-run-1.json", 1024);
         write("custody/taint-graph-run-2.json", 1024);
         write("custody/other.json", 1024);
@@ -4727,7 +4732,7 @@ mod tests {
 
         assert_eq!(orphan_check.status, DoctorStatus::Warn);
         assert!(
-            orphan_check.message.starts_with("3 orphan state file(s)"),
+            orphan_check.message.starts_with("4 orphan state file(s)"),
             "{}",
             orphan_check.message
         );
@@ -4735,6 +4740,7 @@ mod tests {
         for listed in [
             "state/run-ledger.jsonl (2.0 MB)",
             "gate-verdicts.jsonl (1 KB)",
+            "roko.old (3 KB)",
             "custody/taint-graph-run-*.json, 2 files (2 KB)",
         ] {
             assert!(detail.contains(listed), "{listed}: {detail}");

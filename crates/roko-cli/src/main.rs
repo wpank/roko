@@ -1278,10 +1278,10 @@ fn process_workdir(cli: &Cli) -> PathBuf {
     workdir
 }
 
-/// Install the tracing subscriber: a daily-rotated log file in `workdir`'s
-/// `.roko/` always, and stderr only with `--verbose`, `ROKO_LOG`/`RUST_LOG`
-/// or `ROKO_LOG_RAW`. Both scrub secrets with `scrubber` unless
-/// `ROKO_LOG_RAW` is on. A terminal UI (bare `roko` chat on a terminal,
+/// Install the tracing subscriber: a daily log file in `workdir`'s `.roko/`
+/// always (opened on its first line), and stderr only with `--verbose`,
+/// `ROKO_LOG`/`RUST_LOG` or `ROKO_LOG_RAW`. Both scrub secrets with
+/// `scrubber` unless `ROKO_LOG_RAW` is on. A terminal UI (bare `roko` chat on a terminal,
 /// `roko serve --tui`) logs to its own file and never to stderr, which would
 /// corrupt the screen. The returned guard flushes the file writer when it
 /// drops, so `main` holds it until the process exits.
@@ -1314,8 +1314,9 @@ fn init_tracing(
     // ROKO_LOG_RAW, when on, disables secret redaction (useful for debugging).
     let raw_logs = roko_core::config::env_flag("ROKO_LOG_RAW");
 
-    // File layer: write to .roko/roko.log with day-based rotation.
-    // In TUI mode, use serve-tui.log to keep it separate from the main log.
+    // File layer: `.roko/roko.log.<date>`, opened on the first line logged and
+    // kept for a bounded number of days (`roko_cli::file_log`). In TUI mode,
+    // serve-tui.log keeps it separate from the main log.
     let log_dir = roko_fs::RokoLayout::for_project(workdir)
         .root()
         .to_path_buf();
@@ -1324,16 +1325,9 @@ fn init_tracing(
     } else {
         "roko.log"
     };
-    // A missing `.roko` is created private (`roko_core::roko_dir`). One that
-    // exists is left to the commands to tighten, once the log can say so:
-    // no subscriber is installed yet to record it here.
-    if !log_dir.exists() {
-        let _ = roko_core::roko_dir::create_dir_all(&log_dir);
-    }
-    // Day-based rolling appender: writes roko.log.YYYY-MM-DD (or serve-tui.log.YYYY-MM-DD)
-    // so long-running sessions do not grow a single unbounded file.
-    let rolling_appender = tracing_appender::rolling::daily(&log_dir, log_file_name);
-    let (non_blocking_writer, log_guard) = tracing_appender::non_blocking(rolling_appender);
+    let (non_blocking_writer, log_guard) = tracing_appender::non_blocking(
+        roko_cli::file_log::DailyFileLog::new(log_dir, log_file_name),
+    );
     let file_layer = Some(
         tracing_subscriber::fmt::layer()
             .with_ansi(false)

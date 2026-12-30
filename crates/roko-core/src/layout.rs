@@ -661,12 +661,6 @@ impl RokoLayout {
         self.root.join("events.jsonl")
     }
 
-    /// `.roko/roko.log` — main log file.
-    #[must_use]
-    pub fn log_path(&self) -> PathBuf {
-        self.root.join("roko.log")
-    }
-
     /// `.roko/roko.toml` — legacy workspace-local configuration file.
     #[must_use]
     pub fn roko_toml_path(&self) -> PathBuf {
@@ -1345,6 +1339,14 @@ pub const GRAPH_CHECKPOINT_FILE: &str = "checkpoint.json";
 
 /// The activity log of a Graph checkpoint directory.
 pub const GRAPH_ACTIVITIES_FILE: &str = "activities.jsonl";
+
+/// How many daily files each of roko's text logs keeps in `.roko/`.
+///
+/// The day's own file counts. The logs are `roko.log.<date>` (a command's
+/// tracing), `serve-tui.log.<date>` (a terminal UI's) and
+/// `chain-watcher.log.<date>` (serve's chain watcher); their appenders delete
+/// the older files when they open a day's file.
+pub const DAILY_LOG_FILES_KEPT: usize = 14;
 
 /// `id` as one path component: characters outside `[A-Za-z0-9._-]` become
 /// `_`, and an empty or dot-only result becomes `_`.

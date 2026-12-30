@@ -506,7 +506,7 @@ checkpoints `interrupted` through their open commit point (bug-4641e3).
 | `.roko/immune/tool-controls.json` | roko-agent `tool_immune.rs` | Durable per-tool controls |
 | `.roko/signals.jsonl` | roko-fs `FileSubstrate`, opened by roko serve | The kernel signal log. Plan runs do not write it; `roko status` and `roko replay` read it |
 | `.roko/runtime/` | `workspace_lock.rs`, `serve_lifecycle.rs`, `state_hub_ipc.rs` | `roko.lock`, `roko.runner.lock`, `serve.json`, `hub.sock` |
-| `.roko/roko.log` | the binary's tracing (`main.rs`) | Logs. They reach stderr only with `-v`, `ROKO_LOG` or `RUST_LOG` |
+| `.roko/roko.log.<date>` | the binary's tracing (`main.rs`, `file_log.rs`) | Logs, one file a day, opened on the first line logged; the newest 14 are kept. They reach stderr only with `-v`, `ROKO_LOG` or `RUST_LOG` |
 
 `RokoLayout` (`crates/roko-core/src/layout.rs`, re-exported as `roko_fs::layout`) is the catalogue of these paths. Plan state is not kept in `tasks.toml`.
 `roko plan status` and `roko plan list` read the checkpoint, so a failed task reads as failed whatever `tasks.toml`

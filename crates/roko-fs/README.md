@@ -31,6 +31,10 @@ re-exported by `src/atomic.rs`) are roko-core's.
 - `src/run_index.rs`: `run_index_path` and `open_run_index_append` name a run's index beside a global log by the
   SHA-256 of the run id (`.roko/events.jsonl` gets `.roko/events-by-run/`). serve's run routes and roko-cli's event
   log share the rule.
+- `src/jsonl_tail.rs`: `lines_newest_first` reads a JSONL log from its end, newest line first: the live file
+  backwards, a 64 KB block at a time, then each rotated archive, newest first. A reader of a log's last records stops
+  once it has them and never reads the rest: roko-learn's `EpisodeLogger::read_newest` and `read_since`, behind
+  serve's looks at recent episodes.
 - `ToolAuditLog` (`src/tool_audit.rs`) and `FsObservabilitySinks` (`src/observability.rs`): the tool-call audit log
   and the trace sink (`JsonlTraceSink`, `src/trace_sink.rs`) that roko-cli attaches to a plan run's tool dispatcher
   (`attach_tool_observability` in `crates/roko-cli/src/graph_execution/plan_runner.rs`). `RunScrubber` seeds the

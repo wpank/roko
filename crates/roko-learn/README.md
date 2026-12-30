@@ -12,7 +12,8 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 
 ## Key types and modules
 
-- `episode_logger` -- append-only JSONL record of agent turns (`.roko/episodes.jsonl`)
+- `episode_logger` -- append-only JSONL record of agent turns (`.roko/episodes.jsonl`);
+  `read_newest` and `read_since` read the last episodes from the log's end, not the whole log
 - `playbook` -- reusable step sequences written from verified attempts; `playbook_rules` -- the
   playbook `Rule` type (no store holds rules)
 - `skill_library` -- the `Skill` type prompts can render, and `evolve_skills` (no store holds skills)

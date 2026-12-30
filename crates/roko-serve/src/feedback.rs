@@ -106,18 +106,21 @@ async fn collect_feedback_cycle(
     Ok(())
 }
 
+/// The episodes of the last [`FEEDBACK_MAX_WINDOW`] that record an external
+/// action. The log is read from its end, back to the window's start, not
+/// whole (PERF-09).
 async fn load_recent_episodes(state: &AppState) -> Result<Vec<Episode>> {
     let path = state.layout.episodes_path();
-    let episodes = EpisodeLogger::read_all_lossy(&path)
-        .await
-        .with_context(|| format!("load episodes from {}", path.display()))?;
     let cutoff = Utc::now()
         - chrono::Duration::from_std(FEEDBACK_MAX_WINDOW)
             .unwrap_or_else(|_| chrono::Duration::days(7));
+    let episodes = EpisodeLogger::read_since(&path, cutoff)
+        .await
+        .with_context(|| format!("load episodes from {}", path.display()))?;
 
     Ok(episodes
         .into_iter()
-        .filter(|episode| episode.timestamp >= cutoff && !episode.external_actions.is_empty())
+        .filter(|episode| !episode.external_actions.is_empty())
         .collect())
 }
 
@@ -933,6 +936,66 @@ mod tests {
             performed_at: now - chrono::Duration::days(8),
         };
         assert!(!should_poll_action(&expired_action, now, None));
+    }
+
+    /// PERF-09: the loop polls the episodes of the last seven days that
+    /// record an external action, whether the live log or the archive a
+    /// rotation made of it holds them, in the order they were written.
+    #[tokio::test]
+    async fn the_feedback_window_holds_last_week_s_episodes_with_actions() {
+        use roko_core::config::schema::RokoConfig;
+
+        use crate::deploy::create_backend;
+        use crate::runtime::NoOpRuntime;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let backend = Arc::from(create_backend("manual", None, None, None).expect("backend"));
+        let state = AppState::new(
+            tmp.path().to_path_buf(),
+            Arc::new(NoOpRuntime),
+            RokoConfig::default(),
+            backend,
+        )
+        .expect("AppState::new");
+        let now = Utc::now();
+        let episode = |task: &str, days_ago: i64, acted: bool| {
+            let mut episode = Episode::new("reviewer", task);
+            episode.timestamp = now - chrono::Duration::days(days_ago);
+            if acted {
+                let action = ExternalAction {
+                    service: "github".into(),
+                    action_type: "review_pr".into(),
+                    resource_id: format!("owner/repo#{days_ago}"),
+                    metadata: json!({}),
+                    performed_at: episode.timestamp,
+                };
+                episode
+                    .external_actions
+                    .push(serde_json::to_value(action).expect("an action"));
+            }
+            serde_json::to_string(&episode).expect("an episode") + "\n"
+        };
+        let live = state.layout.episodes_path();
+        std::fs::create_dir_all(live.parent().expect("a parent")).expect(".roko");
+        let archive = live.with_file_name("episodes.20261220T000000000000000Z.jsonl");
+        std::fs::write(
+            &archive,
+            episode("nine-days", 9, true) + &episode("six-days", 6, true),
+        )
+        .expect("write the archive");
+        std::fs::write(
+            &live,
+            episode("two-days", 2, false) + &episode("one-day", 1, true),
+        )
+        .expect("write the live log");
+
+        let tasks: Vec<String> = load_recent_episodes(&state)
+            .await
+            .expect("the window")
+            .into_iter()
+            .map(|episode| episode.task_id)
+            .collect();
+        assert_eq!(tasks, ["six-days", "one-day"]);
     }
 
     #[test]

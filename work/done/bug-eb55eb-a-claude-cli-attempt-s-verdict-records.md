@@ -2,7 +2,7 @@
 id = "bug-eb55eb"
 kind = "bug"
 title = "A Claude CLI attempt's verdict records its cost as source unknown with no API-equivalent, and /api/models gives claude-sonnet-4-6 no cache-write price, so estimates miss most of a CLI attempt's cost"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph_task_dispatch", "roko-agent/claude_cli"]
 created = 2026-10-17
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "36e650033"
 source = "round-v6-dogfood-will#R4-3"
 discovered_from = "agent:dogfood-will (round v6 run 4, 2026-10-17)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-agent/src/claude_cli_agent.rs::ClaudeCliAgent", "crates/roko-core/src/config/provider.rs::ModelProfile", "crates/roko-core/src/config/model_registry.rs::EffectiveRates", "crates/roko-serve/src/routes/providers.rs::ModelInfo"]
@@ -22,6 +23,17 @@ command = "grep -rqw 'fn cli_attempt_cost_is_priced_and_sourced' crates/roko-cli
 
 [[verify]]
 command = "grep -rqw 'fn list_models_serves_cache_write_rates' crates/roko-serve/src && cargo test -p roko-serve --lib list_models_serves_cache_write_rates"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:52:16Z"
+commit = "36e650033"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+claimed_at = "2026-12-30T13:36:30Z"
+forced = false
+evidence = "36e650033: the remaining half no longer holds after the fallback price. A Claude CLI attempt on a model the snapshot does not list keeps its usage source cli_usage (bug-c67afc), its cost row is priced at the CLI figure with no priced_as (a CLI agent figure stands, so the fallback rate never applies to it), and only its API-equivalent figures stay unknown, as they must (cli_attempt_on_an_unlisted_model_keeps_its_cost_source). Round 3 (work/r3-cost-accounting) did the /api/models half, which list_models_serves_cache_write_rates checks. Added cli_attempt_cost_is_priced_and_sourced, the first verify: run 4 attempt (claude-sonnet-4-6; 4 in, 4,334 out, 41,276 cache-read, 23,178 one-hour cache-write tokens; 0.2165 USD by the CLI) settles with source cli_usage, vendor 0.2165, and an API-equivalent of 0.2165 at the built-in snapshot prices-2026-10-27 with cache writes at the 1-hour rate. It passes on main code (the fix was bug-c67afc and the dated snapshot), so it pins the behaviour. rcargo test -p roko-cli --lib: 3644 passed, 8 ignored; roko-serve lib (incl. list_models_serves_cache_write_rates) 968 passed."
 +++
 
 ## Problem

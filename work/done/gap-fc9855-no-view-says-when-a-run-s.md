@@ -2,7 +2,7 @@
 id = "gap-fc9855"
 kind = "gap"
 title = "No view says when a run's spend includes calls counted at the fallback rate (priced_as)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
@@ -10,7 +10,8 @@ size = "S"
 subsystem = ["roko-cli/status"]
 created = 2026-12-28
 updated = 2026-12-30
-last_verified = 2026-12-28
+last_verified = 2026-12-30
+last_verified_rev = "a8b5dd65f"
 source = "work/r3-spend-pricing worker, 2026-12-28 (SL-02 follow-up)"
 discovered_from = "bug-8793bc"
 anchors = ["crates/roko-learn/src/costs_log.rs::estimated_cost", "crates/roko-cli/src/commands/status.rs::push_costs"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-8793bc", "gap-288e38"], 
 
 [[verify]]
 command = "grep -rqw 'fn every_view_marks_a_spend_that_holds_estimates' crates/roko-cli/src && grep -rqw 'fn status_marks_a_spend_that_holds_estimates' crates/roko-cli/src && grep -rqw 'fn run_summary_names_the_rates_that_estimated_its_spend' crates/roko-serve/src && grep -qw 'withSpendEstimate' apps/portal/src/lib/runCard.ts && cargo test -p roko-cli --lib -- every_view_marks_a_spend_that_holds_estimates status_marks_a_spend_that_holds_estimates diagnose_says_when_the_spend_holds_estimates && cargo test -p roko-serve --lib run_summary_names_the_rates_that_estimated_its_spend"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:54:23Z"
+commit = "a8b5dd65f"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+claimed_at = "2026-12-30T13:36:06Z"
+forced = false
+evidence = "a8b5dd65f: SPENT says when a run spend holds estimates at the fallback rate, its number unchanged (design system 4.8). roko-learn CostsLog::fallback_cost sums the part counted at the fallback rate and costs_log::run_priced_as names a run estimated rates from the cost rows keyed by its attempts. roko status --details adds At fallback rates: $X of the total, for models with no price; roko status marks such a run spend with * and one note under the runs names the rates (--json: priced_as per run); roko plan status and roko diagnose add a note under the readings and the header (diagnose --json: spent_priced_as); serve run summary and MCP run_status add cost_priced_as (additive; run_status_replies key list and docs/v3/26-HTTP-API.md updated); the portal plan page reads it from the run summary and withSpendEstimate marks SPENT note and label. Tests (the added verify): every_view_marks_a_spend_that_holds_estimates (plan status, roko status and diagnose on one run, SPENT the same with and without the estimate), status_marks_a_spend_that_holds_estimates, diagnose_says_when_the_spend_holds_estimates, run_summary_names_the_rates_that_estimated_its_spend, plus the_log_tells_estimates_at_the_fallback_rate_apart and the portal withSpendEstimate vitest. roko-cli lib 3644, bin 424 and nine view integration files pass; roko-serve lib 968 and run_status_replies 6 pass; portal vitest 789 and tsc pass; clippy -D warnings clean."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "find-07d60f"
 kind = "finding"
 title = "About 60 roko-cli output-module tests called a printer and checked nothing, including names that claim truncation, filtering or content"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-cli/output"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-06 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-06"
 anchors = ["crates/roko-cli/src/cli_output.rs", "crates/roko-cli/src/cli_reporter.rs", "crates/roko-cli/src/output_format.rs", "crates/roko-cli/src/run_inline.rs::plain_report", "crates/roko-cli/src/runner/sse_stream.rs::line_for", "crates/roko-cli/src/inline/terminal.rs::inline_wanted", "crates/roko-cli/src/tui/theme.rs"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn quiet_silences_every_line_but_errors' crates/roko-cli/src/ && ! grep -qE 'no_panic|does_not_panic' crates/roko-cli/src/cli_output.rs crates/roko-cli/src/cli_reporter.rs crates/roko-cli/src/output_format.rs && ! grep -rq 'fn print_gate_result' crates/ && cargo test -p roko-cli --lib -- cli_output cli_reporter output_format run_inline sse_stream tui::theme inline::terminal"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:04:59Z"
+commit = "a186352ab"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "The seven uncalled output_format printers (print_identity, print_cost_prediction, print_cost_actual, print_knowledge_loaded, print_gate_result, print_agent_table, print_replay_timeline) with fmt_tokens, magenta and their 15 tests are gone; output_format::line renders each primitive and the printers print it unchanged. CliOutput prints through one method a test build captures (CliOutput::capturing), and CliReporter prints tables and JSON through it; their 35 no-panic tests became 2 + 8 that assert the quiet contract, each line, column padding and the JSON. run_inline::plain_report, SseStreamClient::line_for and inline::terminal::inline_wanted return their text, and their tests assert it; the theme tests assert colours, modifiers and gradient stops. Red first: 16 breaks (quiet ignored, swapped renderers, padding, table_json gated, glyph, report wording, SSE filter, theme colours and stops, NO_COLOR) each failed their test. Verify static part passes; roko-cli lib 3598 and bin 424 passed, 0 failed."
 +++
 
 ## Problem

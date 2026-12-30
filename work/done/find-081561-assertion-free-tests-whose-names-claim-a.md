@@ -2,7 +2,7 @@
 id = "find-081561"
 kind = "finding"
 title = "Assertion-free tests whose names claim a result in roko-compose, roko-core, roko-agent and roko-fs (foraging bias, the Hermes default command, the reaper, process groups)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-compose", "roko-core", "roko-agent/process", "roko-fs"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-07 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-07"
 anchors = ["crates/roko-compose/src/foraging.rs::active_inference_bias_lowers_visit_threshold", "crates/roko-core/src/config/schema.rs::cli_provider_command", "crates/roko-agent/src/process/group.rs", "crates/roko-agent/src/process/registry.rs", "crates/roko-agent/src/process/stderr.rs::very_long_line_is_not_snippet", "crates/roko-fs/src/cold_substrate.rs::name_is_correct"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE 'let _ = (killed|high_bias|cfg\\.is_provider_available)' crates/ && grep -rqw 'fn cli_provider_command' crates/roko-core/src/ && cargo test -p roko-core --lib provider_available_hermes_default_command && cargo test -p roko-compose --lib active_inference_bias_lowers_visit_threshold && cargo test -p roko-agent --lib -- process::group process::stderr && cargo test -p roko-fs --lib name_is_correct"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:05:07Z"
+commit = "1da86fe70"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "foraging active_inference_bias_lowers_visit_threshold asserts rejection without bias and a visit at full bias; runtime_event no_higher_layer_types_in_envelope deleted; schema cli_provider_command (split out of is_provider_available_with_env, same answers) and provider_available_hermes_default_command asserts hermes for no, empty or blank command; registry reap_orphaned_children_returns_zero_when_empty deleted (covered by reaper_leaves_attached_children_alone; a global-registry assert would race kill_tree); process::group tests assert no descendants, group leadership via getpgid, and an empty signal list for a waited child; stderr very_long_line_is_not_snippet and cold_substrate name_is_correct assert their claims. Red first: each of the seven breaks failed its test. Verify static part passes; lib tests roko-core 1918, roko-compose 144, roko-agent 2091, roko-fs 154 passed, 0 failed."
 +++
 
 ## Problem

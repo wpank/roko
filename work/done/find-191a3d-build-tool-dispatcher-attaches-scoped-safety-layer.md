@@ -2,7 +2,7 @@
 id = "find-191a3d"
 kind = "finding"
 title = "build_tool_dispatcher_attaches_scoped_safety_layer asserted nothing, so a dispatcher that ignored the scoped safety layer passed"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-agent/provider"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-04 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-04"
 anchors = ["crates/roko-agent/src/provider/mod.rs::build_tool_dispatcher_attaches_scoped_safety_layer", "crates/roko-agent/src/provider/mod.rs::scoped_tool_dispatcher"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'role .scoped. (ForbiddenTools)' crates/roko-agent/src/provider/mod.rs && cargo test -p roko-agent --lib build_tool_dispatcher_attaches_scoped_safety_layer"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:04:49Z"
+commit = "4a67b2d2f"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "build_tool_dispatcher_attaches_scoped_safety_layer (crates/roko-agent/src/provider/mod.rs) dispatches a probe tool through dispatchers built under an allowing scope, a forbidding scope and no scope, and asserts the handler ran, the refusal naming the scoped contract ForbiddenTools rule, and the default restricted contract AllowedTools refusal. Red first: with scoped_tool_dispatcher ignoring current_safety_layer() the test failed (layer role default, not scoped). Verify static part passes; roko-agent lib 2091 passed, 0 failed (branch final run, 11345 passed across the eight touched crates)."
 +++
 
 ## Problem

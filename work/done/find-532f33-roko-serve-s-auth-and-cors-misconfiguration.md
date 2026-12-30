@@ -2,7 +2,7 @@
 id = "find-532f33"
 kind = "finding"
 title = "roko-serve's auth and CORS misconfiguration tests asserted nothing, and auth enabled with no key had no test"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-serve/auth"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-05 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-05"
 anchors = ["crates/roko-serve/src/lib.rs::warn_if_auth_misconfigured", "crates/roko-serve/src/routes/middleware.rs::cors_unsafe_public_without_auth_logs_error", "crates/roko-serve/src/log_capture.rs"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn warn_if_auth_misconfigured_warns_when_enabled_with_no_keys' crates/roko-serve/src/ && grep -q 'messages_at(tracing::Level::ERROR' crates/roko-serve/src/routes/middleware.rs && cargo test -p roko-serve --lib -- warn_if_auth_misconfigured cors_unsafe_public_without_auth_logs_error"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:04:50Z"
+commit = "00ffdda5a"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "crates/roko-serve/src/log_capture.rs (test-only) records what a closure logs through tracing on its thread. The three warn_if_auth_misconfigured passes tests assert no warning, the new warn_if_auth_misconfigured_warns_when_enabled_with_no_keys asserts the one no-key warning and its how-to-add-a-key text, and cors_unsafe_public_without_auth_logs_error asserts the unrestricted-AND-auth-disabled error without auth and none with it. Production functions unchanged (middleware.rs is r4-portal-guard territory). Red first: warning only when a key is set failed the no-key and both key tests, dropping the disabled early return failed passes_when_disabled, inverting the CORS auth check failed the CORS test. Verify static part passes; roko-serve lib 975 passed, 0 failed."
 +++
 
 ## Problem

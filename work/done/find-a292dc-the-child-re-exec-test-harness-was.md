@@ -2,7 +2,7 @@
 id = "find-a292dc"
 kind = "finding"
 title = "The child re-exec test harness was hand-rolled at about 28 sites, and a dozen parents never checked that their child ran"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-core", "roko-fs", "roko-graph", "roko-agent", "roko-gate", "r
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-09 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-09"
 anchors = ["crates/roko-core/src/test_child.rs", "crates/roko-gate/src/check_env_probe.rs::run_child", "crates/roko-cli/src/orchestrator/worktree/tests.rs::finish_lock_helper", "crates/roko-cli/src/workspace_lock.rs", "crates/roko-serve/src/routes/config.rs"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-d62cf8"], supersedes = [
 
 [[verify]]
 command = "test \"$(grep -rl --include='*.rs' -- '\"--exact\"' crates | grep -v run_tests.rs)\" = crates/roko-core/src/test_child.rs && grep -rqw 'fn a_check_without_its_environment_does_not_run' crates/roko-core/src/ && cargo test -p roko-core --lib -- a_check_without_its_environment_does_not_run resolve_api_key_returns"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:05:14Z"
+commit = "3afc4d5cc"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "crates/roko-core/src/test_child.rs (args, command, run, assert_ran; assert_ran wants libtest::counts to read exactly 1 passed, 0 failed, 0 ignored) is compiled by roko-core tests and included by path in roko-fs, roko-graph, roko-agent, roko-gate, roko-serve and roko-cli (lib and bin) and two integration tests; all 28 child re-exec sites use it, check_env_probe run_child included. The time-limit child (forced exit) and the process-registry owner (killed) keep their side-effect checks. --exact now appears only in the helper and roko-std run_tests flag table. CONTRIBUTING.md says when to use it. Red first: a renamed child, bare-name paths and a renamed spawned custody child each failed their parent with the child test did not run. Verify static part passes; final run on the branch: 11345 passed, 0 failed, 63 ignored across 170 test binaries of the eight touched crates; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

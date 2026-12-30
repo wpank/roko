@@ -2,7 +2,7 @@
 id = "find-444bee"
 kind = "finding"
 title = "Early returns read as passes: un-ignored live tests, git-gated worktree tests that skip under CI, and WASM ignores with no reason"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-agent", "roko-cli"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-08 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-08"
 anchors = ["crates/roko-agent/src/openai_compat_backend.rs::live_openai_gpt4o_accepts_request", "crates/roko-agent/tests/ollama_tool_loop.rs", "crates/roko-agent/tests/provider_integration.rs::glm_zai_direct_live_http", "crates/roko-cli/tests/ollama_e2e.rs", "crates/roko-cli/src/orchestrator/worktree/tests.rs::git_available", "crates/roko-cli/src/serve_runtime.rs::serve_preflight_rejects_required_init_failure_before_bind"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-92bd7d"], supersedes = [
 
 [[verify]]
 command = "! grep -rnE --include='*.rs' '^[[:space:]]*#\\[ignore\\][[:space:]]*$' crates && grep -q 'CI provides it' crates/roko-cli/src/orchestrator/worktree/tests.rs && ! grep -rq 'ROKO_TEST_OLLAMA' crates/ && grep -B2 'async fn live_openai_gpt4o_accepts_request' crates/roko-agent/src/openai_compat_backend.rs | grep -q 'ignore = \"live' && cargo test -p roko-agent --lib openai_compat_backend"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:05:08Z"
+commit = "693b32f7e"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "live_openai_gpt4o_accepts_request, glm_zai_direct_live_http, ollama_tool_loop_read_file and the three ollama_e2e tests are #[ignore = live: ...; run with --ignored] (listed by cargo test -- --ignored --list); the Ollama tests lose the ROKO_TEST_OLLAMA gate and its env registry entry; the two keyed tests keep the skip line CONTRIBUTING asks for. The worktree tests git_available prints its skip line and fails under CI. The four WASM ignores carry bug-92bd7d (still 4 failures under --ignored at 3afc4d5cc). No bare #[ignore] left in crates/. Red first: git_available looking for a missing binary failed repository_flock_serializes_a_separate_process under CI=true with git is not on PATH, and CI provides it. Verify static part passes; roko-agent 2091 and roko-cli 3598 lib tests passed."
 +++
 
 ## Problem

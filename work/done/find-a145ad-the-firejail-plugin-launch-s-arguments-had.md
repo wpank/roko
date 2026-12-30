@@ -2,7 +2,7 @@
 id = "find-a145ad"
 kind = "finding"
 title = "The firejail plugin launch's arguments had no test any OS could run, and a confinement test with no launcher skipped silently"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,7 +11,7 @@ subsystem = ["roko-cli/runner"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
-last_verified_rev = "c95f4bfc7"
+last_verified_rev = "3afc4d5cc"
 source = "audit test-quality TQ-03 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-03"
 anchors = ["crates/roko-cli/src/runner/extension_loader.rs::firejail_args", "crates/roko-cli/src/runner/extension_loader.rs::confinement_available"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-d7ac85", "bug-3f3990"], 
 
 [[verify]]
 command = "grep -rqw 'fn firejail_args_confine_the_plugin_to_its_worktree' crates/roko-cli/src/runner/ && grep -q 'skipping {test}' crates/roko-cli/src/runner/extension_loader.rs && cargo test -p roko-cli --lib firejail_args_confine_the_plugin_to_its_worktree"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T20:04:57Z"
+commit = "2e456fc5e"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "crates/roko-cli/src/runner/extension_loader.rs: firejail_args builds the firejail launch arguments, compiled on Linux and in tests on every OS; the Linux arm calls it, so the launch is unchanged. firejail_args_confine_the_plugin_to_its_worktree pins the whole list and that network_egress drops only --net=none; it runs on macOS. confinement_available() prints skipping <test>: <reason> when no launcher exists; PluginConfinement::is_supported (only it used) is gone. Red first: dropping --seccomp from firejail_args failed the test. Installing firejail in CI is gap-d7ac85 (filed, open). Verify static part passes; roko-cli lib 3598 passed, 0 failed."
 +++
 
 ## Problem

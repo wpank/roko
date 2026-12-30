@@ -10,7 +10,7 @@
  *  - Mutations that change a plan (save, generate, revise) invalidate the
  *    plan list, plan tasks, plan source and validation caches.
  *  - Run / cancel invalidate the plan list only.
- *  - A review decision invalidates the plan's tasks and reviews.
+ *  - A review decision invalidates the plan's tasks.
  *  - No polling intervals; no optimistic updates.
  *  - Errors propagate as `ApiError`; callers read `.body` for detail.
  */
@@ -27,7 +27,6 @@ import type {
   WireSourceSaved,
   WireAccepted,
   WireOperation,
-  WireReviews,
   WireTaskDiff,
   WireReviewDecision,
   WireRunDiff,
@@ -43,7 +42,6 @@ export const queryKeys = {
   planTasks: (id: string) => ['plans', id, 'tasks'] as const,
   planSource: (id: string) => ['plans', id, 'source'] as const,
   validation: (id: string) => ['plans', id, 'validation'] as const,
-  reviews: (id: string) => ['plans', id, 'reviews'] as const,
   taskDiff: (id: string, taskId: string) => ['plans', id, 'diff', taskId] as const,
   /** A plan's detail as it stood when `stamp` (its last run's end) was current. */
   planDetail: (id: string, stamp: string) => ['plans', id, 'detail', stamp] as const,
@@ -244,16 +242,6 @@ export function useCancelPlan() {
 // Task reviews — a Graph run holds a verified attempt until someone decides
 // ---------------------------------------------------------------------------
 
-/** The plan's tasks pending review; `enabled` keeps the server's git scan to running plans. */
-export function useReviews(id: string | undefined, enabled = true) {
-  return useQuery<WireReviews>({
-    queryKey: queryKeys.reviews(id ?? ''),
-    queryFn: () =>
-      api.get<WireReviews>(`/api/plans/${encodeURIComponent(id!)}/reviews`),
-    enabled: Boolean(id) && enabled,
-  });
-}
-
 function taskPath(id: string, taskId: string): string {
   return `/api/plans/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`;
 }
@@ -378,7 +366,6 @@ export function useSubmitReview() {
       ),
     onSuccess: (_data, { id }) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.planTasks(id) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.reviews(id) });
     },
   });
 }

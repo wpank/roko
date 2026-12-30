@@ -92,7 +92,7 @@ describe('a held task on the plan page', () => {
 
   it('makes review the orange key, which opens the task', () => {
     const onSelectTask = vi.fn();
-    stubFetch([{ path: '/api/plans/hello/reviews', body: { plan_id: 'hello', reviews: [] } }]);
+    stubFetch([]);
     renderPlanPage(PLAN, TASKS, HELD, { onSelectTask });
     expect(textOf(document.querySelector('[data-region="plan"] .rk-pill'))).toBe('needs you');
     expect(textOf(document.querySelector('[data-pad="T02"]'))).toContain('waits for you');
@@ -103,7 +103,7 @@ describe('a held task on the plan page', () => {
   });
 
   it('shows the held change in the opened task, with its approve and reject', async () => {
-    stubFetch([{ path: DIFF_PATH, body: DIFF }, { path: '/api/plans/hello/reviews', body: { plan_id: 'hello', reviews: [] } }]);
+    stubFetch([{ path: DIFF_PATH, body: DIFF }]);
     renderPlanPage(PLAN, TASKS, HELD, { selected: 'T02' });
     await waitFor(() => expect(document.querySelector('[data-region="task-detail"] [data-file="feature.txt"]')).toBeTruthy());
     expect(document.querySelector('[data-action="approve"]')).not.toBeNull();

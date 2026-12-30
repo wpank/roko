@@ -518,7 +518,6 @@ aliases (both are mounted).
 | POST | `/api/plans/{id}/cancel` | Cancel a running run, or take a queued one out of the queue; either ends `cancelled`: 200 `{"cancelled": true, "run_id", "state": "cancelled"}`. `{id}` is a plan id or any run's id, a `POST /api/run` run's too: this is the same cancel as `POST /api/run/{id}/cancel` and MCP `run_cancel`, with the same answer. It also stops a plan write, named by its operation `id` or its `plan_id`: 200 `{"cancelled": true, "run_id", "plan_id", "state": "cancelled", "cost_usd"}` (what its settled planner calls cost), and the write leaves no plan; a write that had already written its plan, or failed, is a 409. A run whose roko process stopped while it ran answers `state: "interrupted"`, `already_ended`, `reason` and `ended_at`; a run that already ended is a 409; an unknown id is a 404 |
 | GET | `/api/plans/{id}/gates` | Gate results grouped by task |
 | GET | `/api/plans/{id}/costs` | Retry-inclusive spend, ceilings, projections |
-| GET | `/api/plans/{id}/reviews` | Human reviews |
 | POST | `/api/plans/{id}/tasks/{task_id}/review` | Submit a human review |
 | GET | `/api/plans/{id}/tasks/{task_id}/diff` | Code diff from task agent |
 | POST | `/api/plans/{id}/chat` | Chat in plan context |

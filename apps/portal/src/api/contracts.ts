@@ -14,7 +14,7 @@
  *   crates/roko-serve/src/plan_types.rs           — PlanSummaryDto, PlanTaskDto, PlanTasksDto
  *   crates/roko-serve/src/projection_contract.rs  — state_frame (WireStateHubSnapshotResponse)
  *   crates/roko-serve/src/routes/sse.rs           — gap payload (WireGapPayload)
- *   crates/roko-serve/src/routes/plans/merge.rs   — task reviews and diffs (WireReviews, WireTaskDiff)
+ *   crates/roko-serve/src/routes/plans/merge.rs   — task reviews and diffs (WireTaskDiff, WireReviewDecision)
  *
  * Types only — no runtime code except the TASK_OUTCOME_* constants.
  */
@@ -793,22 +793,6 @@ export interface WireStatus {
 // ---------------------------------------------------------------------------
 // Task reviews — a Graph run holds a verified attempt for approval
 // ---------------------------------------------------------------------------
-
-/** One task of GET /api/plans/{id}/reviews; a held Graph attempt has status 'awaiting_approval'. */
-export interface WireReview {
-  task_id: string;
-  description?: string | null;
-  status: string;
-  attempt_key?: string | null;
-  diff_summary: string;
-  files_changed: string[];
-}
-
-/** Response body from GET /api/plans/{id}/reviews. */
-export interface WireReviews {
-  plan_id: string;
-  reviews: WireReview[];
-}
 
 /** One changed file of a task's diff. */
 export interface WireDiffFile {

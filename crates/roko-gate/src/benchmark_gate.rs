@@ -121,20 +121,6 @@ impl BenchmarkRegressionGate {
         self
     }
 
-    /// Pass extra arguments to `cargo bench` (e.g. `--bench signal_bench`).
-    #[must_use]
-    pub fn with_bench_args(mut self, args: Vec<String>) -> Self {
-        self.bench_args = args;
-        self
-    }
-
-    /// Override the directory where baseline JSON files are stored.
-    #[must_use]
-    pub fn with_baseline_dir(mut self, dir: PathBuf) -> Self {
-        self.baseline_dir = Some(dir);
-        self
-    }
-
     /// Override the timeout in milliseconds (default: 10 minutes).
     #[must_use]
     pub fn with_timeout_ms(mut self, ms: u64) -> Self {

@@ -292,6 +292,119 @@ class TestWorktreeBusy(RepoTest):
         work.set_repo(self.add_worktree("work/worker"))
         self.assertEqual(work.worktree_changes(), {"src/c.rs": f"{self.root.name} (main)"})
 
+    ABOVE = {"gap-d00001": "newdir/missing.rs", "gap-d00002": "newdir/x.rs", "gap-d00003": "src/newsub/other.rs",
+             "gap-d00004": "lib/new.rs", "gap-d00005": "lib/old.rs", "gap-d00006": "docs/new.md",
+             "gap-d00007": "assets/a.png", "gap-d00008": "src/free.rs", "gap-d00009": "../outside/x.rs",
+             "gap-d0000a": "ignored/y.rs"}
+
+    def worktrees_with_entries_above_paths(self):
+        """Worktrees whose git status names an entry above an anchored path, which `overlaps()` reads as covering it:
+        an untracked directory (newdir/, src/newsub/; ignored/ is ignored), a directory whose files the index no longer
+        has (lib/, `git rm -r --cached`), a file where the trunk has a directory (docs), and a HEAD file there with a
+        directory staged in its place (assets, on a branch from when it was a file). Items anchored in each, plus one
+        free path and one outside the repo (ABOVE). Returns {branch: worktree path}."""
+        (self.root / ".gitignore").write_text("ignored/\n")
+        (self.root / "assets").write_text("a file before it was a directory\n")
+        self.commit("assets is a file")
+        file_era = self.git("rev-parse", "HEAD").strip()
+        (self.root / "assets").unlink()
+        for f in ("assets/a.png", "docs/a.md", "lib/old.rs"):
+            (self.root / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / f).write_text("x\n")
+        for iid, anchor in self.ABOVE.items():
+            self.write(iid, item(iid, anchor, severity="p1", anchors=[anchor]))
+        self.commit("assets becomes a directory; docs, lib and items anchored under them")
+        sh = lambda cwd, *cmd: subprocess.run(cmd, cwd=cwd, check=True, capture_output=True)  # noqa: E731
+        two = self.add_worktree("work/two")
+        for f in ("newdir/x.rs", "newdir/deep/y.rs", "src/newsub/z.rs", "ignored/z.rs"):
+            (two / f).parent.mkdir(parents=True, exist_ok=True)
+            (two / f).write_text("new\n")
+        three = self.add_worktree("work/three")
+        sh(three, "git", "rm", "-r", "-q", "--cached", "lib")
+        four = self.add_worktree("work/four")
+        shutil.rmtree(four / "docs")
+        (four / "docs").write_text("a file now\n")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        five = Path(tmp.name) / "wt"
+        self.git("worktree", "add", "-q", "-b", "work/five", str(five), file_era)
+        sh(five, "git", "rm", "-q", "--cached", "assets")
+        (five / "assets").unlink()
+        (five / "assets").mkdir()
+        (five / "assets" / "b.png").write_text("b\n")
+        sh(five, "git", "add", "assets/b.png")
+        return {"work/two": two, "work/three": three, "work/four": four, "work/five": five}
+
+    def test_an_entry_above_an_anchored_path_holds_its_item_back(self):
+        # git status names such a directory or file as one entry above the anchored path; next and claim hold the item
+        # back, naming that entry, even when the path itself does not exist in the worktree (PERF-01 keeps this).
+        self.worktrees_with_entries_above_paths()
+        details = []
+        picked, skipped = work.pick_next(self.items(), n=20, claims={}, details=details)
+        self.assertEqual([i["id"] for i in picked], ["gap-d00009", "bug-aaaaaa", "gap-d0000a", "gap-d00008", "gap-cccccc"])
+        self.assertEqual({d["id"]: (d["branch"], d["file"]) for d in details},
+                         {"gap-d00001": ("work/two", "newdir"), "gap-d00002": ("work/two", "newdir"),
+                          "gap-d00003": ("work/two", "src/newsub"), "gap-d00004": ("work/three", "lib"),
+                          "gap-d00005": ("work/three", "lib"), "gap-d00006": ("work/four", "docs"),
+                          "gap-d00007": ("work/five", "assets")})
+        self.assertEqual(skipped["touches files of a claimed or already-picked item"], 1)
+        # claim refuses the same items, naming the same entry.
+        refused = self.run_work("claim", "gap-d00001", "gap-d00005", "gap-d00007", "--by", "t", check=False)
+        self.assertEqual(refused.stderr.splitlines(), [
+            "gap-d00001: not claimed: newdir is being changed in worktree wt (work/two) (use --force to claim it anyway)",
+            "gap-d00005: not claimed: lib is being changed in worktree wt (work/three) (use --force to claim it anyway)",
+            "gap-d00007: not claimed: assets is being changed in worktree wt (work/five) (use --force to claim it "
+            "anyway)"])
+        self.assertIn("claimed gap-d00008", self.run_work("claim", "gap-d00008", "--by", "t").stdout)
+
+    def test_a_scan_scoped_to_paths_names_what_a_full_scan_names_near_them(self):
+        # PERF-01: asked about some paths, the scan names what the full one names at, under and above each of them,
+        # with the same labels in the same order, whether asked about one path or about all of them at once.
+        self.worktrees_with_entries_above_paths()
+        one = self.add_worktree("work/one")  # an unmerged branch, with a change committed and one not
+        (one / "src" / "c.rs").write_text("fn changed() {}\n")
+        subprocess.run(["git", "commit", "-qam", "change c"], cwd=one, check=True, capture_output=True)
+        (one / "src" / "a.rs").write_text("fn edited() {}\n")
+        full = work.worktree_changes()
+        self.assertLessEqual({"newdir", "src/newsub", "lib", "lib/old.rs", "docs", "docs/a.md", "assets", "assets/b.png",
+                              "src/a.rs", "src/c.rs"}, set(full))
+        paths = [*self.ABOVE.values(), "src", "src/a.rs", "src/c.rs", "newdir", "newdir/deep", "lib", "docs", "docs/a.md",
+                 "assets", "ignored", "Cargo.toml", "src/../src/a.rs", "lib/../lib/new.rs", "newdir/./x.rs",
+                 "/abs/src/a.rs", "work/items"]
+        near = lambda busy, p: [(f, w) for f, w in busy.items() if work.overlaps({p}, {f})]  # noqa: E731
+        together = work.worktree_changes(paths=paths)
+        for p in paths:
+            self.assertEqual(near(work.worktree_changes(paths=[p]), p), near(full, p), p)
+            self.assertEqual(near(together, p), near(full, p), p)
+        self.assertEqual(work.worktree_changes(paths=[]), {})
+
+    def test_next_asks_the_worktrees_only_about_the_candidates_it_reaches(self):
+        # PERF-01: next asks each worktree about the files of the candidates it is about to test, a batch at a time,
+        # and about the next batch only when it gets past the first; its answer is the full scan's.
+        wts = self.worktrees_with_entries_above_paths()
+        # Six items held back by a worktree, then a free one (src/free.rs), in the order next tests them.
+        these = {k: v for k, v in self.ABOVE.items() if k not in ("gap-d00009", "gap-d0000a", "gap-d00003")}
+        expected = work.pick_next(self.items(), n=1, claims={}, worktrees=work.worktree_changes(), among=set(these))
+        asked, scan_git = [], work.scan_git
+
+        def recording(path, *args, **kw):
+            if "status" in args:
+                asked.append((Path(path).resolve(), args[args.index("--") + 1:] if "--" in args else None))
+            return scan_git(path, *args, **kw)
+
+        with mock.patch.object(work, "scan_git", recording), mock.patch.object(work, "SCAN_AHEAD", 2):
+            self.assertEqual(work.pick_next(self.items(), n=1, claims={}, among=set(these)), expected)
+        self.assertEqual([i["id"] for i in expected[0]], ["gap-d00008"])
+        # Two rounds of four candidates (4 x n), one git status per worktree in each, asked only about the candidates'
+        # paths or the directories above them; a full status only where the first round's answer held a staged
+        # deletion (the index dropped lib/, and assets/ replaced a file), as a directory's files dropped would show.
+        scoped = [path for path, spec in asked if spec]
+        self.assertEqual(sorted(Counter(scoped).values()), [2, 2, 2, 2])
+        near = {d for p in these.values() for d in [p, *work.path_dirs(p)[0]]}
+        self.assertTrue(all(set(spec) <= near for _, spec in asked if spec), asked)
+        self.assertEqual(sorted(path for path, spec in asked if spec is None),
+                         sorted(wts[b].resolve() for b in ("work/three", "work/five")))
+
     def test_a_worktree_whose_git_status_hangs_is_checked_as_unknown(self):
         # bug-54880c: a worktree whose git status blocks (a stale fsmonitor socket after a reboot) costs at most the
         # timeout, still counts its commits, and is reported unknown, not clean; a claim says it couldn't check it.
@@ -489,6 +602,40 @@ class TestClaims(RepoTest):
         self.assertIn("--force overrides: its files overlap bug-aaaaaa", forced.stderr)
         self.assertEqual(work.load_claims()["bug-bbbbbb"]["by"], "t2")
 
+    def test_claims_scan_the_worktrees_before_they_take_the_claims_lock(self):
+        # PERF-02: two claimers scan the worktrees while a third session holds the claims lock, so neither waits for
+        # the other's scan; they claim overlapping items, and under the lock only one of them gets its claim.
+        self.add_worktree("work/other")
+        bindir = tempfile.TemporaryDirectory()
+        self.addCleanup(bindir.cleanup)
+        log, fake = Path(bindir.name) / "git.log", Path(bindir.name) / "git"
+        fake.write_text(f"#!/bin/sh\necho \"$*\" >> {log}\nexec {shutil.which('git')} \"$@\"\n")
+        fake.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "WORK_SESSION"}
+        env.update(WORK_REPO=str(self.root), PATH=f"{bindir.name}{os.pathsep}{os.environ['PATH']}")
+
+        def statuses():  # the git status calls the claimers have made
+            return sum(" status " in ln for ln in log.read_text().splitlines()) if log.exists() else 0
+
+        lock = work.claims_dir() / ".lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            claimers = [subprocess.Popen([sys.executable, str(Path(work.__file__)), "claim", iid, "--by", by],
+                                         cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         text=True)
+                        for iid, by in (("bug-aaaaaa", "t1"), ("bug-bbbbbb", "t2"))]
+            self.addCleanup(lambda: [c.kill() or c.communicate() for c in claimers if c.poll() is None])
+            deadline = time.monotonic() + 20
+            while statuses() < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual((statuses(), [c.poll() for c in claimers]), (2, [None, None]),
+                             "both scanned while the lock was held, and wait for it")
+        out = [c.communicate(timeout=30) for c in claimers]
+        self.assertEqual(sorted(c.returncode for c in claimers), [0, 1], out)
+        self.assertRegex("".join(err for _, err in out), r"bug-(aaaaaa|bbbbbb): not claimed: its files overlap")
+        self.assertEqual(len(work.load_claims()), 1)
+
     def test_claim_refuses_an_item_whose_dependency_is_open(self):
         self.write("gap-dddddd", item("gap-dddddd", "D", anchors=["src/d.rs"]).replace(
             "depends_on = []", 'depends_on = ["gap-cccccc"]'))
@@ -666,6 +813,28 @@ class TestFolders(RepoTest):
         self.assertTrue((self.root / "work" / "done" / "gap-cccccc-x.md").exists())
         self.assertEqual(work.validate(self.items()), [])
         self.assertIn("tidy: moved 0", self.run_work("tidy").stdout)
+
+    def test_claim_and_next_read_only_the_open_items_wherever_they_lie(self):
+        # PERF-03: claim and next parse only the files whose `status` line may say open, so a closed item's TOML is
+        # not read, but an open item left in done/ still counts, and a status written another way is parsed.
+        for sub in ("done", "parked"):
+            (self.root / "work" / sub).mkdir()
+        (self.root / "work" / "done" / "gap-dddddd-x.md").write_text(item("gap-dddddd", "D", anchors=["src/d.rs"]))
+        (self.root / "work" / "done" / "gap-eeeeee-x.md").write_text(
+            item("gap-eeeeee", "E", status="done").replace('title = "E"', 'title = "E'))  # does not parse
+        (self.root / "work" / "parked" / "gap-ffffff-x.md").write_text(
+            item("gap-ffffff", "F", status="parked").replace('"parked"', "'parked'").replace('title = "F"', 'title = "F'))
+        self.write("gap-cccccc", item("gap-cccccc", "C", status="done", extra='\n[closed]\nat = 2026-09-30\nevidence = "x"'))
+        bad = lambda errs: sorted(Path(e.split(": ")[0]).name for e in errs)  # noqa: E731
+        items, errs = work.load("work", open_only=True)
+        self.assertEqual(([i["id"] for i in items], bad(errs)),
+                         (["bug-aaaaaa", "bug-bbbbbb", "gap-dddddd"], ["gap-ffffff-x.md"]))
+        self.assertEqual(bad(work.load("work")[1]), ["gap-eeeeee-x.md", "gap-ffffff-x.md"])
+        picked = json.loads(self.run_work("next", "--n", "5", "--json").stdout)
+        self.assertEqual([r["id"] for r in picked], ["bug-aaaaaa", "gap-dddddd"])
+        self.assertIn("claimed gap-dddddd", self.run_work("claim", "gap-dddddd", "--by", "t").stdout)
+        refused = self.run_work("claim", "gap-cccccc", "--by", "t", check=False)
+        self.assertIn("gap-cccccc: not found or not open", refused.stderr)
 
     def test_unpark_returns_an_item_to_items(self):
         self.run_work("park", "gap-cccccc", "--reason", "not planned")

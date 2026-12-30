@@ -133,20 +133,6 @@ pub struct GateResult {
     pub duration_ms: u64,
 }
 
-/// A finding from a code review.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewFinding {
-    /// Severity: major, minor, nit.
-    pub severity: String,
-    /// Description of the finding.
-    pub description: String,
-    /// Optional file path.
-    pub file: Option<String>,
-    /// Optional line number.
-    pub line: Option<u32>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

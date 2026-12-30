@@ -728,15 +728,6 @@ impl AcpSession {
         self.attach_provider_runtime(health, limiter);
     }
 
-    /// The work the session's prompts started and did not wait for: their
-    /// episodes' distillations and any dream. A caller that runs prompts
-    /// itself, outside the server, can wait for it with
-    /// [`BackgroundWork::finish`].
-    #[must_use]
-    pub fn background_work(&self) -> &BackgroundWork {
-        &self.background
-    }
-
     /// Returns the currently exposed ACP config options.
     #[must_use]
     pub fn config_options(&self) -> Vec<ConfigOption> {
@@ -797,19 +788,6 @@ impl AcpSession {
                 added_at: Utc::now(),
             });
         }
-    }
-
-    /// Remove a pinned file by URI. Returns `true` if the file was found and removed.
-    pub fn unpin_file(&mut self, uri: &str) -> bool {
-        let before = self.pinned_context.len();
-        self.pinned_context.retain(|p| p.uri != uri);
-        self.pinned_context.len() < before
-    }
-
-    /// Returns a snapshot of all currently pinned files.
-    #[must_use]
-    pub fn list_pinned(&self) -> &[PinnedFile] {
-        &self.pinned_context
     }
 
     /// Switches the session to `mode`. A change of mode clears the
@@ -1290,22 +1268,6 @@ impl SessionManager {
             self.provider_rate_limiter =
                 build_provider_rate_limiter(&self.roko_config, &self.provider_health_registry);
         }
-        for session in self.sessions.values_mut() {
-            session.revalidate_config_state(&self.roko_config);
-            session.attach_provider_runtime(
-                Arc::clone(&self.provider_health_registry),
-                Arc::clone(&self.provider_rate_limiter),
-            );
-        }
-    }
-
-    /// Re-validate all active sessions against the current roko config.
-    ///
-    /// Call this periodically or on config-change notification to bring all
-    /// sessions in sync with the current config. This is the poll-on-request
-    /// companion to the file-watcher push model (which will use an async
-    /// channel in a follow-on task).
-    pub fn revalidate_all_sessions(&mut self) {
         for session in self.sessions.values_mut() {
             session.revalidate_config_state(&self.roko_config);
             session.attach_provider_runtime(

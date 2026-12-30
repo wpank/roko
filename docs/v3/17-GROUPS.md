@@ -132,7 +132,7 @@ The membership protocol distinguishes same-owner and cross-user agents:
 ```mermaid
 stateDiagram-v2
     [*] --> Created
-    Created --> Joined : same-owner or\nauto_accept=true
+    Created --> Joined : same-owner or<br/>auto_accept=true
     Created --> Pending : cross-user
 
     Pending --> Accepted : agent owner accepts

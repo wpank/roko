@@ -11,8 +11,10 @@ from tools.docs_integrity.check_mermaid import (
     MermaidUnavailable,
     check,
     collect,
+    diagram_type,
     diagrams,
     parse,
+    printed_newlines,
 )
 
 
@@ -132,6 +134,61 @@ class FenceTests(unittest.TestCase):
         self.assertIn(SITE, DEFAULT_INPUTS)
 
 
+class PrintedNewlineTests(unittest.TestCase):
+    """bug-437240: where Mermaid prints a `\\n` as text, and where it breaks a label's line."""
+
+    def test_state_sequence_and_other_types_print_a_backslash_n(self) -> None:
+        state = "\n".join(
+            [
+                "stateDiagram-v2",  # 1
+                "    A --> B : first\\nsecond",
+                "    B --> C : first<br/>second",
+                "    note right of A : one\\ntwo",
+                "    A: Active\\n(described)",  # 5
+                "",
+            ]
+        )
+        self.assertEqual(printed_newlines(state), [2, 4, 5])
+        self.assertEqual(printed_newlines("sequenceDiagram\n    A->>B: id: 1\\ndata: {}\n"), [2])
+        self.assertEqual(printed_newlines("classDiagram\n    class A[\"a\\nb\"]\n"), [2])
+        self.assertEqual(printed_newlines("mindmap\n  root((a\\nb))\n"), [2])
+        self.assertEqual(printed_newlines("timeline\n  2020 : a\\nb\n"), [2])
+
+    def test_flowcharts_and_block_diagrams_break_a_plain_label_at_it(self) -> None:
+        for text in (
+            'graph TD\n    a["one\\ntwo"] -->|"three\\nfour"| b\n',
+            "flowchart LR\n    a[one\\ntwo]\n",
+            'flowchart-elk TD\n    a["one\\ntwo"]\n',
+            'block-beta\n    a["one\\ntwo"]\n',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(printed_newlines(text), [])
+
+    def test_a_markdown_string_prints_it_in_a_flowchart_too(self) -> None:
+        text = 'flowchart LR\n    a["plain\\nlabel"] --> b["`markdown\n    string\\nlabel`"]\n'
+        self.assertEqual(printed_newlines(text), [3])
+
+    def test_comments_and_front_matter_are_not_drawn(self) -> None:
+        text = "\n".join(
+            [
+                "---",  # 1
+                "title: a\\nb",
+                "---",
+                "%%{init: {'theme': 'dark'}}%%",
+                "%% a comment\\n",  # 5
+                "stateDiagram-v2",
+                "    A --> B : x\\ny",  # 7
+                "",
+            ]
+        )
+        self.assertEqual(diagram_type(text), "stateDiagram-v2")
+        self.assertEqual(printed_newlines(text), [7])
+        flowchart = "---\nconfig:\n  look: classic\n---\nflowchart LR\n    a[x\\ny]\n"
+        self.assertEqual(diagram_type(flowchart), "flowchart")
+        self.assertEqual(printed_newlines(flowchart), [])
+        self.assertIsNone(diagram_type("%% only a comment\n"))
+
+
 @needs_mermaid
 class MermaidTests(unittest.TestCase):
     def test_mermaid_rejects_the_faults_bug_6a1f05_found_and_takes_their_fixes(self) -> None:
@@ -170,6 +227,46 @@ class MermaidTests(unittest.TestCase):
             problems[0],
         )
         self.assertRegex(checked, r"^2 Mermaid diagrams in 1 file, parsed with mermaid \d+\.\d+\.\d+$")
+
+    def test_the_check_names_each_line_whose_backslash_n_mermaid_prints(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / "docs").mkdir()
+        (root / "docs/page.md").write_text(
+            "\n".join(
+                [
+                    "# Page",  # 1
+                    "",
+                    "```mermaid",
+                    "stateDiagram-v2",
+                    "    A --> B : one\\ntwo",  # 5
+                    "    B --> C : one<br/>two",
+                    "```",
+                    "",
+                    "```mermaid",
+                    "flowchart LR",  # 10
+                    "    a[one\\ntwo] --> b",
+                    "```",
+                    "",
+                    "```mermaid",
+                    "timeline",  # 15
+                    "    2020 : one\\ntwo",
+                    "```",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        problems, checked = check(root, ["docs"], REPO_ROOT / SITE)
+        self.assertEqual(
+            problems,
+            [
+                "docs/page.md:5: Mermaid prints this stateDiagram-v2 label's \\n as text: break the line with <br/>",
+                "docs/page.md:16: Mermaid prints this timeline label's \\n as text: break the line with <br>",
+            ],
+        )
+        self.assertRegex(checked, r"^3 Mermaid diagrams in 1 file")
 
     def test_without_the_sites_packages_mermaid_cannot_run(self) -> None:
         temporary = tempfile.TemporaryDirectory()

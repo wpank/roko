@@ -99,7 +99,7 @@ stateDiagram-v2
     Transient --> [*] : Demurrage decay (balance → 0)
     Working --> [*] : Demurrage decay (balance → 0)
 
-    note right of Transient : Balance starts at 1.0\nDecays unless reinforced
+    note right of Transient : Balance starts at 1.0<br/>Decays unless reinforced
     note right of Persistent : Monotonic — never demoted
 ```
 

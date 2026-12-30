@@ -332,9 +332,9 @@ backward.
 stateDiagram-v2
     %% #58; draws a colon: a transition's label cannot hold "::"
     [*] --> Transient : Signal#58;#58;builder().build()
-    Transient --> Working : promote_to_working(min_score)\neffective score > threshold
-    Working --> Consolidated : promote_to_consolidated()\nmust be Working
-    Consolidated --> Persistent : promote_to_persistent(min_age, min_accesses)\nmust be Consolidated + old enough + accessed enough
+    Transient --> Working : promote_to_working(min_score)<br/>effective score > threshold
+    Working --> Consolidated : promote_to_consolidated()<br/>must be Working
+    Consolidated --> Persistent : promote_to_persistent(min_age, min_accesses)<br/>must be Consolidated + old enough + accessed enough
 
     Transient --> Transient : touch() refreshes balance
 

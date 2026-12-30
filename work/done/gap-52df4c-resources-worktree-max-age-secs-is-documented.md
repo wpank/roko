@@ -2,16 +2,16 @@
 id = "gap-52df4c"
 kind = "gap"
 title = "resources.worktree_max_age_secs is documented as worktree eviction, but nothing reads it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-10-08
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "fa64bbee0"
 source = "stash-triage-2026-10-08 (roko-worktree-archive/2026-10-08-stash-triage/TRIAGE.md)"
 discovered_from = "stash triage side finding"
 anchors = ["crates/roko-core/src/config/schema.rs::ResourcesConfig", "roko.toml:561"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rn 'worktree_max_age_secs' crates/ --include='*.rs' | grep -v 'roko-core/src/config/schema.rs' | grep -q ."
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T16:52:14Z"
+commit = "b338b3dfc"
+forced = false
+evidence = "b338b3dfc (bug-f6d1a3, merged into main as 2314a542f on 2026-12-30) wires the key: a plan run start calls repair_worktree_state with Duration::from_secs(roko_config.resources.worktree_max_age_secs) (crates/roko-cli/src/graph_execution/plan_runner/run_services.rs:478), which removes clean set-aside attempt checkouts of runs no current checkpoint names once untouched that long (orchestrator/worktree/cleanup.rs), and schema.rs now documents the key as exactly that (0 keeps them). The verify grep finds readers outside schema.rs."
 +++
 
 ## Problem

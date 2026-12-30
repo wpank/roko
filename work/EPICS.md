@@ -94,8 +94,8 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 
 ## [spec-7a71d6](done/spec-7a71d6-epic-turn-the-cybernetic-layer-on-in.md) turn the cybernetic layer on in safe stages (done)
 
-- **26/32 closed** · goal `cybernetic` · severity p2
-- open by lane: rust-cold 3, rust-hot 3
+- **27/32 closed** · goal `cybernetic` · severity p2
+- open by lane: rust-hot 3, rust-cold 2
 - next: [gap-398dee](items/gap-398dee-a-phase-b-audit-call-can-cost.md) A phase-B audit call can cost more than its audit has left: nothing bounds one call before it starts, and B3's brief carries the whole test-file diff
 
 ## Lanes
@@ -103,11 +103,11 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | Lane | Closed | Total | Open (verified) |
 |---|---|---|---|
 | bench | 125 | 168 | 43 (43) |
-| docs | 61 | 66 | 5 (5) |
+| docs | 65 | 69 | 4 (4) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 1009 | 1162 | 153 (149) |
+| none | 1030 | 1171 | 141 (139) |
 | paper | 79 | 87 | 8 (8) |
-| rust-cold | 316 | 372 | 56 (54) |
-| rust-hot | 369 | 392 | 23 (23) |
+| rust-cold | 322 | 375 | 53 (53) |
+| rust-hot | 370 | 392 | 22 (22) |
 | tests | 1 | 1 | 0 (0) |
 | tracker | 27 | 30 | 3 (3) |

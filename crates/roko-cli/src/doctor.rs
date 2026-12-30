@@ -2571,7 +2571,7 @@ pub struct DiskHealthReport {
     /// Directories found under `.roko/worktrees/` that look orphaned
     /// (i.e. not tracked by any running plan).
     pub orphaned_worktree_dirs: Vec<String>,
-    /// Live JSONL files at or above `ResourcesConfig.log_rotation_max_mb`.
+    /// Live JSONL files at or above [`Self::log_rotation_max_mb`].
     pub large_jsonl_files: Vec<String>,
     /// Stale target directories selected by the configured age policy.
     pub stale_target_dirs: Vec<DiskTargetFinding>,
@@ -2583,7 +2583,8 @@ pub struct DiskHealthReport {
     pub worktree_count: usize,
     /// Aggregate size of checkout directories under `.roko/worktrees/` in MB.
     pub worktree_total_mb: u64,
-    /// Effective configured JSONL rotation threshold in MB.
+    /// The size in MB at which JSONL logs rotate
+    /// (`roko_fs::log_rotation::ROTATE_AT_MB`).
     pub log_rotation_max_mb: u64,
 }
 
@@ -2759,7 +2760,7 @@ async fn check_disk_health(
         .collect::<Vec<_>>();
 
     let layout = RokoLayout::for_project(workdir);
-    let large_threshold = resources.log_rotation_max_mb.saturating_mul(1024 * 1024);
+    let large_threshold = roko_fs::log_rotation::ROTATE_AT_MB.saturating_mul(1024 * 1024);
     let large_jsonl = roko_fs::log_rotation::rotatable_jsonl_paths(&layout)
         .into_iter()
         .filter(|path| {
@@ -2800,7 +2801,7 @@ async fn check_disk_health(
         roko_dir_mb,
         worktree_count: checkout_dirs.len(),
         worktree_total_mb,
-        log_rotation_max_mb: resources.log_rotation_max_mb,
+        log_rotation_max_mb: roko_fs::log_rotation::ROTATE_AT_MB,
     };
 
     // Determine overall status.
@@ -2835,7 +2836,7 @@ async fn check_disk_health(
             "{} JSONL file{} at/over {} MB",
             large_jsonl.len(),
             if large_jsonl.len() == 1 { "" } else { "s" },
-            resources.log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB,
         ));
     }
     if !stale_targets.is_empty() {
@@ -4121,7 +4122,13 @@ mod tests {
         let layout = RokoLayout::for_project(temp.path());
         layout.ensure_dirs().await.unwrap();
         let learning_log = layout.learn_dir().join("provider-outcomes.jsonl");
-        tokio::fs::write(&learning_log, "{}\n").await.unwrap();
+        // A sparse file the size at which logs rotate costs no disk.
+        std::fs::File::create(&learning_log)
+            .unwrap()
+            .set_len(roko_fs::log_rotation::ROTATE_AT_MB * 1024 * 1024)
+            .unwrap();
+        let small_log = layout.learn_dir().join("run-metrics.jsonl");
+        tokio::fs::write(&small_log, "{}\n").await.unwrap();
         let target = temp.path().join(".roko/worktrees/plan-a/target");
         tokio::fs::create_dir_all(&target).await.unwrap();
         tokio::fs::write(target.join("artifact"), b"data")
@@ -4130,18 +4137,19 @@ mod tests {
         let canonical_target = std::fs::canonicalize(&target).unwrap();
 
         let resources = roko_core::config::ResourcesConfig {
-            log_rotation_max_mb: 0,
             target_max_age_days: 0,
             ..Default::default()
         };
         let (check, report) = check_disk_health(temp.path(), &resources).await;
 
         assert_eq!(check.status, DoctorStatus::Warn);
-        assert_eq!(report.log_rotation_max_mb, 0);
-        assert!(
-            report
-                .large_jsonl_files
-                .contains(&learning_log.display().to_string())
+        assert_eq!(
+            report.log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB
+        );
+        assert_eq!(
+            report.large_jsonl_files,
+            [learning_log.display().to_string()]
         );
         assert_eq!(report.worktree_count, 1);
         assert!(

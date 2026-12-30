@@ -190,7 +190,7 @@ pub struct CostsLog {
 
 Every writer of `costs.jsonl` appends through `CostsLog` (bug-cc81ce): one
 record per line, under the file's `<file>.lock`, rotated to a timestamped
-archive at the default `[resources] log_rotation_max_mb`.
+archive at `roko_fs::log_rotation::ROTATE_AT_MB` (100 MB).
 
 Key operations:
 

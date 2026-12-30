@@ -1043,10 +1043,7 @@ impl EpisodeLogger {
     /// on first `append`.
     #[must_use]
     pub fn new(path: impl AsRef<Path>) -> Self {
-        Self::with_rotation_max_mb(
-            path,
-            roko_core::config::ResourcesConfig::default().log_rotation_max_mb,
-        )
+        Self::with_rotation_max_mb(path, roko_fs::log_rotation::ROTATE_AT_MB)
     }
 
     /// Create a logger with an explicit E47 rotation threshold.

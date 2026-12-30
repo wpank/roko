@@ -365,10 +365,8 @@ pub fn append_jsonl(path: &Path, value: &impl Serialize) -> Result<()> {
 
     // Use the canonical E47 append/rotation boundary. This coordinates with
     // StateHub compaction and lifecycle rotation through the sibling advisory
-    // lock, so an event cannot be lost during rename-and-recreate. Runtime
-    // config overrides are also applied by the plan lifecycle; this per-append
-    // safety valve uses the one canonical ResourcesConfig default.
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    // lock, so an event cannot be lost during rename-and-recreate.
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     roko_fs::log_rotation::append_jsonl_line_sync(path, &line, max_mb)
         .with_context(|| format!("appending to {}", path.display()))?;
     Ok(())
@@ -417,7 +415,7 @@ pub fn append_run_scoped_event(
     flush_index: bool,
 ) -> Result<()> {
     let line = serialized_jsonl(value)?;
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     match durability {
         EventDurability::Durable => {
             roko_fs::log_rotation::append_jsonl_line_sync(&paths.events_jsonl, &line, max_mb)

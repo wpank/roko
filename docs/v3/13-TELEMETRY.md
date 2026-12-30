@@ -1035,8 +1035,8 @@ action is taken beyond the log entry.
 
 ### 10.4 Rotation
 
-The JSONL observation file is bounded by the workspace's `resources.log_rotation_max_mb`
-configuration. When the file exceeds the limit, it is rotated by `roko-fs` log rotation.
+The JSONL observation file is bounded by `roko-fs` log rotation: once it reaches
+`roko_fs::log_rotation::ROTATE_AT_MB` (100 MB), it is rotated to a timestamped archive.
 Observations are derived telemetry, so failures are best-effort and never affect request
 handling.
 

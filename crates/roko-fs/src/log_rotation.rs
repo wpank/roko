@@ -1,8 +1,8 @@
 //! Size-based JSONL log rotation for `.roko/` data files.
 //!
 //! When episodes.jsonl, signals.jsonl, efficiency.jsonl, or other JSONL files
-//! exceed a configurable size threshold, their appenders atomically rename
-//! them to a timestamped archive and create a fresh empty live file.
+//! reach [`ROTATE_AT_MB`], their appenders atomically rename them to a
+//! timestamped archive and create a fresh empty live file.
 //! `roko serve`'s retention rotates some logs sooner, through the same locked
 //! [`rotate_if_needed_sync`], and deletes their old archives
 //! ([`expired_generations`]).
@@ -41,6 +41,11 @@ use std::time::{Duration, SystemTime};
 
 use crate::layout::RokoLayout;
 use fs2::FileExt;
+
+/// The size, in MiB, at which the appenders of `.roko/`'s JSONL logs rotate
+/// them: the `max_mb` they pass to [`append_jsonl_line_sync`] unless a log
+/// has a bound of its own.
+pub const ROTATE_AT_MB: u64 = 100;
 
 /// Result of a single log file rotation.
 #[derive(Debug, Clone, PartialEq, Eq)]

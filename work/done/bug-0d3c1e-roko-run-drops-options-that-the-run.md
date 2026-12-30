@@ -2,7 +2,7 @@
 id = "bug-0d3c1e"
 kind = "bug"
 title = "roko run drops options that the run it takes doesn't use (--effort, --role and --domain on a plan directory, --no-cascade and --context with --serve, --tui on a prompt) though it refuses others"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/run"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "debda99d1"
 source = "audit cli-consistency CLI-12 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-12"
 anchors = ["crates/roko-cli/src/commands/run_cmd.rs::unused_options", "crates/roko-cli/src/commands/run_cmd.rs::RunKind", "crates/roko-cli/src/commands/run_cmd.rs::run_with_control_plane", "crates/roko-cli/src/commands/run_cmd.rs::run_plan_dir"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["bug-88325c"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn each_run_refuses_the_options_it_would_not_use' crates/roko-cli/src/commands/run_cmd.rs && grep -qw 'fn run_refuses_an_option_the_run_would_not_use_and_runs_nothing' crates/roko-cli/tests/graph_plan_callers.rs && ! grep -q 'cascade_enabled: None' crates/roko-cli/src/commands/run_cmd.rs && cargo test -p roko-cli --bin roko -- each_run_refuses_the_options_it_would_not_use an_effort_or_role_from_the_environment_is_not_refused && cargo test -p roko-cli --test graph_plan_callers run_refuses_an_option_the_run_would_not_use_and_runs_nothing"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:40:19Z"
+commit = "debda99d1"
+forced = false
+evidence = "debda99d1: one table, unused_options in run_cmd.rs, says which kind of run (RunKind: plan directory, served, one task, sized plan, --plan) uses each option. cmd_run and run_plan_dir check it before anything runs and refuse the rest by name with exit 1; it replaces the plan directory list, the --serve check, the --fresh/--resume-plan check and the --provider warning. --serve/--share pass --no-cascade on, and an --effort or --role equal to ROKO_EFFORT or ROKO_ROLE is not refused. each_run_refuses_the_options_it_would_not_use, an_effort_or_role_from_the_environment_is_not_refused, a_prompt_runs_as_its_route_says and the end-to-end run_refuses_an_option_the_run_would_not_use_and_runs_nothing pass. rcargo test -p roko-cli --bin roko 428 passed; the 8 integration files that run roko run 49 passed (7 ignored); clippy -p roko-cli -D warnings and nightly fmt clean; the built binary refuses as described (exit 1) at no cost."
 +++
 
 ## Problem

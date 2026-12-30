@@ -2,7 +2,7 @@
 id = "bug-88325c"
 kind = "bug"
 title = "roko run --plan takes --json or a stdin that is not a terminal as consent and runs the plan it wrote without asking"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/run"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "debda99d1"
 source = "audit cli-consistency CLI-11 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-11"
 anchors = ["crates/roko-cli/src/commands/run_cmd.rs::plan_consent", "crates/roko-cli/src/commands/run_cmd.rs::run_prompt_plan", "crates/roko-cli/src/commands/run_cmd.rs::confirm_plan_run"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn only_yes_or_an_answer_at_a_terminal_runs_the_written_plan' crates/roko-cli/src/commands/run_cmd.rs && grep -qw 'fn run_plan_without_yes_or_a_terminal_keeps_the_plan_and_runs_nothing' crates/roko-cli/tests/graph_plan_callers.rs && cargo test -p roko-cli --bin roko only_yes_or_an_answer_at_a_terminal_runs_the_written_plan && cargo test -p roko-cli --test graph_plan_callers run_plan_without_yes_or_a_terminal_keeps_the_plan_and_runs_nothing"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:40:15Z"
+commit = "debda99d1"
+forced = false
+evidence = "debda99d1: consent to run the plan --plan wrote is --yes or an answer at a terminal (run_cmd.rs plan_consent). With --json on a terminal roko asks on stderr and shows the plan there; with no terminal and no --yes it keeps the plan, prints its Next and returns an error to main, exit 2, as config preset does on a missing --yes. The run --help, CLAUDE.md (self-hosting) and docs/v3/28-CLI.md state the rule. Red first: only_yes_or_an_answer_at_a_terminal_runs_the_written_plan failed on 3 rows of the old rule, and run_plan_without_yes_or_a_terminal_keeps_the_plan_and_runs_nothing (mock strategist, null stdin, --json) exited 0 after running the plan. Green: rcargo test -p roko-cli --bin roko 428 passed; graph_plan_callers 4, run_serve_share 1, operator_checkout_clean 2, plan_branch_integration 5, smoke 9, cli_fallback 27, e2e 1 (3 ignored), e2e_domain 0 (4 ignored); clippy -p roko-cli -D warnings and nightly fmt clean."
 +++
 
 ## Problem

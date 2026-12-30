@@ -39,17 +39,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
-// Extension identity
-// ---------------------------------------------------------------------------
-
-/// Checkpoint extension name registered with #251.
-pub const CONTROL_EXTENSION_NAME: &str = "roko.control";
-
-/// Checkpoint extension version. Bumped on breaking changes to the
-/// persisted approval/receipt schema.
-pub const CONTROL_EXTENSION_VERSION: u8 = 1;
-
-// ---------------------------------------------------------------------------
 // Approval request
 // ---------------------------------------------------------------------------
 
@@ -378,12 +367,6 @@ impl ExecutionControlService {
         }
         approvals.insert(request.approval_id.clone(), request);
         true
-    }
-
-    /// Get a pending approval by ID, if one exists.
-    #[must_use]
-    pub fn get_approval(&self, approval_id: &str) -> Option<ApprovalRequestV1> {
-        self.approvals.lock().get(approval_id).cloned()
     }
 
     /// List all pending approval IDs.

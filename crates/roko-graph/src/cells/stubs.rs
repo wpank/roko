@@ -83,22 +83,3 @@ impl Cell for PassthroughCell {
         Ok(input)
     }
 }
-
-/// Legacy cognitive loop alias names.
-///
-/// These names are registered in `default_registry()` as aliases for the
-/// cognitive Cell implementations (`SenseCell`, `AssessCell`, etc.): each
-/// delegates to the corresponding typed Cell from `cells::cognitive` rather
-/// than to a `PassthroughCell`. `claude-agent` builds `ActCell`, which
-/// dispatches nothing yet (gap-3d5cce), and `gate-pipeline` and
-/// `store-writer` build `VerifyCell` and `PersistCell`, which check and write
-/// nothing, so their descriptors are stubs.
-pub const COGNITIVE_LOOP_ALIASES: &[&str] = &[
-    "signal-reader",
-    "relevance-scorer",
-    "system-prompt-builder",
-    "claude-agent",
-    "gate-pipeline",
-    "store-writer",
-    "event-publisher",
-];

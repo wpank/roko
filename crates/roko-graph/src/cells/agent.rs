@@ -8,7 +8,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Node, NodeOutput};
+use crate::types::NodeOutput;
 
 /// Configuration for an AgentCell.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,12 +162,6 @@ impl AgentCell {
     /// Create a new AgentCell with the given config and dispatcher.
     pub fn new(config: AgentCellConfig, dispatcher: Box<dyn AgentDispatcher>) -> Self {
         Self { config, dispatcher }
-    }
-
-    /// Create from a graph Node definition.
-    pub fn from_node(node: &Node, dispatcher: Box<dyn AgentDispatcher>) -> Self {
-        let config = AgentCellConfig::from_node_config(&node.config);
-        Self::new(config, dispatcher)
     }
 
     /// Execute this cell: build prompt from inputs, dispatch to LLM, return output.

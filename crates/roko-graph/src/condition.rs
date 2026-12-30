@@ -56,18 +56,6 @@ impl Condition {
         Self::Always
     }
 
-    /// Create an `OnSuccess` condition.
-    #[must_use]
-    pub fn on_success() -> Self {
-        Self::OnSuccess
-    }
-
-    /// Create an `OnFailure` condition.
-    #[must_use]
-    pub fn on_failure() -> Self {
-        Self::OnFailure
-    }
-
     /// Create a `When` condition.
     #[must_use]
     pub fn when(field: impl Into<String>, op: CompareOp, value: toml::Value) -> Self {

@@ -193,14 +193,6 @@ impl BudgetTracker {
         self.limits.max_cost_usd.map(|max| max - self.cost_usd())
     }
 
-    /// Remaining time before deadline, if configured.
-    #[must_use]
-    pub fn remaining_time(&self) -> Option<Duration> {
-        self.limits
-            .deadline
-            .map(|d| d.saturating_sub(self.elapsed()))
-    }
-
     /// Get the cost breakdown for all recorded nodes.
     #[must_use]
     pub fn breakdown(&self) -> Vec<NodeCost> {

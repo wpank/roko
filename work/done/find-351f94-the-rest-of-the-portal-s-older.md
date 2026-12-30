@@ -2,14 +2,16 @@
 id = "find-351f94"
 kind = "finding"
 title = "The rest of the portal's older-server code (the missing-route notices, operation.ts's plan_id and slug fallbacks, the store's ts_millis fallback, contracts.ts's optionals, two runState sites) waits for round 4's portal branches"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "22602c870"
 source = "audit portal PORTAL-12, the part left by r4-portal-guard (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-12"
 anchors = ["apps/portal/src/lib/apiErrors.ts::isMissingRoute", "apps/portal/src/components/stage/SourceEditor.tsx", "apps/portal/src/components/shell/Workspace.tsx", "apps/portal/src/lib/operation.ts::waitForOperation", "apps/portal/src/stores/dashboard.ts", "apps/portal/src/api/contracts.ts", "apps/portal/src/lib/runState/snapshot.ts"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["find-aa213f"], supersedes = 
 
 [[verify]]
 command = "! grep -rqiE 'older (roko|server)|isMissingRoute|unsupportedMessage' apps/portal/src && cd apps/portal && npm run typecheck && npm test"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:00:55Z"
+commit = "22602c870"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "Done on work/r4-portal-next in five commits. 6a14553e1: a 404 or 405 is an ordinary error; isMissingRoute, unsupportedMessage, Workspace requestNotice (pickAlert rank 1b), PromptPanel noticeError, SourceEditor load-side notice and Notice kind unsupported are gone, describeRequestError takes the error alone; missingRoutes.accept deleted, four tests now say a missing route is an ordinary error. 18034790e: WireWriteAccepted (plan_id required) types the generate and revise answers apart from the run answers; WireOperation is a union whose completed variant carries its result; waitForOperation drops the plan_id and slug fallbacks and leadingWord (serve sends plain status words). 62854c4ba: WireDashboardFrame.ts_millis required from sse-client to the store, no Date.now fallback. 15414a3ae (parts 4 and 5): contracts.ts requires each field serve always sends (checked against dashboard_snapshot.rs, plan_types.rs, runtime.rs, routes/runs.rs) and rewords the rest; planSetLoaded, fromSnapshot and taskRows drop their defaults; timesUnknown is gone; run.ts planCompleted doc reworded; about 40 test files carry the fields serve sends. 22602c870: the last three test texts. WireDashboardSnapshot.plan_set and task_gate_outputs stay optional at r4-tasks-reading request (their wire.test.ts rewrite): find-0e5310. Checks: the verify grep finds nothing; apps/portal tsc clean, npm run lint clean, vitest 86 files 815 tests passed, scripts/orphans.mjs no orphans, build:export ok."
 +++
 
 ## Problem

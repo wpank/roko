@@ -444,9 +444,12 @@ roko show [<subject>] [--dashboard] [--follow] [--serve-url <url>] [--workdir <p
 |---|---|---|
 | `<subject>` | -- | One of: `costs`, `agents`, `knowledge`, `plans`, `learning`, `history`, or a work item/plan ID. |
 | `--dashboard` | false | Open the interactive TUI dashboard. |
-| `--follow`, `-f` | false | Stream live events from a running `roko serve` instance via SSE. |
-| `--serve-url <url>` | `http://localhost:6677` | URL for `--follow`. |
+| `--follow`, `-f` | false | Stream the live events of this workspace's `roko serve` until Ctrl+C: a line each on stderr, or with `--json` one JSON object per line on stdout. |
+| `--serve-url <url>` | this workspace's serve, else `http://localhost:6677` | The serve `--follow` streams from (needs `--follow`). Only this workspace's own serve is sent its launch token; another gets only the API key roko resolves (`ROKO_API_KEY`, `[serve.auth]`, `roko login`). |
 | `--workdir <path>` | cwd | Working directory. |
+
+`--dashboard` and `--follow` show no subject, so they refuse one and `--since`. When `--follow` cannot reach
+the serve, or the serve refuses every credential, it says why and exits 2.
 
 ```bash
 roko show                     # Overview

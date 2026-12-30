@@ -2,7 +2,7 @@
 id = "bug-ef9aea"
 kind = "bug"
 title = "Failure exits of trigger, feed, recipe and queue validate, login --check, replay and others printed nothing: their only message went to tracing, and one named a command that does not exist (CLI-09)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "52a6d0cf8"
 source = "audit cli-consistency CLI-09 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-09"
 anchors = ["crates/roko-cli/src/cli_output.rs::CommandFailure", "crates/roko-cli/src/commands/trigger.rs::cmd_fire", "crates/roko-cli/src/commands/feed.rs::serve_not_running", "crates/roko-cli/src/commands/auth.rs::cmd_login"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rq 'roko trigger enable' crates/roko-cli/src && grep -qw 'fn no_failure_exit_is_reported_only_to_tracing' crates/roko-cli/src/cli_output.rs && grep -qw 'fn silent_failures_say_what_failed' crates/roko-cli/tests/cli_failures.rs && cargo test -p roko-cli --lib cli_output::tests::no_failure_exit_is_reported_only_to_tracing && cargo test -p roko-cli --test cli_failures"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:31:08Z"
+commit = "52a6d0cf8"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "Every CLI-09 site returns a CommandFailure that main reports through roko_cli::cli_output::report_error (error and hint on stderr, plus one JSON document on stdout under --json): trigger show/fire/history/create, feed, login --check, recipe and queue validate, graph run --quiet (names the failed node), plan list --waves and plan validate --dag (plans_dag), plan generate --from-notes, setup --yes, the piped stdin, replay, plan run pre-run validation (validate_before_run, spec_gate_before_run), job; the ACP runtime failure goes to stderr. The disabled-trigger hint names .roko/triggers/NAME.toml and enabled = true; no roko trigger enable remains. Red first: a characterization script found 18 commands at c95f4bfc7 exiting non-zero with empty stdout and stderr; on the branch each prints its failure with the exit code exit_codes.rs gives it. The source lint cli_output::tests::no_failure_exit_is_reported_only_to_tracing passes (its Python port flags 25 sites on main). tests/cli_failures.rs 6 passed; full roko-cli suite 4446 passed, 0 failed, 23 ignored; clippy -p roko-cli -D warnings clean; nightly fmt."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "find-b32ae0"
 kind = "finding"
 title = "No JSON error contract: --json failures printed text with exit 2, or one of several hand-built {\"error\": ...} shapes (CLI-07)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "52a6d0cf8"
 source = "audit cli-consistency CLI-07 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-07"
 anchors = ["crates/roko-cli/src/cli_output.rs::report_error", "crates/roko-cli/src/main.rs::main", "crates/roko-cli/src/exit_codes.rs", "crates/roko-cli/src/commands/job.rs::job_execute_locally"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["bug-ef9aea"], supersedes = [
 
 [[verify]]
 command = "grep -q 'cli_output::report_error(&error, json)' crates/roko-cli/src/main.rs && ! grep -rqE '\"error\": *(\"lease_held\"|\"active_cancellation|\"roko serve is not running\"|format!\\(\"(trigger|feed))' crates/roko-cli/src/commands && grep -qw 'fn any_error_under_json_is_a_document' crates/roko-cli/tests/cli_failures.rs && cargo test -p roko-cli --lib cli_output::tests && cargo test -p roko-cli --test cli_failures any_error_under_json_is_a_document"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:31:18Z"
+commit = "52a6d0cf8"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "main error path calls roko_cli::cli_output::report_error: error and hint on stderr, and under --json one {error, hint, code, details} document on stdout (the last three when set); a CommandFailure exits 1, or 2 from CommandFailure::system, and any other error exits 2, as exit_codes.rs and docs/v3/28-CLI.md Exit codes now document. The hand-built shapes in trigger, feed, job (a held lease is a refusal, exit 1, code lease_held; a failed run is one document with its fail receipt in details), replay (From ReplayError for CommandFailure replaces to_json and to_text) and plan status missing tasks.toml go through it; roko serve --detach/status/stop/restart keep their ok/error contract, which the Hermes plugin reads (its _last_json skips a document without ok, and onboard reads the stderr error line, which stays). error_hint moved to cli_output with its tests. tests/cli_failures.rs any_error_under_json_is_a_document passes; cli_output unit tests pass; full roko-cli suite 4446 passed, 0 failed. Remainders filed: find-958289 (EXIT_AGENT_FAILURE, run_cmd.rs is r4-cli-consent this wave), find-d93b6c (lookups that still exit 2)."
 +++
 
 ## Problem

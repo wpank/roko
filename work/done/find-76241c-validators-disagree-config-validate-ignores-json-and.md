@@ -2,7 +2,7 @@
 id = "find-76241c"
 kind = "finding"
 title = "Validators disagree: config validate ignores --json and exits 2 on an invalid file, recipe and plan queue validate exit 1 silently, plan and graph validate have their own shapes (CLI-13)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "52a6d0cf8"
 source = "audit cli-consistency CLI-13 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-13"
 anchors = ["crates/roko-cli/src/config_cmd/validate.rs::validate_config", "crates/roko-cli/src/commands/recipe.rs::cmd_recipe", "crates/roko-cli/src/commands/graph.rs::cmd_graph_validate", "crates/roko-cli/src/commands/plan.rs::cmd_plan_queue"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["bug-ef9aea", "find-b32ae0"],
 
 [[verify]]
 command = "grep -qw 'fn validators_report_an_invalid_input_alike' crates/roko-cli/tests/cli_failures.rs && grep -q 'pub struct ConfigValidation' crates/roko-cli/src/config_cmd/validate.rs && cargo test -p roko-cli --test cli_failures validators_report_an_invalid_input_alike"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:31:18Z"
+commit = "52a6d0cf8"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "config validate returns a ConfigValidation and prints the phase report as it goes, or under --json the report {valid, path, errors, warnings}; it exits 1 when the file is not valid (was 2 plus an error line), and its text is byte-identical to main over 8 roko.toml cases except 1 errors becomes 1 error. recipe and plan queue validate print their findings (were silent), queue and graph validate have a JSON report, plan validate JSON gains valid; a file that does not parse is a finding (exit 1), an input that cannot be read is an error (exit 2); config doctor and config providers validate take the same path. tests/cli_failures.rs validators_report_an_invalid_input_alike runs the five validators on invalid inputs, in text and --json, and passes; config_validate 4 and plan_validate 31 pass; full roko-cli suite 4446 passed, 0 failed. Remainder filed: find-595223 (commands with no JSON form ignore --json)."
 +++
 
 ## Problem

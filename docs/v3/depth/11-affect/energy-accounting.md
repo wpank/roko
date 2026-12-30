@@ -249,6 +249,10 @@ and reduced emotional intensity -- it has "slept off" the stress.
 
 ## Yerkes-Dodson Complexity Ceiling
 
+> **Status:** design only. Dispatch never consulted the ceiling: the daimon's
+> `yerkes_dodson_complexity_ceiling` and `yerkes_dodson_max_complexity`, which
+> nothing called, were deleted (find-29396b).
+
 The Yerkes-Dodson function maps the agent's current arousal to a maximum task
 complexity ceiling:
 

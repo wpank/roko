@@ -258,46 +258,23 @@ For agents working in DeFi/blockchain domains:
 
 ## Domain Registration
 
-New domains register dimension definitions at configuration time:
+A domain names its eight dimensions in `roko.toml`:
 
 ```toml
 [daimon.strategy_space]
 domain = "coding"
 dimensions = [
-    { name = "complexity", source = "task_analysis" },
-    { name = "risk", source = "coverage_and_gates" },
-    { name = "novelty", source = "neuro_similarity" },
-    { name = "confidence", source = "daimon_state" },
-    { name = "time_pressure", source = "scheduler" },
-    { name = "scope", source = "diff_analysis" },
-    { name = "reversibility", source = "diff_analysis" },
-    { name = "dependency_depth", source = "dep_graph" },
+    "complexity", "risk", "novelty", "confidence",
+    "time_pressure", "scope", "reversibility", "dependency_depth",
 ]
 ```
 
-```rust
-pub struct DomainRegistration {
-    pub name: String,
-    pub dimensions: [DimensionDef; 8],
-}
-
-pub struct DimensionDef {
-    pub name: String,
-    pub source: DimensionSource,
-    pub weight: f64,  // default: 1.0
-}
-
-pub enum DimensionSource {
-    TaskAnalysis,
-    CoverageAndGates,
-    NeuroSimilarity,
-    DaimonState,
-    Scheduler,
-    DiffAnalysis,
-    DepGraph,
-    Custom(String),  // named extraction function
-}
-```
+`StrategySpaceConfig` (roko-core) parses it, and roko-cli turns it into the
+`StrategySpaceDefinition` (roko-daimon) that `DaimonState` persists: a domain name
+and eight dimension labels. A label carries no extraction source; the projection
+reads each label's role (see Cross-Domain Transfer). The per-dimension source and
+weight types (`DomainRegistration`, `DimensionDef`, `DimensionSource`), which
+nothing used, were deleted (find-29396b).
 
 ---
 
@@ -399,7 +376,7 @@ Chain:   high_volatility + high_leverage + low_confidence -> cautious approach
 Both map to: high_dim_1 + high_dim_2 + low_dim_4
 ```
 
-The `StrategyTransferMapper` maps dimensions by behavioral role:
+Dimensions map across domains by behavioral role:
 
 | Role | Coding Dimension | Chain Dimension |
 |---|---|---|
@@ -412,25 +389,12 @@ The `StrategyTransferMapper` maps dimensions by behavioral role:
 | recoverability | Reversibility | Counterparty Risk |
 | coupling | Dependency Depth | Regulatory Exposure |
 
-```rust
-pub struct StrategyTransferMapper {
-    dimension_map: [(usize, usize); 8],
-}
-
-impl StrategyTransferMapper {
-    pub fn transfer(&self, source_coords: &[f64; 8]) -> [f64; 8] {
-        let mut target = [0.5; 8]; // default midpoint
-        for &(src, tgt) in &self.dimension_map {
-            target[tgt] = source_coords[src];
-        }
-        target
-    }
-}
-```
-
-The mapping preserves the shape of the strategy profile (which dimensions are
-high/low) without preserving specific meanings. This enables cross-domain somatic
-transfer at a coarse level.
+A role-aware projection over the configured labels places a non-coding domain's
+observations in the space (Implementation Status below). The mapping preserves
+the shape of the strategy profile (which dimensions are high/low) without
+preserving specific meanings. The `StrategyTransferMapper` that copied
+coordinates from one registered domain's layout to another's, which nothing
+called, was deleted (find-29396b).
 
 ---
 

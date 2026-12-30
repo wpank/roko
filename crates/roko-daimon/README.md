@@ -12,8 +12,8 @@ Dependents: roko-cli, roko-serve, roko-compose and roko-learn. Affect is held, s
 it: only `[daimon] enabled = true` makes a plan run load the state, appraise each settled attempt and let the state
 shift each dispatch's routing tier (`graph_daimon_state` in `crates/roko-cli/src/graph_execution/plan_runner.rs`).
 roko-serve keeps a `DaimonState` in its app state and appraises the episodes of its own dispatches. roko-learn reads
-`TierThresholds` and `queue_wait_arousal`; roko-compose's affect functors are behind its parked `cross-cut-functors`
-feature.
+`TierThresholds` and appraises gate and task outcomes into its runtime-feedback `DaimonState`; roko-compose's affect
+functors are behind its parked `cross-cut-functors` feature.
 
 ## Main types and functions
 

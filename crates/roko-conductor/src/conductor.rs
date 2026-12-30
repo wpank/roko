@@ -10,7 +10,7 @@ use crate::circuit_breaker::{CircuitBreaker, CircuitBreakerState, ProactiveTripS
 use crate::interventions::{
     InterventionPolicy, Severity, WatcherOutput, WorstSeverityPolicy, outputs_to_signals,
 };
-use crate::pattern_detector::{CompoundPattern, PatternDetector};
+use crate::pattern_detector::PatternDetector;
 use crate::threshold_learner::{InterventionOutcome, ThresholdLearner};
 use crate::watchers::{
     CompileFailRepeatWatcher, GhostTurnWatcher, IterationLoopWatcher, TestFailureBudgetWatcher,
@@ -55,9 +55,6 @@ pub struct Conductor {
     threshold_learner: Mutex<ThresholdLearner>,
     /// CEP-inspired compound pattern detector (COND-07).
     pattern_detector: Mutex<PatternDetector>,
-    /// INT-19: Most recently detected compound patterns from the last evaluate() call.
-    /// Callers can retrieve these to trigger coordination-driven dreams.
-    last_compound_patterns: Mutex<Vec<CompoundPattern>>,
     /// Registry that counts evaluations ([`Self::attach_metrics`]).
     metrics: std::sync::OnceLock<Arc<roko_core::obs::metrics::MetricRegistry>>,
 }
@@ -160,7 +157,6 @@ impl Conductor {
             provider_health: None,
             threshold_learner: Mutex::new(ThresholdLearner::new()),
             pattern_detector: Mutex::new(PatternDetector::default()),
-            last_compound_patterns: Mutex::new(Vec::new()),
             metrics: std::sync::OnceLock::new(),
         }
     }
@@ -214,13 +210,6 @@ impl Conductor {
     #[must_use]
     pub fn with_provider_health(mut self, tracker: Arc<ProviderHealthTracker>) -> Self {
         self.provider_health = Some(tracker);
-        self
-    }
-
-    /// Set a pre-loaded threshold learner (COND-03).
-    #[must_use]
-    pub fn with_threshold_learner(self, learner: ThresholdLearner) -> Self {
-        *self.threshold_learner.lock() = learner;
         self
     }
 
@@ -298,8 +287,6 @@ impl Conductor {
 
         // COND-07: Feed watcher outputs to pattern detector for compound patterns.
         let compound_patterns = self.pattern_detector.lock().record(&watcher_outputs);
-        // INT-19: Store patterns for retrieval by callers (e.g., dream triggering).
-        *self.last_compound_patterns.lock() = compound_patterns.clone();
         for pattern in &compound_patterns {
             tracing::info!(
                 pattern = %pattern.pattern_name,
@@ -384,21 +371,6 @@ impl Conductor {
         }
 
         decision.with_signals(signals)
-    }
-
-    /// Access the pattern detector (e.g. for inspection or testing).
-    pub fn with_pattern_detector<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&mut PatternDetector) -> R,
-    {
-        f(&mut self.pattern_detector.lock())
-    }
-
-    /// INT-19: Return and drain compound patterns detected during the most
-    /// recent `evaluate()` call. Callers can use these to trigger coordination-
-    /// driven dream consolidation.
-    pub fn take_compound_patterns(&self) -> Vec<CompoundPattern> {
-        std::mem::take(&mut *self.last_compound_patterns.lock())
     }
 }
 

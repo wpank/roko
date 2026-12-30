@@ -146,7 +146,6 @@ Task spec (files, category, tags)
     |
     v
 SkillLibrary::search_by_tag(tags)
-SkillLibrary::search_by_files(files)
     |
     v
 Filter: success_rate >= 0.5, usage_count >= 2

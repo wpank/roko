@@ -469,23 +469,6 @@ fn redacted_playbook(playbook: &Playbook) -> Option<Playbook> {
     serde_json::from_str(&redacted).ok()
 }
 
-/// P3-31: Compute the fraction of steps shared between two playbooks.
-fn step_overlap(a: &Playbook, b: &Playbook) -> f64 {
-    if a.steps.is_empty() && b.steps.is_empty() {
-        return 0.0;
-    }
-    let a_set: std::collections::HashSet<&str> =
-        a.steps.iter().map(|s| s.description.as_str()).collect();
-    let b_set: std::collections::HashSet<&str> =
-        b.steps.iter().map(|s| s.description.as_str()).collect();
-    let intersection = a_set.intersection(&b_set).count();
-    let union = a_set.union(&b_set).count();
-    if union == 0 {
-        return 0.0;
-    }
-    intersection as f64 / union as f64
-}
-
 fn playbook_merge_query(playbook: &Playbook) -> String {
     let mut parts = Vec::new();
     if !playbook.goal.trim().is_empty() {
@@ -927,70 +910,6 @@ impl PlaybookStore {
             .collect())
     }
 
-    /// Match playbooks and reject strategies that conflict with active rules.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if persisted playbooks cannot be read.
-    pub async fn match_with_rules(
-        &self,
-        task_description: &str,
-        rules: &crate::playbook_rules::PlaybookRules,
-        limit: usize,
-    ) -> io::Result<Vec<Playbook>> {
-        use crate::playbook_rules::MatchContext;
-
-        let words = normalized_words(task_description);
-        let files = words
-            .iter()
-            .filter(|word| word.contains('/') || word.contains('.'))
-            .cloned()
-            .collect();
-        let ctx = MatchContext {
-            files,
-            tags: words.into_iter().collect(),
-            category: None,
-            error_signature: None,
-            role: "implementer".into(),
-        };
-        let selected_rules = rules.select(&ctx, usize::MAX);
-        let confidence = if selected_rules.is_empty() {
-            1.0
-        } else {
-            selected_rules
-                .iter()
-                .map(|rule| rule.confidence)
-                .sum::<f64>()
-                / selected_rules.len() as f64
-        };
-        let mut matched = self
-            .match_playbooks(task_description, usize::MAX)
-            .await?
-            .into_iter()
-            .filter(|playbook| {
-                !selected_rules
-                    .iter()
-                    .any(|rule| playbook_conflicts(playbook, &rule.body))
-            })
-            .map(|playbook| {
-                let overlap = keyword_overlap(
-                    playbook.when_pattern.as_deref().unwrap_or_default(),
-                    task_description,
-                );
-                let score = overlap * playbook.success_rate().unwrap_or(0.5) * confidence;
-                (score, playbook)
-            })
-            .collect::<Vec<_>>();
-        matched.sort_by(|(score_a, a), (score_b, b)| {
-            score_b.total_cmp(score_a).then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(matched
-            .into_iter()
-            .take(limit)
-            .map(|(_, playbook)| playbook)
-            .collect())
-    }
-
     async fn rank_playbooks(&self, query: &str) -> io::Result<Vec<Playbook>> {
         let query = normalize_query(query);
         let query_terms = tokenize(&query);
@@ -1172,106 +1091,6 @@ impl PlaybookStore {
         .await
     }
 
-    /// Deprecate playbooks with high failure rates.
-    ///
-    /// Scans all playbooks. Those with at least `min_trials` total outcomes
-    /// and a failure rate above `max_failure_rate` have `[DEPRECATED]`
-    /// prepended to their goal and are re-saved. Returns the list of
-    /// deprecated playbook ids.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for any I/O failure during listing, loading, or
-    /// saving playbooks.
-    pub async fn deprecate_underperformers(
-        &self,
-        min_trials: u64,
-        max_failure_rate: f64,
-    ) -> io::Result<Vec<String>> {
-        let playbooks = self.list().await?;
-        let mut deprecated = Vec::new();
-        for mut playbook in playbooks {
-            let total = playbook.total_outcomes();
-            if total < min_trials {
-                continue;
-            }
-            let failure_rate = playbook.failure_count as f64 / total as f64;
-            if failure_rate <= max_failure_rate {
-                continue;
-            }
-            // Already deprecated -- skip.
-            if playbook.goal.starts_with("[DEPRECATED]") {
-                continue;
-            }
-            playbook.goal = format!("[DEPRECATED] {}", playbook.goal);
-            self.save(&playbook).await?;
-            deprecated.push(playbook.id.clone());
-        }
-        Ok(deprecated)
-    }
-
-    /// P3-31: Prune playbooks with > `min_uses` uses and < `success_rate`
-    /// success rate. Returns the IDs of removed playbooks.
-    pub async fn prune_low_success(
-        &self,
-        min_uses: u64,
-        max_success_rate: f64,
-    ) -> io::Result<Vec<String>> {
-        let playbooks = self.list().await?;
-        let mut pruned = Vec::new();
-        for playbook in &playbooks {
-            let total = playbook.total_outcomes();
-            if total < min_uses {
-                continue;
-            }
-            let success_rate = playbook.success_count as f64 / total as f64;
-            if success_rate < max_success_rate {
-                self.delete(&playbook.id).await?;
-                pruned.push(playbook.id.clone());
-            }
-        }
-        Ok(pruned)
-    }
-
-    /// P3-31: Merge playbooks with >80% step overlap.
-    ///
-    /// When two playbooks share a supermajority of their steps, the lower-
-    /// performing one is deprecated and its outcomes are folded into the
-    /// surviving playbook. Returns the number of merges performed.
-    pub async fn merge_overlapping(&self, overlap_threshold: f64) -> io::Result<usize> {
-        let playbooks = self.list().await?;
-        let mut merged = 0usize;
-        let mut to_deprecate: Vec<String> = Vec::new();
-
-        for i in 0..playbooks.len() {
-            for j in (i + 1)..playbooks.len() {
-                if to_deprecate.contains(&playbooks[j].id) {
-                    continue;
-                }
-                let overlap = step_overlap(&playbooks[i], &playbooks[j]);
-                if overlap >= overlap_threshold {
-                    // Keep the one with more successes.
-                    let (keep, remove) = if playbooks[i].success_count >= playbooks[j].success_count
-                    {
-                        (&playbooks[i], &playbooks[j])
-                    } else {
-                        (&playbooks[j], &playbooks[i])
-                    };
-                    let mut kept = keep.clone();
-                    kept.success_count += remove.success_count;
-                    kept.failure_count += remove.failure_count;
-                    self.save(&kept).await?;
-                    to_deprecate.push(remove.id.clone());
-                    merged += 1;
-                }
-            }
-        }
-        for id in &to_deprecate {
-            self.delete(id).await?;
-        }
-        Ok(merged)
-    }
-
     /// Delete the playbook stored under `id`. Returns `Ok(true)` if a file
     /// was removed, `Ok(false)` if no file existed.
     ///
@@ -1334,39 +1153,6 @@ fn normalized_words(text: &str) -> HashSet<String> {
     .filter(|word| !word.is_empty())
     .map(str::to_lowercase)
     .collect()
-}
-
-fn playbook_conflicts(playbook: &Playbook, rule_body: &str) -> bool {
-    let body = rule_body.to_lowercase();
-    let strategy = std::iter::once(playbook.goal.as_str())
-        .chain(
-            playbook
-                .steps
-                .iter()
-                .flat_map(|step| [step.description.as_str(), step.action_kind.as_str()]),
-        )
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    for marker in ["avoid ", "do not use ", "never use "] {
-        let Some(start) = body.find(marker) else {
-            continue;
-        };
-        let forbidden = body[start + marker.len()..]
-            .split(|character: char| !character.is_alphanumeric() && character != '_')
-            .next()
-            .unwrap_or_default();
-        if !forbidden.is_empty()
-            && strategy.split_whitespace().any(|word| {
-                word.trim_matches(|character: char| {
-                    !character.is_alphanumeric() && character != '_'
-                }) == forbidden
-            })
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn normalize_query(text: &str) -> String {

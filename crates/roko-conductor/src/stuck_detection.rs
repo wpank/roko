@@ -289,22 +289,10 @@ impl StuckThresholds {
         self.iteration_loop_threshold
     }
 
-    /// Docs-compatible alias for the silence-timeout threshold (ms).
-    #[must_use]
-    pub const fn silence_timeout(&self) -> u64 {
-        self.silence_timeout_ms
-    }
-
     /// Docs-compatible alias for the compile-fail threshold.
     #[must_use]
     pub const fn compile_fail(&self) -> usize {
         self.compile_fail_threshold
-    }
-
-    /// Docs-compatible alias for the task-stall threshold (ms).
-    #[must_use]
-    pub const fn task_stall(&self) -> u64 {
-        self.task_stall_ms
     }
 
     /// Docs-compatible alias for the context-pressure threshold (0.0-1.0).
@@ -999,39 +987,16 @@ impl MetaCognitionAssessment {
 }
 
 /// A light wrapper around the stuck detector for theta-frequency reflection.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MetaCognitionHook {
     detector: StuckDetector,
-    no_progress_iterations_threshold: usize,
-}
-
-impl Default for MetaCognitionHook {
-    fn default() -> Self {
-        Self {
-            detector: StuckDetector::default(),
-            no_progress_iterations_threshold: 3,
-        }
-    }
 }
 
 impl MetaCognitionHook {
-    /// Create a hook with the default stuck detector and no-progress threshold.
+    /// Create a hook with the default stuck detector.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Override the number of consecutive no-progress iterations required to
-    /// trigger a strategy adjustment.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `threshold` is zero.
-    #[must_use]
-    pub fn with_no_progress_iterations_threshold(mut self, threshold: usize) -> Self {
-        assert!(threshold > 0, "no-progress threshold must be positive");
-        self.no_progress_iterations_threshold = threshold;
-        self
     }
 
     /// Borrow the underlying stuck detector.

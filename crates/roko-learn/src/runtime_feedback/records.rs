@@ -14,7 +14,6 @@ use thiserror::Error;
 
 use crate::efficiency::AgentEfficiencyEvent;
 use crate::episode_logger::{Episode, LoggerError};
-use crate::provider_model_outcome::ProviderModelOutcomeRecord;
 
 use super::episode_helpers::{
     GateCounts, episode_model, episode_provider, episode_role, episode_run_id, episode_source_id,
@@ -147,13 +146,6 @@ impl CompletedRunInput {
             cost_record: None,
             provider: None,
         }
-    }
-
-    /// Attach an explicit cost record.
-    #[must_use]
-    pub fn with_cost_record(mut self, record: crate::costs_db::CostRecord) -> Self {
-        self.cost_record = Some(record);
-        self
     }
 }
 
@@ -1032,42 +1024,6 @@ pub struct RuntimeFeedbackWrite {
     pub retry_outcomes: usize,
     /// Number of knowledge seeds appended.
     pub knowledge_seeds: usize,
-}
-
-// ── Query / Snapshot ──────────────────────────────────────────────────
-
-/// Query filters for append-only runtime feedback logs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RuntimeFeedbackQuery {
-    /// Filter by plan id.
-    pub plan_id: Option<String>,
-    /// Filter by task id.
-    pub task_id: Option<String>,
-    /// Filter by episode id.
-    pub episode_id: Option<String>,
-    /// Filter by provider/backend.
-    pub provider: Option<String>,
-    /// Filter by model slug.
-    pub model: Option<String>,
-    /// Keep only the latest N records after filtering.
-    pub limit: Option<usize>,
-}
-
-/// Query result spanning all canonical runtime feedback streams.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RuntimeFeedbackSnapshot {
-    /// Episode records.
-    pub episodes: Vec<Episode>,
-    /// Provider/model outcome records.
-    pub provider_model_outcomes: Vec<ProviderModelOutcomeRecord>,
-    /// Efficiency summary records.
-    pub efficiency_summaries: Vec<EfficiencySummaryRecord>,
-    /// Gate outcome records.
-    pub gate_outcomes: Vec<GateOutcomeRecord>,
-    /// Retry outcome records.
-    pub retry_outcomes: Vec<RetryOutcomeRecord>,
-    /// Knowledge seed records.
-    pub knowledge_seeds: Vec<KnowledgeSeedRecord>,
 }
 
 // ── Error ─────────────────────────────────────────────────────────────

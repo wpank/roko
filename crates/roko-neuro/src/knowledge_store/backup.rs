@@ -384,42 +384,6 @@ impl KnowledgeStore {
         Ok(count)
     }
 
-    /// Export all entries with integrity verification and return an [`ExportBundle`].
-    ///
-    /// This is a higher-level alternative to [`export`] for callers that need the
-    /// exported data in memory (e.g. replication, sync) rather than written to a file.
-    ///
-    /// Applies a default [`ExportFilter`] with `filter_secrets = true`, sorts entries
-    /// by confidence descending, and computes a SHA-256 Merkle root over complete
-    /// canonical entry JSON.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store cannot be read.
-    pub fn export_with_verification(&self) -> Result<ExportBundle> {
-        let filter = ExportFilter {
-            filter_secrets: true,
-            ..Default::default()
-        };
-        let entries = self.read_all_strict()?;
-        let mut filtered: Vec<KnowledgeEntry> =
-            entries.into_iter().filter(|e| filter.matches(e)).collect();
-
-        // Sort highest confidence first.
-        filtered.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-
-        let merkle_root = compute_entry_merkle_root(&filtered)?;
-        Ok(ExportBundle {
-            entries: filtered,
-            merkle_root,
-        })
-    }
-
     /// Import knowledge entries from a versioned JSONL backup file.
     ///
     /// The complete input is parsed and its count and Merkle root are verified

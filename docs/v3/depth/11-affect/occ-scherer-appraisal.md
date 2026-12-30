@@ -99,8 +99,8 @@ Step 8: EMIT -- if PAD change exceeds threshold (0.15 Euclidean),
 ```
 
 Steps 1-3 are implemented in `AffectEngine::appraise()`. Steps 5-6 are handled by
-`apply_delta()` and `AffectOctant::from_pad()`. Step 7 maps to the persistence
-mechanism in `autosave()`. Step 8 is the MoodUpdate event emission.
+`apply_delta()`, which also refreshes the behavioral state. Step 7 maps to the
+persistence mechanism in `autosave()`. Step 8 is the MoodUpdate event emission.
 
 ---
 

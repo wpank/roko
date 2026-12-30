@@ -174,9 +174,9 @@ The conductor runs them in this order (`default_watchers`, general before specif
 | # | Watcher | Module | Constant | Severity | What it detects |
 |---|---------|--------|----------|----------|----------------|
 | 1 | Ghost Turn | `ghost_turn.rs` | `MAX_GHOST_TURNS = 3` | Warning | Agent turns with zero meaningful output |
-| 2 | Iteration Loop | `iteration_loop.rs` | `MAX_ITERATION_LOOP = 3` | Warning | A task's verify runs failing again and again, with no pass between |
+| 2 | Iteration Loop | `iteration_loop.rs` | `MAX_IMPLEMENTER_ATTEMPTS = 3` | Warning | A task's verify runs failing again and again, with no pass between |
 | 3 | Test Failure Budget | `test_failure_budget.rs` | `MIN_FAILURE_INCREASE = 1` | Warning | Test failure count increasing beyond baseline |
-| 4 | Compile Fail Repeat | `compile_fail_repeat.rs` | `MAX_COMPILE_FAIL_REPEAT = 3` | Warning | Same compile error in the last three compile diagnostics |
+| 4 | Compile Fail Repeat | `compile_fail_repeat.rs` | `MAX_IDENTICAL_COMPILE_FAILURES = 3` | Warning | Same compile error in the last three compile diagnostics |
 
 Every watcher produces Warning, which the policy turns into Restart: no watcher
 alone fails a run. Iteration Loop counts a task's failed verify runs; at Critical
@@ -338,7 +338,7 @@ The design's arithmetic: with 2 plan-level failures and 3 failed verify runs eac
 before `iteration-loop` fires, a plan gets 6 implementation cycles before it trips.
 
 ```
-MAX_PLAN_FAILURES (2) x MAX_ITERATION_LOOP (3) = 6 cycles
+MAX_PLAN_FAILURES (2) x MAX_IMPLEMENTER_ATTEMPTS (3) = 6 cycles
 ```
 
 On a Graph run neither constant bounds the cycles: `iteration-loop` only advises,
@@ -841,8 +841,8 @@ The Conductor models the pipeline through four components:
 | Threshold | Expectation |
 |-----------|------------|
 | `MAX_GHOST_TURNS = 3` | A healthy agent produces meaningful output on every turn |
-| `MAX_COMPILE_FAIL_REPEAT = 3` | A healthy agent does not repeat the same compile error |
-| `MAX_ITERATION_LOOP = 3` | A healthy task's verify runs do not fail 3 times in a row |
+| `MAX_IDENTICAL_COMPILE_FAILURES = 3` | A healthy agent does not repeat the same compile error |
+| `MAX_IMPLEMENTER_ATTEMPTS = 3` | A healthy task's verify runs do not fail 3 times in a row |
 | `MIN_FAILURE_INCREASE = 1` | A healthy agent does not increase test failures |
 | `MAX_PLAN_FAILURES = 2` | A recoverable plan succeeds within 2 attempts |
 

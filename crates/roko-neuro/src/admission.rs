@@ -687,18 +687,6 @@ impl KnowledgeAdmissionStore {
         Ok(decision)
     }
 
-    /// Evaluate a candidate without mutating logs or durable knowledge.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if admitted anti-knowledge cannot be queried.
-    pub fn evaluate_only(
-        &self,
-        candidate: &KnowledgeCandidateRecord,
-    ) -> Result<KnowledgeAdmissionDecision> {
-        Ok(self.evaluate_candidate(candidate)?.0)
-    }
-
     /// Read raw candidate observations.
     ///
     /// # Errors

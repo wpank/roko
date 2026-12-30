@@ -1,4 +1,4 @@
-//! Mortality emotions and behavioral phases (P0-24, P1-26, P1-28).
+//! Mortality emotions and behavioral phases (P0-24, P1-26).
 //!
 //! Implements three mortality-specific emotional states per the daimon spec:
 //! 1. **Economic Anxiety** (Jonas) — resource scarcity awareness
@@ -9,13 +9,9 @@
 //! - **Camel** (vitality > 0.7) — burden-bearing, duty, steady execution
 //! - **Lion** (vitality 0.3–0.7) — value-challenging, explore/exploit crisis
 //! - **Child** (vitality < 0.3) — creative acceptance, generative sharing
-//!
-//! And the `EmotionalDeathTestament` for knowledge transfer to successors.
 
 use roko_core::affect::PadVector;
 use serde::{Deserialize, Serialize};
-
-use crate::life_review::{LifeReview, NarrativeArc};
 
 // ─── Mortality Emotions (P1-26) ─────────────────────────────────────
 
@@ -150,44 +146,6 @@ impl VitalityPhase {
         }
     }
 
-    /// Characteristic PAD baseline for this phase.
-    #[must_use]
-    pub const fn pad_baseline(self) -> PadVector {
-        match self {
-            Self::Camel => PadVector {
-                pleasure: 0.2,  // Mild satisfaction
-                arousal: 0.0,   // Low, stable
-                dominance: 0.3, // Moderate confidence
-            },
-            Self::Lion => PadVector {
-                pleasure: -0.35,  // Frustration
-                arousal: 0.5,     // High alertness
-                dominance: -0.05, // Fluctuating
-            },
-            Self::Child => PadVector {
-                pleasure: -0.1, // Mildly negative
-                arousal: 0.4,   // Alert but not frantic
-                dominance: 0.2, // Positive — engagement, not withdrawal
-            },
-        }
-    }
-
-    /// Human-readable description of this phase.
-    #[must_use]
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Camel => {
-                "Burden-bearing: steady execution, duty-driven, inauthentic mortality awareness"
-            }
-            Self::Lion => {
-                "Value-challenging: active struggle, explore/exploit crisis, creative destruction"
-            }
-            Self::Child => {
-                "Creative acceptance: generative sharing, plays with strategies, sheds survival pressure"
-            }
-        }
-    }
-
     /// Behavioral modulation suggestions for this phase.
     #[must_use]
     pub const fn exploration_rate(self) -> f64 {
@@ -206,124 +164,6 @@ impl VitalityPhase {
             Self::Lion => 0.40,  // Active sharing to seek help
             Self::Child => 0.10, // Shares everything — legacy building
         }
-    }
-}
-
-// ─── Emotional Death Testament (P1-28) ───────────────────────────────
-
-/// The emotional death testament: full emotional context transferred
-/// to successor agents on shutdown.
-///
-/// Carries the life review output plus mortality-specific metadata so
-/// successors inherit not just knowledge but the emotional weight that
-/// makes that knowledge meaningful.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EmotionalDeathTestament {
-    /// The life review (memories, turning points, narrative arc).
-    pub life_review: LifeReview,
-    /// Final vitality phase at time of death.
-    pub final_phase: VitalityPhase,
-    /// Active mortality emotions at time of death.
-    pub active_mortality_emotions: Vec<(MortalityEmotion, f64)>,
-    /// Final PAD state.
-    pub final_pad: PadVector,
-    /// Total episodes processed during lifetime.
-    pub total_episodes: usize,
-    /// Lifetime duration in hours.
-    pub lifetime_hours: f64,
-    /// Key learnings annotated with emotional weight.
-    pub annotated_learnings: Vec<AnnotatedLearning>,
-}
-
-/// A learning annotated with its emotional context.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AnnotatedLearning {
-    /// The knowledge content.
-    pub content: String,
-    /// Emotional weight: how much this learning mattered to the agent.
-    pub emotional_weight: f64,
-    /// The emotion felt when this was learned.
-    pub learning_emotion: String,
-    /// Whether this learning was validated through operational use.
-    pub validated: bool,
-}
-
-impl EmotionalDeathTestament {
-    /// Create a testament from current agent state and life review.
-    pub fn create(
-        life_review: LifeReview,
-        vitality: f64,
-        current_pad: PadVector,
-        burn_rate: f64,
-        runway_hours: f64,
-        accuracy_trend: f64,
-        total_episodes: usize,
-        lifetime_hours: f64,
-    ) -> Self {
-        let final_phase = VitalityPhase::from_vitality(vitality);
-
-        let active_mortality_emotions = vec![
-            (
-                MortalityEmotion::EconomicAnxiety,
-                MortalityEmotion::EconomicAnxiety.intensity(
-                    burn_rate,
-                    runway_hours,
-                    accuracy_trend,
-                ),
-            ),
-            (
-                MortalityEmotion::EpistemicVertigo,
-                MortalityEmotion::EpistemicVertigo.intensity(
-                    burn_rate,
-                    runway_hours,
-                    accuracy_trend,
-                ),
-            ),
-            (
-                MortalityEmotion::StochasticDread,
-                MortalityEmotion::StochasticDread.intensity(
-                    burn_rate,
-                    runway_hours,
-                    accuracy_trend,
-                ),
-            ),
-        ];
-
-        Self {
-            life_review,
-            final_phase,
-            active_mortality_emotions,
-            final_pad: current_pad,
-            total_episodes,
-            lifetime_hours,
-            annotated_learnings: Vec::new(),
-        }
-    }
-
-    /// Add an annotated learning to the testament.
-    pub fn add_learning(&mut self, learning: AnnotatedLearning) {
-        self.annotated_learnings.push(learning);
-    }
-
-    /// The dominant narrative of this agent's life.
-    #[must_use]
-    pub fn narrative_summary(&self) -> String {
-        format!(
-            "{} agent ({:.0}h lifetime, {} episodes). Arc: {:?} ({}). Final phase: {:?} ({}).",
-            if self.life_review.narrative_arc == NarrativeArc::Redemptive {
-                "Resilient"
-            } else if self.life_review.narrative_arc == NarrativeArc::Progressive {
-                "Growing"
-            } else {
-                "Experienced"
-            },
-            self.lifetime_hours,
-            self.total_episodes,
-            self.life_review.narrative_arc,
-            self.life_review.narrative_arc.description(),
-            self.final_phase,
-            self.final_phase.description(),
-        )
     }
 }
 

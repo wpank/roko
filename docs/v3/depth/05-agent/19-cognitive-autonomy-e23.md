@@ -405,29 +405,12 @@ it slows by 4x to conserve resources.
 
 ## Yerkes-Dodson Complexity Ceiling
 
-The Yerkes-Dodson law (1908) states that performance peaks at moderate
-arousal. This is encoded as a complexity ceiling function:
-
-```rust
-pub fn yerkes_dodson_complexity_ceiling(arousal: f64) -> f64 {
-    let optimal = 0.35;
-    let width = 0.6;
-    let deviation = (arousal - optimal) / width;
-    (1.0 - 0.5 * deviation * deviation).clamp(0.25, 1.0)
-}
-```
-
-At dispatch time, the ceiling maps to complexity bands:
-
-| Ceiling | Band |
-|---------|------|
-| >= 0.85 | complex |
-| >= 0.6 | standard |
-| >= 0.4 | simple |
-| < 0.4 | trivial |
-
-This prevents over-aroused agents from taking on complex tasks and
-under-aroused agents from wasting capacity on trivial work.
+The Yerkes-Dodson law (Yerkes & Dodson, 1908) states that performance peaks at
+moderate arousal. The design maps arousal to a complexity ceiling (an inverted U
+peaking near arousal 0.35) and the ceiling to a task band (complex, standard,
+simple, trivial), so that over-aroused agents avoid complex tasks. Dispatch never
+consulted it: the daimon's `yerkes_dodson_complexity_ceiling` and
+`yerkes_dodson_max_complexity`, which nothing called, were deleted (find-29396b).
 
 ---
 
@@ -500,7 +483,7 @@ dispatching new tasks.
 
 | File | Purpose |
 |------|---------|
-| `crates/roko-daimon/src/lib.rs` | VitalityTracker, BehavioralPhase, prospect_value, affect_size_multiplier, yerkes_dodson |
+| `crates/roko-daimon/src/lib.rs` | VitalityTracker, BehavioralPhase, prospect_value, affect_size_multiplier |
 | `crates/roko-daimon/src/goals.rs` | GoalTree, GoalSeed, GoalNode, GoalStatus |
 | `crates/roko-runtime/src/heartbeat.rs` | CorticalState, AdaptiveClock, Regime, PersonalityPreset, BehavioralState, PlutchikLabel |
 | `crates/roko-agent/src/lifecycle.rs` | SlotManager, AgentCoreManifest, lifecycle type-state |

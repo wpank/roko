@@ -3,10 +3,10 @@
 use anyhow::{Result, ensure};
 use chrono::Utc;
 
-use crate::{KnowledgeEntry, KnowledgeKind, KnowledgeTier};
+use crate::{KnowledgeEntry, KnowledgeKind};
 
 use super::KnowledgeStore;
-use super::scoring::{effective_confidence, is_dead, recency_factor};
+use super::scoring::{effective_confidence, recency_factor};
 use super::types::*;
 
 impl KnowledgeStore {
@@ -140,91 +140,6 @@ impl KnowledgeStore {
         let removed = before_len.saturating_sub(entries.len());
         self.rewrite_all(&entries)?;
         self.synchronize_temporal_entries(&entries);
-        Ok(removed)
-    }
-
-    /// Resurrect a frozen/dead entry by re-confirming it with fresh weight.
-    ///
-    /// Per spec (agent-chain-new/04-knowledge-layer.md): entries that drop below
-    /// 1% threshold enter the Death stage and are pruned. If they are later
-    /// re-confirmed by a new episode, they are "resurrected" with fresh weight
-    /// and reset to Transient tier for re-validation.
-    ///
-    /// Returns `true` if the entry was found and resurrected.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store cannot be read or rewritten.
-    pub fn resurrect(&self, entry_id: &str, confirming_episode: &str) -> Result<bool> {
-        let _guard = self.lock_writes();
-        let mut entries = self.read_all()?;
-        let mut found = false;
-
-        for entry in &mut entries {
-            if entry.id == entry_id && entry.frozen {
-                // Resurrect: fresh confidence, reset tier, unfreeze.
-                entry.confidence = RESURRECTION_CONFIDENCE;
-                entry.tier = KnowledgeTier::Transient;
-                entry.frozen = false;
-                entry.frozen_at = None;
-                entry.balance_depleted_at = None;
-                entry.balance = 1.0; // Fresh balance
-                entry.confirmation_count += 1;
-                if !entry
-                    .source_episodes
-                    .contains(&confirming_episode.to_string())
-                {
-                    entry.source_episodes.push(confirming_episode.to_string());
-                }
-                entry.created_at = Utc::now(); // Reset age for decay calculation
-                found = true;
-                break;
-            }
-        }
-
-        if found {
-            self.rewrite_all(&entries)?;
-        }
-        Ok(found)
-    }
-
-    /// Prune entries that have decayed below the death threshold (1% of initial weight).
-    ///
-    /// Unlike `gc()` which uses confidence directly, this checks the recency-adjusted
-    /// effective weight per the knowledge lifecycle spec.
-    ///
-    /// Returns the number of entries pruned (or frozen if using freeze semantics).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store cannot be read or rewritten.
-    pub fn prune_dead(&self) -> Result<usize> {
-        let _guard = self.lock_writes();
-        let now = Utc::now();
-        let before = self.read_all()?;
-        let before_len = before.len();
-        let mut entries = Vec::with_capacity(before_len);
-
-        for mut entry in before {
-            // AntiKnowledge is always preserved.
-            if entry.kind == KnowledgeKind::AntiKnowledge {
-                entries.push(entry);
-                continue;
-            }
-
-            if is_dead(&entry, now) {
-                if entry.frozen {
-                    // Already frozen and dead: permanent removal.
-                    continue;
-                }
-                // Freeze into cold storage (preserves for potential resurrection).
-                entry.freeze();
-            }
-            entries.push(entry);
-        }
-
-        let removed = before_len.saturating_sub(entries.len());
-        self.rewrite_all(&entries)?;
         Ok(removed)
     }
 
@@ -378,63 +293,6 @@ impl KnowledgeStore {
             self.rewrite_all(&entries)?;
         }
         Ok(updated)
-    }
-
-    /// Increment catalytic scores for entries that helped create new knowledge (P1-58).
-    ///
-    /// Call this when new knowledge entries are created after a successful task.
-    /// `catalyst_entry_ids` are the IDs of entries that were in the context pack
-    /// when the task ran.
-    ///
-    /// Returns the number of entries whose catalytic score was incremented.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store cannot be read or rewritten.
-    pub fn increment_catalytic_scores(&self, catalyst_entry_ids: &[String]) -> Result<usize> {
-        if catalyst_entry_ids.is_empty() {
-            return Ok(0);
-        }
-
-        let _guard = self.lock_writes();
-        let mut entries = self.read_all()?;
-        let mut updated = 0;
-
-        for entry in &mut entries {
-            if catalyst_entry_ids.contains(&entry.id) {
-                entry.catalytic_score += 1;
-                updated += 1;
-            }
-        }
-
-        if updated > 0 {
-            self.rewrite_all(&entries)?;
-        }
-        Ok(updated)
-    }
-
-    /// Check if the knowledge network is autocatalytic (P1-58).
-    ///
-    /// An autocatalytic network is self-sustaining: entries on average enable
-    /// more than one new entry each. The threshold is configurable (default 1.5).
-    ///
-    /// Returns `(is_autocatalytic, avg_catalytic_score, entry_count)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store cannot be read.
-    pub fn is_autocatalytic(&self, threshold: f64) -> Result<(bool, f64, usize)> {
-        let entries = self.read_all()?;
-        let active: Vec<_> = entries.iter().filter(|e| !e.frozen).collect();
-
-        if active.is_empty() {
-            return Ok((false, 0.0, 0));
-        }
-
-        let total_catalytic: f64 = active.iter().map(|e| e.catalytic_score as f64).sum();
-        let avg = total_catalytic / active.len() as f64;
-
-        Ok((avg >= threshold, avg, active.len()))
     }
 
     /// NEURO-11: Thaw a frozen entry, restoring a starter balance.

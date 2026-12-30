@@ -1,8 +1,8 @@
-//! JSONL persistence and project-level snapshot readers.
+//! JSONL persistence and project-level readers.
 //!
 //! Provides the async append/read functions for the durable runtime-feedback
-//! JSONL logs and the project-wide snapshot reader used by HTTP and CLI
-//! surfaces.
+//! JSONL logs, and the project-level readers (episodes, efficiency events,
+//! the learning snapshot) that HTTP and CLI surfaces use.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use crate::provider_model_outcome::{ProviderModelOutcomeRecord, read_provider_mo
 
 use super::records::{
     EfficiencySummaryRecord, GateOutcomeRecord, KnowledgeSeedRecord, LearningPaths,
-    LearningRuntimeError, RetryOutcomeRecord, RuntimeFeedbackQuery, RuntimeFeedbackSnapshot,
+    LearningRuntimeError, RetryOutcomeRecord,
 };
 
 // ── Generic JSONL IO ──────────────────────────────────────────────────
@@ -339,175 +339,4 @@ pub async fn read_project_learning_snapshot(
         cascade_router_path,
         knowledge_path,
     })
-}
-
-// ── Query & filtering ─────────────────────────────────────────────────
-
-use super::episode_helpers::{episode_model, episode_provider, episode_source_id, extra_string};
-
-/// Query canonical feedback logs under `paths`.
-///
-/// # Errors
-///
-/// Returns an error if an existing log cannot be opened or read.
-pub async fn read_runtime_feedback_snapshot(
-    paths: &LearningPaths,
-    query: &RuntimeFeedbackQuery,
-) -> Result<RuntimeFeedbackSnapshot, LearningRuntimeError> {
-    let mut episodes = EpisodeLogger::read_all_lossy(&paths.episodes_jsonl).await?;
-    episodes.retain(|episode| episode_matches_query(episode, query));
-    apply_latest_limit(&mut episodes, query.limit);
-
-    let mut provider_model_outcomes =
-        read_provider_model_outcomes(&paths.provider_model_outcomes_jsonl)
-            .await
-            .map_err(LearningRuntimeError::Io)?;
-    provider_model_outcomes.retain(|record| provider_model_outcome_matches_query(record, query));
-    apply_latest_limit(&mut provider_model_outcomes, query.limit);
-
-    let mut efficiency_summaries =
-        read_efficiency_summaries(&paths.efficiency_summaries_jsonl).await?;
-    efficiency_summaries.retain(|record| efficiency_summary_matches_query(record, query));
-    apply_latest_limit(&mut efficiency_summaries, query.limit);
-
-    let mut gate_outcomes = read_gate_outcomes(&paths.gate_outcomes_jsonl).await?;
-    gate_outcomes.retain(|record| gate_outcome_matches_query(record, query));
-    apply_latest_limit(&mut gate_outcomes, query.limit);
-
-    let mut retry_outcomes = read_retry_outcomes(&paths.retry_outcomes_jsonl).await?;
-    retry_outcomes.retain(|record| retry_outcome_matches_query(record, query));
-    apply_latest_limit(&mut retry_outcomes, query.limit);
-
-    let mut knowledge_seeds = read_knowledge_seeds(&paths.knowledge_seeds_jsonl).await?;
-    knowledge_seeds.retain(|record| knowledge_seed_matches_query(record, query));
-    apply_latest_limit(&mut knowledge_seeds, query.limit);
-
-    Ok(RuntimeFeedbackSnapshot {
-        episodes,
-        provider_model_outcomes,
-        efficiency_summaries,
-        gate_outcomes,
-        retry_outcomes,
-        knowledge_seeds,
-    })
-}
-
-/// Query canonical project feedback logs using default `.roko/learn` paths.
-///
-/// This reads episodes from the root log (or one legacy fallback), then reads
-/// the canonical derived feedback streams from `.roko/learn`.
-///
-/// # Errors
-///
-/// Returns an error if an existing log cannot be opened or read.
-pub async fn read_project_runtime_feedback_snapshot(
-    workdir: impl AsRef<Path>,
-    query: &RuntimeFeedbackQuery,
-) -> Result<RuntimeFeedbackSnapshot, LearningRuntimeError> {
-    let workdir = workdir.as_ref();
-    let paths = LearningPaths::for_project(workdir);
-    let mut snapshot = read_runtime_feedback_snapshot(&paths, query).await?;
-
-    let mut project_episodes = read_project_episodes_lossy(workdir).await?;
-    project_episodes.retain(|episode| episode_matches_query(episode, query));
-    apply_latest_limit(&mut project_episodes, query.limit);
-    snapshot.episodes = project_episodes;
-
-    Ok(snapshot)
-}
-
-fn apply_latest_limit<T>(items: &mut Vec<T>, limit: Option<usize>) {
-    let Some(limit) = limit else {
-        return;
-    };
-    if items.len() > limit {
-        let drop_count = items.len() - limit;
-        items.drain(0..drop_count);
-    }
-}
-
-fn query_matches(value: &str, expected: Option<&String>) -> bool {
-    expected
-        .map(String::as_str)
-        .is_none_or(|expected| value.trim() == expected.trim())
-}
-
-fn query_matches_option(value: Option<&str>, expected: Option<&String>) -> bool {
-    expected
-        .map(String::as_str)
-        .is_none_or(|expected| value.is_some_and(|value| value.trim() == expected.trim()))
-}
-
-fn episode_matches_query(episode: &Episode, query: &RuntimeFeedbackQuery) -> bool {
-    query_matches(
-        extra_string(episode, "plan_id")
-            .unwrap_or_default()
-            .as_str(),
-        query.plan_id.as_ref(),
-    ) && query_matches(&episode.task_id, query.task_id.as_ref())
-        && query_matches(episode_source_id(episode), query.episode_id.as_ref())
-        && query_matches(episode_provider(episode).as_str(), query.provider.as_ref())
-        && query_matches(episode_model(episode).as_str(), query.model.as_ref())
-}
-
-fn provider_model_outcome_matches_query(
-    record: &ProviderModelOutcomeRecord,
-    query: &RuntimeFeedbackQuery,
-) -> bool {
-    query_matches_option(record.run_id.as_deref(), query.plan_id.as_ref())
-        && query_matches(&record.task_id, query.task_id.as_ref())
-        && query_matches_option(record.run_id.as_deref(), query.episode_id.as_ref())
-        && query_matches(&record.provider, query.provider.as_ref())
-        && query_matches(&record.model, query.model.as_ref())
-}
-
-fn efficiency_summary_matches_query(
-    record: &EfficiencySummaryRecord,
-    query: &RuntimeFeedbackQuery,
-) -> bool {
-    query_matches(&record.plan_id, query.plan_id.as_ref())
-        && query_matches(&record.task_id, query.task_id.as_ref())
-        && query_matches_option(record.episode_id.as_deref(), query.episode_id.as_ref())
-        && query_matches(&record.provider, query.provider.as_ref())
-        && query_matches(&record.model, query.model.as_ref())
-}
-
-fn gate_outcome_matches_query(record: &GateOutcomeRecord, query: &RuntimeFeedbackQuery) -> bool {
-    query_matches(&record.plan_id, query.plan_id.as_ref())
-        && query_matches(&record.task_id, query.task_id.as_ref())
-        && query_matches_option(record.episode_id.as_deref(), query.episode_id.as_ref())
-        && query_matches_option(record.provider.as_deref(), query.provider.as_ref())
-        && query_matches_option(record.model.as_deref(), query.model.as_ref())
-}
-
-fn retry_outcome_matches_query(record: &RetryOutcomeRecord, query: &RuntimeFeedbackQuery) -> bool {
-    query_matches(&record.plan_id, query.plan_id.as_ref())
-        && query_matches(&record.task_id, query.task_id.as_ref())
-        && query_matches_option(record.episode_id.as_deref(), query.episode_id.as_ref())
-        && query_matches_option(record.provider.as_deref(), query.provider.as_ref())
-        && query_matches_option(record.model.as_deref(), query.model.as_ref())
-}
-
-fn knowledge_seed_matches_query(
-    record: &KnowledgeSeedRecord,
-    query: &RuntimeFeedbackQuery,
-) -> bool {
-    let provider = record
-        .metadata
-        .get("provider")
-        .and_then(serde_json::Value::as_str);
-    let model = record.source_model.as_deref().or_else(|| {
-        record
-            .metadata
-            .get("model")
-            .and_then(serde_json::Value::as_str)
-    });
-    query_matches(&record.plan_id, query.plan_id.as_ref())
-        && query_matches(&record.task_id, query.task_id.as_ref())
-        && query
-            .episode_id
-            .as_deref()
-            .is_none_or(|episode_id| record.source_episodes.iter().any(|id| id == episode_id))
-        && query_matches_option(provider, query.provider.as_ref())
-        && query_matches_option(model, query.model.as_ref())
 }

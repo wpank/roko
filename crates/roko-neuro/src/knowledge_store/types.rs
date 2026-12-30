@@ -23,25 +23,12 @@ pub(crate) const CONFIRMATION_BOOST: f64 = 1.5;
 /// without overriding keyword relevance, which can range up to ~3.0 for a strong match.
 pub(crate) const BALANCE_FRESHNESS_WEIGHT: f64 = 0.15;
 
-/// Death threshold: when recency factor falls below 1% of initial weight,
-/// the entry is considered "dead" and eligible for pruning.
-///
-/// Per spec (agent-chain-new/04-knowledge-layer.md): entries below 1% of
-/// initial weight enter the Death stage and should be pruned.
-pub const DEATH_THRESHOLD: f64 = 0.01;
-
 /// Confirmation decay adjustment factor.
 ///
 /// Per spec: `weight(b) = initialWeight * 0.5^(age/halfLife) * (1 + confirmations * 0.1)`
 /// Each confirmation extends effective lifetime by 10%.
 pub(crate) const CONFIRMATION_DECAY_FACTOR: f64 = 0.1;
 
-/// Base confidence for resurrected entries (re-confirmed dead/frozen entries).
-///
-/// When an entry that was previously pruned or frozen is re-confirmed by a
-/// new episode, it is "resurrected" with this starter confidence and reset
-/// to Transient tier for re-validation.
-pub const RESURRECTION_CONFIDENCE: f64 = 0.6;
 /// Minimum number of shared topical tags, the tags less the run-generic
 /// ones, for two entries to be considered similar (gap-1220c5).
 pub(crate) const MIN_TAG_OVERLAP: usize = 1;
@@ -95,20 +82,6 @@ pub struct KnowledgeConfirmationRecord {
     pub confirmed_entry_id: String,
     /// ID of the new entry that confirmed the existing one.
     pub confirming_entry_id: String,
-}
-
-/// A record of a conflict detected between a newly ingested entry and an
-/// existing AntiKnowledge entry. Emitted during `ingest()` for observability.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AntiKnowledgeConflict {
-    /// ID of the new entry that conflicts with AntiKnowledge.
-    pub entry_id: String,
-    /// ID of the existing AntiKnowledge entry.
-    pub anti_knowledge_id: String,
-    /// HDC similarity score between the two entries.
-    pub similarity: f64,
-    /// Action taken: "warned", "discounted", or "rejected".
-    pub action: String,
 }
 
 /// Result of checking a learned rule's falsifiable predicate.
@@ -251,23 +224,6 @@ impl ContextAssemblyWeights {
             base
         }
     }
-
-    /// Sort knowledge entries by three-tier injection priority (P1-61).
-    ///
-    /// Tier 1 (compact inject): Warning, Insight -- always included first
-    /// Tier 2 (relevant include): Heuristic, StrategyFragment -- included if relevant
-    /// Tier 3 (on-demand): CausalLink, AntiKnowledge -- included only when specifically needed
-    pub fn injection_tier(kind: KnowledgeKind) -> u8 {
-        match kind {
-            KnowledgeKind::Warning | KnowledgeKind::Insight => 1, // Always inject
-            KnowledgeKind::Heuristic | KnowledgeKind::StrategyFragment => 2, // If relevant
-            KnowledgeKind::CausalLink
-            | KnowledgeKind::AntiKnowledge
-            | KnowledgeKind::Unknown(_) => {
-                3 // On demand
-            }
-        }
-    }
 }
 
 /// Current canonical knowledge backup format version.
@@ -288,18 +244,6 @@ pub struct BackupHeader {
     /// Hex-encoded. Version 1 used an ID-only root and is accepted only through
     /// the explicit legacy import path.
     #[serde(default)]
-    pub merkle_root: String,
-}
-
-/// Bundle returned by [`super::KnowledgeStore::export_with_verification`].
-///
-/// Contains the exported entries (confidence-sorted, secrets-filtered) and
-/// the Merkle root computed over complete canonical entry JSON.
-#[derive(Debug, Clone)]
-pub struct ExportBundle {
-    /// Exported entries, sorted by confidence descending.
-    pub entries: Vec<KnowledgeEntry>,
-    /// SHA-256 Merkle root over complete canonical entry JSON, hex-encoded.
     pub merkle_root: String,
 }
 

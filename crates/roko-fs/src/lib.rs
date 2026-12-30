@@ -50,8 +50,8 @@ pub use file_substrate::FileSubstrate;
 pub use layout::{LayoutVersion, RokoLayout};
 pub use observability::{
     CorrelationQuery, CorrelationResult, FsObservabilitySinks, MAX_METRIC_CARDINALITY,
-    ObservabilityHealth, RetentionPolicy, RunScrubber, SinkTelemetry, SinkTelemetrySnapshot,
-    validate_cardinality, validate_metric_key,
+    RetentionPolicy, RunScrubber, SinkTelemetry, SinkTelemetrySnapshot, validate_cardinality,
+    validate_metric_key,
 };
 pub use target_cleanup::{
     CacheCandidateKind, CacheCleanupCandidate, CacheCleanupPolicy, CacheCleanupReport,

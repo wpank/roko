@@ -31,7 +31,6 @@ use roko_core::tool::TraceSink;
 use serde::{Deserialize, Serialize};
 
 use crate::JsonlTraceSink;
-use crate::trace_sink::TraceSinkHealth;
 
 // ─── FsObservabilitySinks ────────────────────────────────────────────────────
 
@@ -157,26 +156,6 @@ impl RunScrubber {
             }
         }
         Arc::new(scrubber)
-    }
-
-    /// Build from environment variable names. For each name, looks up the
-    /// value via `std::env::var`. Missing or empty values are skipped.
-    #[must_use]
-    pub fn from_env_vars(var_names: &[&str]) -> Arc<LogScrubber> {
-        let pairs: Vec<(String, String)> = var_names
-            .iter()
-            .filter_map(|name| {
-                std::env::var(name)
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .map(|v| (name.to_string(), v))
-            })
-            .collect();
-        let refs: Vec<(&str, &str)> = pairs
-            .iter()
-            .map(|(n, v)| (n.as_str(), v.as_str()))
-            .collect();
-        Self::build(&refs)
     }
 
     /// Build the process's scrubber and install it as its secret scrubber
@@ -498,19 +477,6 @@ pub fn validate_cardinality(key_count: usize) -> Result<(), usize> {
     } else {
         Ok(())
     }
-}
-
-// ─── ObservabilityHealth ────────────────────────────────────────────────────
-
-/// Aggregate health across all observability subsystems.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ObservabilityHealth {
-    /// Health of the trace sink subsystem.
-    pub trace_health: TraceSinkHealth,
-    /// Aggregate sink write counters.
-    pub sink_telemetry: Option<SinkTelemetrySnapshot>,
-    /// Active retention configuration.
-    pub retention_policy: RetentionPolicy,
 }
 
 #[cfg(test)]

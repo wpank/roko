@@ -2,14 +2,16 @@
 id = "bug-8f82f7"
 kind = "bug"
 title = "With serve auth off, the API the portal calls checks no Origin or Host, so any web page can drive it (cross-site requests, DNS rebinding)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "release"
 size = "M"
 subsystem = ["roko-serve/routes"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "b76ef7984"
 source = "audit portal PORTAL-09 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-09"
 anchors = ["crates/roko-serve/src/routes/browser.rs::BrowserGuard", "crates/roko-serve/src/routes/browser.rs::guard", "crates/roko-serve/src/routes/mod.rs::build_router", "crates/roko-core/src/config/serve.rs::ServerConfig"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-d2f44b"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn a_rebinding_page_reaches_nothing' crates/roko-serve/src/routes/browser.rs && cargo test -p roko-serve --lib routes::browser::tests"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:11:42Z"
+commit = "b76ef7984"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "b76ef7984: routes/browser.rs BrowserGuard is the one Host and Origin rule (Host: localhost, an IP address, the bind address or a name in the new [server] allowed_hosts; a write or WebSocket upgrade with an Origin: this machine on any port via middleware::is_local_origin, its own origin, a listed name or cors_origins; null never; no Origin passes), and build_router puts browser::guard outermost on /api, /mcp (its handler check moved into it), the sockets, the relay, the terminal and /api/auth/session, auth on or off, not in showcase mode. roko-core adds allowed_hosts with a build_schema_tree sentinel (every_accepted_config_field_is_in_the_schema_tree failed until it was there). Red first: with the layer unwired, 6 routes::browser route tests and routes::mcp::tests::mcp_tools_list_returns_annotated_tools failed. Green: routes::browser 12 tests (auth on and off, rebinding Host, cross-site writes, sockets, listed names, clients with no Origin at a loopback Host, a name listed in roko.toml reaching the guard); rcargo test -p roko-serve 1189 passed, -p roko-core 2037 passed; clippy and nightly fmt clean. Documented in docs/v3/26-HTTP-API.md 5.2 and 6, the config table, the middleware depth doc, the crate README and docker/roko.toml."
 +++
 
 ## Problem

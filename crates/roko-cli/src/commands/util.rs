@@ -137,10 +137,12 @@ pub(crate) async fn cmd_pipe(cli: &Cli) -> Result<i32> {
         .map_err(|e| anyhow!("read stdin: {e}"))?;
 
     if input.text.is_empty() {
-        if !cli.quiet {
-            tracing::warn!("no input received on stdin");
-        }
-        return Ok(EXIT_SYSTEM_ERROR);
+        return Err(
+            roko_cli::cli_output::CommandFailure::new("no input on stdin")
+                .with_hint("pipe a prompt in: echo \"<prompt>\" | roko")
+                .with_code("no_input")
+                .into(),
+        );
     }
 
     if input.truncated && !cli.quiet {

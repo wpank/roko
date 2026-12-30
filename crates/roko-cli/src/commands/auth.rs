@@ -1,6 +1,7 @@
 //! auth command handlers.
 
 use crate::*;
+use roko_cli::cli_output::CommandFailure;
 
 /// `roko login`'s options, as clap parses them.
 #[derive(Debug, clap::Args)]
@@ -45,17 +46,24 @@ pub(crate) async fn cmd_login(args: LoginArgs) -> Result<i32> {
                         return Ok(EXIT_SUCCESS);
                     }
                     Ok(false) => {
-                        tracing::warn!(url = %cred.url, "stored credential is no longer valid");
-                        return Ok(EXIT_FAILURE);
+                        return Err(CommandFailure::new(format!(
+                            "the stored credential for {} is no longer valid",
+                            cred.url
+                        ))
+                        .with_hint(format!(
+                            "run `roko login {} --api-key` to store a new one",
+                            cred.url
+                        ))
+                        .with_code("credential_invalid")
+                        .into());
                     }
-                    Err(e) => {
-                        tracing::error!(url = %cred.url, error = %e, "could not connect");
-                        return Ok(EXIT_FAILURE);
-                    }
+                    Err(e) => return Err(key_check_failed(&cred.url, &e)),
                 },
                 None => {
-                    tracing::warn!("no stored credential found; run `roko login` to authenticate");
-                    return Ok(EXIT_FAILURE);
+                    return Err(CommandFailure::new("no stored credential")
+                        .with_hint("run `roko login` to authenticate")
+                        .with_code("no_credential")
+                        .into());
                 }
             }
         }
@@ -102,18 +110,32 @@ pub(crate) async fn cmd_login(args: LoginArgs) -> Result<i32> {
                 return Ok(EXIT_SUCCESS);
             }
             Ok(false) => {
-                tracing::error!("invalid API key (server returned 401)");
-                return Ok(EXIT_FAILURE);
+                return Err(CommandFailure::new(format!(
+                    "invalid API key: roko serve at {url} refused it"
+                ))
+                .with_hint(format!(
+                    "check the key and run `roko login {url} --api-key` again"
+                ))
+                .with_code("invalid_api_key")
+                .into());
             }
-            Err(e) => {
-                tracing::error!(%url, error = %e, "could not connect");
-                return Ok(EXIT_FAILURE);
-            }
+            Err(e) => return Err(key_check_failed(url, &e)),
         }
     }
 
     // Default: browser-based Privy auth flow.
     cmd_login_browser(url, dashboard_url).await
+}
+
+/// The failure of a login whose key roko serve, at `url`, could not check:
+/// it did not answer, or answered neither yes nor no (exit 2).
+fn key_check_failed(url: &str, error: &anyhow::Error) -> anyhow::Error {
+    CommandFailure::system(format!(
+        "could not check the key with roko serve at {url}: {error:#}"
+    ))
+    .with_hint("is it running? Start it with `roko serve`")
+    .with_code("serve_unreachable")
+    .into()
 }
 
 /// Browser-based login: start a localhost callback server, open the

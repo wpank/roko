@@ -1168,15 +1168,14 @@ fn main() {
     let workdir = process_workdir(&cli);
     let _log_guard = init_tracing(&cli, &workdir, scrubber);
 
+    let json = cli.json;
     let result = run_command(cli);
     if timing_enabled {
         print_timing(started_at);
     }
-    let code = result.unwrap_or_else(|e| {
-        let msg = format_error_with_hint(&e);
-        eprintln!("error: {msg}");
-        EXIT_SYSTEM_ERROR
-    });
+    // A command's failure reaches the person here, and only here: on
+    // stderr, and under `--json` as the error document on stdout too.
+    let code = result.unwrap_or_else(|error| roko_cli::cli_output::report_error(&error, json));
     std::process::exit(code);
 }
 
@@ -1385,22 +1384,15 @@ const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// Run the parsed command on a multi-threaded Tokio runtime, with SIGTERM
 /// leading to a graceful shutdown, and return its result: its exit code, or
-/// the error `main` prints (with a hint when one fits) before exiting with
-/// [`EXIT_SYSTEM_ERROR`]. A runtime that cannot be built ends the process
-/// with [`EXIT_FAILURE`]. Blocking work still going
+/// the error `main` reports ([`roko_cli::cli_output::report_error`]), a
+/// runtime that cannot be built included. Blocking work still going
 /// [`RUNTIME_SHUTDOWN_GRACE`] after the command returned is left behind, and
 /// ends with the process.
 fn run_command(cli: Cli) -> Result<i32> {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            tracing::error!(%e, "failed to build Tokio runtime");
-            std::process::exit(EXIT_FAILURE);
-        }
-    };
+        .context("build the Tokio runtime")?;
     let shutdown = setup_graceful_shutdown();
     install_sigterm_handler(&runtime, shutdown.clone());
 
@@ -1423,80 +1415,6 @@ fn print_timing(started_at: Instant) {
         let rem = secs - (mins as f64 * 60.0);
         eprintln!("Completed in {mins}m {rem:.1}s");
     }
-}
-
-// -----------------------------------------------------------------------
-// Contextual error suggestions
-// -----------------------------------------------------------------------
-
-/// Format an error with a helpful hint when the message matches a known pattern.
-fn format_error_with_hint(err: &anyhow::Error) -> String {
-    let msg = format!("{err:#}");
-    match error_hint(&msg) {
-        Some(h) => format!("{msg}\n\nhint: {h}"),
-        None => msg,
-    }
-}
-
-/// Return an optional hint string based on common error patterns.
-fn error_hint(msg: &str) -> Option<&'static str> {
-    let lower = msg.to_lowercase();
-
-    if lower.contains("no .roko directory")
-        || lower.contains(".roko/")
-            && (lower.contains("not found") || lower.contains("no such file"))
-        || lower.contains("roko.toml")
-            && (lower.contains("not found") || lower.contains("no such file"))
-    {
-        return Some("run `roko init` to create a workspace in the current directory");
-    }
-
-    if lower.contains("agent not found") || lower.contains("unknown agent") {
-        return Some("run `roko agent list` to see available agents");
-    }
-
-    if lower.contains("plan not found")
-        || lower.contains("plans directory does not exist")
-        || lower.contains("no plans found")
-    {
-        return Some(
-            "run `roko plan list` to see available plans, or `roko plan create` to make one",
-        );
-    }
-
-    if lower.contains("connection refused")
-        || lower.contains("connect error")
-        || lower.contains("failed to connect")
-    {
-        return Some("is the server running? Start it with `roko serve`");
-    }
-
-    // Authentication hint: match specific auth-related terms, not substrings
-    // like "authoritative" or "authorization policy", and 401 only as an HTTP
-    // status, never inside a path, an id or a longer number.
-    if roko_agent::provider::error_classify::mentions_http_status(&lower, 401)
-        || lower.contains("unauthorized")
-        || lower.contains("invalid_api_key")
-        || lower.contains("authentication failed")
-        || lower.contains("auth denied")
-    {
-        // ROKO_API_KEY authenticates to roko serve; each model provider has its own key.
-        if lower.contains("workspace server") || lower.contains("roko serve") {
-            return Some("check your roko serve API key: set ROKO_API_KEY or run `roko login`");
-        }
-        if lower.contains("provider") {
-            return Some(
-                "check the provider's API key: run `roko config secrets check`, then \
-                 `roko config providers test --all`",
-            );
-        }
-        return Some(
-            "check your API key: `roko config secrets check` checks model provider keys; \
-             ROKO_API_KEY or `roko login` authenticates to roko serve",
-        );
-    }
-
-    None
 }
 
 #[derive(Debug)]

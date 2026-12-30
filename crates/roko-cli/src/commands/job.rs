@@ -2,6 +2,7 @@
 //! roko serve job routes. One function per subcommand.
 
 use crate::*;
+use roko_cli::cli_output::CommandFailure;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum JobCmd {
@@ -432,8 +433,8 @@ async fn job_execute_via_serve(cli: &Cli, id: &str, url: &str) -> Result<i32> {
 
 /// `roko job execute`: run the job here, through the same inline run as
 /// `roko run` (`run_once_inline`), under the job's execution lease: a job
-/// leased elsewhere is left alone, one cancelled while it runs ends
-/// cancelled, and its outcome completes or fails it.
+/// leased elsewhere is left alone (a refusal, exit 1), one cancelled while it
+/// runs ends cancelled, and its outcome completes or fails it.
 async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
     let mode = roko_core::JobExecutionMode::Local;
     let wd = resolve_workdir(cli);
@@ -443,17 +444,15 @@ async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
     let (job, receipt) = match svc.start(id, mode).await {
         Ok(pair) => pair,
         Err(roko_core::JobError::LeaseHeld { id: held_id }) => {
-            if cli.json {
-                let receipt = serde_json::json!({
-                    "job_id": held_id,
-                    "error": "lease_held",
-                    "message": "job already has an active execution lease",
-                });
-                println!("{}", serde_json::to_string_pretty(&receipt)?);
-            } else {
-                println!("Job '{id}' already has an active execution lease.");
-            }
-            return Ok(EXIT_SUCCESS);
+            return Err(CommandFailure::new(format!(
+                "job '{held_id}' already has an active execution lease"
+            ))
+            .with_hint(format!(
+                "another executor runs it; `roko job show {held_id}` follows its status"
+            ))
+            .with_code("lease_held")
+            .with_details(serde_json::json!({ "job_id": held_id }))
+            .into());
         }
         Err(e) => bail!("{e}"),
     };
@@ -518,15 +517,19 @@ async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
+        // The run could not finish: the job is marked failed, and its
+        // receipt goes into the failure's details.
         Err(e) => {
             let fail_receipt = svc
                 .fail(&receipt.job_id, mode, &e.to_string())
                 .await
                 .map_err(|je| anyhow::anyhow!("{je}"))?;
-            if cli.json {
-                println!("{}", serde_json::to_string_pretty(&fail_receipt)?);
-            }
-            Err(e.context(format!("job '{}' failed", receipt.job_id)))
+            Err(
+                CommandFailure::system(format!("job '{}' failed: {e:#}", receipt.job_id))
+                    .with_code("job_failed")
+                    .with_details(serde_json::to_value(&fail_receipt)?)
+                    .into(),
+            )
         }
     }
 }
@@ -549,23 +552,13 @@ async fn job_cancel(cli: &Cli, id: &str) -> Result<i32> {
         Err(roko_core::JobError::ActiveCancellationDenied {
             id: held_id,
             status,
-        }) => {
-            if cli.json {
-                let receipt = serde_json::json!({
-                    "job_id": held_id,
-                    "error": "active_cancellation_requires_executor_ack",
-                    "status": status,
-                    "message": "job is active; cancellation requires executor acknowledgement (#371)",
-                });
-                println!("{}", serde_json::to_string_pretty(&receipt)?);
-            } else {
-                eprintln!(
-                    "Job '{held_id}' is {status} and cannot be cancelled while active \
-                     (active cancellation requires executor acknowledgement, see #371)."
-                );
-            }
-            Ok(EXIT_FAILURE)
-        }
+        }) => Err(CommandFailure::new(format!(
+            "job '{held_id}' is {status} and cannot be cancelled while active: active \
+             cancellation requires executor acknowledgement (#371)"
+        ))
+        .with_code("active_cancellation_requires_executor_ack")
+        .with_details(serde_json::json!({ "job_id": held_id, "status": status }))
+        .into()),
         Err(e) => Err(anyhow::anyhow!("{e}")),
     }
 }

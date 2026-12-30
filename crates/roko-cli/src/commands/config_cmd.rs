@@ -337,8 +337,8 @@ pub(crate) const fn edit_target(global: bool, project: bool) -> EditTarget {
 }
 
 /// `roko config`: every subcommand, each to its handler. The ones that
-/// answer with their own exit code (plugins, presets) return it; the rest
-/// exit 0 once they succeed.
+/// answer with their own exit code (plugins, presets, `validate` and its
+/// aliases) return it; the rest exit 0 once they succeed.
 pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
     let done: Result<()> = match cmd {
         ConfigCmd::Plugins { cmd } => return cmd_plugin(cli, cmd).await,
@@ -394,7 +394,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         }
         ConfigCmd::Doctor => {
             renamed("config doctor", "config validate --quick");
-            config_cmd::cmd_validate(&resolve_workdir(cli), true).await
+            return config_cmd::cmd_validate(&resolve_workdir(cli), true, cli.json).await;
         }
         ConfigCmd::Edit { global, project } => {
             let wd = resolve_workdir(cli);
@@ -429,11 +429,17 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             Ok(())
         }
         ConfigCmd::Validate { quick } => {
-            config_cmd::cmd_validate(&resolve_workdir(cli), quick).await
+            return config_cmd::cmd_validate(&resolve_workdir(cli), quick, cli.json).await;
         }
         ConfigCmd::Migrate { dry_run, yes } => {
             let wd = resolve_workdir(cli);
             config_cmd::cmd_migrate(&wd, dry_run, yes)
+        }
+        ConfigCmd::Providers {
+            cmd: ConfigProviderCmd::Validate,
+        } => {
+            renamed("config providers validate", "config validate");
+            return config_cmd::cmd_validate(&resolve_workdir(cli), false, cli.json).await;
         }
         ConfigCmd::Providers { cmd } => dispatch_providers(cli, cmd).await,
         ConfigCmd::Models { cmd } => dispatch_models(cli, cmd),
@@ -535,9 +541,9 @@ async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
             cmd_provider_catalog(&wd);
             Ok(())
         }
+        // `dispatch_config` runs it, as `config validate`, for its exit code.
         ConfigProviderCmd::Validate => {
-            renamed("config providers validate", "config validate");
-            config_cmd::cmd_validate(&resolve_workdir(cli), false).await
+            unreachable!("dispatch_config runs `config providers validate`")
         }
     }
 }

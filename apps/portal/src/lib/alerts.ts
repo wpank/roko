@@ -7,7 +7,8 @@
  * Rank order:
  * 0. Signed out (connection 'unauthorized'): nothing works until the operator
  *    opens the sign-in link roko serve printed, so this outranks the rest.
- * 1a. requestError (portal action rejected by the server)
+ * 1a. A request that failed: requestError (portal action rejected by the server), then listError (the plan list's
+ *     read, while it fails)
  * 1b. requestNotice (server cannot do this — informational)
  * 1c. newest run.errors entry (execution error); the server's generic
  *     "plan <id> completed with task-level failures" yields to rank 2 when
@@ -42,6 +43,11 @@ export interface AlertInput {
   connection: ConnectionStatus;
   selectedPlanId: string | null;
   requestError: string | null;
+  /**
+   * Why the plan list's read fails, while it fails (signed out, or two plan folders share an id): derived from the
+   * list's read, so it goes once the list reads again (bug-57c627).
+   */
+  listError?: string | null;
   /** A server notice about an unsupported operation — shown as an info alert. */
   requestNotice?: string | null;
   dismissedKey: string | null;
@@ -96,7 +102,7 @@ function failedTaskText(
  * when no alert conditions are present.
  */
 export function pickAlert(input: AlertInput): Alert | null {
-  const { run, connection, selectedPlanId, requestError, requestNotice, dismissedKey, planTitles } = input;
+  const { run, connection, selectedPlanId, requestError, listError, requestNotice, dismissedKey, planTitles } = input;
 
   /** Return `alert` if it is not the dismissed candidate, otherwise null. */
   function tryAlert(alert: Alert): Alert | null {
@@ -109,11 +115,12 @@ export function pickAlert(input: AlertInput): Alert | null {
     if (alert) return alert;
   }
 
-  // ── Rank 1a: requestError ────────────────────────────────────────────────
-  if (requestError !== null) {
+  // ── Rank 1a: a request that failed — the person's action, then the plan list's read ──
+  for (const text of [requestError, listError ?? null]) {
+    if (text === null) continue;
     // Truncate to 120 chars to keep the key legible; the full text is in `text`.
-    const key = `request-error:${requestError.slice(0, 120)}`;
-    const alert = tryAlert({ key, severity: 'error', text: requestError, actions: [] });
+    const key = `request-error:${text.slice(0, 120)}`;
+    const alert = tryAlert({ key, severity: 'error', text, actions: [] });
     if (alert) return alert;
   }
 

@@ -158,6 +158,30 @@ describe('after roko serve restarts', () => {
     expect(textOf(document.body)).not.toMatch(/Lost the server|No plans/);
   });
 
+  it('clears the sign-in notice once signed in', async () => {
+    // Signed out: roko serve refuses the plan list, as it refuses the stream.
+    setStore(initialRunState(), { connection: 'unauthorized' });
+    const refused = stubFetch([
+      { path: '/api/plans', status: 401 },
+      { path: '/api/status', status: 401 },
+    ]);
+    renderWithClient(<Workspace />);
+    const stream = await live({ probe: async () => 401 });
+    await stream('disconnected');
+    await waitFor(() => expect(refused.mock.calls.some(([url]) => String(url).startsWith('/api/plans'))).toBe(true));
+    await settle();
+    expect(signIn()).not.toBeNull();
+
+    // The sign-in link was opened, in this tab or another: the stream opens, and the list answers.
+    stubFetch([
+      { path: '/api/plans', body: PLANS },
+      { path: '/api/status', body: { workdir: '/tmp/hello' } },
+    ]);
+    await stream('connected');
+    await waitFor(() => expect(textOf(document.querySelector('[data-region="rail"]'))).toContain('Hello world'));
+    expect(alert()).toBeNull();
+  });
+
   it('still says it lost the server while the server is down', async () => {
     setStore(initialRunState());
     renderWithClient(<Workspace />, { seed: SEED });

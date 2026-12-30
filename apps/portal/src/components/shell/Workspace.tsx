@@ -78,7 +78,7 @@ export function Workspace() {
   const filterInputRef = useRef<HTMLInputElement | null>(null);
 
   // ── Global data ──────────────────────────────────────────────────────────────
-  const { data: listed, isLoading: plansLoading, error: plansError } = usePlans();
+  const { data: listed, isLoading: plansLoading, error: plansError, refetch: refetchPlans } = usePlans();
   // The plans on disk, and the plans being written, which have their own rows (gap-f8c57a).
   const { plans, writes } = splitWrites(listed);
   const { data: workspace } = useWorkspace();
@@ -140,15 +140,16 @@ export function Workspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolved.plan, resolved.task, selectedPlanId, selectedTaskId]);
 
-  // ── Plan list error → requestError ──────────────────────────────────────────
-  // GET /api/plans returns an error when two plan folders share one id
-  // (discovery refuses to guess which one to use).
+  // ── Plan list error ──────────────────────────────────────────────────────────
+  // While GET /api/plans fails (signed out, or two plan folders share one id, which discovery refuses to guess
+  // between), the alert says why, for as long as it fails: it is the list's current error, not a copy of it. A list
+  // that failed is read again when the stream connects, as it does once the tab signs in (bug-57c627).
+  const listError = plansError ? describeRequestError(plansError, 'listing plans') : null;
   useEffect(() => {
-    if (plansError) {
-      reportRequestError(plansError, 'listing plans');
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plansError]);
+    if (connection === 'connected' && plansError) void refetchPlans();
+    // On connecting alone: a list that fails while connected is not read again in a loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connection]);
 
   // ── Mutations ─────────────────────────────────────────────────────────────────
   const runPlanMutation = useRunPlan();
@@ -171,6 +172,7 @@ export function Workspace() {
     connection,
     selectedPlanId: resolved.plan,
     requestError,
+    listError,
     requestNotice,
     planTitles,
     dismissedKey: dismissedAlertKey,

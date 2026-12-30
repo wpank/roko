@@ -226,62 +226,6 @@ impl TuiDashboardModel {
         ))
     }
 
-    /// Build a render projection from the core [`roko_core::dashboard_snapshot::DashboardSnapshot`]
-    /// delivered through StateHub in connected mode.
-    ///
-    /// Learning-specific fields (experiments, cascade router, efficiency events)
-    /// are left at their defaults here because the core snapshot does not carry
-    /// them as typed values. In connected mode
-    /// `TuiState::update_from_dashboard_snapshot` fills them in: the pushed
-    /// learning payloads (efficiency trend, cascade-router and gate-threshold
-    /// JSON) are parsed off the snapshot, and the per-event efficiency log plus
-    /// the experiment store are tailed incrementally from the local
-    /// `.roko/learn/` files.
-    pub fn from_core_snapshot(
-        snap: &roko_core::dashboard_snapshot::DashboardSnapshot,
-        root: PathBuf,
-    ) -> Self {
-        let gate_pass_rate = {
-            let total = snap.stats.gates_passed + snap.stats.gates_failed;
-            if total > 0 {
-                Some(snap.stats.gates_passed as f64 / total as f64)
-            } else {
-                None
-            }
-        };
-        let episode_count = snap.episodes.len();
-        let headlines = compute_headlines(&[]);
-
-        Self {
-            root,
-            episode_count,
-            success_rate: gate_pass_rate,
-            average_cost_usd: None,
-            average_wall_time_ms: None,
-            task_metric_count: 0,
-            haiku_share: None,
-            cache_hit_rate: None,
-            headlines,
-            efficiency_events: Vec::new(),
-            efficiency_trend: Vec::new(),
-            experiments: None,
-            adaptive_thresholds: None,
-            gate_results_page: GateResultsPageData::default(),
-            recent_signals: Vec::new(),
-            cascade_snapshot: None,
-            cascade_snapshot_stamp: FileStamp::default(),
-            experiments_stamp: FileStamp::default(),
-            adaptive_thresholds_stamp: FileStamp::default(),
-            skills: Vec::new(),
-            skills_stamp: FileStamp::default(),
-            provider_health: None,
-            provider_health_stamp: FileStamp::default(),
-            latency_stats: None,
-            knowledge_store: KnowledgeStoreSnapshot::default(),
-            episodes: Vec::new(),
-        }
-    }
-
     pub(super) fn empty(root: PathBuf) -> Self {
         Self::from_records(
             root,

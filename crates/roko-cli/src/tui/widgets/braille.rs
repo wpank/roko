@@ -111,46 +111,6 @@ pub fn braille_spans_gradient(
     spans
 }
 
-/// Render a braille sparkline with min/max value annotations on the edges.
-///
-/// Format: `min_label <sparkline> max_label`
-/// Useful for charts where the data range matters (cost, token rate).
-pub fn braille_spans_annotated(
-    data: &[f64],
-    width: usize,
-    color: Color,
-    format_value: fn(f64) -> String,
-) -> Vec<Span<'static>> {
-    if data.is_empty() || width < 12 {
-        return braille_spans_f64(data, 0.0, width, color);
-    }
-
-    let min_val = data.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_val = data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let cur_val = data.last().copied().unwrap_or(0.0);
-
-    let min_label = format_value(min_val);
-    let cur_label = format_value(cur_val);
-    // Reserve space for labels: "min_label " + sparkline + " cur_label"
-    let label_width = min_label.len() + cur_label.len() + 2;
-    if width <= label_width + 4 {
-        // Not enough room for labels, fall back to plain sparkline
-        return braille_spans_f64(data, max_val, width, color);
-    }
-
-    let spark_width = width - label_width;
-    let mut spans = vec![Span::styled(
-        format!("{min_label} "),
-        Style::default().fg(Theme::TEXT_GHOST),
-    )];
-    spans.extend(braille_spans_f64(data, max_val, spark_width, color));
-    spans.push(Span::styled(
-        format!(" {cur_label}"),
-        Style::default().fg(Theme::TEXT_DIM),
-    ));
-    spans
-}
-
 /// Same as `braille_spans_f64` but accepts `f32` data.
 pub fn braille_spans_f32(data: &[f32], max: f32, width: usize, color: Color) -> Vec<Span<'static>> {
     let f64_data: Vec<f64> = data.iter().map(|&v| v as f64).collect();

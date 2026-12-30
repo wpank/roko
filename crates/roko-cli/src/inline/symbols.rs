@@ -14,10 +14,6 @@ pub const BAR: &str = "│";
 pub const BRANCH: &str = "├";
 /// Last item connector.
 pub const END: &str = "└";
-/// Nested branch under a branch.
-pub const BRANCH_NESTED: &str = "├──";
-/// Nested last item.
-pub const END_NESTED: &str = "└──";
 
 /// Pass / success indicator.
 pub const PASS: &str = "✔";
@@ -45,8 +41,6 @@ pub const PENDING: &str = "○";
 
 /// Collapsed disclosure triangle (right-pointing).
 pub const COLLAPSED: &str = "▸";
-/// Expanded disclosure triangle (down-pointing).
-pub const EXPANDED: &str = "▾";
 
 /// Tool execution indicator.
 pub const TOOL: &str = "⚙";

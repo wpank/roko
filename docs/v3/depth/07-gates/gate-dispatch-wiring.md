@@ -53,28 +53,10 @@ pub struct GateTaskContext {
 }
 ```
 
-Construction from a task definition:
-
-```rust
-impl GateTaskContext {
-    pub fn from_task_def(
-        plan_id: &str,
-        task_def: Option<&TaskDef>,
-    ) -> Option<Self> {
-        let td = task_def?;
-        Some(Self {
-            plan_id: plan_id.to_string(),
-            symbols: td.context.as_ref()
-                .map(|ctx| ctx.symbols.clone())
-                .unwrap_or_default(),
-            acceptance: td.acceptance.clone(),
-            task_description: td.description.clone(),
-            task_title: td.title.clone(),
-            planned_files: td.files.clone(),
-        })
-    }
-}
-```
+Only tests build one now: `GateTaskContext::from_task_def` had no caller once
+the Runner-v2 event loop was deleted, and went on 2026-12-30 (find-57a76c). A
+Graph run's rich gate request carries roko-gate's `GateTaskContextSpec`
+instead (`crates/roko-cli/src/runner/gate_adapter.rs`).
 
 The `symbols` field feeds the `SymbolManifest` for Rung 3. The `acceptance`
 field provides assertions for the `FactCheckGate`. The `task_description`
@@ -141,18 +123,10 @@ Key environment variables injected:
 
 ## 5. Sentinel Rung Values
 
-One sentinel rung value extends the standard 0-6 range:
-
-```rust
-pub const RUNG_PLAN_VERIFY: u32 = 1000;
-```
-
-**RUNG_PLAN_VERIFY (1000)**: Plan-level verification that runs after all
-tasks complete. Validates the entire plan's output rather than individual
-task output. Used by `plan run` to perform final workspace checks.
-
-A second sentinel, `RUNG_MERGE = 1001`, named post-merge regression gates but
-nothing read it, and it was deleted with the merge queue (9205).
+No sentinel rung values extend the standard 0-6 range any more.
+`RUNG_PLAN_VERIFY = 1000` named plan-level verification but nothing read it;
+it was deleted on 2026-12-30 (find-57a76c). `RUNG_MERGE = 1001` named
+post-merge regression gates and went with the merge queue (9205).
 
 ---
 
@@ -428,14 +402,12 @@ cargo check -p roko-cli
 
 | Test | Property |
 |---|---|
-| `gate_task_context_from_task_def` | All fields extracted from TaskDef |
 | `cargo_build_jobs_at_least_one` | Even on single-CPU, returns "1" |
 | `sccache_detection_cached` | Second call returns same value without PATH scan |
 | `fast_mode_requires_one_verify` | 0 or 2 authored verify steps -> error |
 | `focused_mode_overrides_full` | FAST + TASK_VERIFY_ONLY -> GateMode::Focused |
 | `compile_coordinator_shares_semaphore` | Two worktrees in same repo -> same semaphore |
 | `compile_coordinator_isolates_repos` | Two different repos -> different semaphores |
-| `rung_plan_verify_sentinel` | RUNG_PLAN_VERIFY == 1000 |
 | `command_fingerprint_deduplicates` | Identical commands -> same fingerprint hash |
 | `input_snapshot_detects_changes` | File modification -> different fingerprint |
 | `verdict_publisher_increments_sequence` | Each publish -> sequence + 1 |

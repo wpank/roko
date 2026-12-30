@@ -258,20 +258,6 @@ impl DashboardScaffold {
         self.render_page_text(PageId::Trends)
             .unwrap_or_else(|| String::from("<missing trends page>"))
     }
-
-    /// Render the provider health page as plain text.
-    #[must_use]
-    pub fn render_provider_health_page_text(&self) -> String {
-        self.render_page_text(PageId::ProviderHealth)
-            .unwrap_or_else(|| String::from("<missing provider health page>"))
-    }
-
-    /// Render the model comparison page as plain text.
-    #[must_use]
-    pub fn render_model_comparison_page_text(&self) -> String {
-        self.render_page_text(PageId::ModelComparison)
-            .unwrap_or_else(|| String::from("<missing model comparison page>"))
-    }
 }
 
 impl Default for DashboardScaffold {

@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::github_ops::GitHubOps;
 use roko_agent::SafetyLayer;
@@ -13,9 +12,7 @@ use roko_core::config::TimeoutConfig;
 use roko_core::config::schema::RokoConfig;
 use roko_core::defaults::{
     DEFAULT_MAX_AUTO_FIX_ITERATIONS, DEFAULT_PLAN_TIMEOUT_SECS, DEFAULT_RUNNER_CONFIG_MAX_RETRIES,
-    DEFAULT_RUNNER_GATE_CONCURRENCY, DEFAULT_RUNNER_MAX_CONCURRENT_TASKS,
-    DEFAULT_RUNNER_RETRY_BACKOFF_MAX_SECS, DEFAULT_RUNNER_RETRY_BACKOFF_MULTIPLIER_FALLBACK,
-    DEFAULT_RUNNER_RETRY_BACKOFF_SHIFT_CAP, MODEL_FOCUSED,
+    DEFAULT_RUNNER_GATE_CONCURRENCY, DEFAULT_RUNNER_MAX_CONCURRENT_TASKS, MODEL_FOCUSED,
 };
 use roko_fs::RokoLayout;
 
@@ -725,10 +722,6 @@ pub enum RetryAction {
     Replan,
 }
 
-/// Maximum number of replan attempts per task before falling through to
-/// [`RetryAction::Exhausted`].
-pub const MAX_REPLANS_PER_TASK: u32 = 3;
-
 /// Structural self-correction strategies applied when retries are exhausted
 /// and the failure suggests the task decomposition is wrong, not just the
 /// implementation.
@@ -793,35 +786,6 @@ impl ReplanLedger {
             .count() as u32
     }
 
-    /// Check if a specific strategy was already tried for a task.
-    pub fn strategy_tried(
-        &self,
-        plan_id: &str,
-        task_id: &str,
-        strategy: StructuralReplanStrategy,
-    ) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.plan_id == plan_id && e.task_id == task_id && e.strategy == strategy)
-    }
-
-    /// Select the next untried strategy for a task, returning `None` if all
-    /// have been tried or the replan cap is reached.
-    pub fn next_strategy(&self, plan_id: &str, task_id: &str) -> Option<StructuralReplanStrategy> {
-        if self.attempts_for_task(plan_id, task_id) >= MAX_REPLANS_PER_TASK {
-            return None;
-        }
-        let candidates = [
-            StructuralReplanStrategy::ChangeApproach,
-            StructuralReplanStrategy::SplitTask,
-            StructuralReplanStrategy::InsertPrecondition,
-            StructuralReplanStrategy::MergeWithNext,
-        ];
-        candidates
-            .into_iter()
-            .find(|&s| !self.strategy_tried(plan_id, task_id, s))
-    }
-
     /// Record a replan attempt.
     pub fn record(
         &mut self,
@@ -857,76 +821,12 @@ pub struct RetryDecision {
 }
 
 impl RetryDecision {
-    pub fn for_failure(
-        failure_kind: RunnerFailureKind,
-        current_attempt: u32,
-        retry_budget: u32,
-        reason: impl Into<String>,
-    ) -> Self {
-        let current_attempt = current_attempt.max(1);
-        let retryable = failure_kind.is_retryable();
-        let can_retry = retryable && current_attempt <= retry_budget;
-        let action = if can_retry {
-            RetryAction::RetryAfterBackoff
-        } else if retryable {
-            RetryAction::Exhausted
-        } else {
-            RetryAction::NotRetryable
-        };
-        let next_attempt = can_retry.then(|| current_attempt.saturating_add(1));
-        let cooldown_ms = if can_retry {
-            retry_delay(failure_kind, current_attempt).as_millis() as u64
-        } else {
-            0
-        };
-        Self {
-            action,
-            failure_kind,
-            current_attempt,
-            next_attempt,
-            cooldown_ms,
-            retryable,
-            exhausted: retryable && !can_retry,
-            reason: reason.into(),
-        }
-    }
-
     pub const fn should_retry(&self) -> bool {
         matches!(
             self.action,
             RetryAction::RetryAfterBackoff | RetryAction::Replan
         )
     }
-
-    pub const fn terminal_outcome(&self) -> Option<TaskAttemptOutcome> {
-        match self.action {
-            RetryAction::RetryAfterBackoff | RetryAction::Replan => None,
-            RetryAction::Exhausted => Some(TaskAttemptOutcome::Exhausted),
-            RetryAction::NotRetryable => Some(TaskAttemptOutcome::Failed),
-        }
-    }
-
-    pub const fn attempt_status(&self) -> TaskAttemptStatus {
-        match self.action {
-            RetryAction::RetryAfterBackoff | RetryAction::Replan => TaskAttemptStatus::Retrying,
-            RetryAction::Exhausted => TaskAttemptStatus::Exhausted,
-            RetryAction::NotRetryable => TaskAttemptStatus::Failed,
-        }
-    }
-}
-
-pub fn retry_delay(failure_kind: RunnerFailureKind, attempt: u32) -> Duration {
-    let base = failure_kind.retry_cooldown_secs();
-    if base == 0 {
-        return Duration::ZERO;
-    }
-    let multiplier = 1u64
-        .checked_shl(attempt.min(DEFAULT_RUNNER_RETRY_BACKOFF_SHIFT_CAP))
-        .unwrap_or(DEFAULT_RUNNER_RETRY_BACKOFF_MULTIPLIER_FALLBACK);
-    Duration::from_secs(
-        base.saturating_mul(multiplier)
-            .min(DEFAULT_RUNNER_RETRY_BACKOFF_MAX_SECS),
-    )
 }
 
 /// Snapshot/resume decision made before the event loop starts.
@@ -976,13 +876,6 @@ pub struct PlanRunSummary {
     /// Per-task classification details.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskRunSummary>,
-}
-
-/// Detail entry for a blocked or skipped task.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskStatusDetail {
-    pub task_id: String,
-    pub reason: String,
 }
 
 /// Mutually exclusive task outcome category for reporting.
@@ -1072,12 +965,6 @@ pub struct TaskLifecycle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_failure_kind: Option<RunnerFailureKind>,
 }
-
-/// The well-known task ID used for synthetic plan-verification operations.
-///
-/// Plan-verify entries live in `RunnerLifecycleProjection::plan_verification`,
-/// not in the executable `tasks` map, so they never inflate `total_tasks`.
-pub const PLAN_VERIFY_TASK_ID: &str = "plan-verify";
 
 /// Materialized lifecycle projection updated from typed runner events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1689,31 +1576,6 @@ impl RunnerEvent {
         }
     }
 
-    pub fn task_attempt_completed_with_timing(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        outcome: TaskAttemptOutcome,
-        failure_kind: Option<RunnerFailureKind>,
-        phase_durations: TaskPhaseDurations,
-        model: impl Into<String>,
-        provider: impl Into<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            outcome,
-            failure_kind,
-            duration_ms: phase_durations.total_ms(),
-            phase_durations,
-            model: model.into(),
-            provider: provider.into(),
-            prompt_experiment_observation_eligible: true,
-        }
-    }
-
     pub fn task_attempt_cancellation_requested(run_id: &str, attempt: TaskAttemptRef) -> Self {
         let stamp = EventStamp::now();
         Self::TaskAttemptCancellationRequested {
@@ -1752,27 +1614,6 @@ impl RunnerEvent {
         }
     }
 
-    pub fn timeout_salvaged_to_gate(
-        run_id: &str,
-        timeout: TimeoutEvent,
-        phase_durations: TaskPhaseDurations,
-        agent_snapshot: TimeoutAgentSnapshot,
-        input_fingerprint: String,
-        changed_paths: usize,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TimeoutSalvagedToGate {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            timeout,
-            phase_durations,
-            agent_snapshot,
-            input_fingerprint,
-            changed_paths,
-        }
-    }
-
     pub fn agent_dispatch_started(
         run_id: &str,
         attempt: TaskAttemptRef,
@@ -1789,30 +1630,6 @@ impl RunnerEvent {
             agent_id: agent_id.to_string(),
             role: role.to_string(),
             requested_model: requested_model.to_string(),
-        }
-    }
-
-    pub fn agent_dispatch_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        agent_id: &str,
-        outcome: AgentDispatchOutcome,
-        model: Option<String>,
-        pid: Option<u32>,
-        message: Option<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::AgentDispatchCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            agent_id: agent_id.to_string(),
-            outcome,
-            provider: None,
-            model,
-            pid,
-            message,
         }
     }
 
@@ -1902,29 +1719,6 @@ impl RunnerEvent {
             knowledge_ids: diagnostics.knowledge_ids,
             playbook_ids: diagnostics.playbook_ids,
             experiment_assignments: diagnostics.experiment_assignments,
-        }
-    }
-
-    pub fn merge_backend_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        completion: &GateCompletion,
-        branch_name: Option<String>,
-        conflict_paths: Vec<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::MergeBackendCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            branch_name,
-            passed: completion.passed,
-            failure_kind: completion.failure_kind,
-            duration_ms: completion.duration_ms,
-            output: completion.output.clone(),
-            conflict_paths,
-            verdicts: completion.verdicts.clone(),
         }
     }
 
@@ -2450,19 +2244,6 @@ impl RunConfig {
         Arc::new(Mutex::new(roko_daimon::DaimonState::load_or_new(
             crate::config_helpers::daimon_state_path(workdir.as_ref()),
         )))
-    }
-
-    /// Load Daimon state and apply the configured strategy-space definition.
-    #[must_use]
-    pub fn daimon_state_with_strategy(
-        workdir: impl AsRef<Path>,
-        strategy_space: roko_daimon::StrategySpaceDefinition,
-    ) -> Arc<Mutex<roko_daimon::DaimonState>> {
-        let mut state = roko_daimon::DaimonState::load_or_new(
-            crate::config_helpers::daimon_state_path(workdir.as_ref()),
-        );
-        let _ = state.configure_strategy_space(strategy_space);
-        Arc::new(Mutex::new(state))
     }
 
     /// Build a run's config from the effective project config.

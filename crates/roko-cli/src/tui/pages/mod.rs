@@ -293,12 +293,6 @@ impl PageRegistry {
         }
     }
 
-    /// Build a registry from the dashboard scaffold.
-    #[must_use]
-    pub fn from_dashboard(dashboard: &DashboardScaffold) -> Self {
-        Self::new(dashboard.pages().into_iter().cloned())
-    }
-
     /// Number of registered pages.
     #[must_use]
     pub fn len(&self) -> usize {

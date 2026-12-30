@@ -295,12 +295,6 @@ impl FeedbackFacade {
         self
     }
 
-    /// Number of registered sinks.
-    #[must_use]
-    pub fn sink_count(&self) -> usize {
-        self.sinks.len()
-    }
-
     /// Fan an event out to every interested sink.
     ///
     /// Errors are caught per-sink and counted. The function returns

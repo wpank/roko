@@ -374,17 +374,6 @@ pub fn append_jsonl(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-/// Append replayable high-frequency JSONL without an fsync per record.
-/// Durable lifecycle/usage/terminal events must continue to use
-/// [`append_jsonl`].
-pub fn append_jsonl_relaxed(path: &Path, value: &impl Serialize) -> Result<()> {
-    let line = serialized_jsonl(value)?;
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
-    roko_fs::log_rotation::append_jsonl_line_relaxed_sync(path, &line, max_mb)
-        .with_context(|| format!("appending relaxed record to {}", path.display()))?;
-    Ok(())
-}
-
 fn serialized_jsonl(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut line = serde_json::to_vec(value).context("serializing JSONL value")?;
     line.push(b'\n');

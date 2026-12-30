@@ -335,15 +335,6 @@ impl ModelChoice {
     }
 }
 
-// Compatibility shorthand expected by [`super::RunnerDispatchPlan`].
-impl ModelChoice {
-    /// Reuse the public `forced` flag exposed via the dispatcher facade.
-    #[must_use]
-    pub fn is_forced(&self) -> bool {
-        self.forced()
-    }
-}
-
 // ─── Router ────────────────────────────────────────────────────────────
 
 /// Thin facade over [`CascadeRouter`] that applies the override / hint /

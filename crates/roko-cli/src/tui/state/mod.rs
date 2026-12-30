@@ -1038,8 +1038,6 @@ pub const MAX_TOKEN_SAMPLES: usize = 600;
 pub const MAX_GATE_LINES: usize = 2_000;
 /// Maximum CPU/memory history samples for sparklines.
 pub const MAX_METRIC_HISTORY: usize = 60;
-/// Maximum notification history entries.
-pub const MAX_NOTIFICATION_HISTORY: usize = 200;
 
 /// Tracks evictions from bounded collections for observability.
 #[derive(Debug, Clone, Default)]
@@ -2877,11 +2875,6 @@ impl TuiModel {
         self.state.update_from_dashboard_snapshot(snap);
     }
 
-    /// Apply a pull-mode `DashboardData` to the unified model.
-    pub fn apply_dashboard_data(&mut self, data: &DashboardData) {
-        self.state.update_from_snapshot(data);
-    }
-
     /// Whether the inspect data cache should be refreshed (5-second cadence).
     #[must_use]
     pub fn inspect_needs_refresh(&self) -> bool {
@@ -3941,12 +3934,6 @@ impl TuiState {
             Tab::Learning => self.learning_sub_tab = idx,
             Tab::Providers => self.providers_sub_tab = idx,
         }
-    }
-
-    /// Return the current filter text.
-    #[must_use]
-    pub fn filter_ref(&self) -> &str {
-        &self.filter
     }
 
     /// Return the display label for the active text input mode.

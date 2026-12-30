@@ -85,9 +85,6 @@ impl LevelFilter {
     }
 }
 
-/// Backward-compatible alias used by the renderer.
-pub type HistoryEntry = NotificationRecord;
-
 /// Render the notification history modal.
 ///
 /// Centered ~75x70 rectangle with a scrollable list of past notifications,

@@ -51,15 +51,6 @@ impl EpisodeSink {
         }
     }
 
-    /// Wrap an existing logger (lets tests share state).
-    #[must_use]
-    pub fn from_logger(logger: Arc<EpisodeLogger>) -> Self {
-        Self {
-            log: EpisodeLog::Shared(logger),
-            hdc_fingerprint: false,
-        }
-    }
-
     /// Construct a sink writing each episode to its attempt's own run,
     /// `<runs_dir>/<run_id>/episodes.jsonl` beside the run's attempt log,
     /// never to `.roko/episodes.jsonl`. A frozen run's episodes are telemetry

@@ -32,7 +32,6 @@ import type {
   WirePlanDetail,
   WirePlanTasks,
 } from '@/api/contracts';
-import { queryKeys } from '@/api/queries';
 import { runClock, runSpentUsd } from '@/lib/runReadings';
 import { applyEvent, fromSnapshot, initialRunState } from '@/lib/runState';
 import type { RunState } from '@/lib/runState';
@@ -67,7 +66,7 @@ async function renderRun(run: RunState) {
     { path: '/api/status', body: { workdir: '/work/greeting', git_branch: 'main' } },
   ]);
   // The cap comes from the plan detail's last run alone: the plan has no budget of its own.
-  renderPlanPage(DETAIL, TASKS, [], { seed: [[queryKeys.planCosts(DETAIL.id), null]] });
+  renderPlanPage(DETAIL, TASKS, []);
   act(() => setStore(run));
   await waitFor(() => expect(label('spent')).toContain(' of '));
 }

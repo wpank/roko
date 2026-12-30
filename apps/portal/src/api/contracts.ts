@@ -545,10 +545,15 @@ export interface WireCheckpointRun {
 
 /** Response body from GET /api/plans/{id}: the plan's summary, with its last run and the run a resume would continue. */
 export interface WirePlanDetail extends WirePlanSummary {
-  /** The plan's last run when a resume would continue it, else null (gap-b78706); absent on older servers. */
-  resumable_run?: WireCheckpointRun | null;
-  /** The plan's last run, whatever became of it, else null (gap-6d2dd2); absent on older servers. */
-  last_run?: WireCheckpointRun | null;
+  /** The plan's last run when a resume would continue it, else null (gap-b78706). */
+  resumable_run: WireCheckpointRun | null;
+  /** The plan's last run, whatever became of it, else null (gap-6d2dd2). */
+  last_run: WireCheckpointRun | null;
+  /**
+   * What a run of the plan may spend when its request sets no cap: the workspace's `[budget] max_plan_usd`, or null
+   * when it sets none (PORTAL-14).
+   */
+  plan_cap_usd: number | null;
 }
 
 // ---------------------------------------------------------------------------

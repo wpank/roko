@@ -165,10 +165,12 @@ pub(super) async fn get_plan(
         }),
         carried_ms,
     });
+    let plan_cap_usd = f64::from(state.load_roko_config().budget.max_plan_usd);
     Ok(Json(PlanDetailDto {
         row: PlanSummaryRow::from(dto),
         resumable_run,
         last_run,
+        plan_cap_usd: (plan_cap_usd > 0.0).then_some(plan_cap_usd),
     }))
 }
 
@@ -449,7 +451,6 @@ pub(super) async fn plan_costs(
         "plan_id": id,
         "plan_spent": total_cost,
         "plan_budget": budget_enabled.then_some(budget_limit_usd),
-        "task_costs": tasks,
         "provider_health": provider_health,
         "total_cost_usd": total_cost,
         "total_input_tokens": total_input,

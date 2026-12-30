@@ -48,7 +48,6 @@ export const queryKeys = {
   /** A run's summary as it stood when `stamp` was current: a run's index is complete only once the run ends. */
   runSummary: (runId: string, stamp: string) => ['runs', runId, 'summary', stamp] as const,
   runDiff: (runId: string) => ['runs', runId, 'diff'] as const,
-  planCosts: (id: string) => ['plans', id, 'costs'] as const,
   runFacts: (id: string, stamp: string) => ['plans', id, 'run-facts', stamp] as const,
   workspace: ['workspace'] as const,
 };
@@ -123,25 +122,6 @@ export function useValidation(id: string | undefined) {
     queryFn: () =>
       api.post<WireValidation>(`/api/plans/${encodeURIComponent(id!)}/validate`),
     enabled: Boolean(id),
-  });
-}
-
-/** A plan's spending cap in USD (`[budget] max_plan_usd`), or null when it has none or the server does not say. */
-export function usePlanCap(id: string | undefined) {
-  return useQuery<number | null>({
-    queryKey: queryKeys.planCosts(id ?? ''),
-    queryFn: async () => {
-      try {
-        const costs = await api.get<{ plan_budget?: number; budget?: { enabled?: boolean } }>(
-          `/api/plans/${encodeURIComponent(id!)}/costs`,
-        );
-        return costs.budget?.enabled === false || !costs.plan_budget ? null : costs.plan_budget;
-      } catch {
-        return null;
-      }
-    },
-    enabled: Boolean(id),
-    staleTime: 60_000,
   });
 }
 
@@ -257,7 +237,10 @@ export function useTaskDiff(id: string, taskId: string, enabled = true) {
 
 /** What the plan's detail says of its run that only the run's request and roko serve know. */
 export interface RunFacts {
-  /** What the run may spend: the cap its request set (gap-acfe4b), or null when it named none. */
+  /**
+   * What the run may spend: the cap its request set (gap-acfe4b), else the plan's budget (`[budget] max_plan_usd`,
+   * PORTAL-14), or null when neither is set.
+   */
   capUsd: number | null;
   /** When roko accepted the run, in ms (gap-c1726f), or null when serve doesn't say. */
   startedAtMs: number | null;
@@ -267,14 +250,14 @@ function fetchRunFacts(id: string): Promise<RunFacts> {
   return fetchPlanDetail(id).then((detail) => {
     const started = detail.last_run?.started_at ? Date.parse(detail.last_run.started_at) : Number.NaN;
     return {
-      capUsd: detail.last_run?.max_usd ?? null,
+      capUsd: detail.last_run?.max_usd ?? detail.plan_cap_usd,
       startedAtMs: Number.isFinite(started) ? started : null,
     };
   });
 }
 
 /**
- * What the plan's detail names of its run (`last_run.max_usd` and `last_run.started_at`). `stamp` changes when the
+ * What the plan's detail names of its run (its caps and `last_run.started_at`). `stamp` changes when the
  * run starts and ends, so it is read then; while the run is `live` and the detail doesn't name its start yet (the
  * run's checkpoint comes a moment after it starts), it is read again every 5 s.
  */

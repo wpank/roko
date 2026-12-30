@@ -77,7 +77,6 @@ function pane(selected: string | null) {
       seed: [
         [queryKeys.planTasks('hello'), PLAN_TASKS],
         [queryKeys.validation('hello'), { valid: true, errors: [], warnings: [], diagnostics: [] }],
-        [queryKeys.planCosts('hello'), 3],
       ],
     },
   );

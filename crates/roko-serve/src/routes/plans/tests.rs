@@ -1486,9 +1486,9 @@ async fn plan_costs_reports_projection_and_budget_status() {
 
     assert_eq!(payload["total_cost_usd"], 0.25);
     assert_eq!(payload["plan_spent"], 0.25);
-    assert_eq!(payload["task_costs"][0]["spent"], 0.25);
-    assert!((payload["task_costs"][0]["budget"].as_f64().unwrap() - 0.2).abs() < 1e-6);
-    assert_eq!(payload["task_costs"][0]["budget_exhausted"], true);
+    assert_eq!(payload["tasks"][0]["spent"], 0.25);
+    assert!((payload["tasks"][0]["budget"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+    assert_eq!(payload["tasks"][0]["budget_exhausted"], true);
     assert_eq!(payload["provider_health"][0]["id"], "anthropic");
     assert_eq!(payload["projection"]["tasks_completed"], 1);
     assert_eq!(payload["projection"]["tasks_remaining"], 1);
@@ -1568,7 +1568,7 @@ async fn plan_costs_counts_generation_spend_in_the_total_but_not_as_a_task() {
         "only T1 is a completed task: {payload}"
     );
     assert_eq!(payload["projection"]["tasks_remaining"], 1);
-    let task_ids = payload["task_costs"]
+    let task_ids = payload["tasks"]
         .as_array()
         .expect("task costs")
         .iter()
@@ -4483,6 +4483,29 @@ async fn a_resumed_runs_last_run_says_what_its_earlier_parts_ran() {
     runs.insert("greeting".to_string(), Run::Plan(hold("serve-4", true)));
     drop(runs);
     assert_eq!(carried().await, Value::Null);
+}
+
+/// PORTAL-14: `GET /api/plans/{id}` names what a run of the plan may spend
+/// when its request sets no cap, the workspace's `[budget] max_plan_usd`, as
+/// `plan_cap_usd`, so a host measures SPENT against it from the reply that
+/// names the run's own cap; null when the workspace sets none.
+#[tokio::test]
+async fn plan_detail_names_the_workspaces_plan_cap() {
+    let (_dir, state) = test_state_with_runtime(Arc::new(GoldenPlanRuntime));
+    let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+    assert_eq!(
+        detail.get("plan_cap_usd"),
+        Some(&Value::Null),
+        "no plan cap set: {detail}"
+    );
+
+    let mut config = (*state.load_roko_config()).clone();
+    config.budget.max_plan_usd = 3.0;
+    state.roko_config.store(Arc::new(config));
+    let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+    assert_eq!(detail["plan_cap_usd"], 3.0, "{detail}");
 }
 
 // ── Shutdown (ASYNC-01) ──────────────────────────────────────────────

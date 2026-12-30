@@ -1,6 +1,6 @@
 /**
  * plan.tsx — render a plan's page (PlanPage) in a jsdom test, with the server's answers a page needs seeded: its
- * tasks, its validation, the project's checks and its cap.
+ * tasks, its validation and the project's checks.
  */
 
 import type { WireDashboardEvent, WirePlanSummary, WirePlanTasks, WireValidation } from '@/api/contracts';
@@ -48,7 +48,8 @@ export function planTasks(planId: string, tasks: ReadonlyArray<readonly [string,
 
 /**
  * Render `plan`'s page with `events` folded into the store. `seed` adds or replaces answers; by default the plan
- * is valid, its tasks run the project's `compile` rung (unless `tasks` names its own) and the cap is $3.00.
+ * is valid and its tasks run the project's `compile` rung (unless `tasks` names its own). Its caps come with its
+ * detail (`GET /api/plans/{id}`), which a test stubs or seeds as run facts.
  */
 export function renderPlanPage(
   plan: WirePlanSummary,
@@ -68,7 +69,6 @@ export function renderPlanPage(
       seed: [
         [queryKeys.planTasks(plan.id), { workspace_rung_names: ['compile'], ...tasks }],
         [queryKeys.validation(plan.id), VALID],
-        [queryKeys.planCosts(plan.id), 3],
         ...(opts.seed ?? []),
       ],
     },

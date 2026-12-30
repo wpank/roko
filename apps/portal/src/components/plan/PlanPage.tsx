@@ -20,7 +20,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { WirePlanDiff, WirePlanSummary } from '@/api/contracts';
 import {
   queryKeys,
-  usePlanCap,
   usePlanDetail,
   useRunFacts,
   usePlanTasks,
@@ -90,7 +89,6 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
     () => (tasksData?.workspace_rungs === false ? [] : (tasksData?.workspace_rung_names ?? [])),
     [tasksData],
   );
-  const { data: capUsd } = usePlanCap(plan.id);
   const { data: validation } = useValidation(plan.id);
   const problems = validationCounts(validation);
   // The plan's problems in words, one line each (gap-6c4d24).
@@ -100,8 +98,8 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
   );
 
   const running = run.plans[plan.id]?.phase === 'running';
-  // What only the plan's detail names of its run (gap-acfe4b, gap-c1726f): the cap its request set, which SPENT
-  // counts against before the plan's budget, and when roko accepted it, which TIME counts from.
+  // What only the plan's detail names of its run (gap-acfe4b, gap-c1726f, PORTAL-14): the cap SPENT counts against,
+  // its request's else the plan's budget, and when roko accepted it, which TIME counts from.
   const { data: runFacts } = useRunFacts(plan.id, running, runFactsStamp(run, plan.id));
   // The plan ended but its run hasn't: revise and run again wait for it, and the clock ticks so they come back.
   const finishing = runFinishing(run, plan.id, Date.now());
@@ -114,12 +112,12 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
         run,
         rungs,
         planChecks: tasksData?.plan_checks?.length ?? 0,
-        capUsd: runFacts?.capUsd ?? capUsd ?? null,
+        capUsd: runFacts?.capUsd ?? null,
         runStartedMs: runFacts?.startedAtMs ?? null,
         nowMs,
         problems: problemLines,
       }),
-    [plan, tasksData, rungs, run, runFacts, capUsd, nowMs, problemLines],
+    [plan, tasksData, rungs, run, runFacts, nowMs, problemLines],
   );
   const cantRun = card.state === 'cant-run';
   const primary = usePrimaryAction(plan.id, { onError: onRequestError });

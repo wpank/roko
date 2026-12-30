@@ -166,7 +166,24 @@ def parse(path: Path):
     return meta, m.group(2)
 
 
-def load(root_key: str):
+# The top-level `status = "…"` line work.py writes. `load(open_only=True)` trusts it when it is the front matter's one
+# line that sets a `status` key; any other front matter is parsed and judged by its TOML.
+STATUS_KEY = re.compile(r"""^\s*["']?status["']?\s*=.*$""", re.M)
+STATUS_LINE = re.compile(r'status = "([a-z_]+)"')
+
+
+def may_be_open(text: str) -> bool:
+    """False only for an item file whose front matter's one `status` line names a status that is not open."""
+    m = re.match(r"\+\+\+\n(.*?)\n\+\+\+", text, re.S)
+    keys = STATUS_KEY.findall(m.group(1)) if m else []
+    s = STATUS_LINE.fullmatch(keys[0]) if len(keys) == 1 else None
+    return not s or s.group(1) in OPEN
+
+
+def load(root_key: str, open_only: bool = False):
+    """(the items of a root, the files that do not parse). `open_only` returns only the open items, wherever they
+    lie, and leaves the TOML of every file `may_be_open` rules out unparsed: claim and next need nothing else, and
+    parsing all ~3,000 item files cost them most of a second (PERF-03)."""
     items, errors = [], []
     for sub in ITEM_DIRS:
         d = ROOTS[root_key] / sub
@@ -176,9 +193,13 @@ def load(root_key: str):
             if p.name.startswith("_"):
                 continue
             try:
+                if open_only and not may_be_open(p.read_text()):
+                    continue
                 meta, body = parse(p)
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{p.relative_to(REPO)}: {e}")
+                continue
+            if open_only and str(meta.get("status")) not in OPEN:
                 continue
             meta["_path"] = p
             meta["_body"] = body
@@ -895,64 +916,184 @@ WORKTREE_SKIP = re.compile(r"^work/|(?:^|/)(?:target|node_modules)(?:/|$)")
 # How long one worktree's `git status` may take (bug-54880c): after the 2026-10-26 reboot, git blocked for minutes on
 # a stale fsmonitor socket in other sessions' worktrees, and every `next` and `claim` waited for it.
 WORKTREE_STATUS_TIMEOUT_S = float(os.environ.get("WORK_GIT_STATUS_TIMEOUT_S") or 10)
+# `next` asks the worktrees about the files of this many candidates at a time, or of 4 × --n when that is more
+# (PERF-01): each path in a pathspec slows every worktree's git status down (all ~400 candidate paths at once cost more
+# than no pathspec), and each further round costs a git call per worktree again.
+SCAN_AHEAD = 16
 
 
-def worktree_status(path: Path, timeout: float | None = None) -> list[str] | None:
-    """The uncommitted and untracked files of the worktree at `path`, or None when git does not answer within
-    `timeout` seconds (default WORKTREE_STATUS_TIMEOUT_S; the stuck git is killed). Read-only: git takes none of its
-    optional locks, so it writes no index, and asks no fsmonitor daemon."""
+def scan_git(path: Path, *args: str, timeout: float | None = None, **kw) -> subprocess.CompletedProcess:
+    """Run git in the worktree at `path`, read-only: it takes none of its optional locks, so it writes no index, and
+    asks no fsmonitor daemon, and it reads every pathspec as a literal path. A stuck git is killed after `timeout`
+    seconds (default WORKTREE_STATUS_TIMEOUT_S), raising TimeoutExpired."""
+    return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(path), *args],
+                          env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"}, text=True,
+                          timeout=WORKTREE_STATUS_TIMEOUT_S if timeout is None else timeout, **kw)
+
+
+def worktree_status(path: Path, timeout: float | None = None, pathspec: list | None = None) -> list[str] | None:
+    """The changed and untracked files of the worktree at `path` (those `pathspec` matches, when given) as `git
+    status --porcelain` writes them, "XY path" with X the index's letter, or None when git does not answer in time."""
+    if pathspec is not None and not pathspec:
+        return []  # git would take no pathspec for every file
     try:
-        status = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(path),
-                                 "status", "--porcelain", "-z", "--no-renames"], capture_output=True, text=True,
-                                timeout=WORKTREE_STATUS_TIMEOUT_S if timeout is None else timeout).stdout
+        status = scan_git(path, "status", "--porcelain", "-z", "--no-renames", *(["--", *pathspec] if pathspec else []),
+                          timeout=timeout, capture_output=True).stdout
     except subprocess.TimeoutExpired:
         return None
-    return [e[3:].rstrip("/") for e in status.split("\0") if len(e) > 3]
+    return [e for e in status.split("\0") if len(e) > 3]
 
 
-def worktree_changes(unknown: list | None = None) -> dict[str, str]:
-    """{path: "<worktree> (<branch>)"} for the files the repo's other worktrees are changing (gap-d1f787): each
+def path_dirs(path: str) -> tuple[list[str], bool]:
+    """The directories above `path` that git can be asked about, shallowest first, and whether `path` itself can be.
+    Git names only paths inside the repo with no empty, `.` or `..` part, so for `../x` or `a/../b` only the
+    directories before such a part can be an entry that `overlaps()` matches, and git refuses `../x` outright."""
+    parts = path.split("/")
+    ok = next((i for i, part in enumerate(parts) if part in ("", ".", "..")), len(parts))
+    return ["/".join(parts[:k]) for k in range(1, min(ok, len(parts) - 1) + 1)], ok == len(parts)
+
+
+def dir_or_absent(path: Path) -> bool:
+    """Whether a directory, or nothing, is at `path` (not following a symlink: git reads one as a file)."""
+    return not os.path.lexists(path) or (os.path.isdir(path) and not os.path.islink(path))
+
+
+def scan_pathspec(paths, plain, head) -> list[str]:
+    """The pathspec with which a worktree's `git status` names, at, under and above each of `paths`, what a full
+    status names there. A plain directory (`plain`) is never an entry, and git walks through it alike with a pathspec
+    or without. Any other directory above a path can be an entry itself (`newdir/` for an untracked directory) or
+    change the walk: given a path below an untracked directory, git looks inside and names only what matches, so a
+    path not created yet would look free. So the shallowest such directory takes the path's place, whole. A path git
+    cannot be asked about (`path_dirs`) is asked about through the deepest directory above it that git can, and an
+    item the worktree's HEAD has nothing at (`head`) gives way to its directory, so that each item holds a file from
+    HEAD for worktree_files to see deleted. An item inside another is left out."""
+    spec = set()
+    for p in paths:
+        dirs, whole = path_dirs(p)
+        top = next((d for d in dirs if d not in plain), p if whole else (dirs[-1] if dirs else None))
+        if top and top not in head and "/" in top:
+            top = top.rsplit("/", 1)[0]
+        if top:
+            spec.add(top)
+    return sorted(s for s in spec if not any(s.startswith(o + "/") for o in spec))
+
+
+def worktree_files(path: Path, paths=None, head=None) -> list[str] | None:
+    """What a full `git status` of the worktree at `path` names at, under or above one of `paths` (everything when
+    `paths` is None), or None when git does not answer in time. `head` holds the type, in the worktree's HEAD, of each
+    of `paths` and the directories above them (head_paths). A directory is plain where HEAD has a tree and the disk a
+    directory or nothing, unless the index has dropped every file in it, and then each HEAD file under it is a staged
+    deletion: so a staged deletion in the answer sends the worktree a full status, slower but never different."""
+    if paths is None:
+        entries = worktree_status(path)
+    else:
+        head = head or {}
+        dirs = {d for p in paths for d in path_dirs(p)[0]}
+        plain = {d for d in dirs if head.get(d) == "tree" and dir_or_absent(path / d)}
+        entries = worktree_status(path, pathspec=scan_pathspec(paths, plain, head))
+        if entries and any(e.startswith("D") for e in entries):
+            entries = worktree_status(path)
+    return None if entries is None else [e[3:].rstrip("/") for e in entries]
+
+
+def head_paths(commits, paths) -> dict[str, dict[str, str]]:
+    """{commit: {path: "tree", "blob" or "commit"}} for those of `paths` in each commit, from one `git cat-file
+    --batch-check` in this checkout (the worktrees share its object store). A path git does not answer about counts
+    as absent, which only widens a pathspec."""
+    pairs = [(c, p) for c in sorted(commits) for p in paths]
+    out = subprocess.run(["git", "cat-file", "--batch-check=%(objecttype)", "--buffer"], cwd=REPO, capture_output=True,
+                         text=True, input="".join(f"{c}:{p}\n" for c, p in pairs)).stdout.splitlines()
+    found = defaultdict(dict)
+    for (c, p), kind in zip(pairs, out):
+        if kind in ("tree", "blob", "commit"):
+            found[c][p] = kind
+    return found
+
+
+class WorktreeScan:
+    """The files the repo's other worktrees are changing (gap-d1f787), as {path: "<worktree> (<branch>)"}: each
     worktree's commits since its merge-base with this checkout's HEAD, plus its uncommitted and untracked files. The
     main checkout's commits are the trunk, so only its uncommitted files count. Files under work/ (items and views)
-    and build output are left out. Read-only: it runs git diff and status in each worktree, several at a time.
+    and build output are left out. Read-only: git diff and cat-file here, git status in each worktree, several
+    worktrees at a time.
 
-    A worktree whose `git status` times out (bug-54880c) still counts its commits, but its uncommitted files are
-    unknown, not clean: it is named on stderr, and its label is appended to `unknown` when given."""
-    from concurrent.futures import ThreadPoolExecutor
+    A full status of every worktree cost 11 of a claim's 12 s (PERF-01), so `changes(paths)` asks each worktree only
+    about the paths its caller will test, and keeps what it found; the caller may ask about more later (`covers`).
+    For every path asked about, the files at, under or above it are the full scan's (`changes()`), with the same
+    labels in the same order, which is all `overlaps()` and the callers read (worktree_files).
 
-    me, main, head = REPO.resolve(), main_root().resolve(), git("rev-parse", "HEAD").strip()
-    # One call finds the branches with commits this checkout lacks; only their worktrees need a diff.
-    unmerged = set(git("for-each-ref", f"--no-merged={head}", "--format=%(refname)", "refs/heads").split()) if head else set()
-    entries = []
-    for block in git("worktree", "list", "--porcelain").strip().split("\n\n"):
-        w = dict(ln.partition(" ")[::2] for ln in block.splitlines())
-        if w.get("worktree"):
-            entries.append(w)
+    A worktree whose git does not answer within WORKTREE_STATUS_TIMEOUT_S (bug-54880c) still counts its commits, but
+    its uncommitted files are unknown, not clean: it is named on stderr, its label is appended to `unknown`, and it is
+    not asked again."""
 
-    def scan(w):
-        path = Path(w["worktree"])
-        if not path.is_dir() or path.resolve() == me:
-            return w, set(), True
-        files = set()
-        if path.resolve() != main and head and w.get("HEAD") and (w.get("branch") in unmerged or "detached" in w):
-            files.update(git("diff", "--name-only", f"{head}...{w['HEAD']}").splitlines())  # since the merge-base
-        status = worktree_status(path)
-        files.update(status or ())
-        return w, {f for f in files if f and not WORKTREE_SKIP.search(f)}, status is not None
+    def __init__(self, unknown: list | None = None):
+        me, main, self.head = REPO.resolve(), main_root().resolve(), git("rev-parse", "HEAD").strip()
+        # One call finds the branches with commits this checkout lacks; only their worktrees need a diff.
+        unmerged = set(git("for-each-ref", f"--no-merged={self.head}", "--format=%(refname)",
+                           "refs/heads").split()) if self.head else set()
+        self.worktrees = []  # (path, label, HEAD, whether its commits since the merge-base count)
+        for block in git("worktree", "list", "--porcelain").strip().split("\n\n"):
+            w = dict(ln.partition(" ")[::2] for ln in block.splitlines())
+            path = Path(w.get("worktree") or "")
+            if not w.get("worktree") or not path.is_dir() or path.resolve() == me:
+                continue
+            label = f"{path.name} ({w.get('branch', '').removeprefix('refs/heads/') or 'detached'})"
+            ahead = bool(path.resolve() != main and self.head and w.get("HEAD")
+                         and (w.get("branch") in unmerged or "detached" in w))
+            self.worktrees.append((path, label, w.get("HEAD"), ahead))
+        self.unknown, self.found, self.lost = unknown, [set() for _ in self.worktrees], set()
+        self.asked, self.everything, self.busy = set(), False, None
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        scanned = list(pool.map(scan, entries))
-    busy = {}
-    for w, files, checked in scanned:
-        label = f"{Path(w['worktree']).name} ({w.get('branch', '').removeprefix('refs/heads/') or 'detached'})"
-        if not checked:
-            print(f"worktree {label} at {w['worktree']}: unknown (git status timed out after "
-                  f"{WORKTREE_STATUS_TIMEOUT_S:g}s); its uncommitted files are not checked", file=sys.stderr)
-            if unknown is not None:
-                unknown.append(label)
-        for f in sorted(files):
-            busy.setdefault(f, label)
-    return busy
+    def covers(self, paths) -> bool:
+        """Whether every worktree has been asked about all of `paths`."""
+        return self.everything or set(paths) <= self.asked
+
+    def changes(self, paths=None) -> dict[str, str]:
+        """Ask each worktree about those of `paths` it has not been asked about (about everything when None; the first
+        call also reads the branches' commits), and return every file found so far."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        if self.busy is not None and (self.everything or (paths is not None and self.covers(paths))):
+            return self.busy
+        new = None if paths is None else sorted(set(paths) - self.asked)
+        first = self.busy is None
+        # What each worktree's HEAD has at the new paths and the directories above them (what git can be asked about).
+        known = set()
+        for p in new or ():
+            dirs, whole = path_dirs(p)
+            known.update(dirs, [p] if whole else [])
+        heads = head_paths({h for _, _, h, _ in self.worktrees if h}, sorted(known)) if known else {}
+
+        def scan(k):
+            path, _, head, ahead = self.worktrees[k]
+            # Its commits since the merge-base, read once.
+            files = git("diff", "--name-only", f"{self.head}...{head}").splitlines() if first and ahead else []
+            return files, [] if k in self.lost else worktree_files(path, new, heads.get(head, {}))
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            scanned = list(pool.map(scan, range(len(self.worktrees))))
+        for k, (files, status) in enumerate(scanned):
+            path, label, _, _ = self.worktrees[k]
+            if status is None:
+                self.lost.add(k)
+                print(f"worktree {label} at {path}: unknown (git status timed out after "
+                      f"{WORKTREE_STATUS_TIMEOUT_S:g}s); its uncommitted files are not checked", file=sys.stderr)
+                if self.unknown is not None:
+                    self.unknown.append(label)
+            self.found[k].update(f for f in [*files, *(status or ())] if f and not WORKTREE_SKIP.search(f))
+        self.everything = self.everything or paths is None
+        self.asked.update(new or ())
+        self.busy = {}
+        for (_, label, _, _), files in zip(self.worktrees, self.found):
+            for f in sorted(files):
+                self.busy.setdefault(f, label)
+        return self.busy
+
+
+def worktree_changes(unknown: list | None = None, paths=None) -> dict[str, str]:
+    """WorktreeScan(unknown).changes(paths): every file the other worktrees are changing, or, when `paths` is given,
+    at least those at, under or above one of them ({} without asking git when `paths` is empty)."""
+    return WorktreeScan(unknown).changes(paths) if paths is None or paths else {}
 
 
 def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None = None, claims=None, worktrees=None,
@@ -961,15 +1102,16 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
 
     Skips: claimed items (live claims), items on hold, unverified items, decisions/questions (they need a human), items whose
     depends_on are still open, items larger than max_size, items whose footprint overlaps a claimed item or an
-    item already picked, and items anchored on a file another worktree is changing (`worktrees`, from
-    worktree_changes() unless given; {} turns it off). Returns (picked, skipped_reasons); `details`, when given,
-    receives one dict per item skipped for a worktree.
+    item already picked, and items anchored on a file another worktree is changing (`worktrees`, as from
+    worktree_changes(); {} turns it off, and when it is None a WorktreeScan asks the worktrees about the candidates'
+    files as the loop reaches them, a batch at a time: SCAN_AHEAD). Returns (picked, skipped_reasons); `details`,
+    when given, receives one dict per item skipped for a worktree.
 
     `lane` picks only that lane, and `mix` ({lane: quota}) fills each lane's quota in priority order. In both, a lane
     takes no more than its `max` in work/lanes.toml, nor its pool more than the pool's cap, counting live claims.
     `among` (a set of ids) limits the candidates; dependencies are still judged on all of `items`."""
     claims = load_claims() if claims is None else claims
-    worktrees = worktree_changes() if worktrees is None else worktrees
+    scan, worktrees = (WorktreeScan(), {}) if worktrees is None else (None, worktrees)
     by_id = {i["id"]: i for i in items}
     # A claim on an item that has since closed holds nothing back (next no longer prunes it; `claims --prune` does).
     live = {k: c for k, c in claims.items() if not c["stale"] and by_id.get(k, {}).get("status") in OPEN}
@@ -988,7 +1130,8 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
              and (goal is None or i.get("goal") == goal) and (quota is None or item_lane(i) in quota)
              and (among is None or i["id"] in among)]
     picked, skipped = [], Counter()
-    for it in sorted(cands, key=lambda i: pick_key(i, order, tuple(lanes.get("milestones") or ()))):
+    ranked = sorted(cands, key=lambda i: pick_key(i, order, tuple(lanes.get("milestones") or ())))
+    for pos, it in enumerate(ranked):
         if len(picked) >= n:
             break
         if quota:
@@ -1013,6 +1156,8 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
         if fp and overlaps(fp, busy):
             skipped["touches files of a claimed or already-picked item"] += 1
             continue
+        if scan and fp and not scan.covers(fp):
+            worktrees = scan.changes(set().union(*map(footprint, ranked[pos:pos + max(SCAN_AHEAD, 4 * n)])))
         hit = next((f for f in worktrees if overlaps(fp, {f})), None) if fp else None
         if hit:
             skipped[f"touches files changed in worktree {worktrees[hit]}"] += 1
@@ -1029,7 +1174,7 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
 
 
 def cmd_next(a):
-    items = [i for i in load("work")[0]]  # read-only: `claims --prune` is the one place that drops claims
+    items = load("work", open_only=True)[0]  # read-only: `claims --prune` is the one place that drops claims
     details = []
     try:
         mix = parse_mix(a.mix) if a.mix else None
@@ -1059,17 +1204,21 @@ def cmd_next(a):
 
 
 def cmd_claim(a):
-    idx = index()
+    idx = index(open_only=True)  # only an open item can be claimed, conflict or be waited on
     d = claims_dir()
     session = session_name(a.session, a.by)
+    # The worktree scan runs before the claims lock, which every claim, renewal and release waits for (PERF-02). The
+    # lock never kept the scan's answer current: a worktree may start changing a file the moment its git status ends.
+    # What the lock guards, that no two live claims overlap, is checked under it against the claims as they are then.
+    unchecked = []  # worktrees whose git status timed out (bug-54880c): their uncommitted files are unknown
+    worktrees = {} if a.renew or a.ignore_worktrees else worktree_changes(
+        unchecked, set().union(*(footprint(idx[i]) for i in a.ids if i in idx)))
     with claims_lock():
         claims = load_claims()
         if a.renew:
             renew_claims(a, claims, session)
             return
         live = {k: c for k, c in claims.items() if not c["stale"]}
-        unchecked = []  # worktrees whose git status timed out (bug-54880c): their uncommitted files are unknown
-        worktrees = {} if a.ignore_worktrees else worktree_changes(unchecked)
         refused = []  # every claimable item is claimed; the refused ones are listed at the end
         for iid in a.ids:
             it = idx.get(iid)
@@ -1590,8 +1739,8 @@ def tomlstr(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
-def index():
-    return {it["id"]: it for key in ROOTS for it in load(key)[0]}
+def index(open_only: bool = False):
+    return {it["id"]: it for key in ROOTS for it in load(key, open_only)[0]}
 
 
 def edit_front(path: Path, fn) -> str:

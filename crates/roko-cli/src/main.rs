@@ -599,15 +599,22 @@ Examples:
     /// prompt first gets a plan written to `plans/<slug>/`, which then runs.
     ///
     /// `--plan` always writes the plan first; on a terminal roko shows it and
-    /// asks before running it (`--yes` skips the question). `--plan --dry-run`
+    /// asks before running it. Only `--yes` runs it without the question
+    /// (`--json` does not): with no terminal to ask on, roko keeps the plan,
+    /// prints the command that runs it and exits 2. `--plan --dry-run`
     /// writes the plan and stops, so you can review or edit it. A plan
     /// directory (`roko run plans/<slug>`) runs as `roko plan run` runs it.
     /// `--serve` and `--share` run the prompt as one task with the control
-    /// plane. Exits non-zero when the run fails; `--json` prints the run report.
+    /// plane. An option the run would not use is refused (exit 1), not
+    /// dropped: `--role` and `--domain` apply to a one-task run, `--effort`
+    /// to a prompt, and `--fresh`, `--resume-plan` and `--tui` to a plan
+    /// directory. Exits non-zero when the run fails; `--json` prints the run
+    /// report.
     #[command(after_help = "\
 Examples:
   roko run \"Fix the login bug\"                   Size the prompt, then run it
   roko run --plan \"Add OAuth2 login\"             Write a plan, show it, run it
+  roko run --plan --yes \"Add OAuth2 login\"       Write a plan and run it without asking
   roko run --plan --dry-run \"Add OAuth2 login\"   Write the plan and stop
   roko run --dry-run \"Fix the login bug\"         Show how the prompt would run
   roko run plans/add-oauth2-login                Run an existing plan

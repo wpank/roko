@@ -284,7 +284,7 @@ The one entry point for work. `roko run` takes a prompt or an existing plan dire
 | Form | What it does |
 |---|---|
 | `roko run "<prompt>"` | Size the prompt. A small change runs as one checked task; a larger one gets a plan written first (`plans/<slug>/tasks.toml`), which then runs. |
-| `roko run --plan "<prompt>"` | Always write a plan first. Roko shows the plan being written, then its tasks, and on a terminal asks before running it; `--yes` skips the question. |
+| `roko run --plan "<prompt>"` | Always write a plan first. Roko shows the plan being written, then its tasks, and on a terminal asks before running it; `--yes` skips the question. With no terminal to ask on, only `--yes` runs it: without it roko keeps the plan, prints the command that runs it and exits 2. |
 | `roko run --plan --dry-run "<prompt>"` | Write the plan and stop. Review or edit `plans/<slug>/`, then run it with `roko run plans/<slug>`. |
 | `roko run --dry-run "<prompt>"` | Show how the prompt would run (size, route, gates). Runs nothing. |
 | `roko run plans/<slug>` | Run an existing plan directory; the same run as `roko plan run plans/<slug>`. |
@@ -305,13 +305,13 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 | `<prompt...>` or `<plan-dir>` | required | A natural-language request (quote it), or a plan directory such as `plans/<slug>` or `plans/`. |
 | `--plan` | false | Always write a plan first, whatever the size of the prompt. |
 | `--dry-run` | false | With `--plan`: write the plan and stop. Without it: show the size, route and gates the prompt would get, and run nothing. With a plan directory: preview the plan, as `roko plan run --dry-run` does. |
-| `--yes`, `-y` | false | Run a written plan without asking first. |
+| `--yes`, `-y` | false | With `--plan`: run the plan it writes without asking first. Nothing else agrees for you (`--json` does not). |
 | `--complexity <level>` | auto | Force the size: `trivial` and `simple` run one task; `medium` and `complex` write a plan. `standard` is accepted for `medium`. |
 | `--context <path>` | -- | Extra context for the planner: files, directories or globs (repeatable). |
 | `--no-cascade` | false | Disable cascade routing for this run. |
-| `--provider <name>` | config | Override the provider for this run. |
+| `--provider <name>` | config | One-task runs only: the provider of the task's agent. |
 | `--role <role>` | `implementer` | One-task runs only: the task's role, one a plan task can take; any other stops the run with the list. `ROKO_ROLE` stands in for it. |
-| `--effort <level>` | config | Reasoning effort (`low`, `medium`, `high`, `max`) of the run's agent calls, over `[agent] default_effort`: the one task's, or, when `roko run` writes a plan, the planner's (default `high`) and the plan's tasks'. A plan directory's tasks take their effort from the plan and `[agent]`. `ROKO_EFFORT` stands in for it. |
+| `--effort <level>` | config | Reasoning effort (`low`, `medium`, `high`, `max`) of the run's agent calls, over `[agent] default_effort`: the one task's, or, when `roko run` writes a plan, the planner's (default `high`) and the plan's tasks'. A plan directory's tasks take their effort from the plan and `[agent]`, so a plan directory refuses it. `ROKO_EFFORT` stands in for it. |
 | `--workdir <path>` | cwd | Override the working directory. |
 | `--max-retries <n>` | config | Maximum retry attempts per task. A task that fails its gates is retried with the gate's feedback. |
 | `--domain <label>` | `[project] default_domain` | One-task runs only: the task's work domain (`code`, `research`, `docs`, `chain` or a custom label), which picks its tool policy and its verifier pack (`[gates.packs.<label>]`; a domain other than `code` without a pack gets no workspace rungs). |
@@ -326,6 +326,24 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 `--no-holdout` and `--no-audit` apply however the prompt runs: as one task, or as a plan written
 first. With a plan directory they apply as on `roko plan run`, which refuses them while a server
 owns the workspace.
+
+An option that the run doesn't use is refused by name, with exit 1, before anything runs:
+
+| Option | Used by |
+|---|---|
+| `--max-retries`, `--no-holdout`, `--no-audit` | every run |
+| `--fresh`, `--resume-plan`, `--tui` | a plan directory |
+| `--dry-run` | a plan directory, or a prompt without `--serve` or `--share` |
+| `--effort`, `--no-cascade` | a prompt |
+| `--role`, `--domain`, `--provider` | a prompt that runs as one task (`--serve` and `--share` run one) |
+| `--context` | a prompt that gets a plan, sized for one or with `--plan` |
+| `--complexity` | a prompt that is sized: not with `--plan`, `--serve` or `--share` |
+| `--plan`, `--serve`, `--share` | a prompt; `--plan` not with `--serve` or `--share` |
+| `--yes` | `--plan` |
+
+A dry run takes the options of the same run without `--dry-run`. An `--effort` or `--role` that only
+repeats `ROKO_EFFORT` or `ROKO_ROLE` is not refused: a variable set for every command asks nothing of
+one run.
 
 The [global flags](#global-flags) (`--model`, `--json`, `--quiet` and the rest) apply as usual. For
 the full set of plan-run options (budgets, worktrees, topology, the dashboard), use
@@ -344,8 +362,10 @@ view shows a run:
   what roko notices about it, in plain words.
 
 On a terminal it then asks `Run it now? [Y/n]`, and the run follows with its own view. `--dry-run` ends with
-`Next  roko run plans/<slug>`, and so does a plan you keep. A write that fails says why in one sentence, with a
-command to paste. `--quiet` and `--json` show none of it.
+`Next  roko run plans/<slug>`, and so does a plan you keep. With no terminal to ask on and no `--yes`, roko keeps
+the plan the same way and exits 2 without running it. A write that fails says why in one sentence, with a
+command to paste. `--quiet` shows none of it, and `--json` shows it only when roko asks, on stderr, so stdout
+stays JSON.
 
 ```text
 ◆ roko  run “Add a farewell command”

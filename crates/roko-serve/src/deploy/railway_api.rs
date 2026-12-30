@@ -744,6 +744,8 @@ impl RailwayApiBackend {
                         callback_token: None,
                         callback_token_hash: None,
                         task_token: None,
+                        own_backend: false,
+                        backend: None,
                     });
                 }
                 DeploymentStatus::Failed { reason } => {
@@ -886,6 +888,8 @@ impl DeployBackend for RailwayApiBackend {
             callback_token: None,
             callback_token_hash: None,
             task_token: None,
+            own_backend: false,
+            backend: None,
         })
     }
 
@@ -987,7 +991,7 @@ impl DeployBackend for RailwayApiBackend {
 /// A stand-in for Railway's GraphQL API, for tests: it keeps the services
 /// and deployments the backend makes, answers each operation as Railway
 /// does (a service or deployment it does not know is an error), and keeps
-/// every operation it was asked.
+/// every operation it was asked, with the token that asked it.
 #[cfg(test)]
 pub(crate) mod stand_in {
     use std::sync::{Arc, Mutex};
@@ -1005,6 +1009,9 @@ pub(crate) mod stand_in {
         pub(crate) deployments: Vec<(String, String)>,
         /// Each request's operation name and variables, in order.
         pub(crate) operations: Vec<(String, Value)>,
+        /// Each request's operation name and the bearer token it carried,
+        /// in order.
+        pub(crate) tokens: Vec<(String, String)>,
     }
 
     /// Serve a stand-in on a port of its own: the URL to send the GraphQL
@@ -1031,8 +1038,15 @@ pub(crate) mod stand_in {
 
     async fn answer(
         State(railway): State<Arc<Mutex<Railway>>>,
+        headers: axum::http::HeaderMap,
         Json(request): Json<Value>,
     ) -> Json<Value> {
+        let token = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_default()
+            .to_string();
         let query = request["query"].as_str().unwrap_or_default();
         let variables = request["variables"].clone();
         // `mutation ServiceDelete($id: String!) { … }` is `ServiceDelete`.
@@ -1048,6 +1062,7 @@ pub(crate) mod stand_in {
         railway
             .operations
             .push((operation.clone(), variables.clone()));
+        railway.tokens.push((operation.clone(), token));
         let id = variables["id"].as_str().unwrap_or_default().to_string();
         Json(match operation.as_str() {
             "ServiceCreate" => {
@@ -1083,6 +1098,20 @@ pub(crate) mod stand_in {
                         "staticUrl": "worker.up.railway.app",
                     } } }),
                     None => not_found("Deployment"),
+                }
+            }
+            "DeploymentLogs" => {
+                let deployment = variables["deploymentId"].as_str().unwrap_or_default();
+                if railway
+                    .deployments
+                    .iter()
+                    .any(|(known, _)| known == deployment)
+                {
+                    json!({ "data": { "deploymentLogs": [
+                        { "message": format!("{deployment} started"), "timestamp": "2026-12-30T09:00:00Z" },
+                    ] } })
+                } else {
+                    not_found("Deployment")
                 }
             }
             "ServiceDelete" => match railway.services.iter().position(|service| *service == id) {

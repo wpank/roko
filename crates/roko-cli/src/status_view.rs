@@ -94,8 +94,11 @@ pub struct RunEntry {
     pub state: RunState,
     /// When it last changed, as Unix milliseconds.
     pub at_ms: i64,
-    /// Tasks that passed, and all of them (`{"passed": .., "total": ..}` in
-    /// JSON).
+    /// Its TASKS by the one rule
+    /// ([`crate::graph_checkpoint::CheckpointInspection::tasks_reading`]):
+    /// its plan's tasks that passed, and all of them (`{"passed": ..,
+    /// "total": ..}` in JSON), as `roko plan status` and `roko diagnose` read
+    /// them.
     #[serde(serialize_with = "serialize_tasks")]
     pub tasks: (usize, usize),
     /// What it spent: SPENT by the one rule
@@ -188,8 +191,8 @@ struct RunRecord {
     dir: String,
     state: RunState,
     at_ms: i64,
-    /// Its plan's tasks.
-    total: usize,
+    /// Its plan's tasks, by id.
+    tasks: Vec<String>,
     /// The batch branch it delivered its work into, when it did.
     branch: Option<String>,
     /// The command that takes that work into the checkout, while the
@@ -198,9 +201,9 @@ struct RunRecord {
 }
 
 impl RunRecord {
-    /// The row of a run a view lists: its tasks that passed and SPENT, from
-    /// its checkpoint's inspection, which reads its activity log, and the
-    /// rates that estimated its calls, from `priced_as`.
+    /// The row of a run a view lists: its TASKS and SPENT, from its
+    /// checkpoint's inspection, which reads its activity log, and the rates
+    /// that estimated its calls, from `priced_as`.
     fn entry(
         self,
         workdir: &Path,
@@ -210,16 +213,12 @@ impl RunRecord {
             crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &self.plan_id)
                 .ok()
                 .flatten();
-        let passed = if self.state == RunState::Passed {
-            self.total
-        } else {
-            inspection.as_ref().map_or(
-                0,
-                crate::graph_checkpoint::CheckpointInspection::passed_tasks,
-            )
-        };
         RunEntry {
-            tasks: (passed.min(self.total), self.total),
+            tasks: inspection
+                .as_ref()
+                .map_or((0, self.tasks.len()), |inspection| {
+                    inspection.tasks_reading(self.tasks.iter().map(String::as_str))
+                }),
             spent_usd: inspection
                 .as_ref()
                 .and_then(crate::graph_checkpoint::CheckpointInspection::spent_usd)
@@ -293,7 +292,7 @@ fn run_records(
             name,
             state: RunState::from(status),
             at_ms: view.updated_at_ms().unwrap_or(0),
-            total: tasks.tasks.len(),
+            tasks: tasks.tasks.into_iter().map(|task| task.id).collect(),
             branch: view.batch_delivery().map(|delivery| delivery.branch),
             merge_command: None,
             plan_id,

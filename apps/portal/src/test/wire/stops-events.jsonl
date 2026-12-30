@@ -36,4 +36,4 @@
 {"outcome":"failed","plan_id":"parting","task_id":"P1","ts_millis":1780000008750,"type":"task_completed"}
 {"outcome":"skipped","plan_id":"parting","task_id":"P2","ts_millis":1780000009000,"type":"task_completed"}
 {"blocked_by":"P1","plan_id":"parting","reason":"blocked by failed task 'P1'","task_id":"P2","title":"Remove the lock file","ts_millis":1780000009250,"type":"task_blocked"}
-{"cleanup_degraded":false,"duration_ms":3000,"outcome":"interrupted","reason":"its roko process stopped","run_id":"b41e9a07-5c2f-4d8b-9e63-0a7f5d2c8e14","surviving_agent_ids":[],"surviving_agent_pids":[],"ts_millis":1780000009500,"type":"run_completed"}
+{"cleanup_degraded":false,"duration_ms":3000,"outcome":"interrupted","reason":"roko stopped while this run was going (machine restart or crash)","run_id":"b41e9a07-5c2f-4d8b-9e63-0a7f5d2c8e14","surviving_agent_ids":[],"surviving_agent_pids":[],"ts_millis":1780000009500,"type":"run_completed"}

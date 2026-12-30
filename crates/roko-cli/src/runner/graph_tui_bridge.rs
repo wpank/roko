@@ -490,32 +490,38 @@ impl GraphTuiBridge {
     }
 }
 
-/// Dashboard outcome for a finished node.
-///
-/// Only a completed node whose gate verdict is `passed` is reported as
-/// passed. One whose verify steps passed apart from tests that failed on the
-/// plan run's start commit too says so (gap-161be1). One whose work was
-/// already there, so its verify steps passed on a tree its attempt left
-/// unchanged, is `already_satisfied` (gap-9eb1e1). A forced accept is
-/// accepted-with-failures, and a node that completed without a verify step
-/// judging it is unverified (bug-7e1b6b).
+/// Dashboard outcome for a finished node: a completed one's is its verdict's
+/// ([`completed_outcome`]).
 fn node_outcome(status: NodeStatus, verdict: Option<TaskGateVerdict>) -> &'static str {
-    match (status, verdict) {
-        (NodeStatus::Complete, Some(TaskGateVerdict::Passed)) => TASK_OUTCOME_PASSED,
-        (NodeStatus::Complete, Some(TaskGateVerdict::PassedWithPreexistingFailures)) => {
+    match status {
+        NodeStatus::Complete => completed_outcome(verdict),
+        NodeStatus::Failed => "failed",
+        NodeStatus::Skipped => "skipped",
+        NodeStatus::ConditionSkipped => "condition-skipped",
+        NodeStatus::Pending | NodeStatus::Running => "unknown",
+    }
+}
+
+/// The outcome roko reports for a task that completed with gate `verdict`.
+///
+/// Only a `passed` verdict is reported as passed. One whose verify steps
+/// passed apart from tests that failed on the plan run's start commit too
+/// says so (gap-161be1). One whose work was already there, so its verify
+/// steps passed on a tree its attempt left unchanged, is `already_satisfied`
+/// (gap-9eb1e1). A forced accept is accepted-with-failures, and a task that
+/// completed without a verify step judging it is unverified (bug-7e1b6b).
+/// `roko status`, `roko plan status` and `roko diagnose` read a verdict the
+/// run recorded as this outcome, so its tasks count alike live and from its
+/// checkpoint (bug-d7afee).
+pub(crate) const fn completed_outcome(verdict: Option<TaskGateVerdict>) -> &'static str {
+    match verdict {
+        Some(TaskGateVerdict::Passed) => TASK_OUTCOME_PASSED,
+        Some(TaskGateVerdict::PassedWithPreexistingFailures) => {
             TASK_OUTCOME_PASSED_WITH_PREEXISTING_FAILURES
         }
-        (NodeStatus::Complete, Some(TaskGateVerdict::AlreadySatisfied)) => {
-            TASK_OUTCOME_ALREADY_SATISFIED
-        }
-        (NodeStatus::Complete, Some(TaskGateVerdict::ForcedAccept)) => {
-            TASK_OUTCOME_ACCEPTED_WITH_FAILURES
-        }
-        (NodeStatus::Complete, Some(TaskGateVerdict::Unverified) | None) => TASK_OUTCOME_UNVERIFIED,
-        (NodeStatus::Failed, _) => "failed",
-        (NodeStatus::Skipped, _) => "skipped",
-        (NodeStatus::ConditionSkipped, _) => "condition-skipped",
-        (NodeStatus::Pending | NodeStatus::Running, _) => "unknown",
+        Some(TaskGateVerdict::AlreadySatisfied) => TASK_OUTCOME_ALREADY_SATISFIED,
+        Some(TaskGateVerdict::ForcedAccept) => TASK_OUTCOME_ACCEPTED_WITH_FAILURES,
+        Some(TaskGateVerdict::Unverified) | None => TASK_OUTCOME_UNVERIFIED,
     }
 }
 

@@ -1765,6 +1765,7 @@ mod tests {
             id: "p".into(),
             title: "p".into(),
             task_count: 2,
+            task_ids: Vec::new(),
             tasks_done,
             tasks_failed: 0,
             completed,

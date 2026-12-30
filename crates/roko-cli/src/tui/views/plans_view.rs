@@ -2000,6 +2000,7 @@ mod tests {
             id: id.to_string(),
             title: id.to_string(),
             task_count: 2,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,

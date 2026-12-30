@@ -64,6 +64,17 @@ export function countsAsFailed(status: TaskStatus | null): boolean {
   return status === 'failed' || status === 'interrupted';
 }
 
+/**
+ * Whether a task that ended with `status` counts in TASKS, the run reading beside TIME, SPENT and CHECKS (design
+ * system §4.8): its verdict passed. That is a pass, a pass over failures its run's base already had, or work that was
+ * already there; a task that finished with no check judging it, or went through on a failing check, did not pass.
+ * roko counts it so on every surface (`TaskOutcomeClass::passed` in crates/roko-core/src/dashboard_snapshot.rs,
+ * bug-d7afee).
+ */
+export function countsAsPassed(status: TaskStatus | 'pending' | 'marked_done' | null): boolean {
+  return status === 'passed' || status === 'passed_with_preexisting_failures' || status === 'already_satisfied';
+}
+
 /** `task_started`: a task begins, begins again (a retry or a new run's first attempt), or changes phase. */
 export function taskStarted(state: RunState, event: EventOf<'task_started'>, nowMs: number): RunState {
   const key = taskKey(event.plan_id, event.task_id);

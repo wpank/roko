@@ -62,7 +62,7 @@ pub struct WorkerState {
 }
 
 /// Entry point for `roko worker`: serve the template on `bind`, at `port`
-/// unless `PORT` names another.
+/// (the `--port` flag, else `PORT`, else 8080: clap resolves it).
 ///
 /// # Errors
 ///
@@ -80,17 +80,11 @@ pub async fn run_worker(bind: &str, port: u16) -> Result<()> {
 
     info!(template = %template.name, "decoded agent template");
 
-    // PORT env overrides the arg (Railway injects PORT)
-    let effective_port = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or(port);
-
     // The address the listener got, not the one asked for, decides whether a
     // task token is needed: `localhost` may resolve to anything.
-    let listener = TcpListener::bind((bind, effective_port))
+    let listener = TcpListener::bind((bind, port))
         .await
-        .with_context(|| format!("bind worker address {bind}:{effective_port}"))?;
+        .with_context(|| format!("bind worker address {bind}:{port}"))?;
     let local = listener.local_addr().context("read the worker's address")?;
     let task_token = listener_task_token(local, nonempty_env(WORKER_TOKEN_ENV))?;
 

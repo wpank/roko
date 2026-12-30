@@ -2624,6 +2624,47 @@ fn cli_validates_knowledge_import_decay_factor() {
     assert!(error.to_string().contains("between 0.0 and 1.0"));
 }
 
+/// CLI-16: a flag that takes a value in [0, 1] says so without naming a
+/// quantity (clap names the flag): `--threshold` and `--min-confidence` are
+/// not decay factors.
+#[test]
+fn unit_interval_flags_name_no_decay_factor() {
+    for (args, says) in [
+        (
+            &["roko", "knowledge", "gc", "--threshold", "1.5"][..],
+            "between 0.0 and 1.0",
+        ),
+        (
+            &[
+                "roko",
+                "knowledge",
+                "export",
+                "out.jsonl",
+                "--min-confidence",
+                "2",
+            ][..],
+            "between 0.0 and 1.0",
+        ),
+        (
+            &[
+                "roko",
+                "knowledge",
+                "import",
+                "in.jsonl",
+                "--min-confidence",
+                "x",
+            ][..],
+            "not a number",
+        ),
+    ] {
+        let error = Cli::try_parse_from(args)
+            .expect_err("a value outside [0, 1]")
+            .to_string();
+        assert!(!error.contains("decay factor"), "{args:?}: {error}");
+        assert!(error.contains(says), "{args:?}: {error}");
+    }
+}
+
 #[test]
 fn cli_parses_knowledge_restore_subcommand() {
     let cli = Cli::try_parse_from([
@@ -2831,6 +2872,21 @@ fn cli_daemon_restart_defaults_to_canonical_port() {
             cmd: DaemonCmd::Restart { port }
         }) if port == roko_cli::DEFAULT_SERVE_PORT
     ));
+}
+
+/// CLI-16: clap reads `roko worker`'s `PORT`, so `--port` beats it and it
+/// beats 8080, as for `roko serve`; Railway, which sets `PORT` and passes no
+/// `--port`, still decides the port.
+#[test]
+fn worker_port_flag_beats_the_port_env() {
+    let root = Cli::command();
+    let worker = root.find_subcommand("worker").expect("roko worker");
+    let port = worker
+        .get_arguments()
+        .find(|arg| arg.get_id() == "port")
+        .expect("--port");
+    assert_eq!(port.get_env(), Some(std::ffi::OsStr::new("PORT")));
+    assert_eq!(port.get_default_values(), ["8080"]);
 }
 
 #[test]

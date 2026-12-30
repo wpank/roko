@@ -44,7 +44,7 @@ pub(crate) enum KnowledgeCmd {
     /// Run garbage collection on the durable knowledge store.
     Gc {
         /// Minimum confidence threshold for GC (0.0-1.0, default: 0.05).
-        #[arg(long, value_parser = parse_decay_factor)]
+        #[arg(long, value_parser = parse_unit_interval)]
         threshold: Option<f64>,
         /// Preview what would be collected without actually removing entries.
         #[arg(long)]
@@ -61,7 +61,7 @@ pub(crate) enum KnowledgeCmd {
         #[arg(long)]
         top_n: Option<usize>,
         /// Minimum confidence threshold (0.0-1.0).
-        #[arg(long, value_parser = parse_decay_factor)]
+        #[arg(long, value_parser = parse_unit_interval)]
         min_confidence: Option<f64>,
         /// Filter by knowledge types (comma-separated; e.g. "insight,heuristic").
         #[arg(long)]
@@ -72,7 +72,7 @@ pub(crate) enum KnowledgeCmd {
         /// Versioned JSONL bundle to import.
         input: PathBuf,
         /// Confidence multiplier applied to imported entries.
-        #[arg(long, default_value_t = 0.8, value_parser = parse_decay_factor)]
+        #[arg(long, default_value_t = 0.8, value_parser = parse_unit_interval)]
         decay_factor: f64,
         /// Explicitly migrate a trusted legacy raw/version-1 JSONL backup.
         #[arg(long)]
@@ -81,7 +81,7 @@ pub(crate) enum KnowledgeCmd {
         #[arg(long)]
         types: Option<String>,
         /// Only import entries with confidence >= this threshold (0.0-1.0).
-        #[arg(long, value_parser = parse_decay_factor)]
+        #[arg(long, value_parser = parse_unit_interval)]
         min_confidence: Option<f64>,
     },
     /// Backup the knowledge store to a directory with optional genomic bottleneck.
@@ -112,7 +112,7 @@ pub(crate) enum KnowledgeCmd {
         #[arg(long, default_value_t = 1)]
         generation: u32,
         /// Per-generation confidence multiplier.
-        #[arg(long, default_value_t = 0.8, value_parser = parse_decay_factor)]
+        #[arg(long, default_value_t = 0.8, value_parser = parse_unit_interval)]
         decay_factor: f64,
         /// Explicitly migrate a trusted legacy raw/version-1 JSONL backup.
         #[arg(long)]

@@ -2308,7 +2308,7 @@ each task it is sent.
 roko worker [--port <port>] [--bind <address>]
 ```
 
-Default port: `8080`, overridden by `PORT` env. Default address: `0.0.0.0`.
+Port: `--port`, else `PORT`, else `8080`. Default address: `0.0.0.0`.
 
 | Route | Who may call it |
 |---|---|
@@ -2688,7 +2688,7 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 | `NUNCHI_DASHBOARD_URL` | Override the dashboard URL for browser auth (`roko login`). |
 | `PERPLEXITY_API_KEY` | Required for `roko research search` and Perplexity-backed research. |
 | `GEMINI_API_KEY` | Required for Gemini-grounded research. |
-| `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on, over its `--port`. |
+| `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on when `--port` is not given. |
 | `ROKO_WORKER_TOKEN` | The bearer token `roko worker`'s `POST /task` and `GET /status` need; off loopback the worker does not start without it (see [`roko worker`](#roko-worker)). |
 | `GITHUB_TOKEN` | Required for `roko github status` remote sections. |
 | `ROKO_AUDIT_HOME` | Root of the audit vault that runs write and `roko audit` reads (default `~/.roko/audit`; wins over `[audit] home`). |

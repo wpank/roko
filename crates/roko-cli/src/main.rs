@@ -890,8 +890,9 @@ Examples:
     /// POST /task and GET /status need the worker's task token, ROKO_WORKER_TOKEN, as a bearer
     /// token. Off loopback the worker does not start without one.
     Worker {
-        /// Port to listen on (default: 8080, overridden by PORT env).
-        #[arg(long, default_value_t = 8080)]
+        /// Port to listen on; without the flag, `PORT` (which Railway sets),
+        /// else 8080.
+        #[arg(long, env = "PORT", default_value_t = 8080)]
         port: u16,
         /// Address to listen on. Any but a loopback address needs ROKO_WORKER_TOKEN.
         #[arg(long, default_value = "0.0.0.0")]
@@ -1022,14 +1023,16 @@ Examples:
 // Knowledge: neuro + dreams + custody + archive
 // -----------------------------------------------------------------------
 
-fn parse_decay_factor(value: &str) -> std::result::Result<f64, String> {
+/// Parse a value in [0, 1]: a threshold, a confidence or a decay factor.
+/// clap names the flag in the error, so the message names no quantity.
+fn parse_unit_interval(value: &str) -> std::result::Result<f64, String> {
     let parsed = value
         .parse::<f64>()
-        .map_err(|error| format!("invalid decay factor `{value}`: {error}"))?;
+        .map_err(|error| format!("`{value}` is not a number: {error}"))?;
     if parsed.is_finite() && (0.0..=1.0).contains(&parsed) {
         Ok(parsed)
     } else {
-        Err("decay factor must be between 0.0 and 1.0".to_owned())
+        Err("must be between 0.0 and 1.0".to_owned())
     }
 }
 

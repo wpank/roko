@@ -60,7 +60,7 @@ state and will not recover without intervention.
 ### 2.2 Iteration Loop Detector
 
 **Module**: `watchers/iteration_loop.rs`
-**Constant**: `MAX_IMPLEMENTER_ATTEMPTS = 3`, alias `MAX_ITERATION_LOOP`
+**Constant**: `MAX_IMPLEMENTER_ATTEMPTS = 3`
 (`[conductor.watchers.iteration_loop] max_iterations`)
 **Watcher name**: `iteration-loop`
 
@@ -95,7 +95,7 @@ failing test and then report 3, it has introduced 2 regressions.
 ### 2.4 Compile Fail Repeat Detector
 
 **Module**: `watchers/compile_fail_repeat.rs`
-**Constant**: `MAX_IDENTICAL_COMPILE_FAILURES = 3`, alias `MAX_COMPILE_FAIL_REPEAT`
+**Constant**: `MAX_IDENTICAL_COMPILE_FAILURES = 3`
 (`[conductor.watchers.compile_fail_repeat] max_repeats`)
 **Watcher name**: `compile-fail-repeat`
 

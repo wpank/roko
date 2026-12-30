@@ -72,13 +72,6 @@ impl Default for PatternDetector {
 }
 
 impl PatternDetector {
-    /// Create a detector with custom hysteresis window.
-    #[must_use]
-    pub fn with_hysteresis(mut self, window: usize) -> Self {
-        self.hysteresis_window = window.max(1);
-        self
-    }
-
     /// Record outputs from one evaluate() cycle and detect compound patterns.
     pub fn record(&mut self, outputs: &[WatcherOutput]) -> Vec<CompoundPattern> {
         // Update consecutive fire counts.

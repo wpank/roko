@@ -2,7 +2,7 @@
 id = "find-29396b"
 kind = "finding"
 title = "roko-dreams, roko-learn, roko-neuro, roko-daimon and roko-conductor keep pub items that no Rust line references"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-learn", "roko-daimon", "roko-neuro", "roko-dreams", "roko-con
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "0fb6ba241"
 source = "audit orphans ORPH-20/ORPH-21, Appendix A (refactor round 3, 2026-12-22)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r3/audit/orphans.md#ORPH-21"
 anchors = ["crates/roko-conductor/src/conductor.rs", "crates/roko-daimon/src/phase2_stubs.rs", "crates/roko-daimon/src/lib.rs", "crates/roko-neuro/src/knowledge_store/gc.rs", "crates/roko-dreams/src/runner.rs", "crates/roko-learn/src/cascade_router.rs", "crates/roko-learn/src/playbook.rs"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["find-2630b0"], supersedes = 
 
 [[verify]]
 command = "! grep -rqwE 'take_compound_patterns|apply_contagion|strategy_from_pad|increment_catalytic_scores|query_by_role_filler|plan_replay_with_affect|select_for_frequency_among_with_knowledge|promote_all_to_config' crates/roko-conductor/src crates/roko-daimon/src crates/roko-neuro/src crates/roko-dreams/src crates/roko-learn/src && cargo check -p roko-conductor -p roko-daimon -p roko-neuro -p roko-dreams -p roko-learn --all-targets"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T16:14:07Z"
+commit = "0fb6ba241"
+forced = false
+evidence = "02843b9ca (conductor), 3ed6c146f (daimon), 9d9c14fbd (neuro), 317f3452f (dreams) and 0fb6ba241 (learn). Of orphans Appendix A 212 rows for the five crates, round 3 had deleted 81; these commits delete 127 and keep 4: save_dream_routing_advice and DreamRunner::rotate_dream_reports (dream runner writers, work/r4-io-dreams), CostTable::refresh_from_config (cost table, work/r4-acp-pricing), DreamRunner::with_model_caller (round 3 tests use it). Also deleted: CostsLog::cost_today and KnowledgeStore::query_with_affect (orphaned by round 3) and the next layer the per-crate rescan found. Rust: 3676 lines out, 81 in (-3595); docs/v3 and two READMEs: -217 net. Each row re-checked at b983bde81 with rg -w over crates, apps, tests and chain and against the held items. rcargo check --workspace --all-targets and clippy --workspace -D warnings: 0 warnings; nightly fmt clean; parked features cross-cut-functors, active-inference, cognitive-clock, channels, knowledge-decay, chain, groups, relay: check passes; layer check clean. rcargo test (roko-neuro hdc, roko-daimon cross-cut-functors): conductor lib 217, property 5, doc 4; daimon lib 100, pe09 4; dreams lib 67, roundtrip 3; learn lib 1184 and all 10 integration tests, doc 5; neuro lib 259, knowledge_workflows 8, property 7; roko-cli learning_wiring_census 4. All passed."
 +++
 
 ## Problem

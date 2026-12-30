@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-std/tools", "roko-cli/graph_task_dispatch"]
 created = 2026-12-18
-updated = 2026-12-18
+updated = 2026-12-22
 last_verified = 2026-12-18
 last_verified_rev = "a7d133868"
 source = "CI run 50281447883 (PR #91, Test + Clippy, job 155088503982, ubuntu-26.04): roko-cli plan_runner test a_failure_across_two_tasks_goes_back_as_one_try_at_both_files settled already_satisfied"
@@ -105,3 +105,11 @@ The verify passes. On Linux, `a_racily_clean_rewrite_is_in_the_snapshot` fails w
 
 On macOS the cargo part of the verify passes without the fix too (`std::fs::copy` keeps the time there), so the
 static part checks for the copy that stamps the time (`copy_index`).
+
+2026-12-22, first occurrence (FLK-03 of the round-3 flakiness audit): CI showed this symptom a month before run
+50281447883. Run 44574043691, attempt 2 (2026-11-19, PR #89's Test + Clippy, job 135775203214, commit e7bc638e10),
+failed `graph_execution::plan_runner::tests::a_failed_plan_check_goes_back_to_the_task_whose_file_it_names` at
+plan_runner.rs:11670: `worktree: T1 ran once, and once more for the hand-back`, `left: ["passed",
+"already_satisfied"]`. bug-b589fe, closed that day, diagnosed the same test's other failures (line 11662, a missed
+completion event). This one went unrecorded, and the next runs passed with no fix. `work/ci-failures.jsonl` now holds
+it, and `python3 tools/ci_failures.py` lists such failures after a red run.

@@ -120,7 +120,6 @@ pub mod compile;
 pub mod compile_errors;
 pub mod compile_lock;
 pub mod diff_gate;
-pub mod error;
 pub mod error_patterns;
 pub mod evidence_judge;
 pub mod fact_check;
@@ -192,7 +191,6 @@ pub use compile_errors::{
     render_failure_classification, structured_gate_failure, verdict_timed_out,
 };
 pub use diff_gate::{DiffAnalysis, DiffGate, DiffPayload, analyze_diff};
-pub use error::GateError;
 pub use error_patterns::{
     FailurePatternRecord, error_key, extract_error_digest, records_from_classification,
     records_from_parsed_review_verdict,
@@ -234,10 +232,7 @@ pub use verdict_publisher::VerdictPublisher;
 
 // ─── Production pipeline types (#250 / #275) ────────────────────────────────
 pub use production_request::{GateTaskContextSpec, ProductionGateRequest, VerifyStepSpec};
-pub use production_service::{
-    GatePipelineProgress, NoopProgressSink, ProductionGateRunner, ProductionGateService,
-    ProgressSink,
-};
+pub use production_service::{ProductionGateRunner, ProductionGateService};
 pub use production_verdict::{
     EvidenceRef, PipelineOutcome, ProductionGateRungVerdict, ProductionGateVerdictV1, RungState,
     VERDICT_SCHEMA_VERSION,

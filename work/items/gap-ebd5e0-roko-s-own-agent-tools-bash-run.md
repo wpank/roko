@@ -9,12 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-std"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/hermes-roko-v5/findings/roko-credfix.md (roko-credfix, 2026-10-16)"
 discovered_from = "bug-3c4600: checks got a hardened environment; agent tools were left out of scope"
-anchors = ["crates/roko-std/src/tool/builtin/bash.rs", "crates/roko-std/src/tool/builtin/run_tests.rs", "crates/roko-acp/src/builtin_tools.rs", "crates/roko-cli/src/effects_apply.rs", "crates/roko-graph/src/cells/shell_exec.rs", "crates/roko-gate/src/gate_env.rs::inherit_tool_env_from"]
+anchors = ["crates/roko-std/src/tool/builtin/bash.rs", "crates/roko-std/src/tool/builtin/run_tests.rs", "crates/roko-cli/src/effects_apply.rs", "crates/roko-graph/src/cells/shell_exec.rs", "crates/roko-core/src/child_env.rs::apply_gate_env", "crates/roko-gate/src/gate_env.rs::inherit_tool_env_from"]
 links = { depends_on = [], blocks = [], related = ["bug-3c4600"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -72,3 +72,5 @@ Filed by roko-credfix while fixing bug-3c4600 (hermes-roko-v5 round, 2026-10-16)
 `tmp/hermes-roko-v5/findings/roko-credfix.md`.
 
 2026-12-16 (R2-6, find-b0ab90, 5169bccfb): an ACP session runs roko-std's `bash` now, so the ACP leg of this item is the roko-std leg. `roko_gate::gate_env::inherit_tool_env_from`, which only ACP's `bash` called, has no caller left but its own test; the fix can delete it.
+
+2026-12-22 sweep: still open at 0fce7fe60. Four call sites remain, since ACP's bash is roko-std's bash since 5169bccfb: crates/roko-std/src/tool/builtin/bash.rs:119, run_tests.rs:323, crates/roko-cli/src/effects_apply.rs:474 and crates/roko-graph/src/cells/shell_exec.rs:381 all call child_env::apply_gate_env; no apply_tool_env exists. roko_gate::gate_env::inherit_tool_env_from (crates/roko-gate/src/gate_env.rs:88) still exists with only its own test calling it.

@@ -1,8 +1,23 @@
 //! What a call's usage costs, priced the one way every reader of roko's cost
 //! records expects (backlog 2114, decision 2113): the provider's reported cost,
 //! else the dated price snapshot's row for the model, else the model's profile
-//! in roko.toml, else roko's built-in registry rates, else unknown. An unknown
-//! cost stays 0 and is marked unpriced, never recorded as free.
+//! in roko.toml, else roko's built-in registry rates.
+//!
+//! # Unknown cost: one rule
+//!
+//! A call on a model none of those prices is counted at the rates of the
+//! priciest model the price snapshot knows ([`fallback_row`], SL-02): an
+//! estimate, likely above what it cost, so that every spend cap binds on it,
+//! the task's, the plan's, the day's and a plan write's alike. Its cost row
+//! says so (`priced_as`, [`fallback_priced_as`]), and its API-equivalent cost
+//! stays unknown: no snapshot row prices the model. A call that ran and
+//! reported no usage at all has nothing to price: its cost is unknown, and its
+//! row is unpriced, so the caps that read it fail closed ([`call_is_priced`],
+//! bug-c67afc). That is a call answered in one piece without a usage block, as
+//! some providers answer a helper call: roko's tool loop estimates what a
+//! streamed call sent, and the Claude CLI's `result` reports a run's usage.
+//! One that failed without reporting any is counted as nothing spent, as far
+//! as roko can tell: none of its tokens is known.
 //!
 //! Graph attempts and helper calls ([`super::provider`]), direct agent calls
 //! (`agent_exec`), plan writing and research price their cost rows here, and
@@ -10,19 +25,26 @@
 //! paid for it.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use roko_agent::AgentResult;
 use roko_core::config::schema::ModelProfile;
-use roko_core::pricing_snapshot::{PriceSnapshot, PricingConfig, TokenCounts};
+use roko_core::pricing_snapshot::{PriceRow, PriceSnapshot, PricingConfig, TokenCounts};
+use roko_core::usage::UsageSource;
 
 use super::provider::{ProviderDispatchSpec, runs_own_tools};
+
+/// The snapshot built into the binary: its priciest row is the fallback rate
+/// of a workspace whose configured snapshot cannot be read.
+static BUILTIN_SNAPSHOT: LazyLock<Option<PriceSnapshot>> =
+    LazyLock::new(|| PriceSnapshot::builtin().ok());
 
 /// The dated price snapshot that calls in `workspace_root` are priced from
 /// (backlog 2114): the one decision 2113 picks, `[pricing] snapshot` else the
 /// newest in `config/prices/` else the copy built into the binary. Loaded
 /// once per process and workspace. `None`, with a warning, when it cannot be
-/// read: calls are then priced from roko.toml and the built-in rates.
+/// read: calls are then priced from roko.toml and the built-in rates, and a
+/// model neither prices at the built-in snapshot's fallback rate.
 pub(crate) fn pricing_snapshot(
     pricing: &PricingConfig,
     workspace_root: &Path,
@@ -42,8 +64,25 @@ pub(crate) enum CallPricing {
     Profile,
     /// roko's built-in registry rates.
     Registry,
-    /// No rate: the cost stays unknown.
+    /// No rate for the model: its tokens at the price snapshot's priciest
+    /// model's rates ([`fallback_row`], SL-02), an estimate.
+    Fallback,
+    /// No rate, and no token to count.
     Unpriced,
+}
+
+/// The rates a call on a model roko has no rate for is counted at (SL-02):
+/// the priciest row of `snapshot` ([`PriceSnapshot::fallback_row`]), else of
+/// the snapshot built into the binary, for a workspace whose configured
+/// snapshot cannot be read.
+pub(crate) fn fallback_row(snapshot: Option<&PriceSnapshot>) -> Option<&PriceRow> {
+    snapshot.or(BUILTIN_SNAPSHOT.as_ref())?.fallback_row()
+}
+
+/// Whether `usage` holds a token to price: input, output, a cache write or a
+/// cache read.
+fn uses_tokens(usage: &roko_core::Usage) -> bool {
+    usage.total_tokens() > 0 || usage.cache_read_tokens > 0
 }
 
 /// `usage` in a price snapshot's token classes. Cache writes count at the
@@ -99,8 +138,8 @@ pub(crate) fn price_target_usage(
 /// `model_slug` first, else the model profile's per-million prices, else the
 /// shared registry rates for known slugs (glm-5.1, kimi-k2.5, sonar, gpt-5.x,
 /// codex, …), so token-bearing usage is not silently recorded as $0.00. A
-/// model none of them prices stays at 0.0, which `Usage::has_known_cost`
-/// reports as unknown rather than free. Returns which rates priced the call.
+/// model none of them prices is counted at the fallback rate ([`fallback_row`],
+/// SL-02), an estimate. Returns which rates priced the call.
 pub(crate) fn fill_usage_cost_from_pricing(
     usage: &mut roko_core::Usage,
     snapshot: Option<&PriceSnapshot>,
@@ -116,10 +155,10 @@ pub(crate) fn fill_usage_cost_from_pricing(
         usage.cost_usd = priced.api_equiv_usd as f32;
         return CallPricing::Snapshot;
     }
-    let profile = profile.filter(|profile| {
+    let priced_profile = profile.filter(|profile| {
         profile.cost_input_per_m.is_some() && profile.cost_output_per_m.is_some()
     });
-    if let Some(profile) = profile {
+    if let Some(profile) = priced_profile {
         usage.fill_cost_from_pricing(
             profile.cost_input_per_m,
             profile.cost_output_per_m,
@@ -140,11 +179,17 @@ pub(crate) fn fill_usage_cost_from_pricing(
         return CallPricing::Registry;
     }
     // A profile priced at 0/0 is free, and still a rate (backlog 2109).
-    if profile.is_some() {
-        CallPricing::Profile
-    } else {
-        CallPricing::Unpriced
+    if priced_profile.is_some() {
+        return CallPricing::Profile;
     }
+    if !model_has_price(snapshot, profile, model_slug)
+        && uses_tokens(usage)
+        && let Some(row) = fallback_row(snapshot)
+    {
+        usage.cost_usd = row.price(&usage_token_counts(usage)).api_equiv_usd as f32;
+        return CallPricing::Fallback;
+    }
+    CallPricing::Unpriced
 }
 
 /// Whether roko has a rate for `model_slug`, as
@@ -153,16 +198,107 @@ pub(crate) fn fill_usage_cost_from_pricing(
 /// of 0 is free, and still a rate (backlog 2109).
 pub(crate) use roko_core::config::model_registry::model_has_price;
 
-/// Whether a call's `usage` is priced, for its cost row (backlog 2109): its
-/// cost is known, or roko has a rate for the model, which prices even a
-/// free call. An unpriced call's `cost_usd` of 0 is unknown, not free.
-pub(crate) fn usage_is_priced(
+/// The model whose rates [`fill_usage_cost_from_pricing`] counted a call to
+/// `model_slug` at because roko has none of its own for it (SL-02), which the
+/// call's cost row names (`priced_as`), so a view can say its cost is an
+/// estimate. `None` when roko has a rate for the model, the call used no
+/// token, or its agent reported what the call cost (`agent_cost`, a CLI
+/// agent's own figure), which stands.
+pub(crate) fn fallback_priced_as(
     usage: &roko_core::Usage,
+    agent_cost: Option<f64>,
+    snapshot: Option<&PriceSnapshot>,
+    profile: Option<&ModelProfile>,
+    model_slug: &str,
+) -> Option<String> {
+    if agent_cost.is_some_and(|cost| cost > 0.0)
+        || !uses_tokens(usage)
+        || model_has_price(snapshot, profile, model_slug)
+    {
+        return None;
+    }
+    fallback_row(snapshot).map(|row| row.slug.clone())
+}
+
+/// Whether a call's cost is known, for its cost row and the spend ceilings
+/// (backlog 2109, bug-c67afc): roko priced its `usage`, as
+/// [`fill_usage_cost_from_pricing`] prices it (a rate of the model's own, of
+/// 0 too, which is free, the agent's figure, or the fallback rate), or it
+/// used no token and either reported its usage (`usage_reported`) or did not
+/// run (`ran`: it neither succeeded nor made a turn), so nothing of it is
+/// known to be billed. A call that ran and reported no usage at all is
+/// unpriced: what it cost is unknown, not free.
+pub(crate) fn call_is_priced(
+    usage: &roko_core::Usage,
+    usage_reported: bool,
+    ran: bool,
     snapshot: Option<&PriceSnapshot>,
     profile: Option<&ModelProfile>,
     model_slug: &str,
 ) -> bool {
-    usage.has_known_cost() || model_has_price(snapshot, profile, model_slug)
+    if uses_tokens(usage) || usage.cost_usd.abs() > f32::EPSILON {
+        return usage.has_known_cost() || model_has_price(snapshot, profile, model_slug);
+    }
+    usage_reported || !ran
+}
+
+/// Whether `result`'s agent reported the call's usage, or roko estimated it
+/// from what the call streamed: its usage observation's source is known.
+pub(crate) fn usage_reported(result: &AgentResult) -> bool {
+    result
+        .usage_obs
+        .as_ref()
+        .is_some_and(|observation| observation.source != UsageSource::Unknown)
+}
+
+/// Whether the call behind `result` ran: it succeeded, or its agent made a
+/// turn (the `num_turns` its output carries).
+pub(crate) fn call_ran(result: &AgentResult) -> bool {
+    result.success
+        || result
+            .output
+            .tag("num_turns")
+            .and_then(|turns| turns.parse::<u32>().ok())
+            .is_some_and(|turns| turns > 0)
+}
+
+/// How a call's cost is counted: the one judgement its cost row and the
+/// spend ceilings of the process that made it share, so they agree by
+/// construction (backlog 2109, bug-c67afc, bug-a56ba1, SL-02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CallCost {
+    /// Whether its cost is known ([`call_is_priced`]); `false` leaves the
+    /// spend of everything that counts it unknown.
+    pub(crate) priced: bool,
+    /// The model whose rates estimated it ([`fallback_priced_as`]).
+    pub(crate) priced_as: Option<String>,
+}
+
+impl CallCost {
+    /// The call behind `result` to `model_slug`, whose usage roko priced as
+    /// `usage` ([`fill_usage_cost_from_pricing`]). `agent_cost` is what its
+    /// agent reported the call cost before roko priced it, for an agent whose
+    /// own figure stands (one that runs its own tools).
+    pub(crate) fn of(
+        result: &AgentResult,
+        usage: &roko_core::Usage,
+        agent_cost: Option<f64>,
+        snapshot: Option<&PriceSnapshot>,
+        profile: Option<&ModelProfile>,
+        model_slug: &str,
+    ) -> Self {
+        Self {
+            priced: call_is_priced(
+                usage,
+                usage_reported(result),
+                call_ran(result),
+                snapshot,
+                profile,
+                model_slug,
+            ),
+            priced_as: fallback_priced_as(usage, agent_cost, snapshot, profile, model_slug),
+        }
+    }
 }
 
 /// What the call of `result` to `model_slug` costs at API rates, with the id of the price
@@ -259,21 +395,74 @@ mod tests {
         assert!(result.usage.has_known_cost());
     }
 
+    /// SL-02: a call on a model roko has no rate for is counted at the rates
+    /// of the priciest model the price snapshot knows, Fable's, so a spend
+    /// cap binds on it; the snapshot built into the binary gives them when
+    /// the run has none. A call that used no token costs nothing to count.
     #[test]
-    fn fill_cost_leaves_unknown_slug_zero_and_marked_unknown() {
-        let target = cost_test_target("totally-unknown-llm-9000", None);
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
+    fn an_unpriced_call_counts_at_the_fallback_rate() {
+        let fable = |snapshot: &PriceSnapshot| {
+            let row = snapshot.row("claude-fable-5-1").expect("Fable's row");
+            (row.input, row.cache_read, row.output)
+        };
+        let builtin = PriceSnapshot::builtin().expect("the built-in snapshot");
+        let dated = PriceSnapshot::from_toml(
+            include_str!("../../../../config/prices/2026-09-28.toml"),
+            "config/prices/2026-09-28.toml",
+        )
+        .expect("the 2026-09-28 snapshot");
+        for (snapshot, rates) in [(None, fable(&builtin)), (Some(&dated), fable(&dated))] {
+            let target = cost_test_target("totally-unknown-llm-9000", None);
+            let mut result = AgentResult::ok(
+                Signal::builder(Kind::AgentOutput)
+                    .body(Body::text("done"))
+                    .build(),
+            );
+            result.usage.input_tokens = 1_000;
+            result.usage.cache_read_tokens = 4_000;
+            result.usage.output_tokens = 200;
+
+            fill_cost_from_profile(&mut result, &target, snapshot);
+
+            let (input, cache_read, output) = rates;
+            let expected = (1_000.0 * input + 4_000.0 * cache_read + 200.0 * output) / 1e6;
+            let cost = f64::from(result.usage.cost_usd);
+            assert!((cost - expected).abs() < 1e-7, "{cost} vs {expected}");
+            assert!(result.usage.has_known_cost());
+        }
+
+        let mut idle = roko_core::Usage::zero();
+        let pricing =
+            fill_usage_cost_from_pricing(&mut idle, Some(&builtin), None, "totally-unknown");
+        assert_eq!(pricing, CallPricing::Unpriced, "no token to count");
+        assert!(idle.cost_usd.abs() <= f32::EPSILON);
+    }
+
+    /// SL-02: the cost row of a call counted at the fallback rate names the
+    /// model whose rates gave it, and only that call's: not one its model's
+    /// own rate or its agent's own figure priced, nor one that used no token.
+    #[test]
+    fn only_a_call_counted_at_the_fallback_rate_names_it() {
+        let snapshot = PriceSnapshot::builtin().expect("the built-in snapshot");
+        let used = roko_core::Usage {
+            input_tokens: 100,
+            output_tokens: 10,
+            ..roko_core::Usage::zero()
+        };
+        let priced_as = |usage: &roko_core::Usage, agent_cost: Option<f64>, slug: &str| {
+            fallback_priced_as(usage, agent_cost, Some(&snapshot), None, slug)
+        };
+        assert_eq!(
+            priced_as(&used, None, "totally-unknown").as_deref(),
+            Some("claude-fable-5-1")
         );
-        result.usage.input_tokens = 1_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // Unknown model: cost stays 0.0 and reports as unknown, not free.
-        assert!(result.usage.cost_usd.abs() <= f32::EPSILON);
-        assert!(!result.usage.has_known_cost());
+        assert_eq!(priced_as(&used, None, "claude-sonnet-4-6"), None, "a row");
+        assert_eq!(
+            priced_as(&used, Some(0.02), "totally-unknown"),
+            None,
+            "CLI's own"
+        );
+        assert_eq!(priced_as(&roko_core::Usage::zero(), None, "unknown"), None);
     }
 
     #[test]

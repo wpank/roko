@@ -31,7 +31,7 @@ import { dropUnscreened } from './transcripts';
 
 export const MAX_ERRORS = 50;
 
-const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancelled']);
+const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancelled', 'interrupted']);
 
 /**
  * Transition a finished plan into a new run.
@@ -39,7 +39,7 @@ const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancell
  * After 'completed': fresh run — all task records and transcripts for the plan
  * are removed and all counters reset to zero.
  *
- * After 'failed' or 'cancelled': resume — task records whose status is
+ * After 'failed', 'cancelled' or 'interrupted': resume — task records whose status is
  * 'passed', 'passed_with_preexisting_failures', 'already_satisfied',
  * 'unverified', 'skipped' (but not blocked), or 'accepted_with_failures' are
  * kept and counted; every other task record (and its transcript) is removed.
@@ -257,7 +257,23 @@ export function planStarted(state: RunState, event: EventOf<'plan_started'>, now
   };
 }
 
-/** `plan_completed`: a plan ended, completed or failed. */
+/**
+ * The phase a plan ends in when it, or its run, ended with `outcome`: a stop is no failure. A cancelled one ends
+ * `cancelled`, and one whose roko process stopped (a crash, or `roko serve` stopping it) `interrupted`
+ * (bug-a4b5bd), as the server's snapshot says.
+ */
+function planPhaseForOutcome(outcome: string): PlanPhase {
+  if (outcome === 'succeeded') return 'completed';
+  if (outcome === 'cancelled') return 'cancelled';
+  if (outcome === 'interrupted') return 'interrupted';
+  return 'failed';
+}
+
+/**
+ * `plan_completed`: a plan ended. A plan a stop cut off closes before its run ends and says how, cancelled or
+ * interrupted (bug-8f1297); otherwise it ended completed or failed. An event from a roko that says no outcome reads
+ * by `success` alone.
+ */
 export function planCompleted(state: RunState, event: EventOf<'plan_completed'>, nowMs: number): RunState {
   const existing = state.plans[event.plan_id];
   if (!existing) return state;
@@ -266,13 +282,15 @@ export function planCompleted(state: RunState, event: EventOf<'plan_completed'>,
     TERMINAL_PLAN_PHASES.has(existing.phase) && existing.finishedAtMs !== null
       ? existing.finishedAtMs
       : nowMs;
+  const stop = event.outcome === 'cancelled' || event.outcome === 'interrupted' ? event.outcome : null;
+  const phase: PlanPhase = stop ? planPhaseForOutcome(stop) : event.success ? 'completed' : 'failed';
   return {
     ...state,
     plans: {
       ...state.plans,
       [event.plan_id]: {
         ...existing,
-        phase: event.success ? 'completed' : 'failed',
+        phase,
         finishedAtMs,
       },
     },
@@ -304,13 +322,7 @@ export function runCompleted(state: RunState, event: EventOf<'run_completed'>, n
     }
   }
 
-  // Running plans → terminal phase based on outcome
-  const planPhaseForOutcome = (outcome: string): PlanPhase => {
-    if (outcome === 'succeeded') return 'completed';
-    if (outcome === 'cancelled') return 'cancelled';
-    return 'failed';
-  };
-
+  // Running plans → terminal phase based on outcome.
   const newPlans: Record<string, PlanRun> = {};
   for (const [id, plan] of Object.entries(state.plans)) {
     const tasksFailed = plan.tasksFailed + (interruptedByPlan[id] ?? 0);

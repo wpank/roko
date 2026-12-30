@@ -4,6 +4,13 @@
 //! - Embedding models → [`PerplexityEmbedAgent`]
 //! - Async/deep-research models → [`PerplexityDeepResearchAgent`]
 //! - Standard chat models → [`PerplexityChatAgent`]
+//!
+//! Every model but an embedding one searches the web on Perplexity's side
+//! for each answer, where roko's tool loop never sees it, so its agent is
+//! held to no network ban (`contract_support::searches_the_web`). A contract
+//! whose role may not reach the network, every role's but the researcher's,
+//! is refused before the agent exists, here as in the agent factory, and
+//! Graph failover moves such a task to another provider (gap-1149ce).
 
 use crate::agent::{Agent, AgentResult, derived_output};
 use crate::http::ReqwestPoster;
@@ -13,13 +20,14 @@ use crate::perplexity::chat::PerplexityChatAgent;
 use crate::perplexity::embed;
 use crate::perplexity::tool_loop::{PerplexityToolLoopAgent, PerplexityToolLoopBackend};
 use crate::perplexity::types::SearchOptions;
+use crate::provider::contract_support::refuse_unenforced_contract;
 use crate::provider::openai_compat::tool_registry_for_options;
 use crate::provider::{
     AgentCreationError, AgentOptions, PERPLEXITY_SEARCH_OPTIONS_ARG_PREFIX, ProviderAdapter,
     TurnCapEnforcement, build_provider_tool_dispatcher, tool_loop_max_iterations_for_options,
 };
 use crate::tool_loop::ToolLoop;
-use crate::tool_loop::backends::openai_compat_client;
+use crate::tool_loop::backends::{observed_client, openai_compat_client};
 use crate::translate::{OpenAiTranslator, Translator};
 use async_trait::async_trait;
 use roko_core::agent::ProviderKind;
@@ -165,7 +173,8 @@ fn perplexity_search_options(model: &ModelProfile, options: &AgentOptions) -> Se
 
 /// The OpenAI-compatible client a Perplexity model's calls go through: the
 /// client every OpenAI-compatible provider's calls go through, configured from
-/// `provider` and `model` the same way, at the timeout `options` give.
+/// `provider` and `model` the same way, at the timeout `options` give, and
+/// calling as an agent built from `options` does ([`observed_client`]).
 fn perplexity_client(
     provider: &ProviderConfig,
     model: &ModelProfile,
@@ -175,9 +184,7 @@ fn perplexity_client(
     provider.timeout_ms = Some(options.effective_timeout_ms(provider.timeout_ms));
     let client = openai_compat_client(&provider, model, Arc::new(ReqwestPoster::new()))?
         .ok_or(AgentCreationError::InvalidKind(provider.kind))?;
-    Ok(client
-        .with_live_output(options.live_output.clone())
-        .with_provider_semaphores(options.provider_semaphores.clone()))
+    Ok(observed_client(client, options))
 }
 
 fn perplexity_tool_loop_agent(
@@ -254,6 +261,8 @@ impl ProviderAdapter for PerplexityAdapter {
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError> {
+        // Sonar searches the web whatever roko tells it (see the module doc).
+        refuse_unenforced_contract(self, provider, model, options)?;
         let api_key = provider.resolve_api_key().ok_or_else(|| {
             AgentCreationError::MissingApiKey(
                 provider
@@ -516,6 +525,70 @@ mod tests {
         };
         let result = PerplexityAdapter.create_agent(&provider, &model, &named_options(""));
         assert!(matches!(result, Err(AgentCreationError::MissingApiKey(_))));
+    }
+
+    /// Every Sonar model searches the web on Perplexity's side, the deep
+    /// research one too, so the adapter itself refuses a contract that keeps
+    /// its role off the network, for a caller that builds through it
+    /// directly, and builds the researcher's. An embedding call searches
+    /// nothing and takes any contract (gap-1149ce).
+    #[test]
+    fn perplexity_refuses_a_role_kept_off_the_network() {
+        use crate::provider::ContractRestriction;
+        use crate::safety::contract::AgentContract;
+
+        let options = |role: &str| AgentOptions {
+            agent_contract: Some(AgentContract::load_for_role(role).expect("bundled contract")),
+            ..AgentOptions::default()
+        };
+        let chat = base_model();
+        let tools = ModelProfile {
+            supports_tools: true,
+            slug: "sonar-pro".to_string(),
+            ..base_model()
+        };
+        let deep = ModelProfile {
+            supports_async: true,
+            slug: "sonar-deep-research".to_string(),
+            ..base_model()
+        };
+        for model in [&chat, &tools, &deep] {
+            let refused = PerplexityAdapter.create_agent(
+                &perplexity_provider(),
+                model,
+                &options("implementer"),
+            );
+            assert!(
+                matches!(
+                    &refused,
+                    Err(AgentCreationError::ContractUnenforceable {
+                        provider: ProviderKind::PerplexityApi,
+                        restriction: ContractRestriction::NoNetwork,
+                        ..
+                    })
+                ),
+                "{}: {:?}",
+                model.slug,
+                refused.err()
+            );
+            let built = PerplexityAdapter.create_agent(
+                &perplexity_provider(),
+                model,
+                &options("researcher"),
+            );
+            assert!(built.is_ok(), "{}: {:?}", model.slug, built.err());
+        }
+        let embedding = ModelProfile {
+            is_embedding_model: true,
+            slug: "sonar-embeddings".to_string(),
+            ..base_model()
+        };
+        let built = PerplexityAdapter.create_agent(
+            &perplexity_provider(),
+            &embedding,
+            &options("implementer"),
+        );
+        assert!(built.is_ok(), "{:?}", built.err());
     }
 
     #[test]

@@ -709,6 +709,11 @@ mod tests {
         (format!("http://{address}/jwks"), hits, handle)
     }
 
+    /// A provider no connection reaches: port 0 names no socket, so nothing
+    /// can listen there and a fetch fails at once. A port probed and released
+    /// could be taken by another socket meanwhile.
+    const UNREACHABLE_JWKS_URL: &str = "http://127.0.0.1:0/jwks";
+
     fn cache_for(url: impl Into<String>, issuer: &str) -> JwksCache {
         JwksCache::with_providers_and_timeout(
             reqwest::Client::new(),
@@ -791,18 +796,10 @@ mod tests {
     async fn partial_provider_failure_retains_working_provider() {
         let (good_url, _hits, server) =
             spawn_jwks_server(vec![jwks("good-key")], Duration::ZERO).await;
-        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("reserve dead provider port");
-        let dead_url = format!(
-            "http://{}/jwks",
-            dead_listener.local_addr().expect("dead provider address")
-        );
-        drop(dead_listener);
         let cache = JwksCache::with_providers_and_timeout(
             reqwest::Client::new(),
             vec![
-                JwksProvider::new(dead_url, "issuer-dead"),
+                JwksProvider::new(UNREACHABLE_JWKS_URL, "issuer-dead"),
                 JwksProvider::new(good_url, "issuer-good"),
             ],
             Duration::from_millis(250),
@@ -822,15 +819,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_keys_survive_network_failure_until_48_hour_limit() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("reserve dead provider port");
-        let url = format!(
-            "http://{}/jwks",
-            listener.local_addr().expect("dead provider address")
-        );
-        drop(listener);
-        let provider = JwksProvider::new(url, "issuer-a");
+        let provider = JwksProvider::new(UNREACHABLE_JWKS_URL, "issuer-a");
         let cache = cache_for(&provider.url, &provider.expected_issuer);
         seed(
             &cache,

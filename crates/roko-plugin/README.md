@@ -34,8 +34,7 @@ The crate parses, validates and resolves plugins. It runs nothing itself: roko-c
   `validate_resolved_registry_graph` check a package's resolved dependency graph.
 - `EventSource` (`src/lib.rs`), with `CronEventSource` (built from `[scheduler]` config) and `FileWatchEventSource`
   (built from `[watcher]` config). roko serve's scheduler, file watcher and trigger runtime run them.
-- `FeedbackCollector`, `PluginBuilder` and `GitHubEventSource` are SDK types with no caller outside this crate's
-  tests.
+- `PluginBuilder` and `GitHubEventSource` are SDK types with no caller outside this crate's tests.
 
 ## Invariants and files
 
@@ -62,7 +61,7 @@ cargo test -p roko-plugin
 cargo test -p roko-plugin --test sdk
 ```
 
-- `tests/sdk.rs`: the `EventSource` and `FeedbackCollector` contracts, with mock implementations.
+- `tests/sdk.rs`: the `EventSource` contract, with a mock implementation.
 - The unit tests in `src/manifest.rs` cover parsing, tier inference and dependency resolution. Those in
   `src/registry.rs` cover package signing and validation, including WASM modules built with `wat`.
 - `crates/roko-cli/tests/extension_registry_relay.rs` publishes to an in-process agent-relay and installs from it,
@@ -74,3 +73,6 @@ cargo test -p roko-plugin --test sdk
   module of its own: those had no caller and were deleted (find-2acc74, `f1386baaf`).
 - `wasm_sha256` is parsed but not enforced: installation does not set it and the loader does not check it
   (gap-f36019).
+- The SDK has no feedback collectors: its trait for polling external services for the outcome of past work had no
+  implementation and no runner, and a plugin can only reach roko as a `plugin.toml` or a WASM package, never as Rust
+  code, so it was deleted (find-03841b).

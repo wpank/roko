@@ -60,10 +60,10 @@ back. Line counts are in `benchmarks/park/`.
 | `groups` | roko-cli, roko-serve | Agent groups and pheromone state, and their routes |
 | `relay` | roko-cli, roko-serve | Relay registration, the subscription and feed relay bridge, the `/relay` proxy |
 | `cognitive-clock` | roko-cli, roko-runtime | The heartbeat clock, `CorticalState`, the theta and delta consumers and sinks, the attention auction, heartbeat probes |
-| `cross-cut-functors` | roko-compose | The cross-cut functors and `CrossCutArbitrator` |
+| `cross-cut-functors` | roko-compose, roko-daimon | The cross-cut functors and `CrossCutArbitrator`, and the daimon's somatic TA (`somatic_ta.rs`), which only the daimon functor uses |
 | `spc` | roko-gate | CUSUM, EWMA and BOCPD detectors, PELT, Hotelling's T-squared |
 | `active-inference` | roko-learn | The expected-free-energy tier selector |
-| `knowledge-decay` | roko-cli, roko-serve | `roko serve`'s knowledge-demurrage timer, which every ~2.8 h lowered every knowledge entry's confidence and balance whatever its use (bug-dd5dca, bug-429315; backlog 9231, Will's decision 12) |
+| `knowledge-decay` | roko-cli, roko-serve, roko-runtime | `roko serve`'s knowledge-demurrage timer and roko-runtime's demurrage consumer, which every ~2.8 h lowered every knowledge entry's confidence and balance whatever its use (bug-dd5dca, bug-429315; backlog 9231, Will's decision 12) |
 | `channels` | roko-core, roko-runtime | The `ChatBridge` contract and `PlatformRegistry`, the six stub platform adapters (Discord, Slack, Matrix, Mattermost, Telegram, WhatsApp), `ChannelBindingRouter`, and the `[[platforms]]` and `[[channels]]` config types (decision 12) |
 
 ## Critical rules
@@ -229,7 +229,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko knowledge backup/restore` | Backup with genomic bottleneck, restore with decay |
 | `roko knowledge sync <peer>` | Mesh knowledge sync |
 | `roko knowledge dream run/report/schedule` | Dream consolidation cycle |
-| `roko knowledge dream journal/archive` | Dream journal and archive entries |
+| `roko knowledge dream journal` | Dream journal entries |
 | `roko knowledge export/import` | Export or import knowledge entries |
 | `roko knowledge backfill-hdc` | Backfill HDC fingerprints for existing entries |
 | `roko knowledge custody list/show/verify` | Custody audit chain |
@@ -281,7 +281,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko daemon start/stop/status/logs/install` | Daemon lifecycle |
 | `roko deploy railway/fly/docker` | Cloud deployment |
 | `roko showcase passphrase new/hash` | Make the public showcase's login passphrase, or hash one read from stdin, and print its Argon2id PHC string (the `ROKO_SHOWCASE_PASSPHRASE_HASH` deploy secret) |
-| `roko worker` | Run as deployed worker |
+| `roko worker` | Run as a deployed worker. `POST /task` and `GET /status` need its `ROKO_WORKER_TOKEN` as a bearer token, and it refuses to listen off loopback (`--bind`, default `0.0.0.0`) without one; a task names no command or path |
 
 ### Graph, feeds, recipes, and triggers
 | Command | What it does |

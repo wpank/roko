@@ -12,8 +12,8 @@ mod common;
 use std::process::Output;
 
 use assert_cmd::cargo::cargo_bin;
+use common::ScriptedPlanWorkspace;
 use common::scripted_provider::{Script, Turn};
-use common::{ScriptedPlanWorkspace, pick_unused_port};
 use serde_json::Value;
 
 /// `roko.toml` addition: the rung every change must pass, which `roko run`
@@ -21,15 +21,15 @@ use serde_json::Value;
 const CONFIG: &str = "gates.rungs = [{ name = \"main\", command = \"test -f src/main.rs\" }]\n";
 
 /// `roko <args>` in the workspace's repository as its user, with the control
-/// plane on `port`: provider keys, `ROKO_*` variables and the invoking
-/// environment's log and config variables are removed.
-fn roko(workspace: &ScriptedPlanWorkspace, port: u16, args: &[&str]) -> Output {
+/// plane on a port the OS picks (`PORT=0`): provider keys, `ROKO_*` variables
+/// and the invoking environment's log and config variables are removed.
+fn roko(workspace: &ScriptedPlanWorkspace, args: &[&str]) -> Output {
     let mut command = std::process::Command::new(cargo_bin("roko"));
     command
         .current_dir(&workspace.repo)
         .args(args)
         .env("HOME", &workspace.home)
-        .env("PORT", port.to_string());
+        .env("PORT", "0");
     for name in roko_core::child_env::PROVIDER_KEY_VARS {
         command.env_remove(name);
     }
@@ -65,7 +65,6 @@ fn roko_run_share_serves_shares_and_keeps_its_effort() {
 
     let output = roko(
         &workspace,
-        pick_unused_port(),
         &[
             "--model",
             "scripted",

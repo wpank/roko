@@ -10,6 +10,15 @@
 //! stream as it comes ([`ClaudeCliAgent::run_with_runtime_events`]) and keeps
 //! the Claude session's id, which the next turn resumes. An API provider's
 //! turn goes through [`ModelCallService`], with the conversation kept here.
+//!
+//! Every turn is held to the workspace's daily ceiling (`[budget]
+//! max_daily_usd`) and the session's cap (`[budget] max_session_usd`) before
+//! its model is called ([`ChatSpend`], bug-219ca7, gap-027d52). A turn is one
+//! model call to roko: a Claude CLI turn's own calls are its CLI's, which it
+//! keeps to the smallest of what the turn (`[budget] max_turn_usd`), the
+//! session and the day have left, as its own `--max-budget-usd` (SL-04); with
+//! no cap set it gets none. Its cost counts toward both once it ends, and
+//! reaches `.roko/learn/costs.jsonl`, where the daily ceiling reads it.
 
 use std::fs;
 use std::io::Read as _;
@@ -42,6 +51,7 @@ use roko_core::foundation::{
 };
 use roko_core::{AgentRole, Body, Context, Kind, Signal};
 use roko_learn::feedback_service::FeedbackService;
+use roko_learn::spend_ceilings::{DailyCeiling, SessionCeiling, SpendGuard, SpendLeft, SpendStop};
 use thiserror::Error;
 use tokio::signal;
 use tokio::sync::mpsc;
@@ -105,9 +115,59 @@ impl ChatFeedbackRuntime {
     }
 }
 
+/// What a chat session's turns are held to: the workspace's daily ceiling
+/// and the session's cap (see the module doc). Every copy of a session that
+/// a turn runs on shares them, so the session's spend survives the copy.
+#[derive(Debug, Clone)]
+pub struct ChatSpend {
+    day: Arc<DailyCeiling>,
+    session: Arc<SessionCeiling>,
+    max_turn_usd: f32,
+}
+
+impl ChatSpend {
+    /// The ceilings `budget` sets for a session in `workdir`.
+    #[must_use]
+    pub fn for_workspace(workdir: &Path, budget: &roko_core::config::BudgetConfig) -> Self {
+        Self {
+            day: DailyCeiling::for_workspace(workdir, budget),
+            session: Arc::new(SessionCeiling::new(budget.max_session_usd)),
+            max_turn_usd: budget.max_turn_usd,
+        }
+    }
+
+    /// No ceiling.
+    #[must_use]
+    pub fn off() -> Self {
+        Self {
+            day: Arc::new(DailyCeiling::off()),
+            session: Arc::new(SessionCeiling::new(0.0)),
+            max_turn_usd: 0.0,
+        }
+    }
+
+    /// Admit one more turn: the guard that records what it costs, and what
+    /// the turn, the session and the day have left.
+    async fn admit(&self) -> std::result::Result<(Arc<SpendGuard>, SpendLeft), SessionError> {
+        let guard = Arc::new(
+            SpendGuard::new(Arc::clone(&self.day))
+                .with_session(Arc::clone(&self.session))
+                .with_turn_cap(self.max_turn_usd),
+        );
+        let left = guard.admit_async().await.map_err(SessionError::Spend)?;
+        Ok((guard, left))
+    }
+}
+
 /// Errors returned by `ChatAgentSession` send operations.
 #[derive(Debug, Error)]
 pub enum SessionError {
+    /// The day's spend reached `[budget] max_daily_usd`, or the session's
+    /// reached `[budget] max_session_usd`, or one of them is unknown: no
+    /// further turn starts.
+    #[error("{0}")]
+    Spend(SpendStop),
+
     /// The configured model resolves to a non-CLI provider that is not yet
     /// supported in the chat session path.
     ///
@@ -354,6 +414,8 @@ pub struct ChatAgentSession {
     /// workspace's `runner.dangerously_skip_permissions`, which is off by
     /// default, so skipping Claude's permission checks is an explicit opt-in.
     pub dangerously_skip_permissions: bool,
+    /// The daily ceiling and the session cap its turns are held to.
+    pub spend: ChatSpend,
 }
 
 impl ChatAgentSession {
@@ -384,7 +446,6 @@ impl ChatAgentSession {
             .filter(|command| !command.trim().is_empty());
 
         Ok(Self {
-            workdir,
             model,
             model_selection,
             effort,
@@ -400,6 +461,8 @@ impl ChatAgentSession {
             claude_command,
             env_passthrough: config.agent.env_passthrough.clone(),
             dangerously_skip_permissions: config.runner.dangerously_skip_permissions,
+            spend: ChatSpend::for_workspace(&workdir, &config.budget.core()),
+            workdir,
         })
     }
 
@@ -679,6 +742,7 @@ impl ChatAgentSession {
         let started = Instant::now();
         let provider_kind = self.model_selection.provider_kind.clone();
         let model_slug = self.model_call_slug();
+        let (spend, _) = self.spend.admit().await?;
 
         // Resolve the key before mutating history so missing-key failures keep
         // the same session semantics as the previous API path.
@@ -760,6 +824,9 @@ impl ChatAgentSession {
             content: response_text.clone(),
         });
 
+        // The call's cost row is written already; the session counts it.
+        let tokens = usage.input_tokens.saturating_add(usage.output_tokens);
+        spend.record_call(usage.cost_usd, usage.cost_usd > 0.0 || tokens == 0);
         self.record_chat_provider_health(&config, &response_model, None);
         feedback.flush("chat model-call completed").await;
 
@@ -840,6 +907,18 @@ impl ChatAgentSession {
         Ok(agent)
     }
 
+    /// The agent of one Claude CLI turn: [`Self::build_agent`], keeping the
+    /// smallest cap `left` of the turn's, the session's and the day's as its
+    /// own spend limit (`--max-budget-usd`, SL-04), which the CLI stops its
+    /// agent loop at. With no cap set it gets none.
+    fn turn_agent(&self, left: &SpendLeft) -> Result<ClaudeCliAgent> {
+        let agent = self.build_agent()?;
+        Ok(match left.tightest_usd() {
+            Some(usd) => agent.with_max_budget_usd(usd),
+            None => agent,
+        })
+    }
+
     /// Build the input signal for a user prompt.
     pub fn build_signal(&self, prompt: &str) -> Signal {
         Signal::builder(Kind::Prompt)
@@ -877,6 +956,47 @@ impl ChatAgentSession {
         }
     }
 
+    /// Count a finished Claude CLI turn toward the session's cap (`spend`)
+    /// and the day: its cost row goes to `.roko/learn/costs.jsonl`, where
+    /// the daily ceiling reads it. Best-effort: a row that is not written is
+    /// logged. A cancelled turn reports no cost, so it counts nothing.
+    async fn record_cli_turn(&self, spend: &SpendGuard, result: &AgentResult, started: Instant) {
+        let usage = result.usage;
+        let priced = usage.has_known_cost();
+        spend.record_call(f64::from(usage.cost_usd), priced);
+        let record = roko_learn::costs_db::CostRecord {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            model: self.model_selection.backend_slug.clone(),
+            provider: self.model_selection.provider_key.clone(),
+            role: CHAT_AGENT_ID.to_string(),
+            plan_id: String::new(),
+            task_id: String::new(),
+            complexity_band: "standard".to_string(),
+            input_tokens: u64::from(usage.input_tokens),
+            output_tokens: u64::from(usage.output_tokens),
+            cached_tokens: u64::from(usage.cache_read_tokens),
+            cost_usd: f64::from(usage.cost_usd),
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            success: result.success,
+            session_id: self.session_id.clone().unwrap_or_default(),
+            cost_source: roko_learn::telemetry::CostSource::CliUsage,
+            priced: Some(priced),
+            api_equiv_usd: None,
+            price_snapshot_id: None,
+            priced_as: None,
+        };
+        let costs = roko_learn::costs_log::CostsLog::at(
+            roko_fs::RokoLayout::for_project(&self.workdir).costs_path(),
+        );
+        if let Err(error) = costs.append(&record).await {
+            tracing::warn!(
+                path = %costs.path().display(),
+                %error,
+                "a chat turn's cost row was not written (best-effort)"
+            );
+        }
+    }
+
     /// Send a single turn through the configured agent.
     ///
     /// Dispatches to the appropriate backend:
@@ -894,7 +1014,8 @@ impl ChatAgentSession {
         }
 
         let started = Instant::now();
-        let agent = self.build_agent()?;
+        let (spend, left) = self.spend.admit().await?;
+        let agent = self.turn_agent(&left)?;
         let input = self.build_signal(prompt);
         let ctx = Context::default();
         let timeout_duration = self.timeout.unwrap_or(Duration::from_secs(300));
@@ -921,6 +1042,7 @@ impl ChatAgentSession {
                 return Ok(TurnResult::cancelled(started.elapsed()));
             }
         };
+        self.record_cli_turn(&spend, &agent_result, started).await;
 
         if !agent_result.success {
             let error_text = agent_result
@@ -1031,8 +1153,9 @@ impl ChatAgentSession {
         }
 
         let started = Instant::now();
+        let (spend, left) = self.spend.admit().await?;
         let timeout_duration = self.timeout.unwrap_or(Duration::from_secs(300));
-        let agent = self.build_agent()?;
+        let agent = self.turn_agent(&left)?;
         let input = self.build_signal(prompt);
         let (run_tx, mut run_rx) = mpsc::channel::<AgentRuntimeEvent>(256);
         let mut turn = StreamedTurn::default();
@@ -1070,6 +1193,7 @@ impl ChatAgentSession {
         }
 
         apply_session_id(&mut self.session_id, turn.session_id.clone());
+        self.record_cli_turn(&spend, &result, started).await;
         let exited = AgentRuntimeEvent::Exited {
             exit_code: result.success.then_some(0),
         };
@@ -1613,6 +1737,7 @@ mod tests {
             claude_command: None,
             env_passthrough: Vec::new(),
             dangerously_skip_permissions: false,
+            spend: ChatSpend::off(),
         }
     }
 
@@ -1636,6 +1761,7 @@ mod tests {
             claude_command: None,
             env_passthrough: Vec::new(),
             dangerously_skip_permissions: false,
+            spend: ChatSpend::off(),
         }
     }
 
@@ -1654,11 +1780,15 @@ mod tests {
         dotenv.insert("OPENAI_API_KEY", true);
 
         let mut session = test_session();
-        assert!(session.credential_scrub().strips("AWS_PROFILE", &dotenv));
+        assert!(
+            session
+                .credential_scrub()
+                .strips("AWS_PROFILE", "dev", &dotenv)
+        );
         session.env_passthrough = config.agent.env_passthrough;
         let scrub = session.credential_scrub();
-        assert!(!scrub.strips("AWS_PROFILE", &dotenv));
-        assert!(scrub.strips("OPENAI_API_KEY", &dotenv));
+        assert!(!scrub.strips("AWS_PROFILE", "dev", &dotenv));
+        assert!(scrub.strips("OPENAI_API_KEY", "sk-test-not-real", &dotenv));
     }
 
     fn write_fake_claude_script(tmp: &tempfile::TempDir, body: &str) -> PathBuf {
@@ -1793,6 +1923,50 @@ printf '%s\n' '{{"type":"result","session_id":"sess-cap","is_error":false}}'
             .expect("second turn");
         let (args, _) = captured_run(&captured);
         assert_eq!(flag_value(&args, "--resume"), Some("sess-cap"));
+    }
+
+    /// SL-04: a Claude CLI chat turn keeps a spend limit of its own,
+    /// `--max-budget-usd`, at the smallest cap left of the turn's
+    /// (`max_turn_usd`), the session's (`max_session_usd`) and the day's
+    /// (`max_daily_usd`). With none set, the default, it gets no flag.
+    #[tokio::test]
+    async fn a_chat_turn_gets_the_smallest_cap_left_as_its_spend_limit() {
+        let turn_limit = |budget: Option<roko_core::config::BudgetConfig>| async move {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let workdir = tmp.path().join("work");
+            std::fs::create_dir_all(&workdir).expect("workdir");
+            let captured = tmp.path().join("captured");
+            let script = write_capturing_claude(&tmp, &captured);
+            let mut session = streaming_test_session(workdir.clone());
+            session.claude_command = Some(script.display().to_string());
+            if let Some(budget) = budget {
+                session.spend = ChatSpend::for_workspace(&workdir, &budget);
+            }
+            let (tx, _rx) = tokio::sync::mpsc::channel(64);
+            session
+                .send_turn_streaming("hi", tx)
+                .await
+                .expect("streaming turn");
+            let (args, _) = captured_run(&captured);
+            flag_value(&args, "--max-budget-usd").map(str::to_string)
+        };
+        let budget = |turn: f32, session: f32, day: f32| roko_core::config::BudgetConfig {
+            max_turn_usd: turn,
+            max_session_usd: session,
+            max_daily_usd: day,
+            ..roko_core::config::BudgetConfig::default()
+        };
+        let cases = [
+            (budget(0.5, 2.0, 0.0), Some("0.500000")),
+            (budget(0.5, 0.25, 0.0), Some("0.250000")),
+            (budget(0.0, 0.0, 0.125), Some("0.125000")),
+            (budget(0.0, 0.0, 0.0), None),
+        ];
+        for (budget, limit) in cases {
+            let passed = turn_limit(Some(budget.clone())).await;
+            assert_eq!(passed.as_deref(), limit, "{budget:?}");
+        }
+        assert_eq!(turn_limit(None).await, None, "a session with no ceiling");
     }
 
     /// bug-ca30d6: a chat turn given roko's MCP config (`{"servers": [...]}`)

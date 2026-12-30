@@ -1,6 +1,6 @@
 {
-  "total_registrations": 345,
-  "canonical_registrations": 294,
+  "total_registrations": 344,
+  "canonical_registrations": 293,
   "alias_count": 51,
   "conflict_count": 0,
   "unparsed_count": 0,
@@ -1700,14 +1700,6 @@
       "path": "/knowledge",
       "method": "GET",
       "handler": "knowledge_query"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/neuro.rs",
-      "line": 23,
-      "router_fn": "routes",
-      "path": "/retrieval/stats",
-      "method": "GET",
-      "handler": "retrieval_stats"
     },
     {
       "source_file": "crates/roko-serve/src/routes/neuro.rs",

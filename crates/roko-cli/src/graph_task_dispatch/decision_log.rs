@@ -559,7 +559,7 @@ fn content_decision(
             id: item.id.clone(),
             rank: item.rank,
             score: item.score,
-            eligible: item.excluded_reason != Some(ExcludedReason::RoleFilter),
+            eligible: !kept_from_the_loop(item),
             p: Some(inclusion_probability(item, draws)),
         })
         .collect();
@@ -601,6 +601,18 @@ fn content_decision(
         proposals: None,
         audit: Default::default(),
     }
+}
+
+/// Whether `item` was kept from its point's loop before the loop chose: the
+/// role's prompt has no place for it (`role_filter`), or a screen took it out
+/// (`screened`: a dream's knowledge entry no run has confirmed, which
+/// L-dream's default policy withholds, bug-7e0556). The loop could include
+/// neither, so neither is its candidate nor its opportunity.
+fn kept_from_the_loop(item: &PromptItemDiagnostic) -> bool {
+    matches!(
+        item.excluded_reason,
+        Some(ExcludedReason::RoleFilter | ExcludedReason::Screened)
+    )
 }
 
 /// When the chain's arms were drawn and when the prompt's content decisions
@@ -709,12 +721,15 @@ fn reader_proposals(
         })
         .map(|item| item.id.clone())
         .collect();
-    let retrieved = items
-        .iter()
-        .any(|item| item.excluded_reason != Some(ExcludedReason::RoleFilter));
+    let retrieved = items.iter().any(|item| !kept_from_the_loop(item));
     let offered = retrieved || read.is_some_and(|read| read.opportunity);
+    let screened = items
+        .iter()
+        .any(|item| item.excluded_reason == Some(ExcludedReason::Screened));
     let reason = if offered {
         "items_retrieved"
+    } else if screened {
+        "items_screened"
     } else {
         "no_item_for_the_role"
     };

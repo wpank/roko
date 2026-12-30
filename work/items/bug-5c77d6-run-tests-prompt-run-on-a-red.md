@@ -9,12 +9,16 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/baseline-verify"]
 created = 2026-10-20
-updated = 2026-10-20
-last_verified = 2026-10-20
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7-roko-planner#flake"
 discovered_from = "agent:roko-planner (round v7, bug-daa54e full suite)"
-anchors = ["crates/roko-cli/src/run.rs::prompt_run_on_a_red_base_judges_only_new_failures", "crates/roko-cli/src/graph_task_dispatch/baseline_verify.rs::judge"]
+anchors = ["crates/roko-cli/src/run.rs::prompt_run_on_a_red_base_judges_only_new_failures", "crates/roko-cli/src/graph_task_dispatch/baseline_verify.rs::judge", "crates/roko-cli/src/graph_task_dispatch/baseline_verify.rs::touched_tests"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn prompt_run_on_a_red_base_judges_only_new_failures' crates/roko-cli/src/run.rs && for i in 1 2 3"
 +++
 
 ## Problem
@@ -82,3 +86,5 @@ The test passes in the full suite, run three times in a row under heavy.sh.
     `TaskMeta` literal in `run.rs` and leaves `baseline_verify.rs` alone.
   - **The same build, alone, passed twice** (4.5 s and 4.2 s; `tmp/hermes-roko-v7/roko-speed/logs/chain49b.log`).
   - **The log** is `tmp/hermes-roko-v7/roko-speed/logs/chain49.log.tests`.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. The test is at run.rs:1385; judge is at baseline_verify.rs:440, the changed-files read at :804, touched_tests at :1258. The only baseline_verify.rs change since filing (432310ce7) stops reading ROKO_FAST_MODE from the environment in judge_against_baseline and prompt_base_checks; no test set that variable, so it does not explain the flake. Settling it still needs the full lib suite three times under heavy.sh.

@@ -9,16 +9,16 @@ size = "L"
 goal = "features"
 subsystem = ["roko-agent/safety"]
 created = 2026-09-01
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/351-durable-taint-witness-and-custody-provenance.md#351 — Persist Taint, Witness, and Custody Provenance Across Restart"
 discovered_from = "audit:tmp/backlog/archive/351-durable-taint-witness-and-custody-provenance.md#351 — Persist Taint, Witness, and Custody Provenance Across Restart"
-anchors = ["crates/roko-agent/src/safety/taint_propagation.rs::TaintTracker", "crates/roko-agent/src/safety/witness.rs::WitnessLogger", "crates/roko-agent/src/safety/provenance.rs::CustodyLogger", "crates/roko-cli/src/custody.rs::log_chained", "crates/roko-agent/src/dispatcher/mod.rs::ToolDispatcher::dispatch", "crates/roko-agent/src/provider/mod.rs::build_tool_dispatcher_with_audit", "crates/roko-graph/src/snapshot.rs::EXT_SAFETY_PROVENANCE", "crates/roko-cli/src/graph_checkpoint.rs::refresh_gate_verdicts"]
+anchors = ["crates/roko-agent/src/safety/taint_propagation.rs::TaintTracker", "crates/roko-agent/src/safety/witness.rs::WitnessLogger", "crates/roko-agent/src/safety/provenance.rs::CustodyLogger", "crates/roko-agent/src/safety/provenance_sink.rs::SafetyProvenanceSink", "crates/roko-cli/src/safety_provenance.rs::GraphProvenanceSink", "crates/roko-cli/src/custody.rs::log_chained", "crates/roko-agent/src/dispatcher/mod.rs::ToolDispatcher::dispatch", "crates/roko-agent/src/provider/mod.rs::build_tool_dispatcher_with_audit", "crates/roko-graph/src/snapshot.rs::EXT_SAFETY_PROVENANCE", "crates/roko-cli/src/graph_checkpoint/prepared.rs::refresh_gate_verdicts", "crates/roko-cli/src/graph_checkpoint/prepared.rs::open_safety_provenance"]
 links = { depends_on = [], blocks = [], related = ["gap-1151bf", "gap-bf8d20"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'EXT_SAFETY_PROVENANCE' crates/roko-cli/src && grep -rqw 'fn safety_provenance_intent_recorded_before_handler' crates/roko-agent/ && cargo test -p roko-agent safety_provenance_intent_recorded_before_handler && grep -rqw 'fn safety_provenance_restores_taint_after_restart' crates/roko-cli/ && cargo test -p roko-cli safety_provenance_restores_taint_after_restart"
+command = "grep -rqE 'policy_fingerprint|contract_fingerprint' crates/roko-cli/src/safety_provenance.rs && grep -rqw 'EXT_SAFETY_PROVENANCE' crates/roko-cli/src && grep -rqw 'fn safety_provenance_intent_recorded_before_handler' crates/roko-agent/ && cargo test -p roko-agent safety_provenance_intent_recorded_before_handler && grep -rqw 'fn safety_provenance_restores_taint_after_restart' crates/roko-cli/ && cargo test -p roko-cli safety_provenance_restores_taint_after_restart"
 +++
 
 ## Problem
@@ -209,3 +209,5 @@ How to verify: Check: Every live tool/dispatch effect has an acknowledged pre-ef
 Verified 2026-09-28: still true. The cited files exist under crates/roko-agent/src/safety/. `TaintTracker` has atomic save/load (taint_propagation.rs:277-338), but no production code instantiates or restores it. `WitnessDag` and `WitnessLogger` have no users outside witness.rs (only re-exported at safety/mod.rs:110). `CustodyLogger` is used only by the read-side `roko knowledge custody list/show/verify` commands (crates/roko-cli/src/custody.rs:75, :150; commands/knowledge.rs:282-290). Live dispatch neither writes pre-effect witness/custody records nor persists taint ancestry.
 
 Checked 2026-10-27: 2026-10-26 sweep: steps 1-6 (sink, dispatcher hook, checkpoint extension, restore/fail-closed, replay idempotency via record identity, wiring into every Graph plan run) are merged to main, not just the work/gap-7147bb branch; the three verify checks (two greps plus EXT_SAFETY_PROVENANCE) all pass statically. Remaining: the policy and contract fingerprints in GraphProvenanceSink::summary (no policy_fingerprint/contract_fingerprint symbol anywhere), and no recorded live run showing `roko knowledge custody list` populated from a real Graph run (the Done-when bullet). Status field should likely become in_progress/near-done rather than plain open; consider closing once the two remaining pieces land.
+
+2026-12-22 sweep: at 0fce7fe60 the provenance path is on main and still wired into every Graph plan run (sink opened at graph_execution/plan_runner.rs:2663 before any task, dispatch/factory.rs threads it to API-provider dispatchers). Two things remain. First, the policy and contract fingerprints in GraphProvenanceSink's summary: no policy_fingerprint or contract_fingerprint symbol exists. Second, a recorded live API-provider run for the Done-when clause. The main checkout's .roko/custody.jsonl and .roko/witness.jsonl each hold six records from 2026-10-20 (principal task:HELLO-1: read_file, write_file and bash intents and outcomes), so a Graph run has populated them, but no item or history file names that run or shows roko knowledge custody list output. refresh_gate_verdicts moved to crates/roko-cli/src/graph_checkpoint/prepared.rs in 1c6d50f1e.

@@ -194,7 +194,11 @@ async fn decide(
                 EXIT_FAILURE
             })
         }
-        Err(error @ (DecideError::NotFound(_) | DecideError::AlreadyDecided(..))) => {
+        Err(
+            error @ (DecideError::NotFound(_)
+            | DecideError::AlreadyDecided(..)
+            | DecideError::InFlight(_)),
+        ) => {
             eprintln!("{error}");
             Ok(EXIT_FAILURE)
         }

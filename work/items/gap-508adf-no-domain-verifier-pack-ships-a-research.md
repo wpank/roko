@@ -9,11 +9,11 @@ goal = "features"
 size = "M"
 subsystem = ["roko-cli/pack_rungs", "roko-core/config"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-39"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/pack_rungs.rs::domain_profile", "crates/roko-core/src/config/loader.rs", "crates/roko-cli/src/commands/tune.rs::cmd_config_preset"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/pack_rungs.rs::domain_profile", "crates/roko-core/src/config/loader.rs", "crates/roko-cli/src/commands/config_preset.rs::cmd_config_preset"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["dec-55532d", "gap-1625c0"], supersedes = [], duplicate_of = "" }
 
@@ -69,3 +69,5 @@ Don't change the PK74 rule (a non-code task with no pack runs no code rungs). Re
 (`pack_rungs::is_built` leaves out `RungKind::Receipt`), so the shipped pack must not require one.
 
 Checked 2026-10-27: 2026-10-26: the touched loader.rs commits are unrelated features (ladder/failover alternates, worktree warm copies, privy allow-list, no-credential checks), not domain packs.
+
+2026-12-22 sweep (0fce7fe60): still open. commands/tune.rs was deleted in fa909619c (roko tune went past its deprecation window); cmd_config_preset now lives in commands/config_preset.rs:125, and its Gates variant (config_preset.rs:16) has no domain argument and ships no pack. The schema sentinel is the only non-test [gates.packs] entry (loader.rs:2046, was :1879). pack_rungs::domain_profile is at pack_rungs.rs:424 and is_built at :42, unchanged in behaviour: a non-code task with no pack still runs only its own steps (pack_rungs.rs:106-113).

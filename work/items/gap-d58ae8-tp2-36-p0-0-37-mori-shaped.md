@@ -9,12 +9,12 @@ size = "L"
 goal = "core"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-09-14
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/tui-parity2/36-OPEN-GAPS.md#P0 — operator truth and control"
 discovered_from = "audit:tmp/tui-parity2/36-OPEN-GAPS.md#P0 — operator truth and control"
-anchors = ["crates/roko-cli/src/runner/queue_manifest.rs::QueueManifest::eligible_plans", "crates/roko-cli/src/graph_execution/plan_set.rs::outside_plan_status", "crates/roko-cli/src/graph_execution/plan_set.rs::PlanSetScheduler", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan", "crates/roko-cli/src/graph_execution/delivery.rs::CliCompletionDeliveryService", "crates/roko-cli/src/commands/plan.rs::read_executor_state"]
+anchors = ["crates/roko-cli/src/runner/queue_manifest.rs::QueueManifest::eligible_plans", "crates/roko-cli/src/runner/queue_manifest.rs::QueueManifest::completed_plans", "crates/roko-cli/src/graph_execution/plan_set.rs::outside_plan_status", "crates/roko-cli/src/graph_execution/plan_set.rs::PlanSetScheduler", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan", "crates/roko-cli/src/graph_execution/delivery.rs::CliCompletionDeliveryService"]
 links = { depends_on = ["gap-4ec59f", "bug-a3760a", "bug-8208a6"], blocks = [], related = ["gap-4ec59f", "gap-0001a1", "gap-7c9e48", "gap-c135ba"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -165,3 +165,5 @@ Verified 2026-09-28: still unproven - queue manifests only feed `roko plan queue
 Re-verified 2026-09-29 at d9e79e9d8: still unproven end to end. Change since last check: 725f21e05 added bounded parallel plan sets (graph_execution/plan_set.rs PlanSetScheduler, [conductor] max_parallel_plans, default 1), so plans are no longer strictly sequential. Still missing: queue-manifest selection and milestone unlock in plan run (QueueManifest only feeds `plan queue` subcommands), merge-back of per-task worktrees (opt-in; plan_runner.rs:840-845 rejects them with parallel plans because they are never merged back), and the 37 parity fixture test (2 milestones, conflict, kill/restart, pause/resume).
 
 Checked 2026-10-27: 2026-10-26 sweep: gap-4ec59f and bug-8208a6 (Current-state table rows 3 and 6) are now done (work/done/). bug-a3760a was already accounted for in this item's own 2026-09-29 note. Still missing, and still owned by this item: the mori_workflow_parity.rs fixture (one test per contract step 1-6) and queue-driven milestone selection in `plan run` (plan_runner.rs never reads .roko/queue.toml).
+
+2026-12-22 sweep at 0fce7fe60: still open as described in the 2026-10-27 check (no parity fixture, no queue-driven milestone selection in plan run). The anchor commands/plan.rs::read_executor_state is gone: 6b6ff0849 removed the last reader of the Runner-v2 executor snapshot; plan queue show reads Graph completion through QueueManifest::completed_plans (runner/queue_manifest.rs:289), which replaces that anchor.

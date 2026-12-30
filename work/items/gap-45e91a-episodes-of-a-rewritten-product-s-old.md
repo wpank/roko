@@ -9,9 +9,9 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-11-12
-updated = 2026-11-12
-last_verified = 2026-11-12
-last_verified_rev = "c39fc94bc"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 hermes-pilot-v8 and run-analyst-v8: phase 6 run 23837ede (Undertow 8945b3c, roko e722f0e1f); filed by roko-planner-v8 at the lead's word"
 discovered_from = "agent:run-analyst-v8 (round v8)"
 anchors = ["crates/roko-cli/src/dispatch/prompt_builder.rs::collect_episode_knowledge_cached", "crates/roko-cli/src/dispatch/prompt_builder.rs::collect_playbooks_cached", "crates/roko-learn/src/episode_logger.rs::Episode"]
@@ -73,3 +73,5 @@ roko still retrieves episodes from a rewritten product's old spec into new tasks
 - Evidence: the prompt log and the run's `decisions.jsonl` in Undertow's `.roko` (read-only); run-analyst-v8's
   findings (23:2x, phase 6 landed).
 - Related: backlog 4213 (topic matching), `roko knowledge retire`.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged; neither scoping (no plan or spec on Episode) nor an episode retire list exists. Anchors hold: prompt_builder.rs:2791 and :2853, episode_logger.rs:208.

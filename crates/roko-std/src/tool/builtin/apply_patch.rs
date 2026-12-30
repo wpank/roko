@@ -65,7 +65,7 @@ use write_file.";
 /// Build the [`ToolDef`] for `apply_patch`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Write,

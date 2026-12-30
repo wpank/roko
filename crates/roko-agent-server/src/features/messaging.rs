@@ -104,6 +104,14 @@ fn dispatch_failed(error: &SidecarDispatchError) -> (StatusCode, Json<Value>) {
                 "error": error.to_string(),
             })),
         ),
+        // The day's spend ceiling refused the turn before the agent was
+        // called (gap-48fca4): nothing to retry until the day turns.
+        SidecarDispatchError::SpendCeiling(reason) => (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({
+                "error": reason,
+            })),
+        ),
     }
 }
 
@@ -249,6 +257,10 @@ async fn stream_prompt(
                 }),
                 SidecarDispatchError::DispatchFailed(_) => json!({
                     "error": error.to_string(),
+                    "done": true,
+                }),
+                SidecarDispatchError::SpendCeiling(reason) => json!({
+                    "error": reason,
                     "done": true,
                 }),
             };
@@ -572,5 +584,198 @@ mod tests {
 
         socket.close(None).await.expect("close websocket");
         handle.abort();
+    }
+
+    // ─── The day's spend ceiling (gap-48fca4) ───────────────────────────
+
+    /// A dispatcher that answers "ok" with `usage` and counts its turns.
+    struct CountingDispatcher {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        usage: roko_agent::Usage,
+    }
+
+    impl CountingDispatcher {
+        fn answer(&self) -> ChatResponse {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ChatResponse {
+                usage: self.usage,
+                ..chat_response("ok")
+            }
+        }
+    }
+
+    #[async_trait]
+    impl DispatchLike for CountingDispatcher {
+        async fn dispatch(
+            &self,
+            _request: ChatRequest,
+        ) -> Result<ChatResponse, SidecarDispatchError> {
+            Ok(self.answer())
+        }
+
+        async fn dispatch_streaming(
+            &self,
+            _request: ChatRequest,
+            event_tx: mpsc::Sender<StreamEvent>,
+        ) -> Result<ChatResponse, SidecarDispatchError> {
+            let answer = self.answer();
+            let done = StreamEvent::now(StreamEventKind::Done {
+                finish_reason: "stop".to_string(),
+            });
+            let _ = event_tx.send(done).await;
+            Ok(answer)
+        }
+    }
+
+    /// A workspace whose costs log holds `spent_usd` of priced spend for
+    /// today and for tomorrow: the turn reads the clock's day, which may be
+    /// tomorrow by then (CONTRIBUTING, "The clock").
+    fn workspace_spent(spent_usd: f64) -> tempfile::TempDir {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let learn = workspace.path().join(".roko").join("learn");
+        std::fs::create_dir_all(&learn).expect("create .roko/learn");
+        let now = chrono::Utc::now();
+        let rows: String = [now, now + chrono::Duration::days(1)]
+            .iter()
+            .map(|at| {
+                json!({
+                    "timestamp": at.to_rfc3339(),
+                    "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                    "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                    "complexity_band": "focused", "input_tokens": 1000, "output_tokens": 200,
+                    "cached_tokens": 0, "cost_usd": spent_usd, "duration_ms": 1000,
+                    "success": true, "session_id": "", "priced": true,
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect();
+        if spent_usd > 0.0 {
+            std::fs::write(learn.join("costs.jsonl"), rows).expect("costs log");
+        }
+        workspace
+    }
+
+    /// A sidecar in `workspace` held to `max_daily_usd`, whose dispatcher
+    /// answers with `usage` and counts its turns in `calls`.
+    fn held_state(
+        workspace: &Path,
+        max_daily_usd: f32,
+        usage: roko_agent::Usage,
+        calls: &Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Arc<AgentState> {
+        let budget = roko_core::config::BudgetConfig {
+            max_daily_usd,
+            ..roko_core::config::BudgetConfig::default()
+        };
+        let state = AgentState::new(
+            "agent-1".to_string(),
+            None,
+            "0.1.0".to_string(),
+            vec!["messaging".to_string()],
+            None,
+            None,
+            None,
+        )
+        .with_log_path(workspace.join("log"))
+        .with_message_dispatcher(Arc::new(CountingDispatcher {
+            calls: Arc::clone(calls),
+            usage,
+        }))
+        .with_spend(crate::spend::SidecarSpend::for_workspace(
+            workspace,
+            &budget,
+            "claude-sonnet-4-6",
+            "claude-cli",
+        ));
+        Arc::new(state)
+    }
+
+    /// gap-48fca4: once today's spend reached `[budget] max_daily_usd`, a
+    /// sidecar turn is refused before its agent is called: `POST /message`
+    /// answers `402` with the stop's reason, and a `/stream` turn ends with
+    /// it as its error.
+    #[tokio::test]
+    async fn a_spent_day_refuses_a_sidecar_message() {
+        let workspace = workspace_spent(1.0);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let state = held_state(workspace.path(), 1.0, roko_agent::Usage::default(), &calls);
+
+        let response = router()
+            .with_state(Arc::clone(&state))
+            .oneshot(message_request_json(json!({ "prompt": "ping" })))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::PAYMENT_REQUIRED);
+        let payload = response_json(response).await;
+        let error = payload["error"].as_str().expect("error string");
+        assert!(error.contains("daily budget exhausted"), "{payload}");
+        assert!(error.contains("budget.max_daily_usd"), "{payload}");
+
+        let (addr, handle) = spawn_ws_server(state).await;
+        let (mut socket, _) = connect_async(&format!("ws://{addr}/stream"))
+            .await
+            .expect("connect websocket");
+        socket
+            .send(ClientMessage::Text("hi".to_string().into()))
+            .await
+            .expect("send websocket prompt");
+        let frame = tokio::time::timeout(Duration::from_secs(5), next_ws_json(&mut socket))
+            .await
+            .expect("a frame");
+        assert_eq!(frame["done"], json!(true), "{frame}");
+        assert!(
+            frame["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("daily budget exhausted")),
+            "{frame}"
+        );
+        socket.close(None).await.expect("close websocket");
+        handle.abort();
+
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the agent was never called"
+        );
+    }
+
+    /// gap-48fca4: a sidecar turn on an unspent day writes its cost row to
+    /// the workspace's costs log, role `sidecar`, where the day's ceiling
+    /// reads it.
+    #[tokio::test]
+    async fn a_sidecar_turn_writes_its_cost_row() {
+        let workspace = workspace_spent(0.0);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let usage = roko_agent::Usage {
+            input_tokens: 1_000,
+            output_tokens: 200,
+            cost_usd: 0.25,
+            ..roko_agent::Usage::default()
+        };
+        let state = held_state(workspace.path(), 1.0, usage, &calls);
+
+        let response = router()
+            .with_state(state)
+            .oneshot(message_request_json(json!({ "prompt": "ping" })))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let log = std::fs::read_to_string(workspace.path().join(".roko/learn/costs.jsonl"))
+            .expect("the costs log");
+        let rows: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a cost row"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row["role"], json!(crate::spend::SIDECAR_ROLE), "{row}");
+        assert_eq!(row["model"], json!("claude-sonnet-4-6"), "{row}");
+        assert_eq!(row["session_id"], json!("agent-1"), "{row}");
+        assert_eq!(row["cost_usd"], json!(0.25), "{row}");
+        assert_eq!(row["priced"], json!(true), "{row}");
+        assert_eq!(row["input_tokens"], json!(1_000), "{row}");
     }
 }

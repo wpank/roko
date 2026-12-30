@@ -9,11 +9,12 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-core/child_env"]
 created = 2026-10-17
-updated = 2026-10-17
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-be2a53 worker 2026-10-17: the fix covers the environment variables only, not cargo config files"
 discovered_from = "work:bug-be2a53"
-anchors = ["crates/roko-core/src/child_env.rs::build_dir_is_own"]
+anchors = ["crates/roko-core/src/child_env.rs::build_dir_is_own", "crates/roko-core/src/child_env.rs::apply_check_env", "crates/roko-core/src/child_env.rs::CARGO_BUILD_DIR_VARS"]
 links = { depends_on = [], blocks = [], related = ["bug-be2a53"], supersedes = [], duplicate_of = "" }
 
 [[verify]]

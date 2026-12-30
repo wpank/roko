@@ -185,9 +185,11 @@ impl RunScrubber {
     /// from `.env` files ([`RunScrubber::build_from_env_file`]), then the
     /// values of the provider key variables roko knows
     /// ([`roko_core::child_env::PROVIDER_KEY_VARS`] and the provider
-    /// catalog's), so a key exported in the shell is scrubbed too; each
-    /// config roko loads adds its own. Returns the scrubber for the log
-    /// layers.
+    /// catalog's), so a key exported in the shell is scrubbed too, and the
+    /// value of every variable of roko's environment that is a URL with
+    /// credentials ([`roko_core::child_env::is_credential_url`]), which no
+    /// child inherits either; each config roko loads adds its own. Returns
+    /// the scrubber for the log layers.
     pub fn install(env_file_entries: &[(String, String)]) -> Arc<LogScrubber> {
         let scrubber = Self::build_from_env_file(env_file_entries);
         roko_core::obs::install_secret_scrubber(Some(Arc::clone(&scrubber)));
@@ -201,6 +203,15 @@ impl RunScrubber {
                         .map(|entry| entry.api_key_env)
                         .filter(|name| !name.is_empty()),
                 ),
+        );
+        let credential_urls: Vec<(String, String)> = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .filter(|(_, value)| roko_core::child_env::is_credential_url(value))
+            .collect();
+        roko_core::obs::add_secret_values(
+            credential_urls
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
         );
         scrubber
     }
@@ -225,15 +236,11 @@ impl RunScrubber {
 /// It does when its name looks like a credential's (`OPENAI_API_KEY`,
 /// `GITHUB_TOKEN`; see [`roko_core::child_env::is_secret_env_name`]), or when
 /// its value is a URL that carries credentials
-/// (`postgres://user:pass@host/db`, `https://token@host/repo`).
+/// (`postgres://user:pass@host/db`, `https://token@host/repo`; see
+/// [`roko_core::child_env::is_credential_url`]).
 #[must_use]
 pub fn is_env_file_secret(name: &str, value: &str) -> bool {
-    roko_core::child_env::is_secret_env_name(name)
-        || value.split_once("://").is_some_and(|(_, rest)| {
-            rest.split(['/', '?', '#'])
-                .next()
-                .is_some_and(|authority| authority.contains('@'))
-        })
+    roko_core::child_env::is_secret_env_name(name) || roko_core::child_env::is_credential_url(value)
 }
 
 // ─── SinkTelemetry (T020) ───────────────────────────────────────────────────
@@ -727,6 +734,65 @@ mod tests {
         );
         assert_eq!(lines[0]["created_at_ms"], 1_727_700_000_000_u64);
         assert_eq!(lines[1], serde_json::json!({ "clean": true }));
+    }
+
+    /// The variable [`install_redacts_urls_with_credentials_from_the_environment`]
+    /// gives its child test process, and the password in it.
+    const URL_CHILD_VAR: &str = "ROKO_FS_TEST_DATABASE_URL";
+    const URL_CHILD_PASSWORD: &str = "pw-751680-not-real";
+
+    /// SR2-04 (bug-751680): a variable of roko's own environment whose value
+    /// is a URL with credentials, which no child inherits, is redacted from
+    /// what roko writes too, under its name; a URL without credentials is
+    /// not. The variable is set for a child test process, away from other
+    /// tests.
+    #[test]
+    fn install_redacts_urls_with_credentials_from_the_environment() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "observability::tests::credential_url_child",
+                "--nocapture",
+            ])
+            .env(
+                URL_CHILD_VAR,
+                format!("postgres://roko:{URL_CHILD_PASSWORD}@db.internal/roko"),
+            )
+            .env(
+                "ROKO_FS_TEST_PLAIN_URL",
+                "https://db.internal/roko-plain-url",
+            )
+            .output()
+            .expect("run the child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("1 passed"),
+            "the child test did not run: {stdout}"
+        );
+    }
+
+    /// Run by [`install_redacts_urls_with_credentials_from_the_environment`]
+    /// only.
+    #[test]
+    fn credential_url_child() {
+        let Some(url) = std::env::var_os(URL_CHILD_VAR) else {
+            return;
+        };
+        let url = url.into_string().expect("a UTF-8 URL");
+        RunScrubber::install(&[]);
+        let record = format!("connecting to {url} and https://db.internal/roko-plain-url");
+        let scrubbed = roko_core::obs::scrub_secrets(&record);
+        assert!(!scrubbed.contains(URL_CHILD_PASSWORD), "{scrubbed}");
+        assert!(
+            scrubbed.contains(&format!("[REDACTED:{URL_CHILD_VAR}]")),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("https://db.internal/roko-plain-url"),
+            "{scrubbed}"
+        );
     }
 
     // ── T020: SinkTelemetry tests ───────────────────────────────────────────

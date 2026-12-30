@@ -22,6 +22,9 @@ on:
       # A workspace member added or removed: check_member_readmes.py.
       - "Cargo.toml"
       - "chain/Cargo.toml"
+      # A crate's dependencies or layer changed: crate_graph.py --check.
+      - "crates/*/Cargo.toml"
+      - "apps/*/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -45,6 +48,9 @@ on:
       # A workspace member added or removed: check_member_readmes.py.
       - "Cargo.toml"
       - "chain/Cargo.toml"
+      # A crate's dependencies or layer changed: crate_graph.py --check.
+      - "crates/*/Cargo.toml"
+      - "apps/*/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -53,8 +59,9 @@ jobs:
   docs-lint:
     name: Reject stale operator documentation
     runs-on: ubuntu-latest
-    # Python and grep over Markdown: seconds. Without a limit a hung step
-    # would hold a runner for GitHub's default of six hours.
+    # Python and grep over Markdown, and one npm install for the Mermaid
+    # check: about a minute. Without a limit a hung step would hold a runner
+    # for GitHub's default of six hours.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +73,24 @@ jobs:
         run: |
           python3 -m unittest tools.docs_integrity.test_check_member_readmes
           python3 tools/docs_integrity/check_member_readmes.py
+      - name: Check the docs site's crate data against the manifests
+        run: |
+          python3 -m unittest tools.docs_integrity.test_crate_graph
+          python3 tools/docs_integrity/crate_graph.py --check
+      # The docs site draws its Mermaid fences in the browser, so a building
+      # site says nothing about them: check_mermaid.py has the Mermaid that
+      # docs/v3's lock file installs parse each one. Install scripts are not
+      # needed to parse.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/v3/package-lock.json
+      - name: Check that every Mermaid diagram parses
+        run: |
+          npm ci --prefix docs/v3 --ignore-scripts --no-audit --no-fund
+          python3 -m unittest tools.docs_integrity.test_check_mermaid
+          python3 tools/docs_integrity/check_mermaid.py
       - name: Check audited docs
         shell: bash
         run: |

@@ -1,46 +1,41 @@
 //! Setting a checkpoint aside (`<file>.bak.<ms>`) when a run starts fresh over it, and
 //! putting it back (`roko resume <run>`).
+//!
+//! The files move together, journaled, through [`roko_graph::checkpoint_files`] (bug-6c84f4):
+//! the move is recorded in `checkpoint.json.moving` before its first rename, the manifest moves
+//! last, and whatever acts on the checkpoint next, a run preparing it, another move or a
+//! restore, first finishes a move that a crash left part way ([`finish_pending_move`]), under
+//! the same stamp.
+
+pub(super) use roko_graph::checkpoint_files::set_aside_name;
+use roko_graph::checkpoint_files::{CheckpointFiles, MoveDirection, PendingMove};
 
 use super::*;
 
-/// Set `paths`' files aside under a `.bak.<unix ms>` suffix. Returns the
-/// name the manifest went to, or the first file's when there was no
-/// manifest, and `None` when there was nothing to set aside.
-pub(super) fn archive_checkpoint_files(paths: &GraphCheckpointPaths) -> Result<Option<PathBuf>> {
-    let files = [&paths.manifest, &paths.activities, &paths.costs];
-    // Never over an earlier set-aside checkpoint, even within the same ms.
-    let mut timestamp = unix_ms();
-    while files
-        .iter()
-        .any(|path| set_aside_name(path, timestamp).exists())
-    {
-        timestamp += 1;
+/// `paths`' files as they move: the Activity log and the cost ledger, then the manifest.
+fn checkpoint_files(paths: &GraphCheckpointPaths) -> CheckpointFiles {
+    CheckpointFiles {
+        named: vec![paths.activities.clone(), paths.costs.clone()],
+        manifest: paths.manifest.clone(),
     }
-    let mut first = None;
-    for path in files {
-        if path.exists() {
-            let backup = set_aside_name(path, timestamp);
-            std::fs::rename(path, &backup).with_context(|| {
-                format!(
-                    "archive Graph checkpoint {} to {}",
-                    path.display(),
-                    backup.display()
-                )
-            })?;
-            first.get_or_insert(backup);
-        }
-    }
-    Ok(first)
 }
 
-/// The name checkpoint file `path` is set aside under at `timestamp`:
-/// `checkpoint.json` goes to `checkpoint.json.bak.<timestamp>`.
-pub(super) fn set_aside_name(path: &Path, timestamp: u128) -> PathBuf {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("state");
-    path.with_extension(format!("{extension}.bak.{timestamp}"))
+/// Finish the move of `paths`' files that a crash left part way; nothing happens when no move
+/// is recorded ([`CheckpointFiles::finish_pending_move`]).
+///
+/// # Errors
+///
+/// When the record cannot be read, or a file is under both its old name and its new one, which
+/// only something other than roko does: the operator decides which to keep.
+pub(super) fn finish_pending_move(paths: &GraphCheckpointPaths) -> Result<()> {
+    Ok(checkpoint_files(paths).finish_pending_move()?)
+}
+
+/// Set `paths`' files aside under a `.bak.<unix ms>` suffix, journaled
+/// ([`CheckpointFiles::set_aside`]). Returns the name the manifest went to, or the first file's
+/// when there was no manifest, and `None` when there was nothing to set aside.
+pub(super) fn archive_checkpoint_files(paths: &GraphCheckpointPaths) -> Result<Option<PathBuf>> {
+    Ok(checkpoint_files(paths).set_aside()?)
 }
 
 impl SetAsideCheckpoint {
@@ -132,6 +127,7 @@ pub fn restore_set_aside_checkpoint(
         bail!("name the run by its id or at least its first 8 characters, not '{run_id}'");
     }
     let paths = resolve_checkpoint_paths(workdir, None, &plan.id, 1)?;
+    finish_pending_move(&paths)?;
     let options = ResumeOptions {
         force_resume: true,
         ..ResumeOptions::default()
@@ -293,28 +289,14 @@ pub(super) fn set_aside_stamp(path: &Path) -> Option<u128> {
     stamp.parse().ok()
 }
 
-/// Move the checkpoint files `paths` set aside at `stamp` back to their names.
+/// Move the checkpoint files `paths` set aside at `stamp` back to their
+/// names, journaled ([`CheckpointFiles::move_files`]). Nothing moves when one
+/// of those names is taken.
 pub(super) fn put_back_checkpoint(paths: &GraphCheckpointPaths, stamp: u128) -> Result<()> {
-    for path in [&paths.manifest, &paths.activities, &paths.costs] {
-        let backup = set_aside_name(path, stamp);
-        if !backup.exists() {
-            continue;
-        }
-        if path.exists() {
-            bail!(
-                "cannot put back {}: {} is in the way",
-                backup.display(),
-                path.display()
-            );
-        }
-        std::fs::rename(&backup, path).with_context(|| {
-            format!(
-                "put back Graph checkpoint {} as {}",
-                backup.display(),
-                path.display()
-            )
-        })?;
-    }
+    checkpoint_files(paths).move_files(PendingMove {
+        stamp,
+        direction: MoveDirection::PutBack,
+    })?;
     Ok(())
 }
 

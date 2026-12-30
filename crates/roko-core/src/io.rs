@@ -20,8 +20,15 @@
 //!   3. `write_all` the payload and `sync_all` the staging file;
 //!   4. close it and `rename` it over the target (atomic on one POSIX
 //!      filesystem, which a sibling guarantees);
-//!   5. `sync_all` the parent directory (Unix only), so the rename itself
-//!      survives a power loss.
+//!   5. `sync_all` the parent directory (Unix only, [`sync_dir`]), so the
+//!      rename itself survives a power loss.
+//!
+//! On Apple targets a plain `fsync` leaves the data in the drive's cache;
+//! `fcntl(F_FULLFSYNC)` flushes it. Rust's std already issues
+//! `F_FULLFSYNC` for both `File::sync_all` and `File::sync_data` there
+//! (`library/std/src/sys/fs/unix.rs`, `fsync` and `datasync`, in the
+//! toolchain `rust-toolchain.toml` pins), so no roko writer issues it
+//! itself (bug-4026d8).
 //!
 //! The staging name is unique per call and created exclusively, so two
 //! writers of one target, threads or processes, never share staging state:
@@ -122,7 +129,7 @@ fn replace_file(path: &Path, data: &[u8], mode: StagingMode) -> io::Result<()> {
 
     // The file sync made the contents durable; syncing the directory makes
     // the rename durable across a power loss.
-    sync_parent_dir(parent)
+    sync_dir(parent)
 }
 
 /// The directory `path` is published in: its parent, or `.` for a bare
@@ -182,16 +189,27 @@ fn staging_path_for(target: &Path) -> PathBuf {
     target.with_file_name(name)
 }
 
+/// Sync directory `dir`, so that the entries created, renamed or removed in
+/// it survive a power loss: what step 5 of the [module docs](self) does
+/// after the rename, for a caller that renames files itself.
+///
+/// # Errors
+///
+/// Any error opening or syncing the directory.
 #[cfg(unix)]
-fn sync_parent_dir(parent: &Path) -> io::Result<()> {
-    std::fs::File::open(parent)?.sync_all()
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
 }
 
+/// Sync directory `dir`: a no-op where a directory cannot be opened as a
+/// file. The data files were synced; such platforms rely on rename's own
+/// durability.
+///
+/// # Errors
+///
+/// None.
 #[cfg(not(unix))]
-fn sync_parent_dir(_parent: &Path) -> io::Result<()> {
-    // Opening a directory as a file is not portable. The data file was
-    // synced; platforms without directory fsync rely on rename's own
-    // durability.
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -247,6 +265,13 @@ pub fn write_jsonl_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
 /// Append `line`, one JSONL row without its newline, to the file at `path`
 /// in one write ([`write_jsonl_line`]). The file and its parent directories
 /// are created if they don't exist.
+///
+/// It takes no lock, so it suits a file that nothing rotates. A file that a
+/// writer rotates (`roko_fs::log_rotation::append_jsonl_line_sync`, which
+/// takes the file's `<file>.lock`) must be appended to under that lock by
+/// every writer: a row appended here while a rotation renames the file lands
+/// in the archive. `.roko/learn/costs.jsonl` has one appender for this
+/// reason, roko-learn's `CostsLog` (bug-cc81ce).
 pub fn append_jsonl_line(path: &Path, line: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

@@ -727,6 +727,100 @@ fn a_set_aside_run_that_no_longer_fits_the_plan_stays_set_aside() {
     assert_eq!(set_aside, [RUN_A]);
 }
 
+/// Where a move of `paths`' files is recorded while it runs.
+fn move_record(paths: &GraphCheckpointPaths) -> PathBuf {
+    paths.manifest.with_file_name("checkpoint.json.moving")
+}
+
+/// Record a move of `paths`' files as a set-aside or put-back that is about
+/// to rename them does.
+fn record_move(paths: &GraphCheckpointPaths, stamp: u128, direction: &str) {
+    std::fs::write(
+        move_record(paths),
+        format!(r#"{{"stamp":{stamp},"direction":"{direction}"}}"#),
+    )
+    .expect("the move's record");
+}
+
+/// bug-6c84f4: a run starting plan `p` over was killed while it set run A's
+/// checkpoint aside: its manifest went, its Activity log stayed. The next
+/// run finishes that move under the same stamp before anything else, so the
+/// log is neither truncated nor split from its manifest, and `roko resume`
+/// brings run A back with its passed task.
+#[test]
+fn a_set_aside_a_crash_cut_short_is_finished_and_the_run_comes_back() {
+    let dir = tempdir().expect("tempdir");
+    let plan = write_plan(dir.path(), PLAN_TOML);
+    let graph = plan_graph(&plan, &ResumeOptions::default());
+    let paths = failed_run(dir.path(), &graph, RUN_A, false).paths().clone();
+    let log = std::fs::read(&paths.activities).expect("run A's log");
+    let stamp = 1_700_000_000_000;
+    record_move(&paths, stamp, "set_aside");
+    std::fs::rename(&paths.manifest, set_aside_name(&paths.manifest, stamp))
+        .expect("the manifest went");
+
+    let next = failed_run(dir.path(), &graph, RUN_B, false);
+    assert_eq!(next.run_id(), RUN_B);
+    assert_eq!(
+        std::fs::read(set_aside_name(&paths.activities, stamp)).expect("run A's log, set aside"),
+        log
+    );
+    assert!(!move_record(&paths).exists(), "the record stays");
+    drop(next);
+
+    let restored = restore_set_aside_checkpoint(dir.path(), &plan, "aaaaaaaa").expect("restore");
+    assert_eq!(restored.restored.run_id.as_deref(), Some(RUN_A));
+    assert_eq!(restored.restored.action, ResumeAction::Resume);
+    assert_eq!(restored.restored.restored_tasks, ["T1"]);
+}
+
+/// bug-6c84f4: `roko resume <run>` was killed while it put run A's
+/// checkpoint back: its Activity log came back, its manifest did not. The
+/// next run finishes the move and resumes run A.
+#[test]
+fn a_put_back_a_crash_cut_short_is_finished_and_resumes() {
+    let dir = tempdir().expect("tempdir");
+    let plan = write_plan(dir.path(), PLAN_TOML);
+    let graph = plan_graph(&plan, &ResumeOptions::default());
+    drop(failed_run(dir.path(), &graph, RUN_A, false));
+    let run_b = failed_run(dir.path(), &graph, RUN_B, false);
+    let set_aside = run_b.set_aside().cloned().expect("run A set aside");
+    let paths = run_b.paths().clone();
+    drop(run_b);
+    let stamp = set_aside_stamp(&set_aside.manifest).expect("run A's stamp");
+    // The restore set run B aside, recorded the put-back of run A, and
+    // moved its log back before it was killed.
+    archive_checkpoint_files(&paths).expect("set run B aside");
+    record_move(&paths, stamp, "put_back");
+    std::fs::rename(set_aside_name(&paths.activities, stamp), &paths.activities)
+        .expect("run A's log came back");
+
+    let resumed =
+        prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false).expect("resume");
+    assert_eq!(resumed.run_id(), RUN_A);
+    assert_eq!(resumed.replayed_entries(), 1);
+    assert!(!move_record(&paths).exists(), "the record stays");
+}
+
+/// bug-6c84f4: starting a plan over never truncates an Activity log that
+/// was not set aside: it may hold some run's progress.
+#[test]
+fn a_fresh_checkpoint_refuses_to_truncate_a_log_left_in_place() {
+    let dir = tempdir().expect("tempdir");
+    let paths = resolve_checkpoint_paths(dir.path(), None, "p", 1).expect("paths");
+    std::fs::create_dir_all(paths.activities.parent().expect("dir")).expect("checkpoint dir");
+    let record = b"{\"graph_id\":\"p\"}\n";
+    std::fs::write(&paths.activities, record).expect("a log");
+
+    let error = create_fresh_checkpoint(paths.clone(), "p", "fingerprint".to_string(), None)
+        .expect_err("a log left in place");
+    assert!(
+        format!("{error:#}").contains("were not set aside"),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&paths.activities).expect("log"), record);
+}
+
 /// bug-693bb3: a run with no run manifest has stopped only while no
 /// process holds the workspace's runner lock. A run takes that lock
 /// before it touches its checkpoint, so one that is starting, its
@@ -2149,6 +2243,204 @@ fn a_commit_after_a_forced_exit_mark_keeps_the_interrupted_status() {
         .expect("the committed generation");
     let log = std::fs::read(&checkpoint.paths().activities).expect("log");
     assert_eq!(committed.activity_bytes, log.len() as u64);
+}
+
+/// bug-4026d8: a forced exit's mark whose manifest write fails leaves the
+/// checkpoint `running`, in memory as on disk, so the next mark writes it;
+/// the failed write leaves no staging file behind.
+#[test]
+fn a_mark_whose_write_failed_is_written_by_the_next_one() {
+    let dir = tempdir().expect("tempdir");
+    let graph = graph("p", 1);
+    let checkpoint = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+        .expect("fresh checkpoint");
+    let manifest = checkpoint.paths().manifest.clone();
+    // A directory where the manifest goes: the write's rename fails.
+    std::fs::remove_file(&manifest).expect("remove the manifest");
+    std::fs::create_dir(&manifest).expect("a directory in its place");
+    std::fs::write(manifest.join("keep"), b"").expect("keep it non-empty");
+
+    assert!(!mark_interrupted(&manifest, "SIGTERM"), "the write failed");
+    let staging: Vec<String> = std::fs::read_dir(manifest.parent().expect("dir"))
+        .expect("checkpoint dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(staging.is_empty(), "staging files left: {staging:?}");
+
+    std::fs::remove_dir_all(&manifest).expect("clear the way");
+    assert!(
+        mark_interrupted(&manifest, "SIGTERM"),
+        "the next mark writes it"
+    );
+    assert_eq!(
+        canonical_checkpoint_status(dir.path(), "p"),
+        Some(GraphCheckpointStatus::Interrupted)
+    );
+    assert_eq!(
+        canonical_stop_cause(dir.path(), "p").as_deref(),
+        Some("SIGTERM")
+    );
+    drop(checkpoint);
+}
+
+/// bug-f61fca: a raise of the plan ceiling whose commit failed is not kept,
+/// as `persist_raised_ceiling` tells the operator, so the next commit that
+/// lands, an Activity record's, writes the ceiling as it was; the spend the
+/// failed commit counted stays counted.
+#[test]
+fn a_raise_whose_commit_failed_is_not_written_later() {
+    let dir = tempdir().expect("tempdir");
+    let graph = graph("p", 1);
+    let mut checkpoint = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+        .expect("fresh checkpoint");
+    let manifest = checkpoint.paths().manifest.clone();
+    let mut ledger = checkpoint.take_cost_ledger();
+    // A directory where the manifest goes: the raise's write fails.
+    std::fs::remove_file(&manifest).expect("remove the manifest");
+    std::fs::create_dir(&manifest).expect("a directory in its place");
+    std::fs::write(manifest.join("keep"), b"").expect("keep it non-empty");
+
+    ledger
+        .persist_raised_ceiling(200_000, 150_000, 0, Vec::new())
+        .expect_err("the raise's commit fails");
+    assert_eq!(
+        ledger.raised_ceiling_micro_usd(),
+        None,
+        "the raise is not kept"
+    );
+
+    std::fs::remove_dir_all(&manifest).expect("clear the way");
+    checkpoint
+        .take_recorder()
+        .record("p", "task-1", 0, Vec::new())
+        .expect("record");
+    let committed = read_manifest(&manifest)
+        .expect("manifest")
+        .committed
+        .expect("the committed generation");
+    assert_eq!(
+        committed.raised_ceiling_micro_usd, None,
+        "the next commit wrote the raise that failed"
+    );
+    assert_eq!(
+        committed.spent_micro_usd, 150_000,
+        "the spend stays counted"
+    );
+    drop(checkpoint);
+}
+
+/// A file size limit for this process (`RLIMIT_FSIZE`), with `SIGXFSZ`
+/// ignored: a write past it writes what fits and then fails with `EFBIG`, as
+/// a write to a full disk does. The old limit comes back on drop. Only a
+/// child test process sets one, since it holds for the whole process.
+#[cfg(unix)]
+struct FileSizeLimit {
+    previous: libc::rlimit,
+}
+
+#[cfg(unix)]
+impl FileSizeLimit {
+    fn set(bytes: u64) -> Self {
+        let mut previous = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: signal(2), getrlimit(2) and setrlimit(2) change only this
+        // process's own settings, through pointers to live locals.
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut previous), 0);
+            let lowered = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: previous.rlim_max,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &lowered), 0);
+        }
+        Self { previous }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FileSizeLimit {
+    fn drop(&mut self) {
+        // SAFETY: as in `set`.
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::setrlimit(libc::RLIMIT_FSIZE, &self.previous);
+        }
+    }
+}
+
+/// Set by [`a_failed_activity_record_keeps_the_checkpoint_resumable`] for
+/// its child test process.
+#[cfg(unix)]
+const FAILED_RECORD_CHILD: &str = "ROKO_CHECKPOINT_FAILED_RECORD_CHILD";
+
+/// bug-95c38a: the disk fills while a plan records its tasks: one task's
+/// Activity record fails part way, and the next task's record commits. The
+/// checkpoint still resumes, with both committed tasks, since the failed
+/// record left no bytes for the commit to miss. The write fails for real in
+/// a child test process, under a file size limit.
+#[cfg(unix)]
+#[test]
+fn a_failed_activity_record_keeps_the_checkpoint_resumable() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "graph_checkpoint::tests::failed_activity_record_child",
+            "--nocapture",
+        ])
+        .env(FAILED_RECORD_CHILD, "1")
+        .output()
+        .expect("run the child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("1 passed"),
+        "the child test did not run: {stdout}"
+    );
+}
+
+/// The child of [`a_failed_activity_record_keeps_the_checkpoint_resumable`].
+/// Outside that test it does nothing.
+#[cfg(unix)]
+#[test]
+fn failed_activity_record_child() {
+    if std::env::var_os(FAILED_RECORD_CHILD).is_none() {
+        return;
+    }
+    let dir = tempdir().expect("tempdir");
+    let graph = graph("p", 1);
+    let mut fresh = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+        .expect("fresh checkpoint");
+    let activities = fresh.paths().activities.clone();
+    let mut recorder = fresh.take_recorder();
+    recorder
+        .record("p", "task-1", 0, Vec::new())
+        .expect("record task-1");
+    let durable = std::fs::metadata(&activities).expect("log").len();
+    {
+        let _full = FileSizeLimit::set(durable + 10);
+        recorder
+            .record("p", "task-2", 0, Vec::new())
+            .expect_err("the disk is full");
+    }
+    recorder
+        .record("p", "task-3", 0, Vec::new())
+        .expect("record task-3");
+    drop(recorder);
+    fresh.finish(false).expect("finish");
+
+    let mut resumed = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+        .expect("the checkpoint resumes");
+    assert_eq!(resumed.replayed_entries(), 2);
+    let replayer = resumed.take_replayer().expect("replayer");
+    assert!(replayer.lookup("task-1", 0).is_some());
+    assert!(replayer.lookup("task-2", 0).is_none(), "the failed record");
+    assert!(replayer.lookup("task-3", 0).is_some());
 }
 
 #[test]

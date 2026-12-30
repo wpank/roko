@@ -1,7 +1,14 @@
 # Symbol Resolution and Anti-Pattern Detection
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
-> Source: `crates/roko-compose/src/symbol_resolver.rs` -- workspace Rust symbol resolution
+
+> **Status:** no prompt gets resolved symbols. The `SymbolResolver`
+> (`crates/roko-compose/src/symbol_resolver.rs`) had no caller and was deleted with
+> compose's bidding retrieval stack (`55353028b`); sections 1 and 2 describe its design,
+> and the `/// Source:` lines name where it was. Symbol lookup lives in roko-index's code
+> index (`crates/roko-index/src/workspace.rs`), which the code-intelligence MCP server
+> serves. The anti-pattern layer is `SystemPromptBuilder`'s layer 7: roko-compose's
+> default rules (`DEFAULT_ANTI_PATTERNS` in `role_prompts.rs`) plus what a caller adds.
 
 ---
 
@@ -115,7 +122,7 @@ impl NAME for TARGET        -> SymbolKind::Impl
 Resolved symbols are injected into the task context layer (Layer 4) as a
 dedicated section:
 
-```
+````markdown
 ## Resolved Symbols
 
 The following type signatures are relevant to your task:
@@ -137,7 +144,7 @@ pub trait Compose: Send + Sync {
                scorer: &dyn Score, ctx: &Context) -> Result<Signal>;
 }
 ```
-```
+````
 
 This eliminates a common failure mode: agents guessing at type signatures,
 function parameters, or trait bounds. With resolved symbols, the agent has
@@ -361,15 +368,15 @@ parallel implementations.
 
 | Aspect | Status |
 |--------|--------|
-| SymbolResolver | **Implemented** (7 SymbolKind variants) |
-| ResolvedSymbol struct | **Implemented** |
-| Regex-based pattern matching | **Implemented** |
-| Symbol injection into Layer 4 | **Implemented** |
-| Anti-pattern sourcing (3 channels) | **Implemented** |
+| SymbolResolver | **Deleted** (`55353028b`): no caller |
+| ResolvedSymbol struct | **Deleted** with the resolver |
+| Regex-based pattern matching | **Deleted** with the resolver |
+| Symbol injection into Layer 4 | **Not built**: nothing injects symbols |
+| Anti-pattern sourcing (3 channels) | **Not built**: layer 7 holds the default rules; a task's error patterns reach its prompt as their own section (`crates/roko-cli/src/dispatch/prompt_builder.rs`) |
 | Anti-pattern Placement::End | **Implemented** |
-| Anti-pattern relevance matching | **Implemented** (crate + category) |
-| Anti-pattern decay/retirement | **Implemented** (configurable age thresholds) |
-| Reimplementation detection | **Implemented** (SymbolResolver cross-check) |
+| Anti-pattern relevance matching | **Not built** |
+| Anti-pattern decay/retirement | **Not built** |
+| Reimplementation detection | **Deleted** with the resolver |
 | Tree-sitter AST resolution | **Not yet** (regex is sufficient for current needs) |
 | Cross-crate symbol graph | **Not yet** (would enable dependency-aware injection) |
 

@@ -9,12 +9,12 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-09cc5f worker, 2026-10-16: the planner prompt's read budget (25 files at 200k tokens, 125 at 1M) against PLANNER_MAX_TURNS (30)"
 discovered_from = "bug-09cc5f"
-anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs::plan_task_prompt", "crates/roko-cli/src/plan_generate/pipeline.rs::PlannerBudget"]
+anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs::plan_task_prompt", "crates/roko-cli/src/plan_generate/pipeline.rs::PlannerBudget", "crates/roko-cli/src/plan_generate/pipeline.rs::PLANNER_MAX_TURNS"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-09cc5f", "gap-2623b2", "gap-f8a6ea"], supersedes = [], duplicate_of = "" }
 
@@ -69,3 +69,5 @@ numbers above are from the code and `roko.toml`.
 - Found while fixing bug-09cc5f on 2026-10-16 (worktree agent-a9cb59b33b95c3f51).
 
 Checked 2026-10-27: 2026-10-26 sweep: still open. Touched commits b155840c0 and b63de5643 changed plan_generate/pipeline.rs for unrelated reasons (gate-findings batching, base-check settlement); the prompt text itself is untouched.
+
+2026-12-22 sweep (0fce7fe60): still open. fa8eb8bb0 split generate_plan into phase modules but left plan_task_prompt and PlannerBudget in pipeline.rs (:1174, :648) with the same text and sizing; the prompt still names a file budget and no turn cap. A capped call now ends with planner_call.rs:309's 'the planner ran out of turns before it wrote the plan'.

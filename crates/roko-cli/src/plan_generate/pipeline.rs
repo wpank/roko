@@ -2968,7 +2968,41 @@ mod tests {
         spec_quality: &str,
         cost_usd: f64,
     ) -> PathBuf {
+        let reply = PlannerReply {
+            slug: "claude-sonnet-4-6",
+            cost_usd,
+            tokens: (1, 1),
+        };
+        write_planner(workdir, bin, plans, spec_quality, &reply)
+    }
+
+    /// What each call of a scripted planner reports: the model it is
+    /// configured as, what it says the call cost, and the input and output
+    /// tokens it used.
+    #[cfg(unix)]
+    struct PlannerReply {
+        slug: &'static str,
+        cost_usd: f64,
+        tokens: (u64, u64),
+    }
+
+    /// [`write_scripted_planner`] whose model is `reply.slug` and whose every
+    /// call reports `reply`'s cost and tokens.
+    #[cfg(unix)]
+    fn write_planner(
+        workdir: &Path,
+        bin: &Path,
+        plans: &[&str],
+        spec_quality: &str,
+        reply: &PlannerReply,
+    ) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
+
+        let PlannerReply {
+            slug,
+            cost_usd,
+            tokens: (input_tokens, output_tokens),
+        } = *reply;
 
         for (index, plan_toml) in plans.iter().enumerate() {
             let text = if plan_toml.starts_with("```") {
@@ -2987,9 +3021,9 @@ mod tests {
                     serde_json::json!({
                         "type": "result",
                         "session_id": "planner",
-                        "model": "claude-sonnet-4-6",
+                        "model": slug,
                         "total_cost_usd": cost_usd,
-                        "usage": {"input_tokens": 1, "output_tokens": 1},
+                        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
                         "is_error": false,
                     }),
                 ),
@@ -3037,7 +3071,7 @@ mod tests {
                  [agent.tier_models]\nsonnet = \"planner\"\n\n\
                  [providers.fake]\nkind = \"claude_cli\"\ncommand = {planner:?}\n\n\
                  [providers.quiet]\nkind = \"claude_cli\"\ncommand = {background:?}\n\n\
-                 [models.planner]\nprovider = \"fake\"\nslug = \"claude-sonnet-4-6\"\n\
+                 [models.planner]\nprovider = \"fake\"\nslug = \"{slug}\"\n\
                  context_window = 200000\n\n\
                  [models.background]\nprovider = \"quiet\"\nslug = \"claude-sonnet-4-6\"\n\n\
                  [spec_quality]\n{spec_quality}",
@@ -3337,6 +3371,64 @@ mod tests {
             "{}",
             asked[1]
         );
+    }
+
+    /// SL-07: a generation's spend cap binds on a planner model roko has no
+    /// price for. Its calls report tokens and no cost, and are counted at the
+    /// fallback rate, the priciest model's in the price snapshot (SL-02):
+    /// $0.15 a call here, so under a $0.25 cap the retry a reply with no plan
+    /// needs is not made. Without a cap the retry runs and the plan is
+    /// written.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plan_generation_stops_on_an_unpriced_planner() {
+        let generate = |cap: f64| async move {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let workdir = temp.path().to_path_buf();
+            let bin = tempfile::tempdir().expect("tempdir");
+            // 10,000 input and 1,000 output tokens at Fable's $10 and $50 per
+            // million: $0.15.
+            let reply = PlannerReply {
+                slug: "unlisted-planner-1",
+                cost_usd: 0.0,
+                tokens: (10_000, 1_000),
+            };
+            let calls = write_planner(
+                &workdir,
+                bin.path(),
+                &["```text\nNo plan yet.\n```\n", WIDGET_PLAN],
+                "allow_threshold = 0.0\nblock_threshold = 0.0\n",
+                &reply,
+            );
+            let request = PlanRequest {
+                model: Some("planner"),
+                max_usd: Some(cap),
+                ..PlanRequest::new(WIDGET_REQUEST, "widget", &workdir)
+            };
+            let result = generate_plan(request).await;
+            let log = std::fs::read_to_string(&calls).expect("planner call log");
+            let written = workdir.join("plans/widget/tasks.toml").is_file();
+            (
+                result.map(|(_, outcome)| outcome),
+                log.lines().count(),
+                written,
+            )
+        };
+
+        let (outcome, calls, written) = generate(0.25).await;
+        let message = format!("{:#}", outcome.expect_err("the retry would pass the cap"));
+        assert!(
+            message.contains("would pass its spend cap with another planner call"),
+            "{message}"
+        );
+        assert_eq!(calls, 1, "the first call, and no retry");
+        assert!(!written);
+
+        let (outcome, calls, written) = generate(0.0).await;
+        let outcome = outcome.expect("without a cap the retry runs");
+        assert_eq!(calls, 2);
+        assert!(written);
+        assert!((outcome.cost_usd - 0.30).abs() < 1e-6, "{outcome:?}");
     }
 
     /// gap-b95913: a draft whose `meta.total` is 0, whose task reads four
@@ -6851,7 +6943,7 @@ command = "cargo test -p <crate> -- <test_name>"
     /// a future change to `plan_policy` cannot silently break the auto-fix path.
     #[test]
     fn plan_context_missing_message_is_parseable() {
-        use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+        use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
@@ -6903,6 +6995,8 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
 
         let missing: Vec<_> = violations
@@ -6928,7 +7022,7 @@ command = "true"
     /// starts past the end is left for the check to refuse.
     #[test]
     fn generated_plan_context_range_past_eof_is_clamped() {
-        use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+        use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
@@ -6985,11 +7079,18 @@ command = "true"
         let mut tasks_file =
             crate::task_parser::TasksFile::parse_str(toml_src).expect("test TOML must parse");
         let ranges = |tasks: &crate::task_parser::TasksFile| {
-            validate_plan_context(tasks, dir.path(), &plan_dir, PlanExecutionPolicy::normal())
-                .into_iter()
-                .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_RANGE)
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
+            validate_plan_context(
+                tasks,
+                dir.path(),
+                &plan_dir,
+                PlanExecutionPolicy::normal(),
+                &PlanOutputs::new(),
+                &PlanOutputs::new(),
+            )
+            .into_iter()
+            .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_RANGE)
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
         };
         assert_eq!(ranges(&tasks_file).len(), 2, "{:?}", ranges(&tasks_file));
 
@@ -7015,7 +7116,7 @@ command = "true"
     /// and re-validating, no further PLAN_CONTEXT_MISSING violations remain.
     #[test]
     fn dropping_missing_read_files_clears_context_violations() {
-        use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+        use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
         use tempfile::tempdir;
 
         let dir = tempdir().unwrap();
@@ -7063,6 +7164,8 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
         let missing_paths: std::collections::HashSet<String> = violations
             .iter()
@@ -7088,6 +7191,8 @@ command = "true"
             dir.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
         let still_missing: Vec<_> = remaining
             .iter()

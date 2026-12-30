@@ -21,16 +21,13 @@ pub mod cycle;
 pub mod hypnagogia;
 pub mod imagination;
 pub mod phase2;
-pub mod rehearsal;
 pub mod replay;
 pub mod routing_advice;
 pub mod runner;
 pub mod staging;
 pub mod threat;
 
-pub use cycle::{
-    AgentDispatcher, DreamCycle, DreamCycleReport, PhaseBudgetSummary, StagingBufferStats,
-};
+pub use cycle::{AgentDispatcher, DreamCycle, DreamCycleReport, StagingBufferStats};
 pub use hypnagogia::{
     DaliInterrupt, ExecutiveLoosener, HomuncularObserver, HypnagogiaEngine, ThalamicGate,
 };
@@ -38,7 +35,6 @@ pub use imagination::{
     CausalModel, CounterfactualQuery, ImaginationMode, ImaginationOutcome, counterfactual_episode,
     imagine, synthesize_hypotheses,
 };
-pub use rehearsal::{RehearsalOutcome, RehearsalReport, rehearse_threats};
 pub use replay::{
     DreamReplayBatch, DreamReplayMode, DreamReplayPolicy, MattarDawConfig, ReplayUtility,
     compute_replay_utility, select_replay_episodes, select_replay_episodes_with_affect,
@@ -50,10 +46,10 @@ pub use routing_advice::{
     relevant_pattern_summaries, save_dream_routing_advice,
 };
 pub use runner::{
-    BusPulseTriggerConfig, DreamAgentConfig, DreamBudget, DreamConfig, DreamEngine,
+    BusPulseTriggerConfig, DREAM_ROLE, DreamAgentConfig, DreamBudget, DreamConfig, DreamEngine,
     DreamHeartbeatPolicy, DreamHeartbeatReport, DreamLoopConfig, DreamReport, DreamRunner,
-    DreamRuntimeControls, DreamSchedulePolicy, DreamTrigger, Episode, Insight, IntensiveMode,
-    PlanCompletionTriggerPolicy, build_dream_review_dispatcher,
+    DreamRuntimeControls, DreamSchedulePolicy, DreamSkipped, DreamTrigger, Episode, Insight,
+    IntensiveMode, PlanCompletionTriggerPolicy, build_dream_review_dispatcher,
 };
 pub use staging::{ConfidenceStage, StagingBuffer, StagingEntry};
 pub use threat::{ThreatScenario, enumerate_threats, threat_warning_entries};

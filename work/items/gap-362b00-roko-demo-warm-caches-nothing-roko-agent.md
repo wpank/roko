@@ -8,11 +8,12 @@ severity = "p3"
 size = "S"
 subsystem = ["roko-cli/demo"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-171238 (2026-10-27)"
 discovered_from = "gap-171238"
-anchors = ["crates/roko-cli/src/demo_cmd.rs::cmd_demo_warm", "crates/roko-agent/src/file_cache.rs::global_file_cache"]
+anchors = ["crates/roko-cli/src/demo_cmd.rs::cmd_demo_warm", "crates/roko-agent/src/file_cache.rs::global_file_cache", "crates/roko-cli/src/serve_runtime.rs::dispatch_bench_prompt", "crates/roko-core/src/config/env_registry.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-171238"], supersedes = [], duplicate_of = "" }
 
@@ -85,3 +86,5 @@ verify instead.)
 
 Found while writing 28-CLI.md's `roko demo` section (gap-171238). Use a fake provider, never a paid
 one, in the test.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. The serve bench routes were deleted (9608e617b), but dispatch_bench_prompt and call_bench_model remain in serve_runtime.rs (:1580, :1689); the file cache still has no caller.

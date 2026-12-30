@@ -22,6 +22,13 @@
 //! writes is one an older binary reads. `GET /api/operations/{id}` keeps that
 //! shape's words too: a finished operation that succeeded is `completed`,
 //! which the portal reads.
+//!
+//! An operation still going when serve shuts down ends `interrupted`
+//! (`AppState::shutdown_within`): operations run on serve's runtime and end
+//! with it, and its kept row is the only record a later serve can answer
+//! from. The row is a `failed` one with the shutdown as its error and
+//! `"interrupted": true`, a field older binaries ignore, so they read it as
+//! failed and this one as interrupted.
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -133,8 +140,13 @@ enum RowStatus {
     Running,
     /// Ended and succeeded, with its JSON result as text.
     Completed { result: Option<String> },
-    /// Failed, with why.
-    Failed { error: String },
+    /// Failed, with why; `interrupted` when serve's shutdown stopped it
+    /// (bug-a0f01e), which older binaries leave unread.
+    Failed {
+        error: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupted: bool,
+    },
     /// Stopped before it ended (bug-36ce72).
     Cancelled,
 }
@@ -148,13 +160,15 @@ impl From<&FinishedOperation> for OperationRow {
                 result: status.result.as_ref().map(Value::to_string),
             },
             RunState::Cancelled => RowStatus::Cancelled,
-            // An operation ends succeeded, failed or cancelled. Any other end
-            // is no success, and a row says so in the words it has.
+            // An operation ends succeeded, failed or cancelled, or interrupted
+            // by serve's shutdown. Any other end is no success, and a row
+            // says so in the words it has.
             RunState::Failed | RunState::Unverified | RunState::Interrupted => RowStatus::Failed {
                 error: status
                     .error
                     .clone()
                     .unwrap_or_else(|| format!("the operation ended {}", status.state.as_str())),
+                interrupted: status.state == RunState::Interrupted,
             },
         };
         Self {
@@ -177,7 +191,14 @@ impl From<OperationRow> for FinishedOperation {
                 result.and_then(|result| serde_json::from_str(&result).ok()),
                 None,
             ),
-            RowStatus::Failed { error } => (RunState::Failed, None, Some(error)),
+            RowStatus::Failed { error, interrupted } => {
+                let state = if interrupted {
+                    RunState::Interrupted
+                } else {
+                    RunState::Failed
+                };
+                (state, None, Some(error))
+            }
             RowStatus::Cancelled => (RunState::Cancelled, None, None),
         };
         Self {
@@ -229,14 +250,21 @@ pub(crate) async fn finish_operation(state: &AppState, id: &str, status: RunStat
 }
 
 /// The kept record of finished operation `id`: the latest, should it have
-/// ended twice. `None` when none is kept.
-pub(crate) fn finished_operation(state: &AppState, id: &str) -> Option<FinishedOperation> {
-    let text = std::fs::read_to_string(finished_operations_path(state)).ok()?;
-    text.lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<OperationRow>(line).ok())
-        .find(|row| row.id == id)
-        .map(FinishedOperation::from)
+/// ended twice. `None` when none is kept. The record is read on the blocking
+/// pool: `run_status` asks for it on every poll of a collected operation.
+pub(crate) async fn finished_operation(state: &AppState, id: &str) -> Option<FinishedOperation> {
+    let (path, id) = (finished_operations_path(state), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        let text = std::fs::read_to_string(path).ok()?;
+        text.lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<OperationRow>(line).ok())
+            .find(|row| row.id == id)
+            .map(FinishedOperation::from)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The latest progress `operation`'s producer reported, when it reports any.
@@ -249,7 +277,8 @@ pub(crate) fn latest_progress(operation: &OperationHandle) -> Option<Value> {
 /// being the state it reports: `{id, kind, status, result?, error?,
 /// elapsed_secs?, progress?}`. `status` is `running`, `completed` (the kept
 /// record's and the portal's word for `succeeded`), `failed` or `cancelled`
-/// (a stopped plan write, bug-36ce72).
+/// (a stopped plan write, bug-36ce72). An operation serve's shutdown
+/// interrupted is `failed`, with the shutdown as its error (bug-a0f01e).
 pub(crate) fn status_json(
     id: &str,
     kind: &str,
@@ -572,6 +601,93 @@ mod tests {
             assert_eq!(err["status"], "failed", "{err}");
             assert_eq!(err["error"], "boom", "{err}");
         }
+    }
+
+    /// bug-a0f01e: an operation still running when serve shuts down ends
+    /// `interrupted`, in its handle and in the kept record, so that after a
+    /// restart `GET /api/operations/{id}` says how it ended instead of
+    /// answering 404.
+    #[tokio::test]
+    async fn an_operation_running_at_shutdown_reads_ended_after_restart() {
+        let dir = tempdir().expect("tempdir");
+        let state = state_with(dir.path(), Arc::new(NoOpRuntime));
+        spawn_operation(
+            &state,
+            "long".into(),
+            "research".into(),
+            "research",
+            std::future::pending::<OperationOutcome>(),
+        )
+        .await;
+
+        state.shutdown_within(Duration::from_millis(50)).await;
+        let held = state
+            .runs
+            .read()
+            .await
+            .operation("long")
+            .map(OperationHandle::state);
+        assert_eq!(held, Some(RunState::Interrupted));
+        drop(state);
+
+        let restarted = state_with(dir.path(), Arc::new(NoOpRuntime));
+        let app = build_router(
+            Arc::clone(&restarted),
+            &[],
+            ServeAuthConfig {
+                enabled: false,
+                ..ServeAuthConfig::default()
+            },
+        );
+        let status = get_json(&app, "/api/operations/long").await;
+        assert_eq!(status["status"], "failed", "{status}");
+        assert_eq!(status["kind"], "research", "{status}");
+        assert_eq!(
+            status["error"],
+            crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON,
+            "{status}"
+        );
+        let kept = finished_operation(&restarted, "long")
+            .await
+            .expect("the kept record");
+        assert_eq!(kept.status.state, RunState::Interrupted);
+    }
+
+    /// bug-a0f01e: an interrupted operation's kept row is one an older
+    /// binary reads: its status parses as the `failed` row it knows, with the
+    /// shutdown as its error, and this binary reads it back as interrupted.
+    #[test]
+    fn an_interrupted_row_reads_as_failed_in_the_older_shape() {
+        /// The row status older binaries read, before `interrupted` existed.
+        #[allow(dead_code)]
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case", tag = "state")]
+        enum OlderRowStatus {
+            Running,
+            Completed { result: Option<String> },
+            Failed { error: String },
+            Cancelled,
+        }
+        let finished = FinishedOperation {
+            id: "op".to_string(),
+            kind: "research".to_string(),
+            status: RunStatus::ended(RunState::Interrupted, Some("serve stopped".to_string())),
+            progress: None,
+        };
+        let row = serde_json::to_value(OperationRow::from(&finished)).expect("a row");
+        assert_eq!(row["status"]["interrupted"], true, "{row}");
+        let older: OlderRowStatus =
+            serde_json::from_value(row["status"].clone()).expect("an older binary reads it");
+        assert_eq!(
+            older,
+            OlderRowStatus::Failed {
+                error: "serve stopped".to_string()
+            }
+        );
+        let read_back: OperationRow = serde_json::from_value(row).expect("this binary reads it");
+        let read_back = FinishedOperation::from(read_back);
+        assert_eq!(read_back.status.state, RunState::Interrupted);
+        assert_eq!(read_back.status.error.as_deref(), Some("serve stopped"));
     }
 
     /// bug-a0f01e: the kept record of finished operations holds only its

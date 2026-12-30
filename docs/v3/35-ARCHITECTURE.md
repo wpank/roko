@@ -613,7 +613,7 @@ graph TD
     end
 
     subgraph T2 ["Tier 2: Execution Engine"]
-        graph["roko-graph"]
+        graph_e["roko-graph"]
         execution["roko-execution"]
         runtime["roko-runtime"]
     end
@@ -654,7 +654,7 @@ These crates are always used. They define the vocabulary and foundational abstra
 | **roko-core** | Signal type, 8 kernel trait contracts, config schema, tool system, errors. The kernel -- defines the vocabulary for the entire system. | `Signal` (primary), `Engram` (compat alias), `ContentHash`, `Kind`, `Score`, `Context` |
 | **roko-primitives** | Pre-core math: 10,240-bit hyperdimensional vectors, PAD affect vectors, tier routing. | `HdcVector`, `PadVector`, `InferenceTier` |
 | **roko-fs** | Append-only JSONL substrate on disk. Garbage collection, file layout, workspace structure. | `FileSubstrate`, `RokoLayout` |
-| **roko-std** | Default trait implementations: no-op scorers, memory substrate, static tool registry, role tool profiles. | `SumScorer`, `StaticToolRegistry`, `MemorySubstrate` |
+| **roko-std** | The built-in agent tools and their path sandbox, the static tool registry, role tool profiles, an in-memory substrate. | `StaticToolRegistry`, `RoleToolProfile`, `MemorySubstrate` |
 
 ### Tier 2: Execution Engine
 

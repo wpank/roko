@@ -9,8 +9,9 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-serve/plans"]
 created = 2026-10-28
-updated = 2026-10-28
-last_verified = 2026-10-28
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 team-lead: phase 5.5 plan write, ops f43afc45 and c281646c, roko-main-38bedecea"
 discovered_from = "agent:hermes-pilot (round v7, phase 5.5), the lead's ask"
 anchors = ["crates/roko-serve/src/routes/plans/authoring.rs::start_plan_generation", "crates/roko-serve/src/routes/plans/authoring.rs::derive_unique_slug"]
@@ -95,3 +96,5 @@ Phase 5.5 on roko-main-38bedecea (Undertow d273d60, plan `p5-5-auval-clean`), fr
   `POST /mcp` without the tool's name. The pilot's record of phase 5.5. Undertow is read-only for agents.
 - `roko plan generate` run from a shell writes the same directory with no serve involved. It is out of scope here,
   but the same claim could cover it, with a lock file in the plan directory.
+
+2026-12-22 sweep at 0fce7fe60: unchanged. bug-36ce72's cancel now stops a plan write (0ba44e29e), but a second write for a slug still being written is neither refused nor queued: derive_unique_slug (authoring.rs:1325) checks the disk only.

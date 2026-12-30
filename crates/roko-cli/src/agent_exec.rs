@@ -8,8 +8,9 @@
 //! the role's `[agent.roles.<role>] model`, else `[agent] default_model`.
 //! Graph tasks route by the ladder instead (`dispatch::model_routing`). The
 //! agent is built under the role's safety layer (`agent_spawn`), its calls
-//! are held to the caller's spend limit, and its usage is priced as a plan
-//! run's is. A call records only its spend, when the caller passes one: the
+//! are held to the caller's spend limit and to the day's ceiling (`[budget]
+//! max_daily_usd`: no call starts once the day is spent), and its usage is
+//! priced as a plan run's is. A call records only its spend, when the caller passes one: the
 //! caller persists the call's episode (`persist_capture_episode`), and a
 //! capture trains nothing (find-e6f156).
 
@@ -32,6 +33,7 @@ use roko_core::config::schema::{ModelProfile, RokoConfig};
 use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::{Body, Context, Kind, Signal, Usage};
 use roko_learn::runtime_feedback::{CompletedRunInput, LearningRuntime};
+use roko_learn::spend_ceilings::{DailyCeiling, SpendGuard, Unlogged};
 
 tokio::task_local! {
     /// Whether the agent calls of this task print their own progress lines,
@@ -141,11 +143,14 @@ impl SpendLimit {
     }
 }
 
-/// A run's [`SpendLimit`] as the tool loop of its model sees it: each call
-/// priced as the run's spend is ([`crate::dispatch::pricing::fill_usage_cost_from_pricing`]).
+/// What a run's model calls are held to, as the tool loop of its model asks
+/// before each one: its [`SpendLimit`], and the day's ceiling (`[budget]
+/// max_daily_usd`, bug-219ca7). Each call is priced as the run's spend is
+/// ([`crate::dispatch::pricing::fill_usage_cost_from_pricing`]).
 #[derive(Debug)]
 struct PricedLimit {
-    limit: Arc<SpendLimit>,
+    limit: Option<Arc<SpendLimit>>,
+    day: Option<SpendGuard>,
     snapshot: Option<Arc<PriceSnapshot>>,
     profile: Option<ModelProfile>,
     slug: String,
@@ -153,7 +158,10 @@ struct PricedLimit {
 
 impl roko_agent::tool_loop::TurnBudget for PricedLimit {
     fn refuse_turn(&self) -> Option<String> {
-        self.limit.refusal()
+        self.limit
+            .as_ref()
+            .and_then(|limit| limit.refusal())
+            .or_else(|| self.day.as_ref()?.refuse_turn())
     }
 
     fn record_turn(&self, usage: &Usage) {
@@ -164,7 +172,12 @@ impl roko_agent::tool_loop::TurnBudget for PricedLimit {
             self.profile.as_ref(),
             &self.slug,
         );
-        self.limit.record(f64::from(usage.cost_usd));
+        if let Some(limit) = &self.limit {
+            limit.record(f64::from(usage.cost_usd));
+        }
+        if let Some(day) = &self.day {
+            day.record_call(f64::from(usage.cost_usd), usage.has_known_cost());
+        }
     }
 }
 
@@ -184,8 +197,15 @@ pub struct AgentCapture {
     /// The agent's rendered output text.
     pub output: String,
     /// Tokens and cost of the run. The cost is back-filled from model pricing
-    /// when the provider reported tokens but no dollar amount.
+    /// when the provider reported tokens but no dollar amount, at the
+    /// fallback rate when the model has no price (SL-02).
     pub usage: Usage,
+    /// Whether the run's cost is known ([`crate::dispatch::pricing::CallCost`]):
+    /// `false` for a run that ran and reported no usage (bug-c67afc).
+    pub priced: bool,
+    /// The model whose rates estimated the run's cost because its own model
+    /// has none (SL-02), which its cost row names.
+    pub priced_as: Option<String>,
     /// The run's tokens at API rates, at the price snapshot
     /// `price_snapshot_id` names (`dispatch::pricing::api_equiv`, gap-d10a97): what
     /// the call is worth even when a subscription paid for it. `None` when
@@ -253,16 +273,31 @@ async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
     let resolved = resolve_model(&routing_config, &model);
     let snapshot =
         crate::dispatch::pricing::pricing_snapshot(&routing_config.pricing, opts.workdir);
+    // bug-219ca7: no call starts once the day's spend reaches `[budget]
+    // max_daily_usd`; the run's own calls count toward it as they return.
+    let day = DailyCeiling::for_workspace(opts.workdir, &routing_config.budget);
+    let day_left = day
+        .admit_async(Unlogged::default())
+        .await
+        .map_err(|stop| anyhow::anyhow!("the agent run was refused: {stop}"))?;
+    let day = (!day.is_off()).then(|| SpendGuard::new(day));
     // bug-187c5c: the run's model calls keep to what its operation may still
     // spend, priced as its spend is below.
-    let turn_budget = opts.spend_limit.map(|limit| {
+    let turn_budget = (opts.spend_limit.is_some() || day.is_some()).then(|| {
         Arc::new(PricedLimit {
-            limit: Arc::clone(limit),
+            limit: opts.spend_limit.cloned(),
+            day,
             snapshot: snapshot.clone(),
             profile: resolved.profile.clone(),
             slug: resolved.slug.clone(),
         }) as Arc<dyn roko_agent::tool_loop::TurnBudget>
     });
+    // An agent that runs its own loop stops itself at the tighter of what
+    // the operation and the day have left.
+    let max_budget_usd = [opts.spend_limit.map(|limit| limit.left_usd()), day_left]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min);
     let mut extra_args = Vec::new();
     if resolved.provider_kind == ProviderKind::ClaudeCli
         && let Some(session_id) = opts.resume_session
@@ -292,7 +327,7 @@ async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
             name: format!("{}:{model}", resolved.provider_kind.label()),
             role: opts.role.map(str::to_string),
             turn_budget,
-            max_budget_usd: opts.spend_limit.map(|limit| limit.left_usd()),
+            max_budget_usd,
         },
         format!("create agent for model {model}"),
     )?;
@@ -388,12 +423,23 @@ async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
         resolved.profile.as_ref(),
         &resolved.slug,
     );
+    // What the agent reported before roko priced the run, which stands.
+    let cost = crate::dispatch::pricing::CallCost::of(
+        &result,
+        &usage,
+        Some(f64::from(result.usage.cost_usd)),
+        snapshot.as_deref(),
+        resolved.profile.as_ref(),
+        &resolved.slug,
+    );
     let (api_equiv_usd, price_snapshot_id) =
         crate::dispatch::pricing::api_equiv(&result, snapshot.as_deref(), &resolved.slug).unzip();
     Ok(AgentCapture {
         exit_code,
         output: rendered,
         usage,
+        priced: cost.priced,
+        priced_as: cost.priced_as,
         api_equiv_usd,
         price_snapshot_id,
         provider: provider_id_for_model(&routing_config, &model)
@@ -1144,7 +1190,8 @@ tool_format = "openai_json"
             ..Usage::default()
         };
         let run = |left: f64| PricedLimit {
-            limit: Arc::new(SpendLimit::new(left, Arc::clone(&costliest))),
+            limit: Some(Arc::new(SpendLimit::new(left, Arc::clone(&costliest)))),
+            day: None,
             snapshot: None,
             profile: None,
             slug: "gpt-test".to_string(),
@@ -1173,7 +1220,11 @@ tool_format = "openai_json"
         );
         let roomy = run(0.05);
         assert_eq!(roomy.refuse_turn(), None);
-        assert!((roomy.limit.left_usd() - 0.05).abs() < 1e-9);
+        let left = roomy.limit.as_ref().map(|limit| limit.left_usd());
+        assert!(
+            left.is_some_and(|left| (left - 0.05).abs() < 1e-9),
+            "{left:?}"
+        );
 
         // The tool loop's stop and the Claude CLI's own say so first.
         for output in [

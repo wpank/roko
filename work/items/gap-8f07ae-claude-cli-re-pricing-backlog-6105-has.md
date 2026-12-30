@@ -9,11 +9,11 @@ goal = "proof"
 size = "S"
 subsystem = ["roko-agent/claude_cli", "viabilitybench/pilots"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-29"
-anchors = ["crates/roko-agent/src/claude_cli_agent.rs", "crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot"]
+anchors = ["crates/roko-agent/src/claude_cli_agent.rs::priced_at", "crates/roko-agent/src/claude_cli_agent.rs::vendor_gap", "crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot"]
 lane = "bench"
 links = { depends_on = [], blocks = [], related = ["gap-546e8a", "gap-8c2535", "gap-327242", "gap-ceffb3"], supersedes = [], duplicate_of = "" }
 
@@ -66,3 +66,5 @@ The `[[verify]]` command passes.
 No extra spend: it rides on runs Will already approved (Pilot B, the gap-8c2535 probes). If those runs use only
 `claude-sonnet-4-6`, gap-ceffb3's new snapshot must land first. Finding 23's item fixes the `cost_source` label on
 these verdicts.
+
+2026-12-22 sweep: still open at 0fce7fe60; no live record in work/history. The blocker in Notes is gone: gap-ceffb3 is done and config/prices/2026-10-27.toml:47 prices claude-sonnet-4-6, so Claude CLI attempts on roko's default model can now carry api_equiv_usd. gap-8c2535 (done) measured a 0.0% vendor delta on six one-shot probes outside roko, which does not stand in for the 20 roko attempts. The line numbers in Where moved: priced_at is now near claude_cli_agent.rs:2164, the vendor-gap warning near :2181, and its tests near :3523-3653.

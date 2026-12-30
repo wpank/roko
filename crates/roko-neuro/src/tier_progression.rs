@@ -1674,32 +1674,19 @@ where
     Ok(())
 }
 
+/// Replace the JSONL file at `path` with one line per value, atomically and
+/// durably ([`roko_core::io::atomic_write_bytes`]).
 fn rewrite_jsonl<T>(path: &Path, values: &[T]) -> Result<()>
 where
     T: Serialize,
 {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    let mut bytes = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut bytes, value).context("serialize heuristic snapshot")?;
+        bytes.push(b'\n');
     }
-    let tmp_path = path.with_extension("jsonl.tmp");
-    {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&tmp_path)
-            .with_context(|| format!("open {}", tmp_path.display()))?;
-        for value in values {
-            let line = serde_json::to_string(value).context("serialize heuristic snapshot")?;
-            roko_core::io::write_jsonl_line(&mut file, &line)
-                .context("write heuristic snapshot")?;
-        }
-        file.flush().context("flush heuristic snapshot")?;
-        file.sync_all().context("sync heuristic snapshot")?;
-    }
-    fs::rename(&tmp_path, path)
-        .with_context(|| format!("replace {} with {}", path.display(), tmp_path.display()))?;
-    Ok(())
+    roko_core::io::atomic_write_bytes(path, &bytes)
+        .with_context(|| format!("replace {}", path.display()))
 }
 
 #[cfg(test)]

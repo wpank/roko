@@ -2,10 +2,8 @@
 //!
 //! [`StaticToolRegistry`](super::StaticToolRegistry) describes **what**
 //! the built-in tools look like; [`HandlerRegistry`] tells the
-//! dispatcher **how** to execute them. All 16 canonical built-ins
-//! (§36.b) are shipped, though a few are day-one stubs that return a
-//! structured "not yet wired" error until their downstream
-//! dependencies (HTTP client, sub-agent supervisor) land.
+//! dispatcher **how** to execute them. All 15 canonical built-ins
+//! (§36.b) ship a handler.
 //!
 //! # Chain feature gate
 //!
@@ -26,7 +24,7 @@ use roko_core::tool::ToolHandler;
 
 use super::builtin::{
     apply_patch, bash, edit_file, exit_plan_mode, glob, grep, ls, multi_edit, notebook_edit,
-    read_file, run_tests, task_agent, todo_write, web_fetch, web_search, write_file,
+    read_file, run_tests, todo_write, web_fetch, web_search, write_file,
 };
 
 // ─── Chain handler (feature-gated) ────────────────────────────────────────
@@ -113,7 +111,6 @@ pub fn handler_for(name: &str) -> Option<Arc<dyn ToolHandler>> {
         n if n == exit_plan_mode::NAME => Some(Arc::new(exit_plan_mode::Handler)),
         n if n == web_fetch::NAME => Some(Arc::new(web_fetch::Handler)),
         n if n == web_search::NAME => Some(Arc::new(web_search::Handler)),
-        n if n == task_agent::NAME => Some(Arc::new(task_agent::Handler)),
         #[cfg(feature = "chain")]
         other => chain_handler_for(other),
         #[cfg(not(feature = "chain"))]
@@ -138,7 +135,7 @@ impl HandlerRegistry {
         handler_for(name)
     }
 
-    /// Canonical names of the 16 handlers that ship unconditionally.
+    /// Canonical names of the 15 handlers that ship unconditionally.
     ///
     /// Chain tool handlers are registered separately via `handler_for` when the
     /// `chain` cargo feature is enabled, but are not listed here so that callers
@@ -161,7 +158,6 @@ impl HandlerRegistry {
             exit_plan_mode::NAME,
             web_fetch::NAME,
             web_search::NAME,
-            task_agent::NAME,
         ];
         NAMES
     }
@@ -199,7 +195,7 @@ mod tests {
     #[test]
     fn every_std_builtin_tool_has_a_handler() {
         let reg = HandlerRegistry::new();
-        // The 16 std handlers ship unconditionally.
+        // The 15 std handlers ship unconditionally.
         for name in reg.shipped_names() {
             assert!(
                 reg.get(name).is_some(),
@@ -221,8 +217,8 @@ mod tests {
     }
 
     #[test]
-    fn all_16_handlers_ship() {
-        assert_eq!(HandlerRegistry::new().shipped_names().len(), 16);
+    fn all_15_handlers_ship() {
+        assert_eq!(HandlerRegistry::new().shipped_names().len(), 15);
     }
 
     #[test]
@@ -291,7 +287,7 @@ mod tests {
             }
         }
 
-        assert_eq!(standard_count, 16);
+        assert_eq!(standard_count, 15);
         assert_eq!(mcp_count, 19);
         #[cfg(feature = "chain")]
         assert_eq!(chain_count, 17);

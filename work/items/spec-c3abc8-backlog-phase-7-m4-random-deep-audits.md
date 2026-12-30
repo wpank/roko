@@ -8,15 +8,15 @@ severity = "p2"
 goal = "cybernetic"
 subsystem = ["unknown"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire/PACKAGES.md"
 anchors = []
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "python3 tools/work.py show spec-c3abc8 | grep -qE '^  [a-z]+-[0-9a-f]{6}  open ' && exit 1 || exit 0   # fails while any listed child is still open, passes once all 8 are done/superseded"
+command = "python3 tools/work.py list --parent spec-c3abc8 --status open | grep -qx '0 items'"
 +++
 
 ## Problem
@@ -55,3 +55,5 @@ Every package of this phase is done.
 - Held tasks and deferred decisions are not filed; see the backlog folder.
 
 Checked 2026-10-27: 3 of 8 packages remain open: PK54 (gap-3d37e8, Python B1 hidden-suite validation), PK56 (gap-fd96c8, first-slice audit of >=60 cheap-arm passes), PK57 (gap-4a5109, H3 pilot under locked pre-registration).
+
+Checked 2026-12-22 at 0fce7fe60: unchanged since 2026-10-27. PK54 (gap-3d37e8) and PK56 (gap-fd96c8) are open with no hold; PK57 (gap-4a5109) is held on Will's deferred decision 3346. The other 5 packages are closed.

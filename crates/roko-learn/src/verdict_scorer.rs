@@ -7,8 +7,8 @@
 //! 2. **Severe** failures (compile errors > lint warnings)
 //! 3. **Relevant** verdicts (matching the current task context)
 //!
-//! Non-verdict engrams receive a neutral score so the scorer composes cleanly
-//! with other scorers in a `SumScorer` or `MulScorer` chain.
+//! Non-verdict engrams receive a neutral score, so the scorer composes cleanly
+//! with other scorers.
 
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{Context, Kind, Score, Signal};

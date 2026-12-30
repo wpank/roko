@@ -79,7 +79,7 @@ cancellation, I/O, adaptive clock.
 **Key Crates**:
 - `roko-agent` -- 12 LLM provider kinds, connection pools, MCP client, tool dispatch loop,
   safety layer (the role's tool policy, pre/post-execution checks, AgentContract, the shell policy)
-- `roko-std` -- 35 default tool definitions (16 executable local + 19 GitHub MCP), default
+- `roko-std` -- 34 default tool definitions (15 executable local + 19 GitHub MCP), default
   trait implementations
 
 **What Lives Here**:
@@ -187,7 +187,7 @@ roko-compose import roko-neuro, roko-daimon and roko-dreams):
 | **Store** | MemorySubstrate, FileSubstrate | -- | -- | -- | -- |
 | **ColdStore** | ArchiveColdSubstrate | -- | -- | -- | -- |
 | **Bus** | PulseBus | -- | -- | -- | -- |
-| **Score** | -- | ToolRelevanceScorer | RelevanceScorer, RecencyScorer | -- | -- |
+| **Score** | -- | -- | RelevanceScorer, RecencyScorer | -- | -- |
 | **Verify** | -- | -- | -- | CompileGate, TestGate, etc. | -- |
 | **Route** | -- | CascadeRouter, LinUCBRouter | -- | -- | -- |
 | **Compose** | -- | -- | SystemPromptBuilder, ContextComposer | -- | PlanComposer |

@@ -43,7 +43,11 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
   private and tightens one that others can write.
 - `src/child_env.rs`: what each child process sees. `apply_check_env` for check commands, `apply_gate_env` for gate
   commands, `CredentialScrub` for provider CLIs and MCP servers, and `mark_agent_process` for the `ROKO_AGENT_ID`
-  marker.
+  marker. It holds roko's one rule for what looks like a credential: `is_secret_env_name` for a variable's name,
+  `is_secret_config_key` for a config key, `is_secret_env_value` for a value (a URL with credentials).
+- `src/obs/scrub.rs`: `LogScrubber`, the process's secret scrubber, and `secret_shapes`, roko's one table of
+  credential formats (vendor key prefixes, JWTs, PEM private keys), which roko-agent's tool-output scrubber redacts
+  too.
 - `AuditVault` (`src/audit_home.rs`): the audit vault outside every workdir (`$ROKO_AUDIT_HOME`, else
   `~/.roko/audit`).
 - `stats::wilson` (`src/stats.rs`): the Wilson score interval, the one band roko puts around a pass rate (roko-gate's

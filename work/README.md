@@ -61,6 +61,10 @@ The tool is `python3 tools/work.py` (run it from the repo root; `--help` lists e
 - **Batch:** one session runs `/work-batch N` (a Claude Code skill in `.claude/skills/`). It picks `next --n N`,
   claims the items, gives each to an agent in its own worktree, and merges the branches that pass.
 - **Independent sessions:** any number of sessions run `/work-next`. Each claims one item and does steps 3-9.
+- **One writer at a time per checkout:** every command that changes items or the views (`new`, `close`, `sync`,
+  `park`, `unpark`, `tidy`, `retire-verify`, `apply-verdicts`, `render`) holds the checkout's item lock
+  (`.roko/work.lock`) from its first read to its last write, so the commit hook's `sync` and a worker's `close` never
+  overwrite each other. Every file is replaced whole, and a move renames the item, so it is never in two folders.
 - **No collisions:** `next` never hands out an item that is claimed, never two items whose anchors point at
   the same file, and never an item anchored on a file that another worktree is changing (committed on its branch
   since it forked, or uncommitted; `work/` and build output excepted). The skip reasons name that worktree;
@@ -125,6 +129,8 @@ work/
   history/                  frozen records (old GAPS.md sections, migration summary)
   telemetry/                the development record: events, harvest, metric definitions, rollup and manifests
                             (not for workers; see telemetry/README.md)
+  ci-failures.jsonl         append-only: every CI test failure and failed job, kept after GitHub drops the logs
+                            (tools/ci_failures.py; see rule 8 below)
 .roko/work-local/items/     same format, untracked: private/local items (e.g. application-specific work)
 .roko/work-claims/          untracked: who is working on what right now
 ```
@@ -315,3 +321,7 @@ They stay searchable with grep.
 6. Never hand-edit the generated views: `NOW.md`, `STATUS.md`, `DRIFT.md`, `CLAUDE-OPEN.md`, `DECISIONS.md`,
    `TRIAGE.md`.
 7. Status claims about roko do not go in CLAUDE.md or README — they come from here.
+8. A test that fails in CI and then passes with no change to it gets a `bug-` item the same day, naming the test and
+   citing the run id. After a red CI run, `python3 tools/ci_failures.py` records the failures in
+   `work/ci-failures.jsonl` and lists the flake candidates, marking those that no item tracks yet
+   (`CONTRIBUTING.md`, "CI").

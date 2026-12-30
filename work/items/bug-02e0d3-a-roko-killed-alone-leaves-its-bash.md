@@ -9,8 +9,9 @@ goal = "core"
 size = "M"
 subsystem = ["roko-agent/process", "roko-std/tools", "roko-gate"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask"
 discovered_from = "agent:roko-recovery (round v7, 4d22b94e8)"
 anchors = ["crates/roko-agent/src/process/registry.rs::cleanup_orphaned_agents", "crates/roko-std/src/tool/builtin/bash.rs", "crates/roko-gate/src/verify_shell.rs", "crates/roko-cli/src/graph_execution/plan_runner.rs::repair_worktree_state"]
@@ -75,3 +76,5 @@ For Undertow, the orphan is a cmake build or ctest run writing into the build tr
 - Signal only processes whose recorded fingerprint still matches, as the registry already does for agents.
 - A power cut needs none of this: everything dies together.
 - Related: the roko-recovery p1 (resume after a kill), and gap-36f3fb (the re-attached tree).
+
+2026-12-22 sweep: the bash-tool half is still true at 0fce7fe60. The gate half needs a recheck: since 410dc79a5 (2026-10-01, before this item was filed) gate commands are registered. ShellGate registers its child at crates/roko-gate/src/shell.rs:264, and per-task verify steps run through it (graph_task_dispatch/verification.rs:920). roko_gate::output_in_own_group registers its child at cancel_safe_command.rs:27, and the plan check runs through it (plan_verify.rs:355). Startup cleanup (main.rs:1947-1948, terminate_trees) signals each registered root's whole tree once its owner is gone. Why kill point c's check still survived, with no agent-pids record, is not explained by the code; rerunning the kill matrix's orphan variant c would show whether the registry record is written.

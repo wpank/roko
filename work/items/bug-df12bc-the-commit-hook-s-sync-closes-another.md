@@ -8,8 +8,9 @@ severity = "p3"
 size = "S"
 subsystem = ["tools/work"]
 created = 2026-10-16
-updated = 2026-10-16
-last_verified = 2026-10-16
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "hermes-roko round v5, roko-chathost, 2026-10-16"
 anchors = ["tools/work.py::cmd_hook", "tools/work.py::sync_candidates"]
 links = { depends_on = [], blocks = [], related = ["bug-e0624e"], supersedes = [], duplicate_of = "" }

@@ -85,6 +85,7 @@
           :d="edge.path"
           class="edge-line"
           :class="{
+            'edge-optional': edge.optional,
             'edge-highlighted': isEdgeHighlighted(edge),
             'edge-dimmed': hoveredCrate && !isEdgeHighlighted(edge),
           }"
@@ -126,7 +127,7 @@
             :y="38"
             text-anchor="middle"
             class="node-stats"
-          >{{ formatLoc(node.loc) }} LOC &middot; {{ node.tests }} tests</text>
+          >{{ node.depCount }} deps &middot; used by {{ node.dependentCount }}</text>
         </g>
       </g>
     </svg>
@@ -140,32 +141,30 @@
 
         <div class="panel-stats">
           <div class="stat">
-            <span class="stat-value">{{ formatLoc(crateData[selectedCrate].loc) }}</span>
-            <span class="stat-label">Lines of Code</span>
-          </div>
-          <div class="stat">
-            <span class="stat-value">{{ crateData[selectedCrate].tests }}</span>
-            <span class="stat-label">Tests</span>
-          </div>
-          <div class="stat">
             <span class="stat-value">{{ tierLabel(crateData[selectedCrate].tier) }}</span>
             <span class="stat-label">Tier</span>
           </div>
+          <div class="stat" :title="layerTitle">
+            <span class="stat-value">{{ crateData[selectedCrate].layer ?? 'none' }}</span>
+            <span class="stat-label">Layer</span>
+          </div>
         </div>
 
-        <div v-if="crateData[selectedCrate].chapter" class="panel-link">
-          <a :href="crateData[selectedCrate].chapter">
+        <div class="panel-link">
+          <a :href="withBase(crateData[selectedCrate].page)">
             View documentation &rarr;
           </a>
         </div>
 
-        <div class="panel-deps" v-if="getDepNames(selectedCrate).length">
-          <h4>Dependencies ({{ getDepNames(selectedCrate).length }})</h4>
+        <div class="panel-deps" v-if="crateData[selectedCrate].deps.length">
+          <h4>Dependencies ({{ crateData[selectedCrate].deps.length }})</h4>
           <div class="dep-tags">
             <span
-              v-for="dep in getDepNames(selectedCrate)"
+              v-for="dep in crateData[selectedCrate].deps"
               :key="dep"
               class="dep-tag"
+              :class="{ 'dep-tag--optional': optionalNote(selectedCrate, dep) }"
+              :title="optionalNote(selectedCrate, dep)"
               :style="{ borderColor: getCrateColor(dep) }"
               @click="selectCrate(dep)"
             >{{ dep }}</span>
@@ -179,6 +178,8 @@
               v-for="dep in getDependentNames(selectedCrate)"
               :key="dep"
               class="dep-tag dependent-tag"
+              :class="{ 'dep-tag--optional': optionalNote(dep, selectedCrate) }"
+              :title="optionalNote(dep, selectedCrate)"
               :style="{ borderColor: getCrateColor(dep) }"
               @click="selectCrate(dep)"
             >{{ dep }}</span>
@@ -190,75 +191,77 @@
 </template>
 
 <script setup>
+// The crate graph on explorer/architecture.md: one row per tier, an edge per dependency.
+//
+// Every crate's tier, docs page, description, layer and dependencies come from crates.json,
+// which tools/docs_integrity/crate_graph.py writes from data/crates.toml and the workspace
+// manifests, and Docs Lint checks; this component only draws them.
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { withBase } from 'vitepress'
+import crateGraph from '../data/crates.json'
 
-// --- Tier definitions ---
-const tiers = [
-  { id: 'primitives', label: 'Primitives',  color: '#6366f1' },
-  { id: 'kernel',     label: 'Kernel',      color: '#3b82f6' },
-  { id: 'engine',     label: 'Engine',      color: '#22c55e' },
-  { id: 'agent',      label: 'Agent',       color: '#f97316' },
-  { id: 'cognitive',  label: 'Cognitive',   color: '#a855f7' },
-  { id: 'surface',    label: 'Surface',     color: '#ec4899' },
-  { id: 'infra',      label: 'Infra',       color: '#64748b' },
-]
-
+// --- Tiers: crates.json names and orders them; the colors are this drawing's ---
+const tierPalette = {
+  primitives: '#6366f1',
+  kernel: '#3b82f6',
+  engine: '#22c55e',
+  agent: '#f97316',
+  cognitive: '#a855f7',
+  surface: '#ec4899',
+  infra: '#64748b',
+}
+const otherColor = '#64748b'
+const tiers = crateGraph.tiers.map(t => ({ ...t, color: tierPalette[t.id] || otherColor }))
 const tierColors = Object.fromEntries(tiers.map(t => [t.id, t.color]))
 
-// --- Crate data (static, derived from workspace analysis) ---
-const crateData = {
-  'roko-primitives':    { name: 'roko-primitives',    tier: 'primitives', loc: 5241,   tests: 142,  description: 'HDC vectors, tier routing, and shared mathematical primitives.',              chapter: './01-SIGNAL.html', deps: [] },
-  'roko-core':          { name: 'roko-core',          tier: 'kernel',     loc: 92820,  tests: 1849, description: 'Signal + 8 kernel traits (Store, ColdStore, Score, Verify, Compose, React, Bus, Connect). Config, tools, errors.', chapter: './01-SIGNAL.html', deps: ['roko-primitives'] },
-  'roko-fs':            { name: 'roko-fs',            tier: 'kernel',     loc: 11848,  tests: 158,  description: 'Filesystem-backed Substrate: JSONL signal log, GC, layout conventions.',       chapter: './01-SIGNAL.html', deps: ['roko-core'] },
-  'roko-std':           { name: 'roko-std',           tier: 'kernel',     loc: 9337,   tests: 218,  description: '35 standard tool definitions (16 local + 19 GitHub MCP). Simple router/scorer impls.', chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-graph':         { name: 'roko-graph',         tier: 'engine',     loc: 25686,  tests: 400,  description: 'Sole execution engine: DAG cells, topology, cost state, bounded parallel waves, conditional routing, immune Graph.', chapter: './03-GRAPH.html', deps: ['roko-core'] },
-  'roko-gate':          { name: 'roko-gate',          tier: 'engine',     loc: 28704,  tests: 546,  description: 'Gates, the 7-rung pipeline, adaptive thresholds. Shell, compile, test, clippy, diff and judge gates.', chapter: './07-GATES.html', deps: ['roko-core', 'roko-agent', 'roko-std'] },
-  'roko-plugin':        { name: 'roko-plugin',        tier: 'engine',     loc: 5665,   tests: 92,   description: 'Plugin SDK: signed manifests, WASM hooks, dependency resolution, strict admission, capability policy.', chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-agent':         { name: 'roko-agent',         tier: 'agent',      loc: 107778, tests: 1721, description: '12 LLM provider kinds (Anthropic, Claude CLI, Codex, OpenAI, Cursor, Perplexity, Gemini, Cerebras, Hermes, OpenClaw). Pools, MCP, tool loop, safety.', chapter: './05-AGENT.html', deps: ['roko-core', 'roko-fs', 'roko-graph', 'roko-std'] },
-  'roko-daimon':        { name: 'roko-daimon',        tier: 'cognitive',  loc: 8446,   tests: 104,  description: 'Affect engine: somatic markers, emotional state, dispatch modulation. CorticalState energy fields.', chapter: './11-AFFECT.html', deps: ['roko-core'] },
-  'roko-learn':         { name: 'roko-learn',         tier: 'cognitive',  loc: 72888,  tests: 954,  description: 'Episodes, playbooks, bandits, model routing, A/B experiments, efficiency tracking, HDC consolidation, hindsight.', chapter: './08-LEARNING.html', deps: ['roko-core', 'roko-agent', 'roko-daimon', 'roko-fs', 'roko-primitives'] },
-  'roko-neuro':         { name: 'roko-neuro',         tier: 'cognitive',  loc: 22365,  tests: 243,  description: 'Durable knowledge store: tier progression, distillation, HDC fingerprinting, temporal queries.', chapter: './09-MEMORY.html', deps: ['roko-core', 'roko-fs', 'roko-agent', 'roko-learn'] },
-  'roko-dreams':        { name: 'roko-dreams',        tier: 'cognitive',  loc: 14545,  tests: 89,   description: 'Offline consolidation: hypnagogia, imagination cycles, dream journals, adaptive scheduling.', chapter: './10-DREAMS.html', deps: ['roko-core', 'roko-neuro', 'roko-learn', 'roko-agent', 'roko-primitives'] },
-  'roko-compose':       { name: 'roko-compose',       tier: 'engine',     loc: 32500,  tests: 419,  description: 'Prompt assembly: role identities, RoleSystemPromptSpec, 9-layer SystemPromptBuilder, attention bidders.', chapter: './06-COMPOSITION.html', deps: ['roko-agent', 'roko-core', 'roko-daimon', 'roko-dreams', 'roko-graph', 'roko-learn', 'roko-neuro', 'roko-std'] },
-  'roko-conductor':     { name: 'roko-conductor',     tier: 'engine',     loc: 10665,  tests: 320,  description: 'Attempt watchers, circuit breaker, diagnosis. Supervises each running attempt of a plan.', chapter: './30-CONDUCTOR.html', deps: ['roko-core', 'roko-learn'] },
-  'roko-runtime':       { name: 'roko-runtime',       tier: 'engine',     loc: 28535,  tests: 285,  description: 'ProcessSupervisor, event bus, cancellation tokens, workflow contracts. Agent lifecycle management.', chapter: './04-EXECUTION.html', deps: ['roko-primitives', 'roko-core', 'roko-compose', 'roko-learn', 'roko-gate'] },
-  'roko-execution':     { name: 'roko-execution',     tier: 'engine',     loc: 12036,  tests: 239,  description: 'Diagnostics behind roko doctor and preflight, and the authored-graph controller behind roko graph run.', chapter: './04-EXECUTION.html', deps: ['roko-core', 'roko-agent', 'roko-gate', 'roko-learn', 'roko-compose', 'roko-graph', 'roko-runtime', 'roko-neuro', 'roko-fs'] },
-  'roko-chain':         { name: 'roko-chain',         tier: 'infra',      loc: 29683,  tests: 340,  description: 'Optional chain client: identity, delegation, knowledge registry, marketplace, arena, DeFi state machines.', chapter: './23-PAYMENTS-ECONOMY.html', deps: ['roko-core'] },
-  'roko-index':         { name: 'roko-index',         tier: 'infra',      loc: 5822,   tests: 88,   description: 'Code intelligence: parser, symbol graph, PageRank, HDC fingerprinting for codebase understanding.', chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-primitives'] },
-  'roko-agent-server':  { name: 'roko-agent-server',  tier: 'surface',    loc: 6308,   tests: 21,   description: 'Per-agent HTTP sidecar: /message (real LLM dispatch), /stream WS, /predictions, /research.', chapter: './27-ACP.html', deps: ['roko-agent', 'roko-core', 'roko-fs', 'roko-learn', 'roko-neuro'] },
-  'roko-serve':         { name: 'roko-serve',         tier: 'surface',    loc: 101157, tests: 467,  description: 'HTTP control plane: REST routes + SSE + WebSocket on :6677. Dashboard, telemetry, marketplace.', chapter: './26-HTTP-API.html', deps: ['roko-core', 'roko-agent', 'roko-agent-server', 'roko-learn', 'roko-neuro', 'roko-dreams', 'roko-gate', 'roko-fs', 'roko-compose', 'roko-std', 'roko-plugin', 'roko-daimon', 'roko-runtime', 'roko-execution'] },
-  'roko-acp':           { name: 'roko-acp',           tier: 'surface',    loc: 20817,  tests: 120,  description: 'Agent Client Protocol server for Cursor/external editor integration. 180 ACP tests, 8/8 wired.', chapter: './27-ACP.html', deps: ['roko-core', 'roko-execution', 'roko-runtime', 'roko-agent', 'roko-gate', 'roko-compose', 'roko-serve', 'roko-learn', 'roko-dreams', 'roko-neuro'] },
-  'roko-cli':           { name: 'roko-cli',           tier: 'surface',    loc: 264660, tests: 3109, description: 'Main binary: plan DAG/runner, merge queue, worktree manager, ratatui TUI, all CLI subcommands.', chapter: './28-CLI.html', deps: ['roko-core', 'roko-std', 'roko-fs', 'roko-learn', 'roko-compose', 'roko-agent', 'roko-agent-server', 'roko-gate', 'roko-dreams', 'roko-daimon', 'roko-neuro', 'roko-conductor', 'roko-plugin', 'roko-runtime', 'roko-serve'] },
+const crateData = Object.fromEntries(crateGraph.crates.map(c => [c.name, c]))
+
+const dependentsOf = Object.fromEntries(crateGraph.crates.map(c => [c.name, []]))
+for (const crate of crateGraph.crates) {
+  for (const dep of crate.deps) dependentsOf[dep]?.push(crate.name)
 }
 
-// --- Layout computation ---
-// Arrange crates in tier rows with manual positioning for clarity
+const layerTitle =
+  'The layer its Cargo.toml declares ([package.metadata.roko] layer). ' +
+  'The Layer Check fails a dependency on a crate of a higher layer.'
+
+// --- Layout: one row per tier, top to bottom in tier order, each row centered ---
 const layout = {
-  width: 1400,
-  height: 900,
   nodeWidth: 140,
   nodeHeight: 48,
-  tierRows: {
-    primitives: { y: 40,  crates: ['roko-primitives'] },
-    kernel:     { y: 140, crates: ['roko-core', 'roko-fs', 'roko-std'] },
-    engine:     { y: 280, crates: ['roko-graph', 'roko-gate', 'roko-compose', 'roko-plugin', 'roko-conductor', 'roko-runtime', 'roko-execution'] },
-    agent:      { y: 440, crates: ['roko-agent'] },
-    cognitive:  { y: 560, crates: ['roko-daimon', 'roko-learn', 'roko-neuro', 'roko-dreams'] },
-    surface:    { y: 700, crates: ['roko-cli', 'roko-serve', 'roko-acp', 'roko-agent-server'] },
-    infra:      { y: 830, crates: ['roko-chain', 'roko-index'] },
-  },
+  gap: 24,
+  rowGap: 130,
+  top: 40,
+  margin: 40,
+  minWidth: 1400,
 }
+
+const tierRows = tiers
+  .map(tier => ({
+    tier: tier.id,
+    crates: crateGraph.crates.filter(c => c.tier === tier.id).map(c => c.name),
+  }))
+  .filter(row => row.crates.length)
+  .map((row, i) => ({ ...row, y: layout.top + i * layout.rowGap }))
+
+function rowWidth(count) {
+  return count * layout.nodeWidth + (count - 1) * layout.gap
+}
+
+layout.width = Math.max(
+  layout.minWidth,
+  ...tierRows.map(row => rowWidth(row.crates.length) + 2 * layout.margin),
+)
+layout.height = layout.top * 2 + layout.nodeHeight + (tierRows.length - 1) * layout.rowGap
 
 function computeNodePositions() {
   const positions = {}
-  for (const [tierId, tierRow] of Object.entries(layout.tierRows)) {
-    const count = tierRow.crates.length
-    const totalWidth = count * layout.nodeWidth + (count - 1) * 24
-    const startX = (layout.width - totalWidth) / 2
-    tierRow.crates.forEach((crateId, i) => {
+  for (const row of tierRows) {
+    const startX = (layout.width - rowWidth(row.crates.length)) / 2
+    row.crates.forEach((crateId, i) => {
       positions[crateId] = {
-        x: startX + i * (layout.nodeWidth + 24),
-        y: tierRow.y,
+        x: startX + i * (layout.nodeWidth + layout.gap),
+        y: row.y,
       }
     })
   }
@@ -268,30 +271,27 @@ function computeNodePositions() {
 const nodePositions = computeNodePositions()
 
 const nodes = computed(() => {
-  return Object.entries(crateData).map(([id, data]) => {
-    const pos = nodePositions[id] || { x: 0, y: 0 }
+  return crateGraph.crates.map(data => {
+    const pos = nodePositions[data.name]
     return {
-      id,
+      id: data.name,
       x: pos.x,
       y: pos.y,
       width: layout.nodeWidth,
       height: layout.nodeHeight,
-      color: tierColors[data.tier] || '#64748b',
-      shortName: id.replace('roko-', ''),
-      loc: data.loc,
-      tests: data.tests,
+      color: tierColors[data.tier] || otherColor,
+      shortName: data.name.replace('roko-', ''),
+      depCount: data.deps.length,
+      dependentCount: dependentsOf[data.name].length,
     }
   })
 })
 
 // Tier background bands
 const tierBands = computed(() => {
-  return tiers.map(tier => {
-    const row = layout.tierRows[tier.id]
-    if (!row) return null
-    const crateIds = row.crates
-    const positions = crateIds.map(c => nodePositions[c]).filter(Boolean)
-    if (!positions.length) return null
+  return tierRows.map(row => {
+    const tier = tiers.find(t => t.id === row.tier)
+    const positions = row.crates.map(c => nodePositions[c])
     const minX = Math.min(...positions.map(p => p.x)) - 16
     const maxX = Math.max(...positions.map(p => p.x)) + layout.nodeWidth + 16
     return {
@@ -304,32 +304,39 @@ const tierBands = computed(() => {
       labelColor: tier.color + '80',
       label: tier.label,
     }
-  }).filter(Boolean)
+  })
 })
 
-// Edge computation with curved paths
+// One edge per dependency, from the crate to the crate it depends on, so the arrowhead marks the
+// dependency. It leaves the side of the box that faces the dependency's row; a dependency in the
+// same row is reached by an arc over the row. An optional dependency (behind a feature) is dashed.
 const edges = computed(() => {
   const result = []
-  for (const [id, data] of Object.entries(crateData)) {
-    for (const dep of data.deps) {
-      if (!crateData[dep]) continue
-      const fromPos = nodePositions[id]
-      const toPos = nodePositions[dep]
-      if (!fromPos || !toPos) continue
+  for (const crate of crateGraph.crates) {
+    const from = nodePositions[crate.name]
+    for (const dep of crate.deps) {
+      const to = nodePositions[dep]
+      if (!to) continue
 
-      const fromX = fromPos.x + layout.nodeWidth / 2
-      const fromY = fromPos.y
-      const toX = toPos.x + layout.nodeWidth / 2
-      const toY = toPos.y + layout.nodeHeight
-
-      // Curved path: bezier from bottom of dependency to top of dependent
-      const midY = (fromY + toY) / 2
-      const path = `M ${toX} ${toY} C ${toX} ${midY}, ${fromX} ${midY}, ${fromX} ${fromY}`
+      const fromX = from.x + layout.nodeWidth / 2
+      const toX = to.x + layout.nodeWidth / 2
+      let path
+      if (to.y === from.y) {
+        const lift = Math.min(48, 24 + Math.abs(toX - fromX) * 0.04)
+        path = `M ${fromX} ${from.y} C ${fromX} ${from.y - lift}, ${toX} ${to.y - lift}, ${toX} ${to.y}`
+      } else {
+        const below = to.y > from.y
+        const fromY = below ? from.y + layout.nodeHeight : from.y
+        const toY = below ? to.y : to.y + layout.nodeHeight
+        const midY = (fromY + toY) / 2
+        path = `M ${fromX} ${fromY} C ${fromX} ${midY}, ${toX} ${midY}, ${toX} ${toY}`
+      }
 
       result.push({
-        id: `${dep}->${id}`,
-        from: dep,
-        to: id,
+        id: `${crate.name}->${dep}`,
+        from: crate.name,
+        to: dep,
+        optional: dep in crate.optional,
         path,
       })
     }
@@ -402,6 +409,8 @@ function onPanEnd() {
 
 // --- Selection / hover helpers ---
 function selectCrate(id) {
+  // A dependency on a crate crates.toml leaves out has no box: it is listed, not selectable.
+  if (!crateData[id]) return
   selectedCrate.value = selectedCrate.value === id ? null : id
 }
 
@@ -422,30 +431,24 @@ function isEdgeHighlighted(edge) {
   return edge.from === hoveredCrate.value || edge.to === hoveredCrate.value
 }
 
-function getDepNames(id) {
-  const data = crateData[id]
-  return data ? data.deps.filter(d => crateData[d]) : []
+function getDependentNames(id) {
+  return dependentsOf[id] || []
 }
 
-function getDependentNames(id) {
-  return Object.entries(crateData)
-    .filter(([, data]) => data.deps.includes(id))
-    .map(([depId]) => depId)
+// For a dependency behind a feature, which features turn it on; null for one that is always on.
+function optionalNote(from, to) {
+  const features = crateData[from]?.optional[to]
+  return features ? `optional (feature ${features.join(' or ')})` : null
 }
 
 function getCrateColor(id) {
   const data = crateData[id]
-  return data ? tierColors[data.tier] || '#64748b' : '#64748b'
+  return data ? tierColors[data.tier] || otherColor : otherColor
 }
 
 function tierLabel(tierId) {
   const tier = tiers.find(t => t.id === tierId)
   return tier ? tier.label : tierId
-}
-
-function formatLoc(n) {
-  if (n >= 1000) return (n / 1000).toFixed(1) + 'k'
-  return String(n)
 }
 
 // Keyboard navigation
@@ -550,6 +553,10 @@ onUnmounted(() => {
   transition: stroke 0.2s, stroke-width 0.2s, opacity 0.2s;
 }
 
+.edge-optional {
+  stroke-dasharray: 5 4;
+}
+
 .edge-highlighted {
   stroke: #f59e0b;
   stroke-width: 2.2;
@@ -651,7 +658,7 @@ onUnmounted(() => {
 
 .panel-stats {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
   margin-bottom: 12px;
 }
@@ -734,6 +741,11 @@ onUnmounted(() => {
 
 .dependent-tag {
   border-style: dashed;
+}
+
+.dep-tag--optional {
+  font-style: italic;
+  opacity: 0.75;
 }
 
 /* Panel transition */

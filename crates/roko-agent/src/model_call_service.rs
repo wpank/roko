@@ -4,18 +4,16 @@
 //! resolution, cost tracking, event emission, and feedback recording.
 
 use crate::cost_table::CostTable;
-use crate::gateway_events::{GatewayEvent, GatewayEventWriter};
 use crate::multimodal::contains_images;
 use crate::observer::InferenceObserver;
-use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model};
+use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model_async};
 use crate::rate_limit::ProviderRateLimiter;
 use async_trait::async_trait;
-use chrono::Utc;
 use roko_core::config::schema::RokoConfig;
 use roko_core::foundation::{
     CachePolicy, ChatMessage, FeedbackEvent, FeedbackSink, GatewayError, MessageRole,
     ModelCallRequest, ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputMessage,
-    TokenBudget, TokenUsage, validate_model_input_messages, with_event_persist_publish_order,
+    TokenUsage, validate_model_input_messages, with_event_persist_publish_order,
 };
 use roko_core::{
     Body, Context, EventConsumer, Kind, Result, RokoError, RuntimeEvent, Signal, ToolCallSummary,
@@ -88,6 +86,12 @@ pub struct CostEstimate {
 /// - Tracks token usage and cost
 /// - Emits RuntimeEvents for observability
 /// - Records feedback for learning when a feedback sink is configured
+///
+/// It holds a call to no spend ceiling of its own beyond a request's
+/// `TokenBudget` limits: a caller that keeps to the day's or a session's
+/// ceiling asks roko-learn's `spend_ceilings` before each call, as chat, ACP,
+/// distillation and serve's one-shot prompts (`run_once`, `roko bench demo`)
+/// do.
 pub struct ModelCallService {
     /// Default model to use when request doesn't specify one.
     default_model: String,
@@ -106,8 +110,6 @@ pub struct ModelCallService {
     inference_observer: Option<Arc<dyn InferenceObserver>>,
     /// Optional sink for model-call feedback.
     feedback_sink: Option<Arc<dyn FeedbackSink>>,
-    /// Optional durable gateway event writer.
-    gateway_event_writer: Option<Arc<GatewayEventWriter>>,
     /// Optional knowledge store for knowledge-informed model routing.
     ///
     /// Uses the canonical `roko_core::KnowledgeQuery` trait object, which any
@@ -143,8 +145,6 @@ pub struct ModelCallService {
     local_tool_runtime: Option<Arc<LocalToolRuntime>>,
     /// L1 exact-match response cache.
     cache: CacheCell,
-    /// Service-lifetime cost budget tracker.
-    budget: BudgetCell,
     /// Optional Prometheus-compatible metric registry for emitting LLM call,
     /// error, token, cost, context utilization, and throughput metrics.
     metrics: Option<Arc<roko_core::obs::metrics::MetricRegistry>>,
@@ -182,7 +182,6 @@ impl ModelCallService {
             event_consumers: Vec::new(),
             inference_observer: None,
             feedback_sink: None,
-            gateway_event_writer: None,
             knowledge_store: None,
             model_router: None,
             cascade_router: None,
@@ -195,7 +194,6 @@ impl ModelCallService {
             local_tool_runtime: None,
             metrics: None,
             cache: CacheCell::new(128),
-            budget: BudgetCell::new(None),
             thinking_cap: ThinkingCapCell::new(16_384),
             convergence: ConvergenceDetectionCell::new(5, 0.85, 3),
             run_id: "model-call-service".to_string(),
@@ -264,13 +262,6 @@ impl ModelCallService {
     #[must_use]
     pub fn with_feedback_sink(mut self, feedback_sink: Arc<dyn FeedbackSink>) -> Self {
         self.feedback_sink = Some(feedback_sink);
-        self
-    }
-
-    /// Attach a durable gateway event writer.
-    #[must_use]
-    pub fn with_gateway_event_writer(mut self, writer: Arc<GatewayEventWriter>) -> Self {
-        self.gateway_event_writer = Some(writer);
         self
     }
 
@@ -373,13 +364,6 @@ impl ModelCallService {
     #[must_use]
     pub fn with_cache_size(mut self, max_entries: usize) -> Self {
         self.cache = CacheCell::new(max_entries);
-        self
-    }
-
-    /// Set a cumulative cost budget for the lifetime of this service.
-    #[must_use]
-    pub fn with_cost_budget(mut self, max_cost_usd: f64) -> Self {
-        self.budget = BudgetCell::new(Some(max_cost_usd));
         self
     }
 
@@ -841,45 +825,6 @@ impl ModelCallService {
             .or_else(|| models.values().find(|profile| profile.slug == model))
             .map(|profile| profile.provider.clone())
             .filter(|provider| !provider.trim().is_empty())
-    }
-
-    fn write_gateway_event(
-        &self,
-        req: &ModelCallRequest,
-        request_id: &str,
-        model: &str,
-        usage: &TokenUsage,
-        latency_ms: u64,
-        cache_hit: bool,
-        error: Option<String>,
-    ) -> Result<()> {
-        let Some(writer) = &self.gateway_event_writer else {
-            return Ok(());
-        };
-
-        let caller = req
-            .caller
-            .clone()
-            .or_else(|| req.role.clone())
-            .unwrap_or_else(|| "model_call".to_string());
-        let provider = self.provider_for_model(model);
-        let success = error.is_none();
-        writer
-            .write(&GatewayEvent {
-                request_id: request_id.to_string(),
-                caller,
-                model: model.to_string(),
-                provider,
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cost_usd: usage.cost_usd,
-                latency_ms,
-                cache_hit,
-                success,
-                error,
-                timestamp: Utc::now().to_rfc3339(),
-            })
-            .map_err(|err| RokoError::invalid(format!("write gateway event: {err}")))
     }
 
     fn record_force_backend_override(
@@ -1716,78 +1661,6 @@ fn message_role_tag(role: &MessageRole) -> u8 {
     }
 }
 
-/// Tracks process-local, best-effort cumulative cost across calls and enforces per-call budgets.
-/// This is not durable, reserved, or cross-run budget accounting.
-struct BudgetCell {
-    /// Cumulative cost in micro-USD (1e-6 USD) for atomic tracking.
-    cumulative_cost_micro_usd: AtomicU64,
-    /// Maximum cumulative cost in micro-USD, if set.
-    max_cumulative_cost_micro_usd: Option<u64>,
-}
-
-impl BudgetCell {
-    fn new(max_cumulative_cost_usd: Option<f64>) -> Self {
-        Self {
-            cumulative_cost_micro_usd: AtomicU64::new(0),
-            max_cumulative_cost_micro_usd: max_cumulative_cost_usd.map(usd_to_micro_usd),
-        }
-    }
-
-    /// Check whether a request's budget allows it to proceed.
-    /// Returns Err(GatewayError::BudgetExceeded) if the cumulative cost has been exceeded
-    /// or if the request's own TokenBudget.max_cost_usd would be exceeded.
-    fn check(&self, budget: &Option<TokenBudget>) -> std::result::Result<(), GatewayError> {
-        let cumulative = self.cumulative_cost_micro_usd.load(Ordering::Relaxed);
-
-        if let Some(limit) = self.max_cumulative_cost_micro_usd
-            && cumulative >= limit
-        {
-            return Err(GatewayError::BudgetExceeded {
-                detail: format!(
-                    "cumulative cost {:.6} USD reached configured limit {:.6} USD",
-                    micro_usd_to_usd(cumulative),
-                    micro_usd_to_usd(limit)
-                ),
-            });
-        }
-
-        if let Some(budget) = budget
-            && let Some(max_cost_usd) = budget.max_cost_usd
-            && max_cost_usd <= 0.0
-        {
-            return Err(GatewayError::BudgetExceeded {
-                detail: format!("per-call max_cost_usd must be positive, got {max_cost_usd:.6}"),
-            });
-        }
-
-        Ok(())
-    }
-
-    /// Record the cost of a completed call. Adds to cumulative total.
-    fn record_cost(&self, cost_usd: f64) {
-        self.cumulative_cost_micro_usd
-            .fetch_add(usd_to_micro_usd(cost_usd), Ordering::Relaxed);
-    }
-
-    /// Current cumulative cost in USD, for the tests that check the record.
-    #[cfg(test)]
-    fn cumulative_cost_usd(&self) -> f64 {
-        micro_usd_to_usd(self.cumulative_cost_micro_usd.load(Ordering::Relaxed))
-    }
-}
-
-fn usd_to_micro_usd(cost_usd: f64) -> u64 {
-    if !cost_usd.is_finite() || cost_usd <= 0.0 {
-        return 0;
-    }
-
-    (cost_usd * 1_000_000.0).round() as u64
-}
-
-fn micro_usd_to_usd(cost_micro_usd: u64) -> f64 {
-    cost_micro_usd as f64 / 1_000_000.0
-}
-
 /// Caps thinking/reasoning tokens for models that support extended thinking.
 struct ThinkingCapCell {
     /// Default maximum thinking tokens when thinking is enabled.
@@ -2033,7 +1906,8 @@ impl ProviderCallCell {
     ///
     /// 1. Acquires a slot from the shared `ProviderRateLimiter` (if set) for
     ///    the resolved provider ID -- this is the canonical rate-limit gate.
-    /// 2. Calls `create_agent_for_model()` to get a `Box<dyn Agent>`.
+    /// 2. Calls `create_agent_for_model_async()` to get a `Box<dyn Agent>`:
+    ///    an agent that discovers MCP tools is built off the runtime's workers.
     /// 3. Runs `agent.run()` with the prompt.
     /// 4. Classifies the result as success or failure.
     /// 5. On rate-limit failure, applies exponential backoff (2s / 4s / 8s)
@@ -2093,7 +1967,8 @@ impl ProviderCallCell {
             let mut attempt_options = options.clone();
             attempt_options.system_prompt = system_prompt.map(ToOwned::to_owned);
 
-            let agent = create_agent_for_model(&self.config, attempt_model, attempt_options)
+            let agent = create_agent_for_model_async(&self.config, attempt_model, attempt_options)
+                .await
                 .map_err(|err| CellError::Construction {
                     message: err.to_string(),
                 })?;
@@ -2308,15 +2183,6 @@ impl ModelCaller for ModelCallService {
                 if let Some(cached) = self.cache.lookup(cache_key) {
                     let latency_ms = start.elapsed().as_millis() as u64;
                     let cached_provider = self.provider_for_model(&cached.model);
-                    self.write_gateway_event(
-                        &req,
-                        &request_id,
-                        &cached.model,
-                        &cached.usage,
-                        latency_ms,
-                        true,
-                        None,
-                    )?;
                     self.record_feedback(
                         &req,
                         &request_id,
@@ -2359,8 +2225,17 @@ impl ModelCaller for ModelCallService {
             CachePolicy::ForceRefresh => self.cache.evict(cache_key),
         }
 
-        self.budget.check(&req.budget).map_err(RokoError::from)?;
         if let Some(budget) = &req.budget {
+            if let Some(max_cost_usd) = budget.max_cost_usd
+                && max_cost_usd <= 0.0
+            {
+                return Err(GatewayError::BudgetExceeded {
+                    detail: format!(
+                        "per-call max_cost_usd must be positive, got {max_cost_usd:.6}"
+                    ),
+                }
+                .into());
+            }
             let estimate = self.cost_predict(&req);
             if let Some(max_input) = budget.max_input
                 && estimate.estimated_input_tokens > max_input
@@ -2523,15 +2398,6 @@ impl ModelCaller for ModelCallService {
                         error: message.clone(),
                     });
                 }
-                self.write_gateway_event(
-                    &req,
-                    &request_id,
-                    &model,
-                    &usage,
-                    latency_ms,
-                    false,
-                    Some(message.clone()),
-                )?;
                 self.record_force_backend_override(
                     &req.model,
                     &model,
@@ -2604,15 +2470,6 @@ impl ModelCaller for ModelCallService {
                 latency_ms,
             );
             let output_provider = self.provider_for_model(&output.model_used);
-            self.write_gateway_event(
-                &req,
-                &request_id,
-                &output.model_used,
-                &usage,
-                latency_ms,
-                false,
-                Some(error.to_string()),
-            )?;
             self.record_feedback(
                 &req,
                 &request_id,
@@ -2642,7 +2499,6 @@ impl ModelCaller for ModelCallService {
             self.convergence.record(key, output.content.clone());
         }
 
-        self.budget.record_cost(usage.cost_usd);
         self.cache.store(
             cache_key,
             CachedResponse {
@@ -2674,15 +2530,6 @@ impl ModelCaller for ModelCallService {
             output.latency_ms,
         );
         let output_provider = self.provider_for_model(&output.model_used);
-        self.write_gateway_event(
-            &req,
-            &request_id,
-            &output.model_used,
-            &usage,
-            output.latency_ms,
-            false,
-            None,
-        )?;
         self.record_feedback(
             &req,
             &request_id,
@@ -4213,26 +4060,6 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
         assert!(cache.lookup(1).is_none());
         assert_eq!(cache.lookup(2).expect("second entry").content, "two");
         assert_eq!(cache.lookup(3).expect("third entry").content, "three");
-    }
-
-    #[test]
-    fn budget_check_passes_when_no_limit() {
-        let budget = BudgetCell::new(None);
-
-        budget.record_cost(1_000.0);
-
-        assert!(budget.check(&None).is_ok());
-        assert_eq!(budget.cumulative_cost_usd(), 1_000.0);
-    }
-
-    #[test]
-    fn budget_check_fails_when_exceeded() {
-        let budget = BudgetCell::new(Some(1.0));
-
-        budget.record_cost(1.01);
-
-        let err = budget.check(&None).expect_err("budget should be exceeded");
-        assert!(matches!(err, GatewayError::BudgetExceeded { .. }));
     }
 
     #[test]

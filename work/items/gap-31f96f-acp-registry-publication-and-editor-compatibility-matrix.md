@@ -8,16 +8,16 @@ severity = "p2"
 goal = "hermes"
 subsystem = ["roko-acp"]
 created = 2026-09-21
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/434-acp-registry-publication-editor-compat.md#434 — ACP Registry Publication and Editor Compatibility Matrix"
 discovered_from = "audit:tmp/backlog/archive/434-acp-registry-publication-editor-compat.md#434 — ACP Registry Publication and Editor Compatibility Matrix"
-anchors = ["crates/roko-acp/src/types.rs:10", "crates/roko-acp/src/handler.rs"]
+anchors = ["crates/roko-acp/src/types.rs::ACP_SPEC_VERSION", "crates/roko-acp/src/handler.rs", "crates/roko-acp/README.md"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "git ls-files | grep -qiE '(acp[-_/]?registry|registry/agents)/.*roko.*\\.json$|(^|/)agent\\.json$'  (in-repo manifest precondition; closure also needs roko listed in the upstream agentclientprotocol/registry, which is a manual/network check)"
+command = "git ls-files | grep -qiE '(acp[-_/]?registry|registry/agents)/.*roko.*\\.json$|(^|/)agent\\.json$'"
 +++
 roko is not discoverable in any editor's agent marketplace. The ACP Registry (launched January 2026, co-maintained by Zed Industries and JetBrains) is the universal agent distribution system for code editors. It lists 42+ agents including Claude Agent, Gemini CLI, Codex CLI, GitHub Copilot…
 

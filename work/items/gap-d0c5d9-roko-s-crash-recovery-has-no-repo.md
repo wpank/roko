@@ -9,11 +9,12 @@ goal = "core"
 size = "M"
 subsystem = ["tools", "roko-cli/graph_checkpoint", "roko-serve/plans"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/roko-recovery), bug-b7f6a8's close, the lead's ask"
 discovered_from = "agent:roko-recovery (round v7)"
-anchors = ["crates/roko-cli/src/graph_checkpoint.rs::prepare_graph_checkpoint_for_run", "crates/roko-serve/src/routes/plans/run_control.rs::start_plan_run_with"]
+anchors = ["crates/roko-cli/src/graph_checkpoint/resume.rs::prepare_graph_checkpoint_for_run", "crates/roko-serve/src/routes/plans/run_control.rs::start_plan_run_with"]
 links = { depends_on = [], blocks = [], related = ["bug-b7f6a8", "bug-4026d8", "bug-02e0d3"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -88,3 +89,5 @@ CI runs it.
   - bug-b7f6a8: the fix the subset guards;
   - bug-4026d8: fsync, which a kill alone does not exercise;
   - bug-02e0d3: orphan children, the `--orphans` variant.
+
+2026-12-22 sweep: still open at 0fce7fe60; tools/crash_matrix/ does not exist. prepare_graph_checkpoint_for_run moved to crates/roko-cli/src/graph_checkpoint/resume.rs:318 when 1c6d50f1e split graph_checkpoint.rs. One repo test already kills a real run: canary C3 in crates/roko-cli/tests/plan_branch_integration.rs (0f2bd9610, 2026-09-30) kills roko during task 2's model call on the CLI path (:180) and checks that --resume-plan finishes the plan and keeps task 1's commit. It covers one kill point and one way back, with no serve path, carried spend (E5) or honest serve resume (E3), so the fast subset should add what C3 leaves out.

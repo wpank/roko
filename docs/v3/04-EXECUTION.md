@@ -782,21 +782,34 @@ V1 snapshots deserialize into V2 via serde defaults (no migration code).
 
 ### Atomic writes
 
-Snapshots use the write-fsync-rename pattern:
+The Graph checkpoint manifest is replaced through
+`roko_core::io::atomic_write_bytes`, the shared atomic writer:
 
-1. Write to `<path>.tmp`
-2. `fsync` the temp file
-3. Rename `<path>.tmp` to `<path>` (atomic on POSIX)
+1. Write a unique sibling staging file (`<path>.tmp.<pid>.<n>`)
+2. `fsync` it
+3. Rename it over `<path>` (atomic on POSIX)
+4. `fsync` the directory, so the rename survives a power loss
 
-A crash during steps 1-2 leaves the original intact. A crash during step 3
-produces either the old or new snapshot, never a partial write.
+A crash before step 3 leaves the original intact; after it, a reader finds
+the old file or the new one, never a partial or empty one. On macOS std's
+`sync_all` and `sync_data` issue `F_FULLFSYNC`, which also flushes the
+drive's cache.
+
+Starting a plan over sets its checkpoint's files aside together
+(`<file>.bak.<unix ms>`): the move is recorded in `checkpoint.json.moving`
+before the first rename and the directory is synced before the record goes,
+and whatever acts on the checkpoint next finishes a move that a crash left
+part way, so a manifest never ends up apart from its Activity log.
 
 ### Hot checkpoint manifests
 
 For Hot Graphs (persistent cognitive loops), the `HotGraphCheckpointManifest`
 commits tick state, Activity logs, and cumulative budget after each
-successful tick. A crash between Activity write and manifest commit replays
-that Activity from the run-scoped log.
+successful tick, through the same shared atomic writer. A crash between
+Activity write and manifest commit replays that Activity from the run-scoped
+log. A fresh or forced start sets a Hot Graph checkpoint's files aside with
+the same journaled move as a plan's (`roko_graph::checkpoint_files`), and a
+start first finishes a move a crash left part way.
 
 ---
 
@@ -825,9 +838,13 @@ The two times (Unix ms) are also on each node's `NodeResult.timing`. Their
 difference is the time the node waited for a slot. Older records have
 neither.
 
-The file is flushed after every write. On resume, the `ActivityReplayer`
-loads recorded entries and substitutes them for re-execution, avoiding
-duplicate LLM calls.
+Each record is written and synced before the node counts as done, and a
+record whose write fails part way (a full disk) is cut off again, so the
+records the checkpoint commits are exactly the bytes the log holds and its
+committed hash keeps matching them. A crash in the middle of a write can
+leave a torn last line past the committed prefix; a resume sets it aside.
+On resume, the `ActivityReplayer` loads recorded entries and substitutes
+them for re-execution, avoiding duplicate LLM calls.
 
 ### Episode log
 

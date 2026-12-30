@@ -9,12 +9,12 @@ goal = "proof"
 size = "M"
 subsystem = ["benchmarks/viabilitybench/driver"]
 created = 2026-09-30
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
 discovered_from = "tmp/cybernetic-harness/workstreams/PROGRESS.md (wk-bench's report)"
-anchors = ["benchmarks/viabilitybench/driver/census.py", "benchmarks/viabilitybench/driver/records.py"]
+anchors = ["benchmarks/viabilitybench/families/common/sandbox.py::_host_kind", "benchmarks/viabilitybench/families/common/sandbox.py::BACKENDS", "benchmarks/viabilitybench/driver/census.py", "benchmarks/viabilitybench/driver/records.py"]
 lane = "bench"
 parent = "spec-567e52"
 links = { depends_on = [], blocks = [], related = ["gap-0bd49a", "gap-8c3752"], supersedes = [], duplicate_of = "" }
@@ -65,3 +65,5 @@ The sandbox set-up in `census.py`, and the records' `sandbox` field.
     bridge (a Unix socket or port forwarding into the namespace) or bwrap with a seccomp filter.
 
 Checked 2026-10-27: 2026-10-26: unchanged since the 2026-10-16 note already on this item - the backend seam/BACKENDS dict exists from gap-0bd49a, but no Linux entry was added to it.
+
+2026-12-22 sweep: unchanged. The item's line references moved: the 'no confinement yet' sentence is now driver/census.py:69, and the place a Linux backend goes is families/common/sandbox.py::_host_kind and BACKENDS.

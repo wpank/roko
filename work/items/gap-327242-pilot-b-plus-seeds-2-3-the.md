@@ -9,9 +9,9 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench/experiments"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e12"
 discovered_from = "tmp/cybernetic-harness/specs/S09-experiments.md (§6 E1b; checklist S09.E1b); workstreams/assessment/W10-benchmarks-proof.md (rec 7)"
 anchors = ["benchmarks/viabilitybench/experiments/pilot_b.toml", "benchmarks/viabilitybench/reports/pilot_b/"]
@@ -20,7 +20,7 @@ parent = "spec-567e52"
 links = { depends_on = ["gap-c4f364", "gap-b7ab99", "gap-c33709", "gap-dd670b", "gap-f3944c"], blocks = [], related = ["gap-e003ec", "dec-b78874", "gap-129862", "bug-291992", "bug-c6318e", "gap-7ce3ca", "gap-c7c462", "bug-bb6b73", "find-697944", "find-496f7c"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "report.py --check only validates bundle well-formedness, and it already passes ('1 bundle, 0 problems' per the item's own note) against the current partial/NO-GO bundle, so it is not a completeness check and can pass long before all 120 runs exist. Add a check that metrics.json shows >=60 non-infra_error roko_fixed records (and >=60 for fd_claude) before accepting, alongside the existing test -f + report.py --check."
+command = "python3 -c \"import json, glob, sys; rs = [json.loads(l) for f in glob.glob('benchmarks/viabilitybench/reports/pilot_b/*/records.jsonl') for l in open(f) if l.strip()]; n = lambda a: sum(1 for r in rs if r['arm'] == a and r['execution']['status'] != 'infra_error'); sys.exit(0 if n('roko_fixed') >= 60 and n('fd_claude') >= 60 else 1)\" && benchmarks/viabilitybench/.venv/bin/python benchmarks/viabilitybench/analysis/report.py --check benchmarks/viabilitybench/reports/pilot_b"
 +++
 
 ## Problem
@@ -192,3 +192,5 @@ answered every call with HTTP 402 payment_required (gap-f3944c). The item stays 
   4. gap-129862's last two VS = 1 outputs for SC2 can come from fd_claude's runs now.
 
 Checked 2026-10-27: 2026-10-26: unchanged from the item's own 2026-10-20/21 progress note. roko_fixed (60 of 120 runs) remains blocked on gap-f3944c (Cerebras 402s); rerun the campaign from roko-fixed-s1 once credit is restored.
+
+2026-12-22 sweep: unchanged since the 2026-10-20/21 progress note; roko_fixed seeds 1-3 still wait on Cerebras credit (gap-f3944c). The [[verify]] entry holds a reviewer's prose instead of a command and needs replacing with a runnable completeness check.

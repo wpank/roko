@@ -9,16 +9,16 @@ goal = "features"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-runtime/platforms"]
 created = 2026-09-07
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/225-telegram-bot-integration.md#225 — Telegram Bot Integration"
 discovered_from = "audit:tmp/backlog/archive/225-telegram-bot-integration.md#225 — Telegram Bot Integration"
 anchors = ["crates/roko-runtime/src/adapters/telegram.rs", "crates/roko-runtime/src/platforms.rs::ChatBridge", "crates/roko-core/src/config/platforms.rs"]
 links = { depends_on = [], blocks = [], related = ["gap-63055e"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -qE '^pub mod adapters' crates/roko-runtime/src/lib.rs && test -f crates/roko-runtime/src/adapters/telegram.rs && ! grep -q 'telegram-stub-' crates/roko-runtime/src/adapters/telegram.rs"
+command = "! grep -q 'telegram-stub-' crates/roko-runtime/src/adapters/telegram.rs && grep -rqE 'TelegramBridge::new' crates/roko-serve/src crates/roko-cli/src && grep -rqw 'fn telegram_bridge_sends_through_bot_api' crates/roko-runtime/ && cargo test -p roko-runtime --features channels telegram_bridge_sends_through_bot_api"
 +++
 Telegram is the most accessible way to interact with roko remotely; mobile + desktop + web clients with zero setup for end users. Telegram bots are the simplest way to make an AI agent accessible from anywhere — phone, tablet, desktop, any OS. Hermes supports Telegram as a first-class platform…
 

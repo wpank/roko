@@ -46,8 +46,9 @@
 > overrun, context-window pressure, repeated actions, cost overrun or worktree count to an
 > evaluation, so the Conductor has no watcher for them (find-06bbc6, find-a2f66a). A plan's
 > spend is held to its budget before each model call, and disk admission serialises attempts
-> under disk pressure. The `[conductor.watchers.*]` keys of those watchers parse and do
-> nothing, and `plan run` and `roko config validate` report a set one as inert.
+> under disk pressure. The `[conductor.watchers.*]` sections of those watchers were
+> removed: an old roko.toml that sets one loads with a warning that says so, and
+> `roko config validate` reports it.
 
 ### Implementation sources
 
@@ -66,9 +67,6 @@
 | State machine | `crates/roko-conductor/src/state_machine.rs` | `PhaseTransition`, `phase_timeout()` |
 | Pattern detector | `crates/roko-conductor/src/pattern_detector.rs` | `PatternDetector`, `CompoundPattern`, `WatcherFamily` |
 | Threshold learner | `crates/roko-conductor/src/threshold_learner.rs` | `ThresholdLearner`, `AdaptiveThreshold`, `InterventionOutcome` |
-| Yerkes-Dodson | `crates/roko-conductor/src/yerkes_dodson.rs` | `YerkesDodson` pressure-performance framework |
-| Self-healing | `crates/roko-conductor/src/self_healing.rs` | `SelfHealingPolicy`, `SelfHealingState`, `HealingAction` |
-| Adapter | `crates/roko-conductor/src/adapter.rs` | Conductor adapter for runtime integration |
 | Core types | `crates/roko-core/` | `ConductorDecision`, `ConductorEvaluation`, `CognitiveSignal`, `PlanPhase`, `PhaseKind` |
 | Anomaly detector | `crates/roko-learn/src/anomaly.rs` | `AnomalyDetector`, EWMA, prompt loop, cost spike |
 | Conductor bandit | `crates/roko-learn/src/conductor.rs` | `ConductorBandit` (built, not wired into evaluate path) |

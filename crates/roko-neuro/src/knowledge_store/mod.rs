@@ -4,6 +4,22 @@
 //! Writes append one JSON record per line, while maintenance operations
 //! (`decay` and `gc`) rewrite the file atomically through a temporary
 //! sibling.
+//!
+//! # Lines the store cannot read
+//!
+//! Older and newer binaries share the file, and a crash can tear its last
+//! line. A line that does not parse as an entry (an `UnreadableLine`) is
+//! skipped by every read, with a warning, and kept by every rewrite, byte for
+//! byte, after the entries ([`KnowledgeStore::rewrite_all`]): a rewrite never
+//! deletes what it did not understand, such as an entry a newer binary wrote.
+//! A kind or tier name this binary does not know does not make a line
+//! unreadable: it reads as `Unknown` and is written back as it was. Imports
+//! and exports read strictly and refuse a store with such lines.
+//!
+//! An append after a torn last line starts on a new line (`append_rows`),
+//! so the torn line stays one line of its own and the rows appended after
+//! it read (bug-055ab1). The store's logs beside it, of confirmations, held
+//! confirmations and retirements, append the same way.
 
 mod anti_pattern;
 mod backup;
@@ -22,7 +38,7 @@ pub mod types;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -346,9 +362,9 @@ impl KnowledgeStore {
     ///
     /// # Errors
     ///
-    /// Returns an error if the store file cannot be read. Malformed nonblank
-    /// legacy records are skipped on this compatibility path; imports use a
-    /// strict reader before any rewrite.
+    /// Returns an error if the store file cannot be read. A line that does
+    /// not parse is skipped, with a warning, and kept by every rewrite (see
+    /// the module docs); imports and exports read strictly instead.
     pub fn read_all(&self) -> Result<Vec<KnowledgeEntry>> {
         self.read_all_impl(false)
     }
@@ -362,42 +378,11 @@ impl KnowledgeStore {
     }
 
     fn read_all_impl(&self, strict: bool) -> Result<Vec<KnowledgeEntry>> {
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("open knowledge store at {}", self.path.display()));
-            }
-        };
-
-        let reader = BufReader::new(file);
-        let mut entries = Vec::new();
-        for (line_idx, line) in reader.lines().enumerate() {
-            let line = line.with_context(|| {
-                format!(
-                    "read knowledge line {} from {}",
-                    line_idx + 1,
-                    self.path.display()
-                )
-            })?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<KnowledgeEntry>(&line) {
-                Ok(entry) => entries.push(normalize_entry_security(entry)),
-                Err(error) if strict => {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "decode knowledge line {} from {}",
-                            line_idx + 1,
-                            self.path.display()
-                        )
-                    });
-                }
-                Err(_) => {}
-            }
-        }
+        let StoreFile {
+            mut entries,
+            unreadable,
+        } = self.read_file(strict)?;
+        warn_unreadable(&self.path, &unreadable);
         // An entry a person retired stays retired, whatever wrote it back:
         // a restore, an import, a sync or a rollback (bug-2ad4fa).
         let retired = self.retired_ids();
@@ -407,6 +392,60 @@ impl KnowledgeStore {
             }
         }
         Ok(entries)
+    }
+
+    /// The store's file, line by line: the entries that parse, and the lines
+    /// that do not, which `strict` refuses.
+    fn read_file(&self, strict: bool) -> Result<StoreFile> {
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(StoreFile::default()),
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("open knowledge store at {}", self.path.display()));
+            }
+        };
+
+        let mut reader = BufReader::new(file);
+        let mut read = StoreFile::default();
+        let mut line = Vec::new();
+        for number in 1.. {
+            line.clear();
+            let bytes = reader.read_until(b'\n', &mut line).with_context(|| {
+                format!("read knowledge line {number} from {}", self.path.display())
+            })?;
+            if bytes == 0 {
+                break;
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            let parsed = std::str::from_utf8(&line)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| {
+                    if text.trim().is_empty() {
+                        return Ok(None);
+                    }
+                    Ok(Some(serde_json::from_str::<KnowledgeEntry>(text)?))
+                });
+            match parsed {
+                Ok(None) => {}
+                Ok(Some(entry)) => read.entries.push(normalize_entry_security(entry)),
+                Err(error) if strict => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "decode knowledge line {number} from {}",
+                            self.path.display()
+                        )
+                    });
+                }
+                Err(_) => read.unreadable.push(UnreadableLine {
+                    number,
+                    bytes: line.clone(),
+                }),
+            }
+        }
+        Ok(read)
     }
 
     /// Read all confirmation records from the confirmations JSONL file.
@@ -450,30 +489,17 @@ impl KnowledgeStore {
             return Ok(());
         }
 
-        if let Some(parent) = self.confirmations_path.parent() {
-            fs::create_dir_all(parent).context("create confirmations directory")?;
-        }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.confirmations_path)
-            .with_context(|| {
-                format!(
-                    "open confirmations file at {}",
-                    self.confirmations_path.display()
-                )
-            })?;
+        let mut rows = String::new();
         for record in records {
-            let mut line =
-                serde_json::to_string(record).context("serialize confirmation record")?;
-            line.push('\n');
-            file.write_all(line.as_bytes())
-                .context("append confirmation record")?;
+            rows.push_str(&serde_json::to_string(record).context("serialize confirmation record")?);
+            rows.push('\n');
         }
-        file.flush().context("flush confirmation records")?;
-        file.sync_all().context("sync confirmation records")?;
-        Ok(())
+        append_rows(&self.confirmations_path, rows.as_bytes()).with_context(|| {
+            format!(
+                "append confirmation records to {}",
+                self.confirmations_path.display()
+            )
+        })
     }
 
     /// Re-tier `entry` after its confidence changed.
@@ -488,7 +514,9 @@ impl KnowledgeStore {
         use crate::KnowledgeTier;
         rule.apply(entry);
 
+        // A tier this binary does not know stays as it was written.
         if entry.confidence <= 0.2
+            && !matches!(entry.tier, KnowledgeTier::Unknown(_))
             && entry.tier.multiplier() > KnowledgeTier::Transient.multiplier()
         {
             entry.tier = KnowledgeTier::Transient;
@@ -524,20 +552,115 @@ impl KnowledgeStore {
         }));
     }
 
+    /// Replace the store's file with `entries`, atomically, keeping after
+    /// them every line of the file that does not parse, byte for byte (see
+    /// the module docs). The caller holds the write guard
+    /// ([`Self::lock_writes`]), so the file is the one it read; a file that
+    /// cannot be read now is not replaced.
     pub(crate) fn rewrite_all(&self, entries: &[KnowledgeEntry]) -> Result<()> {
+        let unreadable = self.read_file(false)?.unreadable;
         let mut text = String::new();
         for entry in entries {
             let entry = normalize_entry_security(entry.clone());
             text.push_str(&serde_json::to_string(&entry).context("serialize knowledge entry")?);
             text.push('\n');
         }
-        // Entries distilled from agent output can quote a secret.
-        let text = roko_core::obs::scrub_secrets_in_jsonl(&text);
-        roko_fs::atomic_write_bytes(&self.path, text.as_bytes()).with_context(|| {
+        // Entries distilled from agent output can quote a secret. The lines
+        // kept are not this binary's to change: they are written as they
+        // were read.
+        let mut bytes = roko_core::obs::scrub_secrets_in_jsonl(&text)
+            .into_owned()
+            .into_bytes();
+        for line in &unreadable {
+            bytes.extend_from_slice(&line.bytes);
+            bytes.push(b'\n');
+        }
+        roko_fs::atomic_write_bytes(&self.path, &bytes).with_context(|| {
             format!("atomically rewrite knowledge store {}", self.path.display())
         })?;
         Ok(())
     }
+}
+
+/// A line of the store's file that does not parse as an entry: one a crash
+/// tore, one a newer binary wrote in a shape this one does not know, or one
+/// that is not UTF-8. Reads skip it and rewrites keep it (see the module
+/// docs).
+struct UnreadableLine {
+    /// Its line number in the file, from 1.
+    number: usize,
+    /// Its bytes, without the newline.
+    bytes: Vec<u8>,
+}
+
+/// What one read of the store's file found.
+#[derive(Default)]
+struct StoreFile {
+    /// The entries that parse, in file order.
+    entries: Vec<KnowledgeEntry>,
+    /// The lines that do not, in file order.
+    unreadable: Vec<UnreadableLine>,
+}
+
+/// Warn that the store at `path` holds `unreadable` lines: once per process
+/// for each store and count, since every query reads the store and the lines
+/// stay.
+fn warn_unreadable(path: &Path, unreadable: &[UnreadableLine]) {
+    static WARNED: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+    let Some(first) = unreadable.first() else {
+        return;
+    };
+    if WARNED.lock().insert(path.to_path_buf(), unreadable.len()) == Some(unreadable.len()) {
+        return;
+    }
+    tracing::warn!(
+        path = %path.display(),
+        lines = unreadable.len(),
+        first_line = first.number,
+        "knowledge store lines this binary cannot read: reads skip them, and rewrites keep them as \
+         they are"
+    );
+}
+
+/// Append `rows`, whole JSONL lines that each end in a newline, to the file
+/// at `path` in one write, and sync it. The file and its directory are
+/// created if they don't exist.
+///
+/// When a crash tore the file's last line (the file ends without a
+/// newline), the write starts with one: the torn line stays one line of its
+/// own, which reads skip and rewrites keep, and the rows read (bug-055ab1).
+/// Without it the first row is glued onto the torn line and neither parses.
+/// The caller holds the store's write guard, so no other writer of the store
+/// appends between the check and the write.
+pub(crate) fn append_rows(path: &Path, rows: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let mut bytes = Vec::with_capacity(rows.len() + 1);
+    if ends_mid_line(&mut file)? {
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(rows);
+    file.write_all(&bytes)?;
+    file.sync_all()
+}
+
+/// Whether `file` ends partway through a line: it is not empty, and its last
+/// byte is not a newline.
+fn ends_mid_line(file: &mut File) -> io::Result<bool> {
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0_u8];
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }
 
 // ── NeuroStore trait impl ────────────────────────────────────────────

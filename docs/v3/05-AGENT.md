@@ -33,7 +33,7 @@
 | Vitality and phases | `crates/roko-daimon/src/lib.rs` | `VitalityTracker`, 5 `BehavioralPhase`s |
 | CorticalState | `crates/roko-runtime/src/heartbeat.rs` | Atomic energy fields, affect coupling |
 | GoalTree | `crates/roko-daimon/src/goals.rs` | Seed promotion, node lifecycle, pruning |
-| MCP integration | `crates/roko-agent/src/process/mcp.rs` | Config discovery, launch normalization |
+| MCP integration | `crates/roko-agent/src/mcp/` | Config discovery (`config.rs`), server launch and tool discovery (`bridge.rs`, `client.rs`) |
 
 ---
 
@@ -315,7 +315,7 @@ graph LR
 | **Capabilities** | Cursor's own agent loop runs the whole turn, in one HTTPS request (`CursorAgent`); roko's `SafetyLayer` scrubs the reply's text |
 | **Models** | Any model available through Cursor's agent runtime |
 | **Config** | `command` (e.g., `"cursor-agent"`), `timeout_ms` |
-| **Limitations** | The turn cap is advisory, since the request takes no turn limit; the response reports token counts only, no cost |
+| **Limitations** | The turn cap is advisory, since the request takes no turn limit; the response reports token counts only, no cost. The request names no tool, so roko cannot hold Cursor's loop to a contract: a task whose contract forbids tools, names the only ones it may call or keeps its role off the network is refused for it, and failover moves it on (`provider/contract_support.rs`) |
 
 ### 3.6 CursorCli
 
@@ -326,7 +326,7 @@ graph LR
 | **Capabilities** | Cursor's own agent loop runs the whole turn, over ACP on a subprocess's stdio (`CursorCliAgent`); under a contract, roko's declarative-plugin tools reach it through a per-call MCP endpoint (section 7) |
 | **Models** | Same as CursorAcp |
 | **Config** | `command`, `args`, `timeout_ms` |
-| **Limitations** | Subprocess variant; a run that starts more tool calls than its turn cap is stopped |
+| **Limitations** | Subprocess variant; a run that starts more tool calls than its turn cap is stopped. The CLI runs its own tools under `--force` and the MCP servers of the user's Cursor configuration under `--approve-mcps`, so a task whose contract restricts anything is refused for it (`provider/contract_support.rs`) |
 
 ### 3.7 PerplexityApi
 
@@ -338,7 +338,7 @@ graph LR
 | **Models** | sonar, sonar-pro, sonar-deep-research, sonar-reasoning, sonar-reasoning-pro |
 | **Tool format** | `openai_json` |
 | **Config** | `base_url` (default: `https://api.perplexity.ai`), `api_key_env` (PERPLEXITY_API_KEY), `timeout_ms` |
-| **Limitations** | Per-request fee (`cost_per_request`) in addition to token-based pricing; search_context_size values: `"low"`, `"medium"`, `"high"` |
+| **Limitations** | Per-request fee (`cost_per_request`) in addition to token-based pricing; search_context_size values: `"low"`, `"medium"`, `"high"`. Every model but an embedding one searches the web on Perplexity's side, so it runs for the researcher alone: a task of any other role is refused for it before any call, and failover moves it on (bug-cf376b) |
 
 ### 3.8 GeminiApi
 
@@ -349,7 +349,7 @@ graph LR
 | **Capabilities** | Tool calling, vision, grounding, thinking, safety settings (forwarded from `config.gemini.safety_settings`) |
 | **Models** | gemini-2.5-pro, gemini-2.5-flash, gemini-2.0-flash, etc. |
 | **Config** | `base_url`, `api_key_env` (GEMINI_API_KEY or GOOGLE_API_KEY), `timeout_ms` |
-| **Limitations** | Uses native Gemini API format, not OpenAI compat; safety settings are per-request configurable |
+| **Limitations** | Uses native Gemini API format, not OpenAI compat; safety settings are per-request configurable. Google Search grounding (`supports_grounding`) is asked for only for a role that may reach the network, the researcher; for any other a grounding model runs on roko's tool loop without it (bug-cf376b) |
 
 ### 3.9 GeminiCli
 
@@ -382,7 +382,7 @@ graph LR
 | **Capabilities** | Gateway-style dispatch to Hermes-managed model fleet |
 | **Models** | Any model available through the Hermes gateway |
 | **Config** | `base_url` or `command`, `api_key_env`, `timeout_ms` |
-| **Limitations** | Requires a running Hermes gateway instance |
+| **Limitations** | Requires a running Hermes gateway instance. Hermes runs its own tools on every transport, with the toolsets of its own configuration, so a task whose contract restricts anything is refused for it (`provider/contract_support.rs`) |
 
 ### 3.12 OpenClaw
 
@@ -393,7 +393,7 @@ graph LR
 | **Capabilities** | OpenClaw inference runtime integration |
 | **Models** | Models served by the OpenClaw runtime |
 | **Config** | `command`, `args`, `timeout_ms` |
-| **Limitations** | WIT/Component-model hostcalls and legacy adapter parity remain separate roadmap work |
+| **Limitations** | WIT/Component-model hostcalls and legacy adapter parity remain separate roadmap work. `openclaw infer model run` calls no tool, so it takes any contract; an ACP session runs the gateway's own loop, so a task whose contract restricts anything is refused for it (`provider/contract_support.rs`) |
 
 ### TOML configuration examples
 
@@ -655,13 +655,11 @@ Hermes agent run over ACP, get roko's declarative-plugin tools through a
 loopback per-call MCP endpoint whose bearer token carries the task's worktree
 and contract (`crates/roko-cli/src/dispatch/plugin_mcp.rs`).
 
-```rust
-// crates/roko-agent/src/process/mcp.rs
-pub fn normalize_mcp_launch(launch: McpLaunch, probe_root: &Path) -> McpLaunch;
-```
-
-The `normalize_mcp_launch` function resolves relative paths and validates the
-MCP server configuration before launch.
+roko's own tool loops start each `stdio` server of the run's config with
+`discover_mcp_runtime` (`crates/roko-agent/src/mcp/bridge.rs`), which spawns
+it through `StdioTransport::spawn_with_env` (`crates/roko-agent/src/mcp/client.rs`)
+with a credential-scrubbed environment plus the server's own `env` overlay, then
+initializes it and lists its tools. A server with another transport is refused.
 
 ### HTTP clients and resolvers
 
@@ -675,7 +673,7 @@ execute a tool call against a definition-only MCP server.
 
 ### Tool definitions
 
-Roko ships 35 tool definitions by default (16 executable local + 19 GitHub
+Roko ships 34 tool definitions by default (15 executable local + 19 GitHub
 MCP); 52 total with typed optional-chain placeholders. The `roko-std` crate
 (`crates/roko-std/`) provides the canonical built-in handlers. The dispatcher
 resolves handlers through a `HandlerResolver` trait, keeping `roko-agent` free

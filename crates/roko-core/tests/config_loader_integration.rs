@@ -1,14 +1,27 @@
 //! Integration tests for the unified config loader.
 //!
-//! Tests the full config loading pipeline: file discovery, global merge,
-//! env var overrides, secret resolution, validation, and serialization roundtrip.
+//! Tests the config loading pipeline: file discovery, secret resolution,
+//! validation, and serialization roundtrip. Every load leaves out the global
+//! config and the environment layers, so no test reads the person's
+//! `~/.roko/config.toml` or `ROKO_*` variables (the loader's own tests cover
+//! those layers).
 
 use roko_core::config::loader::{
-    LoadOptions, discover_project_config, load_config_file, load_config_validated,
+    LoadOptions, discover_project_config, load_config_file, load_config_validated_with_options,
     load_config_with_options, serialize_effective,
 };
 use roko_core::config::schema::RokoConfig;
 use std::path::PathBuf;
+
+/// Load options that read only the project's files.
+const fn isolated() -> LoadOptions {
+    LoadOptions {
+        merge_global: false,
+        apply_env_overrides: false,
+        apply_hierarchical_env: false,
+        strict_validation: false,
+    }
+}
 
 // ── File discovery ──────────────────────────────────────────────────────
 
@@ -46,12 +59,7 @@ fn discover_returns_none_in_empty_tree() {
 #[test]
 fn load_returns_defaults_when_no_file() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config = load_config_with_options(dir.path(), &opts).unwrap();
     assert_eq!(config, RokoConfig::default());
 }
@@ -73,12 +81,7 @@ api_key_env = "TEST_KEY"
     )
     .unwrap();
 
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config = load_config_with_options(dir.path(), &opts).unwrap();
     assert!(config.providers.contains_key("test-provider"));
     let prov = &config.providers["test-provider"];
@@ -114,12 +117,7 @@ base_url = "https://explicit.example/v1"
     )
     .unwrap();
 
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config = load_config_file(&explicit_path, &opts).unwrap();
 
     assert!(config.providers.contains_key("explicit-provider"));
@@ -148,12 +146,7 @@ supports_tools = true
     )
     .unwrap();
 
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config = load_config_with_options(dir.path(), &opts).unwrap();
     assert!(config.models.contains_key("my-model"));
     let model = &config.models["my-model"];
@@ -197,12 +190,7 @@ context_window = 128000
     )
     .unwrap();
 
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config = load_config_with_options(dir.path(), &opts).unwrap();
 
     use roko_core::agent::ModelTier;
@@ -255,12 +243,7 @@ tool_format = "openai_json"
 "#;
     std::fs::write(dir.path().join("roko.toml"), toml_content).unwrap();
 
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config = load_config_with_options(dir.path(), &opts).unwrap();
 
     // Roundtrip
@@ -289,7 +272,8 @@ context_window = 4096
     )
     .unwrap();
 
-    let error = load_config_validated(dir.path()).expect_err("orphan must be rejected");
+    let error = load_config_validated_with_options(dir.path(), &isolated())
+        .expect_err("orphan must be rejected");
     assert!(matches!(
         error,
         roko_core::config::LoadConfigError::InvariantViolation {
@@ -329,7 +313,7 @@ context_window = 8192
     )
     .unwrap();
 
-    let validated = load_config_validated(dir.path()).unwrap();
+    let validated = load_config_validated_with_options(dir.path(), &isolated()).unwrap();
     let dup_warning = validated
         .diagnostics()
         .iter()
@@ -346,7 +330,7 @@ fn validated_warns_on_old_config_version() {
     )
     .unwrap();
 
-    let validated = load_config_validated(dir.path()).unwrap();
+    let validated = load_config_validated_with_options(dir.path(), &isolated()).unwrap();
     let version_warning = validated
         .diagnostics()
         .iter()
@@ -381,7 +365,7 @@ fn lenient_permits_dangerous_permissions() {
     )
     .unwrap();
 
-    let config = load_config_with_options(dir.path(), &LoadOptions::default()).unwrap();
+    let config = load_config_with_options(dir.path(), &isolated()).unwrap();
     assert!(config.runner.dangerously_skip_permissions);
 }
 
@@ -440,12 +424,7 @@ fn project_roko_toml_loads_through_unified_loader() {
     }
 
     // Load without global merge to test just the project file
-    let opts = LoadOptions {
-        merge_global: false,
-        apply_env_overrides: false,
-        apply_hierarchical_env: false,
-        strict_validation: false,
-    };
+    let opts = isolated();
     let config =
         load_config_with_options(&workspace_root, &opts).expect("project roko.toml must load");
 

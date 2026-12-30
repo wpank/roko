@@ -38,7 +38,11 @@ with its `auth_token` as a bearer `Authorization` header, `${NAME}` placeholders
 left for Claude Code to expand, and `untrusted` servers left out. A file already
 in Claude Code's shape is passed as it is. Claude Code runs the servers and their
 tool calls itself; under a role's contract, a PreToolUse hook (`roko hook
-pre-tool-use mcp`) holds each MCP tool call to the contract's tool policy.
+pre-tool-use mcp`) holds each MCP tool call to the contract's tool policy and to
+its server's tier, by what each tool's annotations say it needs: roko lists the
+servers' tools when it spawns the run (once per config in a process) and hands
+the hook a file of them, with the file's SHA-256 on its command line
+(`claude_cli_agent/mcp_grants.rs`, SR2-06). A server name may not hold `__`.
 `roko agent chat`'s streaming turn passes the config file as it is (bug-ca30d6).
 
 The Codex CLI and the Gemini CLI get no MCP servers from roko. roko has no MCP
@@ -104,14 +108,14 @@ mcp_config = ".mcp.json"
 
 ## 4. Tool Definitions
 
-Roko ships 35 tool definitions by default:
+Roko ships 34 tool definitions by default, 51 with the parked `chain` feature:
 
 | Category | Count | Source |
 |----------|-------|--------|
-| Executable local tools | 16 | `roko-std` built-in handlers |
+| Executable local tools | 15 | `roko-std` built-in handlers |
 | GitHub MCP tools | 19 | GitHub MCP server definitions |
-| Typed optional-chain placeholders | 17 | Typed but not yet executable |
-| **Total** | **52** | Including placeholders |
+| Typed optional-chain placeholders | 17 | With `chain`: typed but not yet executable |
+| **Total** | **51** | Including placeholders |
 
 The `roko-std` crate (`crates/roko-std/`) provides canonical built-in handlers.
 The dispatcher resolves handlers through a `HandlerResolver` trait, keeping
@@ -138,7 +142,8 @@ server gives none).
 An MCP tool's permission bits come from its server's annotations, the MCP spec's
 defaults filling what the server leaves out (`McpToolAnnotations::effective`):
 the tool writes unless it says it is read-only (`readOnlyHint`), and reaches the
-network unless it says it is closed-world (`openWorldHint`); `exec` and `git`
+network unless it says it is closed-world (`openWorldHint`); when a hint's two
+spellings disagree, the dangerous reading wins; `exec` and `git`
 stay off, since it runs in its server's process. The role's tool policy
 (`EffectiveToolPolicy`) checks those bits as it checks any tool's.
 

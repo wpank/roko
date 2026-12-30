@@ -9,8 +9,9 @@ goal = "visibility"
 size = "L"
 subsystem = ["roko-cli/telemetry"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 run-analyst (tmp/hermes-roko-v7/findings/run-analyst.md, sections 5 and 7), the lead's ask"
 discovered_from = "agent:run-analyst (round v7)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/call_cost.rs::MeteredCalls", "crates/roko-agent/src/openai_compat_backend.rs::admit", "crates/roko-agent/src/tool_loop/mod.rs::open_stream", "crates/roko-cli/src/graph_task_dispatch/live_tool_calls.rs::ToolTiming", "crates/roko-cli/src/graph_task_dispatch/attempt.rs::attempt_phases", "crates/roko-std/src/tool/builtin/bash.rs::execute", "crates/roko-cli/src/graph_task_dispatch/tui_forward.rs::forward_dispatch_events_to_tui", "crates/roko-learn/src/telemetry/records.rs::ExecutedModel", "crates/roko-learn/src/telemetry/records.rs::RunInvocation", "crates/roko-cli/src/graph_task_dispatch.rs::dispatch", "crates/roko-serve/src/routes/run_result.rs", "crates/roko-serve/src/operations.rs"]
@@ -86,3 +87,5 @@ Each field gets a test at its site, and the run summary or serve reads it where 
 - Evidence and method: `tmp/hermes-roko-v7/findings/run-analyst.md`, sections 1 ("Which splits the records
   support"), 5 and 7.
 - The scripts are in `tmp/hermes-roko-v7/run-analyst/`.
+
+2026-12-22 sweep (HEAD 0fce7fe60): row 1 is done. Model calls' call_cost rows carry wall_ms and first_token_ms (gap-0eb14e, ce3a4651d; crates/roko-cli/src/graph_task_dispatch/call_cost.rs:94-97), named first_token_ms rather than ttft_ms. Rows 2-10 remain: no crate records provider_wait_ms, held_ms, retries/retry_wait_ms, tools_by_kind, self_checks, cpu_ms, units_compiled, self_check/send_backs, restore_ms, sibling_wait_ms, pre_check, rung_probes, delivery_merged or a plan-writing calls[] with rejected_by. The anchors still resolve; serve's operations.rs is now one run table (c0e3e9b88, b12f0e94e).

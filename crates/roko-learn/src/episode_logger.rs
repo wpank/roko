@@ -2386,14 +2386,13 @@ mod tests {
 
     /// gap-88c547: the remaining consumers read the learning label too. An
     /// attempt without one (unverified, or failed at the provider) records
-    /// no provider-model outcome, reflection or c-factor pathology, and
+    /// no provider-model outcome or c-factor pathology, and
     /// counts neither as a pass nor in the pass rate. Cost per success still
     /// counts its spend.
     #[test]
     fn remaining_consumers_use_the_learning_label() {
         use crate::aggregate::compute_compounding_metrics;
         use crate::cfactor::{CollectivePathology, detect_pathologies};
-        use crate::post_gate_reflection::ReflectionInput;
         use crate::provider_model_outcome::{
             ProviderModelOutcomeRecord, ProviderModelOutcomeStatus,
         };
@@ -2419,10 +2418,6 @@ mod tests {
         assert!(ProviderModelOutcomeRecord::from_episode(&unverified, None).is_none());
         let outcome = ProviderModelOutcomeRecord::from_episode(&passed, None).expect("a pass");
         assert_eq!(outcome.status, ProviderModelOutcomeStatus::Passed);
-
-        // Post-gate reflection.
-        assert!(ReflectionInput::from_episode(&attempt("a", false, null.clone())).is_none());
-        assert!(ReflectionInput::from_episode(&gate_failed).is_some());
 
         // C-factor pathologies: provider failures of three agents on one
         // task are no cascade; failures of their work are.

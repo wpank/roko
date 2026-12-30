@@ -9,12 +9,12 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-11-12
-updated = 2026-11-12
-last_verified = 2026-11-12
-last_verified_rev = "c39fc94bc"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 hermes-pilot-v8 and run-analyst-v8: phase 6 run 23837ede (Undertow 8945b3c, roko e722f0e1f); filed by roko-planner-v8 at the lead's word"
 discovered_from = "agent:hermes-pilot-v8 (round v8)"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/budget.rs::admit_call", "crates/roko-cli/src/graph_task_dispatch/budget.rs::record_call"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/budget.rs::PlanBudgetState::admit_call", "crates/roko-cli/src/graph_task_dispatch/budget.rs::GraphPlanBudgetLedger::admit_call", "crates/roko-cli/src/graph_task_dispatch/budget.rs::GraphPlanBudgetLedger::record_call"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-4fabd0", "bug-2110e8", "gap-ca1c92"], supersedes = [], duplicate_of = "" }
 

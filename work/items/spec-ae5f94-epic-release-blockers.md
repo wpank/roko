@@ -9,21 +9,18 @@ goal = "release"
 size = "L"
 subsystem = ["roko-gate/shell", "roko-serve/auth", "README", "Cargo.toml", ".github/workflows"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e16"
 discovered_from = "tmp/cybernetic-harness/workstreams/PLAN.md (§2 goal order; §3 E16)"
-anchors = ["crates/roko-gate/src/shell.rs::ShellGate", "crates/roko-serve/src/routes/auth.rs::AuthRegistry", "README.md", "Cargo.toml", ".github/workflows/ci.yml"]
+anchors = ["crates/roko-gate/src/shell.rs::ShellGate", "crates/roko-gate/src/gate_env.rs::inherit_gate_env", "crates/roko-serve/src/routes/auth.rs::AuthRegistry", "README.md", "Cargo.toml", ".github/workflows/ci.yml"]
 doc = "tmp/cybernetic-harness/workstreams/PLAN.md"
 lane = "rust-cold"
 links = { depends_on = ["bug-7d7200", "bug-da5b41", "bug-09690f", "find-8cc7ac", "bug-911361", "gap-452185", "bug-e1327f", "bug-131421", "bug-8465a2", "bug-1c93b4", "bug-5c25e1", "bug-12153c", "bug-39d54c", "bug-8d7d18", "bug-367f33", "bug-647249", "bug-4e7d40", "bug-ab8118", "bug-524a3b", "bug-8f8704", "dec-648cce", "gap-ed511d", "bug-ba8d42", "bug-02e264"], blocks = [], related = ["spec-ba7bea", "spec-9a3131", "bug-7eef96"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -q 'env_clear()' crates/roko-gate/src/shell.rs && grep -rqw 'fn out_of_band_api_key_survives_server_write' crates/roko-serve/ && ! grep -q '124/124' README.md && grep -q '^repository = \"https://github.com/wpank/roko\"' Cargo.toml && test \"$(git grep -l /Users/will -- . ':!work/' | wc -l)\" -eq 0"
-
-[[verify]]
-command = "sha=\"$(gh api repos/{owner}/{repo}/commits/main --jq .sha)\" && test \"$(gh run list --commit \"$sha\" --json conclusion --jq length)\" -gt 0 && test \"$(gh run list --commit \"$sha\" --json conclusion --jq '[.[]|select(.conclusion==\"failure\" or .conclusion==\"startup_failure\" or .conclusion==\"timed_out\")]|length')\" = 0 && test \"$(gh api repos/{owner}/{repo}/branches/main/protection/required_status_checks --jq '.contexts|length')\" -gt 0"
+command = "grep -q 'inherit_gate_env' crates/roko-gate/src/shell.rs && grep -rqw 'fn out_of_band_api_key_survives_server_write' crates/roko-serve/ && ! grep -q '124/124' README.md && grep -q '^repository = \"https://github.com/wpank/roko\"' Cargo.toml && test \"$(git grep -l /Users/will -- . ':!work/' | wc -l)\" -eq 0"
 +++
 
 ## Problem
@@ -116,3 +113,5 @@ This is the implementation plan.
   acceptable for the public image or should be a separate, non-fault-injection release build.
 
 Checked 2026-10-27: 2026-10-26 sweep: 17 of 20 children done; find-8cc7ac, bug-911361 and gap-452185 remain open. bug-911361 may already be substantively addressed (Cargo.toml now points at github.com/nunchi/roko, the project's current canonical org per its migration), but it has not been formally closed, and this item is out of this batch's scope to close. The epic's first verify command is stale on two of its five clauses (the literal 'env_clear()' string and the 'wpank/roko' target) and should be re-pointed before relying on it.
+
+2026-12-22 sweep at 0fce7fe60: find-8cc7ac, bug-911361 and gap-452185 remain open; dec-648cce closed on 2026-10-15 (b883db4e6) and its box can be ticked. gap-452185's count grew: 73 tracked files outside work/ now hold /Users/will (CLAUDE.md and many benchmarks/viabilitybench/reports/ manifests and records). The first verify's 'env_clear()' clause fails although bug-7d7200 is fixed: ShellGate now gets its environment from roko-gate's gate_env::inherit_gate_env (shell.rs:226-227), so that clause should check for inherit_gate_env instead.

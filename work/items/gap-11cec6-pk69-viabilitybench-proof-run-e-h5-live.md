@@ -11,9 +11,9 @@ size = "L"
 hold = "waits on Will's deferred decision(s) 3333, 3346, 3363, 7101 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["benchmarks/viabilitybench/experiments"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK69"
 anchors = ["benchmarks/viabilitybench/analysis/report.py"]
 lane = "bench"
@@ -92,3 +92,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
 - On hold until Will takes the deferred decision(s) 3333, 3346, 3363, 7101 (spend or a public release); see `DECISIONS.md`.
 - Existing work items this package covers or touches: gap-d9e9fe. When its tasks are done, close those whose verify then passes.
 - Suggested model: sonnet.
+
+2026-12-22 sweep: no task of the package has started; none of the seven report bundles or analysis/test_final.py exists. Still-open dependencies: gap-057cc7, gap-7c9a9c, gap-50346f, gap-4a5109, gap-681741; the other 21 are done, as is the related gap-d9e9fe.

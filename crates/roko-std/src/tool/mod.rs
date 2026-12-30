@@ -1,7 +1,7 @@
 //! Static registry of Roko's built-in tools (§36.9, §36.b).
 //!
 //! [`StaticToolRegistry`] is the day-one [`ToolRegistry`] every Roko
-//! deployment consults. It holds the 16 canonical built-ins
+//! deployment consults. It holds the 15 canonical built-ins
 //! (`read_file`, `write_file`, `edit_file`, …) defined in
 //! [`builtin`].
 //!
@@ -22,22 +22,19 @@
 //!
 //! [`roko_core::tool::ToolDef`] holds owned `String` fields (name,
 //! description) and a `serde_json::Value` schema. None of those are
-//! `const`-constructible, so the 16 definitions cannot live in a pure
+//! `const`-constructible, so the 15 definitions cannot live in a pure
 //! `static` — they are materialized on first access via
 //! [`std::sync::LazyLock`] (stable since Rust 1.80). Reads after first
 //! access are zero-lock, which satisfies the original "static" intent
 //! of §36.9 in spirit.
 
 pub mod builtin;
-pub mod expand_pointer;
 pub mod handlers;
-pub mod mock_dispatcher;
 pub mod registry;
 pub mod sandbox_config;
 
 pub use builtin::{ROKO_BUILTIN_TOOLS, TOOL_COUNT};
 pub use handlers::{HandlerRegistry, handler_for};
-pub use mock_dispatcher::MockToolDispatcher;
 pub use registry::{
     DynamicToolRegistry, StaticToolRegistry, ToolValidationIssue, validate_tool_catalog,
     validate_tool_catalog_with_handler,

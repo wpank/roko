@@ -144,16 +144,14 @@ it launches anything (`--admit-resources`): below 5 GiB or 3 % free it refuses, 
 
 ## 6. Caches and disk
 
-`roko cache status` reports the workspace's build targets, run evidence, context-pack cache and rotated log
-archives, and changes nothing. `roko cache prune` prints the plan a prune would carry out and deletes nothing
-without `--apply`:
+`roko cache status` reports the workspace's build targets, run evidence and rotated log archives, and changes
+nothing. `roko cache prune` prints the plan a prune would carry out and deletes nothing without `--apply`:
 
 | `roko cache prune` option | Default |
 |---|---|
 | `--apply` | off: report only |
 | `--target-budget-gb` | 96, across the linked worktrees |
 | `--evidence-budget-mb` | 2048 |
-| `--context-budget-mb` | 1024 |
 | `--min-age-hours` | 6: the youngest incremental partition a prune may pick under pressure |
 | `--max-evidence-age-days` | 14 |
 | `--keep-runs` | 10: the newest finished evidence runs always kept |

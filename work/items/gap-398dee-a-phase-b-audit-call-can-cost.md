@@ -9,12 +9,12 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-cli/audit"]
 created = 2026-10-18
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-d76b1b worker 2026-10-18"
 discovered_from = "gap-d76b1b"
-anchors = ["crates/roko-cli/src/audit/b3.rs::brief", "crates/roko-cli/src/audit/b1.rs::FactoryAuthor", "crates/roko-cli/src/audit/worker.rs::AuditAllowance"]
+anchors = ["crates/roko-cli/src/audit/b3.rs::brief", "crates/roko-cli/src/audit/b3.rs::test_diff", "crates/roko-cli/src/audit/b1.rs::FactoryAuthor", "crates/roko-cli/src/audit/worker.rs::AuditAllowance", "crates/roko-cli/src/dispatch/provider.rs::CallAllowance"]
 lane = "rust-hot"
 parent = "spec-7a71d6"
 links = { depends_on = [], blocks = [], related = ["gap-d76b1b", "gap-73c98e", "gap-ccbf26"], supersedes = [], duplicate_of = "" }
@@ -73,3 +73,5 @@ Nothing estimates a call's cost before it starts. A Codex, Gemini or Cursor CLI 
 - Do not change `per_audit_usd`, `budget_frac` or ρ (decision 7103).
 
 Checked 2026-10-27: 2026-10-26: unchanged since filing. Commit aaf0a6ab7 (2026-10-21) touched b1.rs for an unrelated feature (hand_off_continues retries), not this gap.
+
+2026-12-22 sweep: unchanged at 0fce7fe60. CallAllowance moved from dispatch_v2 to crates/roko-cli/src/dispatch/provider.rs in ca111eb0c without new behaviour. B3's brief still carries the full test diff, and nothing bounds the first call that crosses the cap.

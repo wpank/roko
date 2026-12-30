@@ -2407,7 +2407,7 @@ pub struct TuiState {
     pub inspect_last_refresh: Option<Instant>,
 
     // -- dream view cache (RC-4) --
-    /// Cached journal/archive data for the F7:Inspect/Dreams sub-view.
+    /// Cached journal data for the F7:Inspect/Dreams sub-view.
     pub dream_view_cache: DreamViewCache,
 
     // -- knowledge health cache (RC-4) --
@@ -2908,7 +2908,7 @@ pub struct InspectData {
 }
 
 // ---------------------------------------------------------------------------
-// DreamViewCache — avoids reading journal.jsonl and archive.jsonl every frame
+// DreamViewCache — avoids reading journal.jsonl every frame
 // ---------------------------------------------------------------------------
 
 /// A parsed journal entry for the Dreams sub-tab display.
@@ -2918,15 +2918,6 @@ pub struct DreamJournalEntry {
     pub phase: String,
     pub summary: String,
     /// Raw line kept as fallback for entries that don't parse as JSON.
-    pub raw: String,
-}
-
-/// A parsed archive entry for the Dreams sub-tab display.
-#[derive(Debug, Clone, Default)]
-pub struct DreamArchiveEntry {
-    pub kind: String,
-    pub quality_score: f64,
-    pub summary: String,
     pub raw: String,
 }
 
@@ -2941,10 +2932,6 @@ pub struct DreamViewCache {
     pub journal_entry_count: usize,
     /// Most recent 5 journal entries (newest first).
     pub journal_recent: Vec<DreamJournalEntry>,
-    /// Total number of lines in `archive.jsonl`.
-    pub archive_entry_count: usize,
-    /// Most recent 5 archive entries (newest first).
-    pub archive_recent: Vec<DreamArchiveEntry>,
     /// Display path for the dreams directory.
     pub dream_dir_display: String,
 }
@@ -3417,15 +3404,13 @@ impl TuiState {
         self.inspect_last_refresh = Some(Instant::now());
     }
 
-    /// Refresh the Dream sub-view cache from `.roko/dreams/journal.jsonl` and
-    /// `.roko/dreams/archive.jsonl`.
+    /// Refresh the Dream sub-view cache from `.roko/dreams/journal.jsonl`.
     ///
     /// Called from `refresh_inspect_data` (5-second cadence) so the render
     /// function reads pre-loaded data instead of hitting disk every frame.
     pub fn refresh_dream_cache(&mut self) {
         let dream_dir = self.workdir.join(".roko").join("dreams");
         let journal_path = dream_dir.join("journal.jsonl");
-        let archive_path = dream_dir.join("archive.jsonl");
 
         let journal_text = std::fs::read_to_string(&journal_path).unwrap_or_default();
         let journal_lines: Vec<&str> = journal_text.lines().collect();
@@ -3463,46 +3448,9 @@ impl TuiState {
             })
             .collect();
 
-        let archive_text = std::fs::read_to_string(&archive_path).unwrap_or_default();
-        let archive_lines: Vec<&str> = archive_text.lines().collect();
-        let archive_entry_count = archive_lines.len();
-        let archive_recent: Vec<DreamArchiveEntry> = archive_lines
-            .iter()
-            .rev()
-            .take(5)
-            .map(|raw| {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
-                    DreamArchiveEntry {
-                        kind: val
-                            .get("kind")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("?")
-                            .to_string(),
-                        quality_score: val
-                            .get("quality_score")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0),
-                        summary: val
-                            .get("summary")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        raw: String::new(),
-                    }
-                } else {
-                    DreamArchiveEntry {
-                        raw: (*raw).to_string(),
-                        ..Default::default()
-                    }
-                }
-            })
-            .collect();
-
         self.dream_view_cache = DreamViewCache {
             journal_entry_count,
             journal_recent,
-            archive_entry_count,
-            archive_recent,
             dream_dir_display: dream_dir.display().to_string(),
         };
     }

@@ -253,6 +253,7 @@ fn run_plan(hub: &crate::state_hub::SharedStateHub, plan_id: &str, success: bool
     hub.publish(roko_core::DashboardEvent::PlanCompleted {
         plan_id: plan_id.to_string(),
         success,
+        outcome: None,
     });
 }
 
@@ -291,6 +292,7 @@ fn connected_app_exits_when_blocked_plan_closes_the_set() {
     hub.publish(roko_core::DashboardEvent::PlanCompleted {
         plan_id: "02-blocked".to_string(),
         success: false,
+        outcome: None,
     });
     app.drain_snapshot_channel();
     assert!(!app.running);
@@ -317,6 +319,7 @@ fn connected_app_exits_when_run_reaches_terminal_outcome() {
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
+        reason: None,
     });
     app.drain_snapshot_channel();
     assert!(!app.running);
@@ -352,6 +355,7 @@ fn connected_plan_set_keeps_run_clock_and_whole_set_totals_between_plans() {
     hub.publish(roko_core::DashboardEvent::PlanCompleted {
         plan_id: "02-second".to_string(),
         success: true,
+        outcome: None,
     });
     app.drain_snapshot_channel();
 
@@ -388,6 +392,7 @@ fn connected_app_stays_open_after_plan_completion_by_default() {
     hub.publish(roko_core::DashboardEvent::PlanCompleted {
         plan_id: "live-plan".to_string(),
         success: true,
+        outcome: None,
     });
     app.drain_snapshot_channel();
 
@@ -1853,7 +1858,7 @@ fn control_events_survive_long_stream_backpressure() {
             bridge.gate_result("p1", task_id, "verify[0]", true);
             bridge.task_completed("p1", task_id, "passed");
         }
-        bridge.plan_completed("p1", true);
+        bridge.plan_completed("p1", "succeeded");
         hub.cursor_snapshot().next_seq - start
     };
     // Everything a subscription yields, a tick at a time, and the number of

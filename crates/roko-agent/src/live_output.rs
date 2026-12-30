@@ -9,8 +9,15 @@
 //! touching" string from a tool's JSON input object, makes a path inside the
 //! workspace relative to it, scrubs secrets from it, collapses whitespace, and
 //! truncates to 120 characters.
+//!
+//! `wait_said_queued` is how a model call that waits for a turn the run
+//! itself holds it back for says so: the attempt's stall watchdog and its
+//! rung's time bound skip a wait said as [`LiveAgentEvent::Queued`], and count
+//! a silent one as a stalled agent's try time.
 
+use std::future::Future;
 use std::path::{Component, Path};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 
@@ -45,12 +52,14 @@ pub enum LiveAgentEvent {
     /// variant but must be prepared for it to contain sensitive content.
     Unscreened(StreamEventKind),
 
-    /// The run waits for its provider's concurrency permit
-    /// (`[providers.<id>] max_concurrent`) or, with `waiting: false`, has just
-    /// got it and starts. A run waiting on its provider is queued, not
+    /// The run waits for a turn at its provider that it holds its own call
+    /// back for (one of the provider's `[providers.<id>] max_concurrent`
+    /// permits, a slot of its requests a minute, a place among the calls at
+    /// once its rate limits showed it takes) or, with `waiting: false`, has
+    /// just got it and starts. A run waiting on its provider is queued, not
     /// silent.
     Queued {
-        /// `true` while the run waits for the permit.
+        /// `true` while the run waits for its turn.
         waiting: bool,
     },
 }
@@ -66,6 +75,57 @@ pub struct LiveOutput {
     /// `true` when the receiver is a trusted local consumer (e.g. the
     /// developer's TUI); `false` for remote / portal consumers.
     pub trusted: bool,
+}
+
+// ─── Waits said as queued ─────────────────────────────────────────────────────
+
+/// How often a call that waits for its turn at its provider says again that
+/// it is queued (bug-33a61f): the run's own last events reach the live output
+/// through the immune boundary's buffer, and one that lands after the first
+/// would end the queue there.
+pub(crate) const QUEUED_REPEAT: Duration = Duration::from_millis(250);
+
+/// Say on `live_output`, if any, whether a call is `waiting` for its turn at
+/// its provider. The output's channel is never waited on: an event that does
+/// not fit is dropped.
+pub(crate) fn say_queued(live_output: Option<&LiveOutput>, waiting: bool) {
+    if let Some(live_output) = live_output {
+        let _ = live_output
+            .sink
+            .try_send(LiveAgentEvent::Queued { waiting });
+    }
+}
+
+/// Wait for `turn`, a turn at `provider` the run holds its own call back for
+/// (`what` names it in the log: one of the provider's `max_concurrent`
+/// permits, a slot of its requests a minute), said on `live_output`: queued
+/// on every look ([`QUEUED_REPEAT`]) until the turn comes, then not queued.
+/// A turn that is free at once says nothing.
+pub(crate) async fn wait_said_queued<F: Future>(
+    live_output: Option<&LiveOutput>,
+    provider: &str,
+    what: &str,
+    turn: F,
+) -> F::Output {
+    tokio::pin!(turn);
+    if let std::task::Poll::Ready(output) = futures::poll!(turn.as_mut()) {
+        return output;
+    }
+    let since = std::time::Instant::now();
+    tracing::info!(%provider, "a call waits for {what}");
+    let output = loop {
+        say_queued(live_output, true);
+        if let Ok(output) = tokio::time::timeout(QUEUED_REPEAT, turn.as_mut()).await {
+            break output;
+        }
+    };
+    say_queued(live_output, false);
+    tracing::info!(
+        %provider,
+        waited_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "a call got {what}"
+    );
+    output
 }
 
 // ─── Tool step target projection ─────────────────────────────────────────────

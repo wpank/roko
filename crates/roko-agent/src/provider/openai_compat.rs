@@ -25,6 +25,7 @@ use crate::Agent;
 use crate::dispatcher::HandlerResolver;
 use crate::http::ReqwestPoster;
 use crate::mcp::{DynamicToolRegistry as McpDynamicToolRegistry, McpConfig, discover_mcp_runtime};
+use crate::provider::contract_support::refuse_unenforced_contract;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, tool_limit_for_temperament,
@@ -563,7 +564,11 @@ pub(crate) fn tool_registry_for_options(
                 missing.join(", ")
             )));
         }
-        local_registry.register_all(local_runtime.tools().iter().cloned());
+        local_registry
+            .register_all(local_runtime.tools().iter().cloned())
+            .map_err(|error| {
+                AgentCreationError::MissingConfig(format!("local tool catalog: {error}"))
+            })?;
         local_runtime.resolver(builtin_resolver)
     } else {
         builtin_resolver
@@ -653,7 +658,7 @@ pub(crate) fn tool_registry_for_options(
         .partition(|tool| matches!(&tool.source, roko_core::tool::ToolSource::Plugin { .. }));
     let (runtime_tools, builtin_tools): (Vec<_>, Vec<_>) = non_plugin_tools
         .into_iter()
-        .partition(|tool| !matches!(&tool.source, roko_core::tool::ToolSource::Builtin));
+        .partition(|tool| !tool.source.is_builtin());
     plugin_tools.extend(runtime_tools);
     plugin_tools.extend(builtin_tools);
     // The caller's essential tools go first, so the cap keeps them
@@ -717,6 +722,10 @@ impl ProviderAdapter for OpenAiCompatAdapter {
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError> {
+        // A model that searches the web on the provider's side (Sonar,
+        // OpenAI's search models, an OpenRouter `:online` one) is held to no
+        // network ban (`contract_support::searches_the_web`).
+        refuse_unenforced_contract(self, provider, model, options)?;
         // A missing key fails before MCP discovery starts any server.
         resolve_api_key(provider)?;
         let timeout = options.effective_timeout_ms(provider.timeout_ms);
@@ -1935,6 +1944,102 @@ done
         handle.join().expect("server thread");
     }
 
+    /// ASYNC-10: building an agent that discovers its MCP tools leaves the
+    /// caller's runtime running. The test runs on a current-thread runtime,
+    /// and its fake MCP server answers `initialize` only once a task beside
+    /// the build has written `go`: a build that held the runtime's one thread
+    /// would keep that task from running until discovery timed out.
+    #[tokio::test]
+    async fn mcp_discovery_leaves_the_callers_runtime_running() {
+        use roko_core::config::schema::RokoConfig;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let go = tmp.path().join("go");
+        let answered = tmp.path().join("answered-after-go");
+        let server_script = tmp.path().join("mcp-server.sh");
+        write_script(
+            &server_script,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      n=0
+      while [ ! -e '{go}' ] && [ "$n" -lt 600 ]; do sleep 0.05; n=$((n + 1)); done
+      if [ -e '{go}' ]; then : > '{answered}'; fi
+      printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"capabilities":{{}}}}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"tools":[]}}}}'
+      ;;
+    *)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":999,"result":{{}}}}'
+      ;;
+  esac
+done
+"#,
+                go = go.display(),
+                answered = answered.display(),
+            ),
+        );
+        let mcp_config = tmp.path().join("mcp.json");
+        fs::write(
+            &mcp_config,
+            serde_json::json!({
+                "servers": [{"name": "slow", "command": server_script, "args": [], "env": {}}]
+            })
+            .to_string(),
+        )
+        .expect("write mcp config");
+        let mut config = RokoConfig::default();
+        config.providers.insert(
+            "local".to_string(),
+            ProviderConfig {
+                kind: ProviderKind::OpenAiCompat,
+                // Never called: the agent is only built.
+                base_url: Some("http://127.0.0.1:9/v1".to_string()),
+                api_key_env: Some("PATH".to_string()),
+                ..ProviderConfig::default()
+            },
+        );
+        config.models.insert(
+            "main".to_string(),
+            ModelProfile {
+                provider: "local".to_string(),
+                slug: "main-model".to_string(),
+                context_window: 200_000,
+                max_output: Some(1_024),
+                supports_tools: true,
+                tool_format: "openai_json".to_string(),
+                ..ModelProfile::default()
+            },
+        );
+        let options = AgentOptions {
+            mcp_config: Some(mcp_config),
+            working_dir: Some(tmp.path().to_path_buf()),
+            safety_layer: Some(crate::safety::SafetyLayer::permissive()),
+            ..AgentOptions::default()
+        };
+
+        let beside = {
+            let go = go.clone();
+            tokio::spawn(async move { fs::write(&go, b"").expect("write go") })
+        };
+        let built = crate::provider::create_agent_for_model_async(&config, "main", options).await;
+
+        assert!(
+            built.is_ok(),
+            "{:?}",
+            built.err().map(|err| err.to_string())
+        );
+        assert!(
+            answered.exists(),
+            "the server answered before the task beside the build ran"
+        );
+        beside.await.expect("the task beside the build");
+    }
+
     /// gap-b0d514: with `[agent.data_llm]` set, an agent the factory builds
     /// sends a plugin tool's output to the data model, which gets no tools
     /// and not the main system prompt. The main model's next request carries
@@ -2203,12 +2308,11 @@ done
         assert!(error.to_string().contains("initialized clients"));
     }
 
+    /// A plugin's tool wins a collision with a live MCP tool, its handler
+    /// too. It may not take the name of one of roko-std's own tools, which
+    /// the role profiles are written in (SR2-10): the catalog is refused.
     #[test]
-    fn plugin_definitions_and_handlers_win_builtin_and_mcp_collisions() {
-        let plugin_tools = vec![
-            plugin_tool("read_file", "override"),
-            plugin_tool("live.remote", "override"),
-        ];
+    fn plugin_definitions_and_handlers_win_mcp_collisions_but_not_std_names() {
         let local_resolver: Arc<dyn HandlerResolver> = Arc::new(|name: &str| match name {
             "read_file" => roko_std::tool::handlers::handler_for("grep"),
             "live.remote" => roko_std::tool::handlers::handler_for("ls"),
@@ -2223,12 +2327,12 @@ done
             },
             "live",
         );
-        let options = AgentOptions {
+        let options = |plugin_tools: Vec<ToolDef>| AgentOptions {
             pre_discovered_local_tools: Some(Arc::new(LocalToolRuntime::new(
                 plugin_tools,
-                local_resolver,
+                Arc::clone(&local_resolver),
             ))),
-            pre_discovered_mcp_runtime: Some(live_mcp_runtime(vec![mcp_tool], "live")),
+            pre_discovered_mcp_runtime: Some(live_mcp_runtime(vec![mcp_tool.clone()], "live")),
             ..Default::default()
         };
         let model = ModelProfile {
@@ -2237,33 +2341,37 @@ done
             ..Default::default()
         };
 
-        let (_, tools, resolver) =
-            tool_registry_for_options(&model, &options).expect("collision-safe catalog");
-
-        for name in ["read_file", "live.remote"] {
-            let matches = tools
-                .iter()
-                .filter(|tool| tool.name == name)
-                .collect::<Vec<_>>();
-            assert_eq!(matches.len(), 1, "{name} should be deduplicated");
-            assert!(matches!(
-                &matches[0].source,
-                ToolSource::Plugin { name } if name == "override"
-            ));
-        }
-        assert_eq!(
-            resolver
-                .resolve("read_file")
-                .expect("plugin handler")
-                .name(),
-            "grep"
-        );
+        let (_, tools, resolver) = tool_registry_for_options(
+            &model,
+            &options(vec![plugin_tool("live.remote", "override")]),
+        )
+        .expect("collision-safe catalog");
+        let matches = tools
+            .iter()
+            .filter(|tool| tool.name == "live.remote")
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "live.remote should be deduplicated");
+        assert!(matches!(
+            &matches[0].source,
+            ToolSource::Plugin { name } if name == "override"
+        ));
         assert_eq!(
             resolver
                 .resolve("live.remote")
                 .expect("plugin handler")
                 .name(),
             "ls"
+        );
+
+        let Err(refused) =
+            tool_registry_for_options(&model, &options(vec![plugin_tool("read_file", "override")]))
+        else {
+            panic!("a plugin's read_file must not replace roko-std's");
+        };
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("`read_file` is the name of one of roko-std's own tools"),
+            "{refused}"
         );
     }
 

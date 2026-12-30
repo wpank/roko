@@ -9,12 +9,12 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench"]
 created = 2026-10-04
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-15 follow-up reports 2026-10-04 (gap-1a8ee7, gate 16a)"
 discovered_from = "gap-1a8ee7 (open, work/gap-1a8ee7; X4's own more vaguely stated data gap traced precisely)"
-anchors = ["benchmarks/viabilitybench/experiments/log1.toml", "benchmarks/viabilitybench/analysis/replay_closure.py"]
+anchors = ["benchmarks/viabilitybench/experiments/log1.toml", "benchmarks/viabilitybench/analysis/replay_closure.py:47"]
 lane = "bench"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 +++
@@ -85,3 +85,5 @@ the new blocks and the plan's billed totals are re-verified against BL1's cap be
   been added to `gap-394f28` flagging this as a pre-lock dependency.
 
 Checked 2026-10-27: 2026-10-26 sweep: still waiting on Will per the 2026-10-15 deferral ('after the pilots'). Pilot A and B have reported; Pilot C has not yet (no benchmarks/viabilitybench/reports/pilot_c/), so the question's own precondition for being asked again is not yet fully met.
+
+2026-12-22 sweep: still open at 0fce7fe60, waiting on Will after the pilots; neither file has changed since 2026-10-27. The X4 description in replay_closure.py is now at lines 47-52.

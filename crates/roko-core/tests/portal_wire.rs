@@ -195,6 +195,7 @@ fn plan_completed(success: bool) -> DashboardEvent {
     DashboardEvent::PlanCompleted {
         plan_id: PLAN.into(),
         success,
+        outcome: None,
     }
 }
 
@@ -207,6 +208,7 @@ fn run_completed(run_id: &str, outcome: &str, duration_ms: u64) -> DashboardEven
         cleanup_degraded: false,
         surviving_agent_ids: Vec::new(),
         surviving_agent_pids: Vec::new(),
+        reason: None,
     }
 }
 

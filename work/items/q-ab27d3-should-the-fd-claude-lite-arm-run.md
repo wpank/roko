@@ -9,12 +9,12 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench", "config/prices"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
 discovered_from = "tmp/cybernetic-harness/workstreams/PROGRESS.md (14:46, wk-bench-tree's report on gap-0580f7)"
-anchors = ["config/prices/2026-09-28.toml", "tmp/cybernetic-harness/specs/S09-experiments.md"]
+anchors = ["config/prices/2026-09-28.toml", "config/prices/2026-10-27.toml", "benchmarks/viabilitybench/arms/fd_claude_lite.toml", "tmp/cybernetic-harness/specs/S09-experiments.md"]
 lane = "bench"
 parent = "spec-567e52"
 links = { depends_on = [], blocks = [], related = ["gap-0580f7", "dec-39c781"], supersedes = [], duplicate_of = "" }
@@ -63,3 +63,5 @@ The default is option 1 for the pilots, with the question settled at the pre-reg
 ## Notes
 
 - Never edit `config/prices/2026-09-28.toml`: its header says it is immutable.
+
+2026-12-22 sweep: still open at 0fce7fe60. A newer snapshot, config/prices/2026-10-27.toml (1d99577ad), is now the built-in copy; it re-checks claude-sonnet-5's row (line 44) and still has no Sonnet 5.5 row. The arm file benchmarks/viabilitybench/arms/fd_claude_lite.toml:12 pins claude-sonnet-5.

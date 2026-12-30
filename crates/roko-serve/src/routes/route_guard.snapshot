@@ -2,7 +2,8 @@
 # checked by routes::route_guard::tests::route_guard_snapshot_lists_every_route.
 # Columns: method, path, mount (guarded, api-key, public or unmounted); for a guarded route, the
 # scope its key or session needs, the RBAC permission its role needs, and whether a showcase
-# passphrase session may make the request (session, live: only while live_enabled, or -).
+# passphrase session may make the request (session; live: only while live_enabled, once the live
+# posts open, which they are not yet (showcase::scope::LIVE_POSTS_OPEN, gap-62db53); or -).
 GET     /api/affect/state                                        guarded   read               -              -
 GET     /api/agent-tokens                                        guarded   read               -              -
 POST    /api/agent-tokens                                        guarded   admin              token:issue    -
@@ -275,7 +276,6 @@ DELETE  /api/relay-tokens/{token_id}                             guarded   admin
 GET     /api/relay/health                                        guarded   read               -              -
 GET     /api/retention                                           guarded   read               -              -
 GET     /api/retrieval/query                                     guarded   read               -              -
-GET     /api/retrieval/stats                                     guarded   read               -              -
 GET     /api/routing/explain                                     guarded   read               -              -
 DELETE  /api/rpc                                                 guarded   write              plan:execute   -
 GET     /api/rpc                                                 guarded   read               -              -
@@ -325,7 +325,7 @@ GET     /api/showcase/economics                                  guarded   read 
 GET     /api/showcase/m1/episodes                                guarded   read               -              session
 GET     /api/showcase/m1/essential-variables                     guarded   read               -              session
 GET     /api/showcase/m2/loops                                   guarded   read               -              session
-POST    /api/showcase/m2/loops/{id}/break                        guarded   admin              config:edit    live
+POST    /api/showcase/m2/loops/{id}/break                        guarded   admin              config:edit    -
 GET     /api/showcase/m2/loops/{id}/ledger                       guarded   read               -              session
 GET     /api/showcase/m4/audits                                  guarded   read               -              session
 GET     /api/showcase/manifest                                   guarded   read               -              session

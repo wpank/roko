@@ -6,12 +6,22 @@
 //! [`McpConfig`], roko's shape (`{"servers": [...]}`), which every consumer
 //! reads; a Claude CLI run gets it in Claude Code's own shape
 //! ([`McpConfig::to_claude_mcp_servers`]).
+//!
+//! A server's name may not hold `__` ([`CLAUDE_MCP_NAME_SEPARATOR`]): the
+//! Claude CLI names a server's tool `mcp__<server>__<tool>`, so such a name
+//! would leave roko unable to tell which server a Claude CLI tool call is
+//! for. Loading a config refuses one ([`McpConfig::check_server_names`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::safety::capabilities::PluginTier;
+
+/// What separates the server's name from the tool's in the Claude CLI's name
+/// for an MCP tool, `mcp__<server>__<tool>`, and so may not be part of a
+/// server's name.
+pub const CLAUDE_MCP_NAME_SEPARATOR: &str = "__";
 
 /// Configuration for a single MCP server.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,9 +79,79 @@ impl McpConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be read or is not valid JSON.
+    /// Returns an error if the file cannot be read or is not valid JSON, or
+    /// names a server whose name holds `__` ([`Self::check_server_names`]).
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         load_config(path).map(|(_path, cfg)| cfg)
+    }
+
+    /// Refuse a server whose name holds `__` ([`CLAUDE_MCP_NAME_SEPARATOR`]).
+    ///
+    /// roko names a server's tool `<server>.<tool>` and the Claude CLI
+    /// `mcp__<server>__<tool>`, so with such a server `mcp__a__b__c` would be
+    /// server `a__b`'s tool `c` or server `a`'s tool `b__c`: the Claude CLI's
+    /// MCP hook could not tell which, and a contract's `ForbiddenTools` entry
+    /// `a__b.c` would not hold the call.
+    ///
+    /// # Errors
+    ///
+    /// The first such server's name.
+    pub fn check_server_names(&self) -> Result<(), String> {
+        match self
+            .servers
+            .iter()
+            .find(|server| server.name.contains(CLAUDE_MCP_NAME_SEPARATOR))
+        {
+            Some(server) => Err(server.name.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// The servers of a config in Claude Code's own shape,
+    /// `{"mcpServers": {"<name>": {...}}}`, as roko's: a stdio server's
+    /// `command`, `args` and `env`, and an `http` or `sse` server's `url`,
+    /// each at the default tier (`sandboxed`), since the shape has none.
+    /// What a server entry says beyond those is left out.
+    ///
+    /// # Errors
+    ///
+    /// `mcpServers` is not an object of server objects.
+    pub fn from_claude_mcp_servers(value: &serde_json::Value) -> Result<Self, String> {
+        let servers = value
+            .get("mcpServers")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| "mcpServers is not an object".to_string())?;
+        let mut config = Self {
+            servers: Vec::new(),
+        };
+        for (name, entry) in servers {
+            let entry = entry
+                .as_object()
+                .ok_or_else(|| format!("MCP server `{name}` is not an object"))?;
+            let text = |key: &str| entry.get(key).and_then(serde_json::Value::as_str);
+            let remote = matches!(text("type"), Some("http" | "sse"));
+            let server = if remote {
+                McpServerConfig {
+                    name: name.clone(),
+                    transport: McpTransportConfig::Http,
+                    endpoint: text("url").map(str::to_string),
+                    ..McpServerConfig::default()
+                }
+            } else {
+                McpServerConfig {
+                    name: name.clone(),
+                    transport: McpTransportConfig::Stdio,
+                    command: text("command").unwrap_or_default().to_string(),
+                    args: serde_json::from_value(entry.get("args").cloned().unwrap_or_default())
+                        .unwrap_or_default(),
+                    env: serde_json::from_value(entry.get("env").cloned().unwrap_or_default())
+                        .unwrap_or_default(),
+                    ..McpServerConfig::default()
+                }
+            };
+            config.servers.push(server);
+        }
+        Ok(config)
     }
 
     /// This config in Claude Code's MCP config shape,
@@ -177,6 +257,12 @@ fn load_config(path: &Path) -> Result<(PathBuf, McpConfig), ConfigError> {
         path: path.to_path_buf(),
         detail: e.to_string(),
     })?;
+    config
+        .check_server_names()
+        .map_err(|server| ConfigError::InvalidServerName {
+            path: path.to_path_buf(),
+            server,
+        })?;
     Ok((path.to_path_buf(), config))
 }
 
@@ -360,6 +446,18 @@ pub enum ConfigError {
         path: PathBuf,
         /// Underlying error description.
         detail: String,
+    },
+
+    /// A server's name holds `__` ([`McpConfig::check_server_names`]).
+    #[error(
+        "MCP server `{server}` in {path} has `__` in its name, which the Claude CLI uses to \
+         separate a server's name from its tool's (`mcp__<server>__<tool>`): rename the server"
+    )]
+    InvalidServerName {
+        /// The config file.
+        path: PathBuf,
+        /// The server's name.
+        server: String,
     },
 }
 
@@ -646,5 +744,69 @@ mod tests {
             hits.is_empty(),
             "empty value should not be flagged as hardcoded"
         );
+    }
+
+    /// SR2-06: loading a config refuses a server whose name holds `__`,
+    /// which the Claude CLI's `mcp__<server>__<tool>` could not tell from
+    /// its tool's; a single `_` is fine.
+    #[test]
+    fn loading_a_config_refuses_a_server_name_with_a_double_underscore() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(".mcp.json");
+        fs::write(
+            &path,
+            r#"{"servers": [{"name": "roko_code", "command": "roko-mcp-code"},
+                            {"name": "roko__github", "command": "roko-mcp-github"}]}"#,
+        )
+        .expect("write config");
+        let refused = McpConfig::load(&path).expect_err("a name with `__`");
+        assert!(
+            matches!(&refused, ConfigError::InvalidServerName { server, .. } if server == "roko__github"),
+            "{refused}"
+        );
+        assert!(
+            refused.to_string().contains("rename the server"),
+            "{refused}"
+        );
+        assert!(workspace_mcp_config(dir.path()).is_some_and(|loaded| loaded.is_err()));
+
+        fs::write(
+            &path,
+            r#"{"servers": [{"name": "roko_code", "command": "roko-mcp-code"}]}"#,
+        )
+        .expect("write config");
+        assert!(McpConfig::load(&path).is_ok());
+    }
+
+    /// A config in Claude Code's shape reads as roko's servers, each at the
+    /// default tier.
+    #[test]
+    fn a_claude_shaped_config_reads_as_roko_servers() {
+        let value = serde_json::json!({"mcpServers": {
+            "code": {"command": "roko-mcp-code", "args": ["--stdio"], "env": {"A": "${A}"}},
+            "docs": {"type": "http", "url": "https://mcp.example.test/mcp"}
+        }});
+        let config = McpConfig::from_claude_mcp_servers(&value).expect("Claude Code's shape");
+        let code = config
+            .servers
+            .iter()
+            .find(|server| server.name == "code")
+            .expect("code");
+        assert_eq!(code.transport, McpTransportConfig::Stdio);
+        assert_eq!(code.command, "roko-mcp-code");
+        assert_eq!(code.args, vec!["--stdio".to_string()]);
+        assert_eq!(code.env.get("A").map(String::as_str), Some("${A}"));
+        assert_eq!(code.tier, PluginTier::Sandboxed);
+        let docs = config
+            .servers
+            .iter()
+            .find(|server| server.name == "docs")
+            .expect("docs");
+        assert_eq!(docs.transport, McpTransportConfig::Http);
+        assert_eq!(
+            docs.endpoint.as_deref(),
+            Some("https://mcp.example.test/mcp")
+        );
+        assert!(McpConfig::from_claude_mcp_servers(&serde_json::json!({"mcpServers": 1})).is_err());
     }
 }

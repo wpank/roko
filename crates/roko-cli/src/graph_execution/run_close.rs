@@ -445,6 +445,7 @@ const fn stop_sentence(reason: PlanRunInterrupt) -> &'static str {
         PlanRunInterrupt::Cancel => "someone stopped it",
         PlanRunInterrupt::TuiClosed => "you closed the dashboard",
         PlanRunInterrupt::TimeLimit => "it reached its time limit",
+        PlanRunInterrupt::Shutdown => "roko serve shut down",
     }
 }
 

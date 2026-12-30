@@ -120,20 +120,6 @@ impl AgentRuntimeEvent {
     }
 }
 
-/// Trait implemented by provider-specific stream adapters. Adapters consume
-/// their wire protocol (CLI stdout, SSE, websocket, ...) and yield the
-/// canonical [`AgentRuntimeEvent`] sequence the runner expects.
-///
-/// Implementations should be `Send` so they can be driven from a tokio task,
-/// and should return `None` once the underlying transport has been fully
-/// drained (after emitting the terminal [`AgentRuntimeEvent::Exited`]).
-#[async_trait::async_trait]
-pub trait AgentEventStream: Send {
-    /// Pull the next event from the underlying transport. Returns `None` when
-    /// the stream has been fully drained.
-    async fn next_event(&mut self) -> Option<AgentRuntimeEvent>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

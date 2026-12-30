@@ -1,94 +1,86 @@
-import { defineConfig } from 'vitepress'
+import { readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { defineConfig, type MarkdownRenderer } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
-import type { Plugin } from 'vite'
+
+type BlockRule = Parameters<MarkdownRenderer['block']['ruler']['before']>[2]
 
 /**
- * Vite plugin that pre-processes markdown files to escape angle-bracket
- * patterns before VitePress/Vue sees them.
+ * The only HTML a page may hold: what it needs to mount one of the site's Vue components.
  *
- * The docs contain Rust generics (`Vec<Signal>`), placeholders (`<dir>`),
- * and other angle-bracket syntax that Vue's SFC parser treats as unclosed
- * HTML elements.
+ * markdown-it's raw HTML is off on this site (`markdown.config` below). The docs are full of angle
+ * brackets that are not HTML (`Vec<Signal>`, `<dir>`, `Capability<T>`); with raw HTML on, one of
+ * them outside a code span reaches Vue's template compiler as an element that never closes, and the
+ * build fails ("Element is missing end tag"). With it off, VitePress also misses a page's
+ * `<script setup>`, which it lifts out of markdown-it's HTML blocks, so a page could not mount a
+ * component. This block rule lets three kinds of block through, each on lines of its own:
  *
- * Strategy: before VitePress processes the markdown, scan each line that
- * is NOT inside a fenced code block, and escape lone `<` characters that
- * aren't part of known HTML tags, Vue components, or markdown-it directives.
+ * - a `<script>` or `<style>` block, which VitePress moves out of the page into the page's Vue
+ *   component (a `<script setup>` that imports a component);
+ * - a run of lines that each hold one tag of a site component (`components`):
+ *   `<ClientOnly>`, `  <ArchitectureExplorer />`, `</ClientOnly>`;
+ * - an HTML comment, which the page does not show (the markers around a generated section).
+ *
+ * A block must close where it says it does: a `<script>`, `<style>` or comment that does not close,
+ * or has text after its close, stays text. Everything else stays text too, which markdown-it
+ * escapes, so no prose can reach Vue as markup. A component tag inside a paragraph shows as text:
+ * give it a line of its own.
  */
-function escapeRustGenerics(): Plugin {
-  return {
-    name: 'escape-rust-generics',
-    enforce: 'pre',
-    transform(code: string, id: string) {
-      if (!id.endsWith('.md')) return null
-
-      // Only transform files within our docs directory
-      if (!id.includes('/docs/v3/')) return null
-
-      const lines = code.split('\n')
-      let inCodeBlock = false
-      let changed = false
-      const result: string[] = []
-
-      for (const line of lines) {
-        const trimmed = line.trimStart()
-
-        // Track fenced code blocks (``` or ~~~)
-        if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-          inCodeBlock = !inCodeBlock
-          result.push(line)
-          continue
-        }
-
-        if (inCodeBlock) {
-          result.push(line)
-          continue
-        }
-
-        // Skip frontmatter lines
-        if (trimmed === '---') {
-          result.push(line)
-          continue
-        }
-
-        // Strategy: only KEEP angle brackets that are clearly HTML/Vue tags.
-        // Everything else gets escaped. This is safer than trying to
-        // enumerate every non-HTML pattern.
-        //
-        // Split by inline code segments to avoid escaping inside backticks.
-        const parts = line.split(/(`[^`]*`)/g)
-        let lineChanged = false
-
-        // Known HTML tags + Vue components that should NOT be escaped
-        const keepPattern = /^<\/?(?:a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|dd|del|details|dfn|dialog|div|dl|dt|em|embed|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hgroup|hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|menu|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|picture|pre|progress|q|rp|rt|ruby|s|samp|script|search|section|select|slot|small|source|span|strong|style|sub|summary|sup|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|wbr|svg|path|circle|rect|line|polyline|polygon|text|g|defs|use|symbol|clippath|CitationRef|CrateLink|InteractiveDiagram|CitationDatabase|ClientOnly|Content|Badge|SpectreHero|ParticleBackground|CrateGraph3D|PipelineFlow3D|SignalLifecycle3D|ArchitectureExplorer|DataFlowAnimator)[\s\/>]/i
-
-        const escapedParts = parts.map((part, idx) => {
-          // Odd-indexed parts are inside backticks -- leave alone
-          if (idx % 2 === 1) return part
-
-          // Replace all `<` except known HTML tags, Vue components,
-          // HTML comments (<!--), and already-escaped (&lt;)
-          return part.replace(/<(?!!--)/g, (match, offset) => {
-            // Check if already escaped
-            if (part.slice(Math.max(0, offset - 3), offset) === '&lt') return match
-            // Check if this is a known tag
-            const rest = part.slice(offset)
-            if (keepPattern.test(rest)) return match
-            lineChanged = true
-            return '&lt;'
-          })
-        })
-
-        if (lineChanged) changed = true
-        result.push(escapedParts.join(''))
+function componentBlocks(md: MarkdownRenderer, components: string[]): void {
+  const names = components.join('|')
+  // One tag of a component and nothing else: <Name ...>, <Name ... /> or </Name>.
+  const componentTag = new RegExp(`^(?:<(?:${names})(?:\\s[^<>]*)?/?>|</(?:${names})\\s*>)\\s*$`)
+  const blocks: [open: RegExp, close: RegExp][] = [
+    [/^<script(?=[\s>])/, /<\/script\s*>/],
+    [/^<style(?=[\s>])/, /<\/style\s*>/],
+    [/^<!--/, /-->/],
+  ]
+  const rule: BlockRule = (state, startLine, endLine, silent) => {
+    // An indent of four columns makes an indented code block instead.
+    if (state.sCount[startLine] - state.blkIndent >= 4) return false
+    const text = (line: number) =>
+      state.src.slice(state.bMarks[line] + state.tShift[line], state.eMarks[line])
+    const inBlock = (line: number) => line < endLine && state.sCount[line] >= state.blkIndent
+    let next = startLine + 1
+    const block = blocks.find(([open]) => open.test(text(startLine)))
+    if (block) {
+      // The block ends on the first line that holds its close, which must end that line.
+      let last = startLine
+      let close = block[1].exec(text(last))
+      while (!close) {
+        last += 1
+        if (!inBlock(last)) return false
+        close = block[1].exec(text(last))
       }
-
-      if (changed) {
-        return { code: result.join('\n'), map: null }
-      }
-      return null
-    },
+      if (close.input.slice(close.index + close[0].length).trim()) return false
+      next = last + 1
+    } else if (componentTag.test(text(startLine))) {
+      while (inBlock(next) && componentTag.test(text(next))) next += 1
+    } else {
+      return false
+    }
+    if (silent) return true
+    const token = state.push('html_block', '', 0)
+    token.map = [startLine, next]
+    token.content = state.getLines(startLine, next, state.blkIndent, true)
+    state.line = next
+    return true
   }
+  // Like markdown-it's own HTML block, it may end a paragraph, a table or a blockquote.
+  md.block.ruler.before('html_block', 'component_block', rule, {
+    alt: ['paragraph', 'reference', 'blockquote'],
+  })
 }
+
+// The site's components, whose tags a page may use: one per file in .vitepress/components/ (the
+// theme registers some, a page imports the others in its <script setup>), and VitePress's
+// ClientOnly.
+const components = [
+  'ClientOnly',
+  ...readdirSync(fileURLToPath(new URL('./components', import.meta.url)))
+    .filter((file) => file.endsWith('.vue'))
+    .map((file) => file.slice(0, -'.vue'.length)),
+]
 
 // Sidebar section builder: each top-level chapter links to its .md,
 // and its depth/ sub-files are listed as collapsed children.
@@ -742,6 +734,7 @@ export default withMermaid(
               { text: 'Architecture Explorer', link: '/explorer/architecture' },
               { text: 'Data Flow Animator', link: '/explorer/data-flow' },
               { text: 'Crate Map', link: '/explorer/crate-map' },
+              { text: 'Citation Explorer', link: '/explorer/citations' },
             ],
           },
           {
@@ -849,15 +842,10 @@ export default withMermaid(
         lazyLoading: true,
       },
       config(md) {
-        // Disable raw HTML pass-through in markdown-it. The docs contain
-        // hundreds of Rust generics (Vec<Signal>, Option<String>), placeholder
-        // syntax (<dir>, <subcommand>), and other angle brackets that Vue's
-        // SFC compiler would interpret as unclosed HTML elements.
-        //
-        // Vue components in markdown files use <script setup> blocks which
-        // VitePress handles separately from markdown-it's HTML processing.
-        // The escapeRustGenerics Vite plugin provides additional safety.
+        // No raw HTML: angle brackets in prose stay text. componentBlocks (top of this file)
+        // lets through the script blocks, component tags and comments a page needs.
         md.disable(['html_inline', 'html_block'])
+        componentBlocks(md, components)
       },
     },
 
@@ -888,7 +876,6 @@ export default withMermaid(
     },
 
     vite: {
-      plugins: [escapeRustGenerics()],
       server: {
         fs: {
           allow: ['..'],

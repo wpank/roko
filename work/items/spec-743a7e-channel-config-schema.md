@@ -10,9 +10,9 @@ goal = "features"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-core/config"]
 created = 2026-09-21
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/426-channel-config-schema.md#426 — Channel Config Schema"
 discovered_from = "audit:tmp/backlog/archive/426-channel-config-schema.md#426 — Channel Config Schema"
 anchors = ["crates/roko-core/src/config/mod.rs", "crates/roko-core/src/config/channels.rs::ChannelConfig", "crates/roko-core/src/config/platforms.rs::PlatformConfig", "crates/roko-core/src/config/schema.rs::RokoConfig", "crates/roko-core/src/config/loader.rs::build_schema_tree", "crates/roko-core/src/config/validation.rs", "crates/roko-cli/src/commands/config_cmd.rs", "crates/roko-cli/src/doctor.rs::run_doctor"]
@@ -189,3 +189,5 @@ How to verify: Check: `ChannelKind` enum with 7 variants exists in `roko-core`; 
 Verified 2026-09-28: commit 9c6ec420c added crates/roko-core/src/config/channels.rs (a `[[channels]]` table; ChannelConfig {platform_id, channel_id, agent_name, trigger_bindings}) and config/platforms.rs. Neither is declared in config/mod.rs, so both are orphan and uncompiled. RokoConfig (config/schema.rs, which has uncommitted concurrent edits) has no channels field, and the spec's ChannelKind (7 variants) and HashMap<String, ChannelConfig> shape is not implemented. The import's 'gone' warning for config/channel.rs is only a path difference (channels.rs).
 
 2026-10-17 (gap-7ebc4f): `crates/roko-core/src/config/mod.rs` now declares `channels` and `platforms` behind roko-core's `channels` feature, which is off by default; roko-runtime's `channels` feature turns it on. Both files compiled as they were apart from rustfmt, and their 14 tests pass with `cargo test -p roko-core --features channels --lib -- config::channels config::platforms`. `RokoConfig` still has no field for either table, so the rest of this item stands.
+
+2026-12-22 sweep: unchanged at 0fce7fe60 apart from line numbers. The channels and platforms config modules compile only with roko-core's `channels` feature, which decision 12 parks off the default build, so any RokoConfig field for them would need the same cfg. The verify's first clause (`pub mod channels;` in config/mod.rs) already passes; the RokoConfig field and the named test do not exist.

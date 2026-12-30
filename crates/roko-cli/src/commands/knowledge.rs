@@ -179,12 +179,6 @@ pub(crate) enum KnowledgeDreamCmd {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
-    /// Display recent dream archive entries.
-    Archive {
-        /// Number of recent entries to display (default: 10).
-        #[arg(long, default_value_t = 10)]
-        limit: usize,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -453,34 +447,6 @@ pub(crate) async fn dispatch_knowledge_dream(cli: &Cli, cmd: KnowledgeDreamCmd) 
                     println!(
                         "no dream journal found at {}",
                         journal.journal_path.display()
-                    );
-                }
-                Err(e) => return Err(e.into()),
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        KnowledgeDreamCmd::Archive { limit } => {
-            let wd = resolve_workdir(cli);
-            let archive = roko_dreams::phase2::DreamArchive::standard(&wd);
-            match archive.read_recent(limit) {
-                Ok(entries) if entries.is_empty() => println!("no dream archive entries found"),
-                Ok(entries) => {
-                    for entry in &entries {
-                        println!(
-                            "[{}] {} ({:?}) quality={:.2} -- {}",
-                            entry.archived_at.format("%Y-%m-%d %H:%M"),
-                            entry.entry_id,
-                            entry.kind,
-                            entry.quality_score,
-                            entry.summary,
-                        );
-                    }
-                    println!("\n{} entries shown (of last {})", entries.len(), limit);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    println!(
-                        "no dream archive found at {}",
-                        archive.archive_path.display()
                     );
                 }
                 Err(e) => return Err(e.into()),
@@ -1119,8 +1085,18 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
     prepare_runtime_hooks(&workdir, cli.quiet);
 
     let mut runner = build_dream_runner(cli, &workdir)?;
-    let report = match runner.consolidate_now() {
+    let report = match runner.consolidate_now(roko_dreams::DreamTrigger::Manual) {
         Ok(report) => report,
+        // The day's spend ceiling skipped the cycle (gap-48fca4): nothing
+        // failed, and its episodes wait for the next cycle.
+        Err(e) if e.is::<roko_dreams::DreamSkipped>() => {
+            if cli.json {
+                println!("{}", serde_json::json!({ "skipped": e.to_string() }));
+            } else if !cli.quiet {
+                println!("{e}");
+            }
+            return Ok(EXIT_SUCCESS);
+        }
         Err(e) => {
             // Appraise dream failure into the daimon affect state.
             use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState};

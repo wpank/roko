@@ -448,8 +448,9 @@ pub enum RunState {
     Unverified,
     /// Cancelled before it ended.
     Cancelled,
-    /// The roko process running it stopped before it ended, a machine restart
-    /// or a crash; it is no longer running (bug-dceafd).
+    /// The roko process running it stopped before it ended: a machine restart
+    /// or a crash (bug-dceafd), or `roko serve` shutting down, which stops the
+    /// runs it holds (ASYNC-01). It is no longer running.
     Interrupted,
 }
 
@@ -474,23 +475,38 @@ impl RunState {
         !matches!(self, Self::Queued | Self::Running)
     }
 
-    /// The state of a run that has ended, from whether it was cancelled,
-    /// whether it reported success, and the classes of the outcomes its
-    /// tasks ended with. The plan-run handle and the run summary both use it,
-    /// so the two never disagree: `cancelled` for a cancelled run, `failed`
-    /// when a task failed, `unverified` when a task ended unverified and none
-    /// failed, which is never a success (G42), and otherwise `succeeded` if
-    /// the run reported success, else `failed`.
+    /// How the run whose cancel token is `cancel` was stopped, if it was:
+    /// `interrupted` when the server shut down while it ran, which reaches
+    /// the run through its token's parent, the server's own token (ASYNC-01);
+    /// `cancelled` when the run itself was cancelled; `None` when nothing
+    /// stopped it.
+    #[must_use]
+    pub fn of_stop(cancel: &CancelToken) -> Option<Self> {
+        if cancel.is_cancelled_by_ancestor() {
+            Some(Self::Interrupted)
+        } else {
+            cancel.is_cancelled().then_some(Self::Cancelled)
+        }
+    }
+
+    /// The state of a run that has ended, from how it was stopped, when
+    /// something stopped it (`stopped`: `cancelled` or `interrupted`, as
+    /// [`Self::of_stop`] says), whether it reported success, and the classes
+    /// of the outcomes its tasks ended with. The plan-run handle and the run
+    /// summary both use it, so the two never disagree: the stop for a stopped
+    /// run, `failed` when a task failed, `unverified` when a task ended
+    /// unverified and none failed, which is never a success (G42), and
+    /// otherwise `succeeded` if the run reported success, else `failed`.
     #[must_use]
     pub fn of_ended_run(
-        cancelled: bool,
+        stopped: Option<Self>,
         succeeded: bool,
         tasks: impl IntoIterator<Item = roko_core::dashboard_snapshot::TaskOutcomeClass>,
     ) -> Self {
         use roko_core::dashboard_snapshot::TaskOutcomeClass;
 
-        if cancelled {
-            return Self::Cancelled;
+        if let Some(stopped) = stopped {
+            return stopped;
         }
         let mut unverified = false;
         for class in tasks {
@@ -518,6 +534,31 @@ pub const FINISHED_PLAN_RUN_RETENTION_SECS: i64 = 60 * 60;
 /// How many plan runs may wait behind the live one. A run past this is
 /// refused with 409.
 pub const PLAN_RUN_QUEUE_CAPACITY: usize = 8;
+
+/// How long [`AppState::shutdown`] waits for the runs it stopped to settle.
+///
+/// A stopped Graph run drains its graph for 3 s and its attempts for 2 s
+/// more before it finalizes its checkpoint, and it is the grace a CLI plan
+/// run gives itself after a signal. `roko serve stop` sends SIGKILL after 20 s
+/// by default, so a serve whose runs settle in time exits first.
+pub const RUN_SETTLE_GRACE: Duration = Duration::from_secs(10);
+
+/// How often [`AppState::shutdown`] looks again for the runs it waits for.
+const RUN_SETTLE_POLL: Duration = Duration::from_millis(100);
+
+/// What [`AppState::shutdown`] did to the runs serve held: the ids of the
+/// ones that settled once it stopped them, and of the ones still going when
+/// it stopped waiting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// Runs that were going and settled within the grace.
+    pub stopped: Vec<String>,
+    /// Runs still going when the grace ran out: their work did not stop when
+    /// their cancel token fired.
+    pub unsettled: Vec<String>,
+    /// Runs that were waiting in the queue, which end without starting.
+    pub never_started: Vec<String>,
+}
 
 /// What starts a plan run: `POST /api/plans/{id}/execute` and `POST
 /// /api/plans/execute` start one at once, or queue it behind the live run
@@ -612,18 +653,6 @@ impl QueuedRun {
             Self::Prompt(queued) => queued.run_id == id,
         }
     }
-}
-
-/// A recorded template run outcome used by the metrics summary endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TemplateRunRecord {
-    /// When the run completed.
-    pub timestamp: chrono::DateTime<chrono::Utc>,
-    /// What triggered the run (e.g. `template_deploy`, `worker_callback`).
-    #[serde(default)]
-    pub trigger_kind: String,
-    /// Whether the run succeeded.
-    pub success: bool,
 }
 
 /// A feed agent entry in the catalog.
@@ -1099,10 +1128,9 @@ pub struct AppState {
     pub latency_registry: LatencyRegistry,
     // -- Lock acquisition order (acquire outer before inner) ---------------
     //
-    //  1. runs                 5. discovered_agents      9. cascade_router
-    //  2. templates            6. aggregator_cache
-    //  3. deployments          7. heartbeats
-    //  4. template_runs        8. feeds
+    //  1. runs                 4. discovered_agents      7. feeds
+    //  2. templates            5. aggregator_cache       8. cascade_router
+    //  3. deployments          6. heartbeats
     //
     // Handlers that need multiple locks MUST acquire them in this order.
     // Read-heavy maps (discovered_agents, aggregator_cache, heartbeats)
@@ -1117,8 +1145,6 @@ pub struct AppState {
     pub deploy_backend: Arc<dyn DeployBackend>,
     /// Active cloud deployments.
     pub deployments: RwLock<HashMap<String, Deployment>>,
-    /// Recent template run outcomes keyed by template name.
-    pub template_runs: RwLock<HashMap<String, Vec<TemplateRunRecord>>>,
     /// Secret scrubber for redacting API-key / token patterns from responses.
     pub scrubber: Arc<LogScrubber>,
     /// Shared HTTP client for aggregator fan-out.
@@ -1655,7 +1681,6 @@ impl AppState {
             templates: RwLock::new(template_registry),
             deploy_backend,
             deployments: RwLock::new(HashMap::new()),
-            template_runs: RwLock::new(HashMap::new()),
             scrubber: Arc::new(LogScrubber::new()),
             jwks_cache: crate::jwks::new_jwks_cache_with_providers(
                 http_client.clone(),
@@ -1852,43 +1877,207 @@ impl AppState {
             .publish(roko_core::DashboardEvent::MarketplaceJobsUpdated { jobs });
     }
 
-    /// Initiate graceful shutdown: cancel all work and stop supervised processes.
-    pub async fn shutdown(&self) {
-        tracing::info!("server shutdown initiated");
+    /// Shut the server down: [`Self::shutdown_within`] [`RUN_SETTLE_GRACE`].
+    pub async fn shutdown(&self) -> ShutdownReport {
+        self.shutdown_within(RUN_SETTLE_GRACE).await
+    }
+
+    /// Shut the server down, in this order (ASYNC-01):
+    ///
+    /// 1. Cancel the server's token. Every plan run and gated prompt run
+    ///    serve holds took a child of it, so this stops them all: each ends
+    ///    `interrupted` ([`RunState::of_stop`]). No queued run starts after
+    ///    it, so each run waiting in the queue ends too, in its own index
+    ///    ([`Self::end_queued_runs`]).
+    /// 2. Wait up to `grace` for those runs to settle. Their work runs on a
+    ///    blocking thread until its token stops it, and the process cannot
+    ///    end while one goes on: tokio's runtime waits for its blocking tasks
+    ///    when it drops.
+    /// 3. End each operation still going `interrupted`, with a kept record
+    ///    ([`Self::end_running_operations`]): operations run on the server's
+    ///    runtime and end with it.
+    /// 4. Save the server's state, stop the processes it supervises, and say
+    ///    the server shut down.
+    ///
+    /// The caller holds the workspace until this returns, and decides what
+    /// to do about runs that did not settle ([`ShutdownReport::unsettled`]).
+    pub async fn shutdown_within(&self, grace: Duration) -> ShutdownReport {
+        let going = self.runs.read().await.runs_to_settle();
+        tracing::info!(
+            runs = going.len(),
+            grace_secs = grace.as_secs(),
+            "server shutdown initiated; stopping its runs"
+        );
+        self.cancel.cancel();
+        let never_started = self.end_queued_runs().await;
+        let deadline = Instant::now() + grace;
+        let unsettled = loop {
+            let unsettled = self.runs.read().await.runs_to_settle();
+            if unsettled.is_empty() || Instant::now() >= deadline {
+                break unsettled;
+            }
+            tokio::time::sleep(RUN_SETTLE_POLL).await;
+        };
+        let stopped: Vec<String> = going
+            .into_iter()
+            .filter(|run| !unsettled.contains(run))
+            .collect();
+        if unsettled.is_empty() {
+            tracing::info!(runs = stopped.len(), "the server's runs stopped");
+        } else {
+            tracing::warn!(
+                ?unsettled,
+                grace_secs = grace.as_secs(),
+                "runs did not stop within the shutdown's grace"
+            );
+        }
+        self.end_running_operations().await;
         if let Err(err) = self.save_snapshot().await {
             tracing::warn!(error = %err, "failed to save server state on shutdown");
         }
-        self.cancel.cancel();
         self.supervisor.shutdown_all().await;
         self.event_bus.publish(ServerEvent::ServerShutdown);
+        ShutdownReport {
+            stopped,
+            unsettled,
+            never_started,
+        }
+    }
+
+    /// Take every run off the queue, with the server's token cancelled, and
+    /// end each `interrupted` (gap-67db90). None of them will start, and
+    /// nothing else would record a run that never started: its client holds
+    /// a run id, which a later serve would answer with 404. As a cancel of a
+    /// queued run does, each gets an ended handle, so this server's status
+    /// routes answer until it exits, and the rows of a run that never started
+    /// in its own index ([`crate::run_end::unstarted_rows`]), with
+    /// [`SERVE_STOPPED_BEFORE_START_REASON`](crate::interrupted_runs::SERVE_STOPPED_BEFORE_START_REASON),
+    /// so a later serve answers it; and `/ws` clients hear it ended. Returns
+    /// their ids.
+    async fn end_queued_runs(&self) -> Vec<String> {
+        let queued: Vec<String> = {
+            let mut table = self.runs.write().await;
+            let drained: Vec<QueuedRun> = std::iter::from_fn(|| table.pop_queued()).collect();
+            drained
+                .into_iter()
+                .map(|run| {
+                    let run_id = run.run_id().to_string();
+                    let ended = RunStatus::ended(RunState::Interrupted, None);
+                    let handle = tokio::spawn(async {});
+                    let run = match run {
+                        QueuedRun::Plan(queued) => crate::run_table::Run::Plan(PlanHandle {
+                            id: run_id.clone(),
+                            plan_dir: queued.spec.plan_dir,
+                            members: queued.spec.members,
+                            status: ended,
+                            handle,
+                            cancel: self.cancel.child(),
+                            max_usd: queued.spec.max_usd,
+                            started_at: chrono::Utc::now(),
+                        }),
+                        QueuedRun::Prompt(queued) => crate::run_table::Run::Prompt(RunHandle {
+                            id: run_id.clone(),
+                            prompt: queued.prompt,
+                            status: ended,
+                            result: None,
+                            cancel: None,
+                            handle,
+                        }),
+                    };
+                    table.insert(run_id.clone(), run);
+                    run_id
+                })
+                .collect()
+        };
+        if queued.is_empty() {
+            return queued;
+        }
+        let global_log = self.layout.events_jsonl_path();
+        let ids = queued.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            for run_id in &ids {
+                let message = format!(
+                    "run {run_id} never started: roko serve stopped while it waited in the queue"
+                );
+                let rows = crate::run_end::unstarted_rows(
+                    run_id,
+                    Some(&message),
+                    crate::interrupted_runs::INTERRUPTED,
+                    Some(crate::interrupted_runs::SERVE_STOPPED_BEFORE_START_REASON),
+                    0,
+                );
+                if let Err(error) = crate::run_end::append(&global_log, run_id, &rows, false) {
+                    tracing::warn!(run_id, %error, "a queued run's index does not record its end");
+                }
+            }
+        })
+        .await;
+        if let Err(error) = written {
+            tracing::warn!(%error, "the queued runs' ends were not written");
+        }
+        for run_id in &queued {
+            self.event_bus.publish(ServerEvent::RunCompleted {
+                run_id: run_id.clone(),
+                success: false,
+                verdict: Some(RunState::Interrupted),
+            });
+        }
+        tracing::info!(runs = queued.len(), "queued runs ended before they started");
+        queued
+    }
+
+    /// End each operation still going `interrupted` (bug-a0f01e), in its
+    /// handle and in the kept record of finished operations, with
+    /// [`SERVE_STOPPED_OPERATION_REASON`](crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON)
+    /// as its error. Operations run on the server's runtime and end with it,
+    /// and nothing else would record one, so a later serve would answer its
+    /// id with 404. An operation whose work still ends before the process
+    /// does records its own end after this, and the kept record answers with
+    /// its newest row. Returns their ids.
+    async fn end_running_operations(&self) -> Vec<String> {
+        let going: Vec<String> = self
+            .runs
+            .read()
+            .await
+            .operations()
+            .filter(|operation| operation.is_live())
+            .map(|operation| operation.id.clone())
+            .collect();
+        for id in &going {
+            let interrupted = RunStatus::ended(
+                RunState::Interrupted,
+                Some(crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON.to_string()),
+            );
+            crate::operations::finish_operation(self, id, interrupted).await;
+        }
+        if !going.is_empty() {
+            tracing::info!(
+                operations = going.len(),
+                "operations still going ended interrupted"
+            );
+        }
+        going
     }
 
     fn snapshot_path(&self) -> PathBuf {
         roko_fs::RokoLayout::for_project(&self.workdir).server_state_path()
     }
 
-    /// Persist discovered agents and template run records to disk (atomic write).
+    /// Persist the discovered agents to disk, replacing the snapshot file
+    /// atomically ([`roko_core::io::atomic_write_bytes_async`]).
     pub async fn save_snapshot(&self) -> anyhow::Result<()> {
         let agents: HashMap<String, DiscoveredAgent> = self.discovered_agents.read().await.clone();
-        let runs: HashMap<String, Vec<TemplateRunRecord>> = self.template_runs.read().await.clone();
         let snapshot = ServerStateSnapshot {
             discovered_agents: agents,
-            template_runs: runs,
         };
-        let json = serde_json::to_string_pretty(&snapshot)?;
+        let json = serde_json::to_vec_pretty(&snapshot)?;
         let target = self.snapshot_path();
-        let parent = target
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("invalid snapshot path"))?;
-        tokio::fs::create_dir_all(parent).await?;
-        let tmp = target.with_extension("json.tmp");
-        tokio::fs::write(&tmp, json).await?;
-        tokio::fs::rename(&tmp, &target).await?;
+        roko_core::io::atomic_write_bytes_async(&target, &json).await?;
         tracing::debug!(path = %target.display(), "server state snapshot saved");
         Ok(())
     }
 
-    /// Restore discovered agents and template run records from disk.
+    /// Restore the discovered agents from disk.
     pub async fn restore_snapshot(&self) -> anyhow::Result<()> {
         let path = self.snapshot_path();
         let data = match tokio::fs::read_to_string(&path).await {
@@ -1904,12 +2093,6 @@ impl AppState {
             let mut agents = self.discovered_agents.write().await;
             for (id, agent) in snapshot.discovered_agents {
                 agents.entry(id).or_insert(agent);
-            }
-        }
-        {
-            let mut runs = self.template_runs.write().await;
-            for (name, records) in snapshot.template_runs {
-                runs.entry(name).or_insert(records);
             }
         }
         tracing::info!(path = %path.display(), "restored server state from snapshot");
@@ -2164,14 +2347,15 @@ impl AppState {
 }
 
 /// Serializable snapshot of server state that survives restarts.
+///
+/// It is `.roko/state/server-state.json`. A snapshot an older serve wrote also
+/// has `template_runs`, a record per webhook dispatch and worker callback that
+/// nothing read (ASYNC-07); it is ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServerStateSnapshot {
     /// Discovery registry entries.
     #[serde(default)]
     pub discovered_agents: HashMap<String, DiscoveredAgent>,
-    /// Template run outcome records.
-    #[serde(default)]
-    pub template_runs: HashMap<String, Vec<TemplateRunRecord>>,
 }
 
 /// Shared `.roko/signals.jsonl` persistence path.
@@ -2547,6 +2731,46 @@ mod tests {
         }
 
         assert_eq!(state.load_roko_config().server.port, 5000);
+    }
+
+    /// ASYNC-07: a `server-state.json` an older serve wrote, with its
+    /// `template_runs`, still restores its discovered agents, and the snapshot
+    /// serve writes now has none.
+    #[tokio::test]
+    async fn a_snapshot_with_template_runs_still_restores() {
+        let tempdir = tempdir().expect("tempdir");
+        let state = AppState::new(
+            tempdir.path().to_path_buf(),
+            Arc::new(NoOpRuntime),
+            RokoConfig::default(),
+            Arc::new(ManualBackend::default()),
+        )
+        .expect("AppState::new");
+        let path = state.snapshot_path();
+        std::fs::create_dir_all(path.parent().expect("the state dir")).expect("the state dir");
+        let older = serde_json::json!({
+            "discovered_agents": {"agent-1": {"agent_id": "agent-1", "owner": "will"}},
+            "template_runs": {"reviewer": [
+                {"timestamp": "2026-12-01T00:00:00Z", "trigger_kind": "worker_callback", "success": true}
+            ]},
+        });
+        std::fs::write(&path, older.to_string()).expect("an older snapshot");
+
+        state.restore_snapshot().await.expect("restore it");
+        assert_eq!(
+            state.discovered_agents.read().await["agent-1"].owner,
+            "will"
+        );
+
+        state.save_snapshot().await.expect("save it");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("the snapshot"))
+                .expect("JSON");
+        assert_eq!(
+            saved["discovered_agents"]["agent-1"]["owner"], "will",
+            "{saved}"
+        );
+        assert!(saved.get("template_runs").is_none(), "{saved}");
     }
 
     #[test]

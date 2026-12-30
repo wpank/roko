@@ -336,7 +336,12 @@ pub async fn discover_archives(live_path: &Path) -> std::io::Result<Vec<PathBuf>
         .map_err(|error| std::io::Error::other(format!("archive discovery task failed: {error}")))?
 }
 
-fn discover_archives_sync(live_path: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// [`discover_archives`], on the calling thread.
+///
+/// # Errors
+///
+/// Returns an error if the parent directory cannot be read.
+pub fn discover_archives_sync(live_path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let parent = match live_path.parent() {
         Some(p) => p,
         None => return Ok(Vec::new()),
@@ -414,6 +419,24 @@ fn make_archive_path(live_path: &Path) -> PathBuf {
     // Exhausting 65,536 same-nanosecond archive names is not realistic, but
     // keep a deterministic fallback rather than overwriting a generation.
     parent.join(format!("{stem}.{base}65536Z.jsonl"))
+}
+
+/// The UTC day an archive generation was rotated out on, from its name.
+///
+/// `costs.20261228T143022123456789Z.jsonl` was rotated on 2026-12-28; a path
+/// whose name is not a timestamped archive's gives `None`.
+///
+/// A record is appended before the rotation that archives it, so an archive
+/// rotated before `day` holds no record of `day`: a reader of one day's
+/// records needs only the archives rotated on that day or later.
+#[must_use]
+pub fn archive_rotation_date(archive: &Path) -> Option<chrono::NaiveDate> {
+    let name = archive.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    let (_, timestamp) = name.rsplit_once('.')?;
+    if !is_timestamp_like(timestamp) {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(timestamp.get(..8)?, "%Y%m%d").ok()
 }
 
 /// Basic check whether a string looks like a compact ISO-8601 timestamp.
@@ -570,6 +593,26 @@ mod tests {
         assert_eq!(archives.len(), 2);
         assert_eq!(archives[0], archive1);
         assert_eq!(archives[1], archive2);
+    }
+
+    /// An archive's name says the day it was rotated out on, the generation
+    /// suffix of a same-nanosecond collision included; nothing else does.
+    #[test]
+    fn an_archive_name_says_the_day_it_was_rotated() {
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d);
+        let rotated = |name: &str| archive_rotation_date(Path::new(name));
+        assert_eq!(
+            rotated("/x/costs.20261228T143022123456789Z.jsonl"),
+            day(2026, 12, 28)
+        );
+        assert_eq!(
+            rotated("costs.20260101T00000012345678900002Z.jsonl"),
+            day(2026, 1, 1)
+        );
+        assert_eq!(rotated("episodes.20260811T143022Z.jsonl"), day(2026, 8, 11));
+        assert_eq!(rotated("costs.jsonl"), None);
+        assert_eq!(rotated("costs.lock.jsonl"), None);
+        assert_eq!(rotated("costs.20261399T000000Z.jsonl"), None);
     }
 
     #[tokio::test]

@@ -18,11 +18,21 @@
 //! call: what its call streams is told to the hold as it streams instead, and
 //! the attempt is stopped once the hold cannot cover one more message like
 //! its last (gap-ca1c92).
+//!
+//! The task's ceiling holds inside an attempt the same way (SL-02): a plan
+//! with no ceiling of its own, as a new workspace's is, still has the task's
+//! (`budget.max_task_retry_usd`, $5 by default). The attempt's allowance
+//! carries what the task's earlier attempts spent ([`TaskCeiling`]), and its
+//! next model call is not made once the task's spend, or that and one more
+//! call like the attempt's last, would pass it. A Claude CLI attempt keeps
+//! the smallest of the task's, the plan's and the day's remainders as its
+//! own spend limit (`--max-budget-usd`).
 
 use roko_core::dashboard_snapshot::{InboxCategory, inbox_routing};
 use roko_core::disturbance::{
     CeilingOverlay, DisturbanceEvent, DisturbanceSpec, GroundTruthWriter, Origin,
 };
+use roko_learn::spend_ceilings::{DailyCeiling, SpendStop, Unlogged};
 
 use super::*;
 use crate::dispatch::CallAllowance;
@@ -1095,6 +1105,36 @@ impl GraphPlanBudgetLedger {
         )
     }
 
+    /// What hold `hold` of `plan_id`'s model calls cost so far, and what its
+    /// last one cost, in micro-USD: `(0, 0)` before its first call, or once it
+    /// settled.
+    fn hold_calls(&self, plan_id: &str, hold: u64) -> (u64, u64) {
+        let plans = self.plans.lock();
+        plans
+            .get(plan_id)
+            .and_then(|state| state.holds.get(&hold))
+            .map_or((0, 0), |held| {
+                (held.spent_micro_usd, held.last_call_micro_usd)
+            })
+    }
+
+    /// What the attempts in flight spent on calls the plans' books do not
+    /// hold yet, across every plan this ledger runs: the daily ceiling counts
+    /// it (bug-219ca7). An attempt one of whose calls had no price makes it
+    /// unknown.
+    fn in_flight(&self) -> Unlogged {
+        let plans = self.plans.lock();
+        plans.values().flat_map(|state| state.holds.values()).fold(
+            Unlogged::default(),
+            |total, held| {
+                total.plus(Unlogged {
+                    micro_usd: held.spent_micro_usd.saturating_sub(held.booked_micro_usd),
+                    unpriced_calls: usize::from(held.unpriced),
+                })
+            },
+        )
+    }
+
     fn release(&self, plan_id: &str, hold: Option<u64>) {
         if hold.is_none() {
             return;
@@ -1134,12 +1174,16 @@ impl GraphPlanBudgetReservation<'_> {
     }
 
     /// What the attempt may spend on its model calls, which its agent's tool
-    /// loop asks before each one (bug-4fabd0). Without a ceiling it refuses
-    /// no call and sets no limit, and keeps what the calls cost
-    /// (bug-80c642). `ledger` is the ledger this reservation was made in.
+    /// loop asks before each one (bug-4fabd0): the plan's budget, the day's
+    /// when `daily` holds it to one (bug-219ca7), and its task's ceiling when
+    /// `task` gives one (SL-02). Without a ceiling it refuses no call and sets
+    /// no limit, and keeps what the calls cost (bug-80c642). `ledger` is the
+    /// ledger this reservation was made in.
     pub(super) fn allowance(
         &self,
         ledger: &Arc<GraphPlanBudgetLedger>,
+        daily: Option<Arc<GraphDailyView>>,
+        task: Option<TaskCeiling>,
     ) -> Option<Arc<AttemptAllowance>> {
         debug_assert!(std::ptr::eq(Arc::as_ptr(ledger), self.ledger));
         let hold = self.hold?;
@@ -1148,6 +1192,8 @@ impl GraphPlanBudgetReservation<'_> {
             plan_id: self.plan_id.clone(),
             hold,
             policy: self.policy,
+            daily,
+            task,
             refusal: parking_lot::Mutex::new(None),
         }))
     }
@@ -1177,23 +1223,29 @@ impl Drop for GraphPlanBudgetReservation<'_> {
 }
 
 /// What one attempt may spend on its model calls: its hold on the plan
-/// budget (bug-4fabd0). Its agent's tool loop asks it before each model
-/// call, and a call the plan cannot pay for is not made. For an agent that
-/// runs its own loop, the attempt's watch tells it what the call streamed
-/// and stops the call it refuses (gap-ca1c92).
+/// budget (bug-4fabd0), within what the day has left (bug-219ca7) and its
+/// task's ceiling (SL-02). Its agent's tool loop asks it before each model
+/// call, and a call the plan, the day or the task cannot pay for is not made.
+/// For an agent that runs its own loop, the attempt's watch tells it what the
+/// call streamed and stops the call it refuses (gap-ca1c92).
 #[derive(Debug)]
 pub(super) struct AttemptAllowance {
     ledger: Arc<GraphPlanBudgetLedger>,
     plan_id: String,
     hold: u64,
     policy: GraphPlanBudgetPolicy,
+    /// The day's ceiling, read again before each call; `None` without one.
+    daily: Option<Arc<GraphDailyView>>,
+    /// The task's ceiling; `None` without one.
+    task: Option<TaskCeiling>,
     /// Why it refused a call, once it did.
     refusal: parking_lot::Mutex<Option<String>>,
 }
 
 impl AttemptAllowance {
     /// Why the allowance refused a model call of the attempt, once it did:
-    /// the attempt then stopped for its plan's budget.
+    /// the attempt then stopped for its plan's budget, the day's or its
+    /// task's.
     pub(super) fn refusal(&self) -> Option<String> {
         self.refusal.lock().clone()
     }
@@ -1204,14 +1256,29 @@ impl AttemptAllowance {
     pub(super) fn book_recorded_calls(&self) {
         self.ledger.book_recorded_calls(&self.plan_id, self.hold);
     }
+
+    /// Why the task's ceiling admits no further model call of the attempt.
+    fn task_refusal(&self) -> Option<String> {
+        let task = self.task?;
+        let (spent, last) = self.ledger.hold_calls(&self.plan_id, self.hold);
+        task.refusal(spent, last)
+    }
 }
 
 impl CallAllowance for AttemptAllowance {
     fn refuse_call(&self) -> Option<String> {
-        let refusal = self
-            .ledger
-            .admit_call(&self.plan_id, self.hold, self.policy)
-            .err()?;
+        // The day and the task first: a call the plan admits is marked in
+        // flight.
+        let refusal = match self.daily.as_deref().and_then(GraphDailyView::stop) {
+            Some(stop) => daily_stop_text(&stop),
+            None => match self.task_refusal() {
+                Some(refusal) => refusal,
+                None => self
+                    .ledger
+                    .admit_call(&self.plan_id, self.hold, self.policy)
+                    .err()?,
+            },
+        };
         *self.refusal.lock() = Some(refusal.clone());
         Some(refusal)
     }
@@ -1221,10 +1288,75 @@ impl CallAllowance for AttemptAllowance {
             .record_call(&self.plan_id, self.hold, cost_usd, priced);
     }
 
+    /// The least the plan, the task and the day have left for the attempt.
     fn spend_limit_usd(&self) -> Option<f64> {
-        self.ledger
+        let plan = self
+            .ledger
             .headroom(&self.plan_id, self.hold, self.policy)
-            .map(micro_usd_to_usd)
+            .map(micro_usd_to_usd);
+        let task = self.task.map(|task| {
+            let (spent, _) = self.ledger.hold_calls(&self.plan_id, self.hold);
+            micro_usd_to_usd(task.left_micro_usd(spent))
+        });
+        let day = self.daily.as_deref().and_then(GraphDailyView::left_usd);
+        [plan, task, day].into_iter().flatten().reduce(f64::min)
+    }
+}
+
+/// The task's ceiling ([`task_budget_ceiling_usd`], with S5's cut and M1's
+/// scale) as one of its attempts holds it (SL-02), with what the task's
+/// earlier attempts spent when this one was admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TaskCeiling {
+    ceiling_micro_usd: u64,
+    earlier_micro_usd: u64,
+}
+
+/// The keys that set a task's ceiling.
+const TASK_CEILING_KEYS: &str = "budget.max_task_retry_usd, budget.max_task_usd";
+
+impl TaskCeiling {
+    /// A ceiling of `ceiling_usd` for an attempt of a task whose earlier
+    /// attempts spent `earlier_micro_usd`; `None` when it is not a positive,
+    /// finite amount (unlimited).
+    pub(super) fn of(ceiling_usd: f64, earlier_micro_usd: u64) -> Option<Self> {
+        (ceiling_usd.is_finite() && ceiling_usd > 0.0).then(|| Self {
+            ceiling_micro_usd: usd_to_micro_usd(ceiling_usd).max(1),
+            earlier_micro_usd,
+        })
+    }
+
+    /// Why the attempt's next model call must not be made, once its calls
+    /// spent `spent_micro_usd`, the last `last_micro_usd`: the task's spend
+    /// reached the ceiling, or one more call like the last would pass it.
+    fn refusal(self, spent_micro_usd: u64, last_micro_usd: u64) -> Option<String> {
+        let ceiling = self.ceiling_micro_usd;
+        let spent = self.earlier_micro_usd.saturating_add(spent_micro_usd);
+        if spent >= ceiling {
+            return Some(format!(
+                "task budget exhausted: ${:.4} spent of the task's ${:.4} ceiling \
+                 ({TASK_CEILING_KEYS})",
+                micro_usd_to_usd(spent),
+                micro_usd_to_usd(ceiling)
+            ));
+        }
+        (spent.saturating_add(last_micro_usd) > ceiling).then(|| {
+            format!(
+                "task budget exhausted: the attempt's next model call would cost about ${:.4}, \
+                 as much as its last, and only ${:.4} of the task's ${:.4} ceiling is left \
+                 ({TASK_CEILING_KEYS})",
+                micro_usd_to_usd(last_micro_usd),
+                micro_usd_to_usd(ceiling - spent),
+                micro_usd_to_usd(ceiling)
+            )
+        })
+    }
+
+    /// What is left of the ceiling once the attempt's calls spent
+    /// `spent_micro_usd`.
+    fn left_micro_usd(self, spent_micro_usd: u64) -> u64 {
+        self.ceiling_micro_usd
+            .saturating_sub(self.earlier_micro_usd.saturating_add(spent_micro_usd))
     }
 }
 
@@ -1341,6 +1473,11 @@ pub(super) struct GraphTaskSpendLedger {
     /// Spend per task that earlier processes of a resumed run recorded. It
     /// counts toward the task's ceiling, not toward this process's spend.
     earlier: parking_lot::Mutex<HashMap<String, u64>>,
+    /// Of this process's spend, what the rows it wrote to the costs log hold
+    /// so far (bug-219ca7): an attempt's row is written when its feedback
+    /// settles, after its checks, so until then the daily ceiling counts its
+    /// spend from here.
+    logged: parking_lot::Mutex<ProcessSpend>,
 }
 
 /// What this process has spent on provider calls so far.
@@ -1353,9 +1490,10 @@ pub(super) struct ProcessSpend {
 
 impl GraphTaskSpendLedger {
     /// Record one provider call of `task_key`, at the cost its usage
-    /// reports. Unless `priced`, roko could not price the call, and its $0
-    /// is an unknown cost; a call at a rate of 0 is priced, and free
-    /// ([`GraphTaskDispatcher::dispatch_priced`], bug-1bc222).
+    /// reports. Unless `priced`, the call ran and reported no usage, and its
+    /// $0 is an unknown cost; a call at a rate of 0 is priced, and free, and
+    /// one on a model with no rate is counted at the fallback rate
+    /// ([`GraphTaskDispatcher::dispatch_cost`], bug-1bc222, SL-02).
     pub(super) fn record(&self, task_key: &str, usage: &roko_core::Usage, priced: bool) {
         if !priced {
             self.unpriced_calls
@@ -1419,120 +1557,124 @@ impl GraphTaskSpendLedger {
                 .load(std::sync::atomic::Ordering::Relaxed),
         }
     }
+
+    /// A row of this process reached the costs log, for a call this ledger
+    /// recorded at `cost_usd`, `priced` as it recorded it: the daily ceiling
+    /// reads that spend from the log from now on.
+    pub(super) fn record_logged(&self, cost_usd: f64, priced: bool) {
+        let mut logged = self.logged.lock();
+        logged.micro_usd = logged.micro_usd.saturating_add(usd_to_micro_usd(cost_usd));
+        if !priced {
+            logged.unpriced_calls = logged.unpriced_calls.saturating_add(1);
+        }
+    }
+
+    /// What this process recorded that its rows in the costs log do not
+    /// hold yet (bug-219ca7).
+    pub(super) fn unlogged(&self) -> Unlogged {
+        let spent = self.process_spend();
+        let logged = *self.logged.lock();
+        Unlogged {
+            micro_usd: spent.micro_usd.saturating_sub(logged.micro_usd),
+            unpriced_calls: spent.unpriced_calls.saturating_sub(logged.unpriced_calls),
+        }
+    }
 }
 
-/// `budget.max_daily_usd` at the Graph dispatch boundary (bug-ae28ac).
+/// `budget.max_daily_usd` at the Graph dispatch boundary and before every
+/// model call of an attempt (bug-ae28ac, bug-219ca7).
 ///
 /// Today's spend (the UTC calendar day, across every run and command that
-/// records to `.roko/learn/costs.jsonl`) is what that log held when this
-/// process read it for today, plus what this process has recorded since. The
-/// log is read once a day: when a run starts
-/// ([`GraphTaskDispatcher::prime_daily_budget`]), and again by the first
-/// dispatch after midnight UTC, so spend that other processes record
-/// meanwhile is not seen. Calls count once they settle, so the day can
+/// records to `.roko/learn/costs.jsonl`) is read again from that log before
+/// each dispatch and each model call ([`DailyCeiling`]), so what other
+/// processes record meanwhile counts. To it the run adds what this process
+/// spent that its own rows do not hold yet: settled calls whose attempt's
+/// row is written once its feedback settles ([`GraphTaskSpendLedger::unlogged`]),
+/// and the calls of attempts in flight ([`GraphPlanBudgetLedger::in_flight`]).
+/// Another process's calls count once its rows land, so the day can
 /// overshoot its ceiling by the calls running when it is reached.
 ///
-/// A call whose cost was never priced makes the day's spend unknown, and an
-/// unknown spend counts as over the ceiling: a money control fails closed.
-#[derive(Debug, Default)]
+/// A call whose cost was never priced, or a costs log that cannot be read,
+/// makes the day's spend unknown, and an unknown spend counts as over the
+/// ceiling: a money control fails closed.
+#[derive(Debug)]
 pub(super) struct GraphDailyBudget {
-    /// The day the log was last read for, and what it held then.
-    baseline: parking_lot::Mutex<Option<DailyBaseline>>,
+    /// The ceiling over the log the run writes, with the costs log and the
+    /// `max_daily_usd` bits it was made for: made again when the dispatcher's
+    /// config or feedback paths change ([`GraphTaskDispatcher::daily_view`]).
+    ceiling: parking_lot::Mutex<Option<(Option<PathBuf>, u32, Arc<DailyCeiling>)>>,
+    /// Which UTC calendar day it is: the clock's. A test fixes the day, so
+    /// that the day it stamps the costs log with is the day the budget
+    /// reads, even when the test runs across midnight UTC.
+    today: fn() -> chrono::NaiveDate,
 }
 
-/// What the costs log held for `day`, and this process's spend just before
-/// it was read.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct DailyBaseline {
-    day: chrono::NaiveDate,
-    logged: roko_learn::costs_log::DaySpend,
-    process_at_read: ProcessSpend,
-}
-
-/// `budget.max_daily_usd`, read as a ceiling.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum DailyCeiling {
-    /// `0.0`, the documented default.
-    Unlimited,
-    MicroUsd(u64),
-    /// Negative, NaN or infinite: no dispatch can be shown to fit under it.
-    Malformed(f32),
-}
-
-impl DailyCeiling {
-    fn from_config(max_daily_usd: f32) -> Self {
-        if max_daily_usd == 0.0 {
-            Self::Unlimited
-        } else if max_daily_usd.is_finite() && max_daily_usd > 0.0 {
-            Self::MicroUsd(usd_to_micro_usd(f64::from(max_daily_usd)).max(1))
-        } else {
-            Self::Malformed(max_daily_usd)
+impl Default for GraphDailyBudget {
+    fn default() -> Self {
+        Self {
+            ceiling: parking_lot::Mutex::new(None),
+            today: || chrono::Utc::now().date_naive(),
         }
     }
 }
 
-/// Why `budget.max_daily_usd` allows no further provider call today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DailyStop {
-    /// Today's spend reached the ceiling.
-    Spent {
-        spent_micro_usd: u64,
-        ceiling_micro_usd: u64,
-    },
-    /// Today's spend includes calls whose cost was never priced.
-    Unpriced {
-        calls: usize,
-        ceiling_micro_usd: u64,
-    },
-    /// The ceiling is negative, NaN or infinite; the value's bits.
-    Malformed(u32),
+/// What a run's dispatches and model calls are held to under
+/// `budget.max_daily_usd` (see [`GraphDailyBudget`]).
+#[derive(Debug)]
+pub(super) struct GraphDailyView {
+    ceiling: Arc<DailyCeiling>,
+    task_spend: Arc<GraphTaskSpendLedger>,
+    ledger: Arc<GraphPlanBudgetLedger>,
 }
 
-impl DailyStop {
-    fn error(self) -> RokoError {
-        match self {
-            Self::Spent {
-                spent_micro_usd,
-                ceiling_micro_usd,
-            } => RokoError::BudgetExceeded {
-                dimension: "daily spend in micro-USD (budget.max_daily_usd)",
-                used: micro_usd_to_usize(spent_micro_usd),
-                limit: micro_usd_to_usize(ceiling_micro_usd),
-            },
-            Self::Unpriced { .. } | Self::Malformed(_) => RokoError::Config(self.to_string()),
-        }
+impl GraphDailyView {
+    /// What this process spent that the log does not hold yet.
+    fn unlogged(&self) -> Unlogged {
+        self.task_spend.unlogged().plus(self.ledger.in_flight())
+    }
+
+    /// Why today admits no further model call, the log read again.
+    fn stop(&self) -> Option<SpendStop> {
+        self.ceiling.admit(self.unlogged()).err()
+    }
+
+    /// What today has left, in USD, the log read again; `None` once it
+    /// admits no further call.
+    fn left_usd(&self) -> Option<f64> {
+        self.ceiling.admit(self.unlogged()).ok().flatten()
+    }
+
+    /// [`Self::stop`], reading the log off the runtime's threads.
+    async fn stop_async(&self) -> Option<SpendStop> {
+        self.ceiling.admit_async(self.unlogged()).await.err()
     }
 }
 
-impl std::fmt::Display for DailyStop {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {
-            Self::Spent {
-                spent_micro_usd,
-                ceiling_micro_usd,
-            } => write!(
-                f,
-                "daily budget exhausted: ${:.4} spent today (UTC) of budget.max_daily_usd = ${:.4}",
-                micro_usd_to_usd(spent_micro_usd),
-                micro_usd_to_usd(ceiling_micro_usd)
-            ),
-            Self::Unpriced {
-                calls,
-                ceiling_micro_usd,
-            } => write!(
-                f,
-                "budget.max_daily_usd = ${:.4} cannot be enforced: today's spend (UTC) includes \
-                 {calls} provider call(s) whose cost was never priced; give their models a price \
-                 in [models], or run with --no-budget",
-                micro_usd_to_usd(ceiling_micro_usd)
-            ),
-            Self::Malformed(bits) => write!(
-                f,
-                "budget.max_daily_usd = {} is not a ceiling: set a positive amount, or 0 for \
-                 unlimited",
-                f32::from_bits(bits)
-            ),
+/// What a dispatch the day refuses fails with: a spent day as a
+/// `BudgetExceeded`, an unknown spend or a malformed ceiling as a config
+/// error that says how to go on.
+fn daily_stop_error(stop: &SpendStop) -> RokoError {
+    match stop {
+        SpendStop::DaySpent {
+            spent_micro_usd,
+            ceiling_micro_usd,
+        } => RokoError::BudgetExceeded {
+            dimension: "daily spend in micro-USD (budget.max_daily_usd)",
+            used: micro_usd_to_usize(*spent_micro_usd),
+            limit: micro_usd_to_usize(*ceiling_micro_usd),
+        },
+        stop => RokoError::Config(daily_stop_text(stop)),
+    }
+}
+
+/// `stop` as a plan run says it: an unknown spend says the run can go on
+/// with `--no-budget`.
+fn daily_stop_text(stop: &SpendStop) -> String {
+    match stop {
+        SpendStop::DayUnpriced { .. } | SpendStop::DayUnreadable { .. } => {
+            format!("{stop}, or run the plan with --no-budget")
         }
+        stop => stop.to_string(),
     }
 }
 
@@ -1544,37 +1686,6 @@ fn unpriced_plan_stop(calls: usize, ceiling_micro_usd: u64) -> String {
          give their models a price in [models], or run with --no-budget",
         micro_usd_to_usd(ceiling_micro_usd)
     )
-}
-
-/// Whether today's spend, `baseline` plus what the process recorded since
-/// (`now`), allows no further call under `ceiling`.
-fn daily_stop(
-    ceiling: DailyCeiling,
-    baseline: DailyBaseline,
-    now: ProcessSpend,
-) -> Option<DailyStop> {
-    let ceiling_micro_usd = match ceiling {
-        DailyCeiling::Unlimited => return None,
-        DailyCeiling::Malformed(value) => return Some(DailyStop::Malformed(value.to_bits())),
-        DailyCeiling::MicroUsd(ceiling) => ceiling,
-    };
-    let at_read = baseline.process_at_read;
-    let unpriced = baseline
-        .logged
-        .unpriced_calls
-        .saturating_add(now.unpriced_calls.saturating_sub(at_read.unpriced_calls));
-    if unpriced > 0 {
-        return Some(DailyStop::Unpriced {
-            calls: unpriced,
-            ceiling_micro_usd,
-        });
-    }
-    let spent_micro_usd = usd_to_micro_usd(baseline.logged.cost_usd)
-        .saturating_add(now.micro_usd.saturating_sub(at_read.micro_usd));
-    (spent_micro_usd >= ceiling_micro_usd).then_some(DailyStop::Spent {
-        spent_micro_usd,
-        ceiling_micro_usd,
-    })
 }
 
 impl GraphTaskDispatcher {
@@ -1668,11 +1779,14 @@ impl GraphTaskDispatcher {
     }
 
     /// Whether `target`'s model must not be called because this run is held
-    /// to a budget cap, which can count only priced calls, and roko has no
-    /// price for it: no row in the price snapshot, no `[models.*]` rates and
-    /// no built-in rate (gap-8548e3). Failover then passes it over before
-    /// any call. Never without a cap (`--no-budget`), and never for the
-    /// Claude CLI, which reports what each of its runs cost.
+    /// to a plan or daily cap and roko has no price for it: no row in the
+    /// price snapshot, no `[models.*]` rates and no built-in rate
+    /// (gap-8548e3). Such a call would count at the fallback rate, the
+    /// priciest model's (SL-02), so the cap would bind on a guess; a run
+    /// whose only cap is its tasks' ceiling calls it at that estimate.
+    /// Failover passes it over before any call. Never without a cap
+    /// (`--no-budget`), and never for the Claude CLI, which reports what each
+    /// of its runs cost.
     pub(super) fn unpriced_under_cap(
         &self,
         target: &crate::dispatch::ProviderDispatchSpec,
@@ -1691,15 +1805,13 @@ impl GraphTaskDispatcher {
     fn holds_a_cap(&self) -> bool {
         let policy = self.budget_policy;
         !policy.continue_on_exhaustion
-            && (policy.ceiling_micro_usd.is_some()
-                || DailyCeiling::from_config(self.config.budget.max_daily_usd)
-                    != DailyCeiling::Unlimited)
+            && (policy.ceiling_micro_usd.is_some() || self.daily_view().is_some())
     }
 
     /// Record a provider call of `plan_id/task_id` toward the task's ceiling,
     /// and keep the task's spend with the run's retry state, so a resumed run
-    /// counts it as well (gap-34b2ed). `priced` says whether roko could price
-    /// the call, as its cost row does: one it could not leaves the day's and
+    /// counts it as well (gap-34b2ed). `priced` says whether the call's cost
+    /// is known, as its cost row does: one that is not leaves the day's and
     /// the plan's spend unknown (backlog 2111), and one at a rate of 0 is
     /// free (bug-1bc222).
     pub(super) fn record_task_spend(
@@ -1720,41 +1832,39 @@ impl GraphTaskDispatcher {
     }
 
     /// [`Self::record_task_spend`] for the provider call behind `dispatch`,
-    /// priced as [`Self::dispatch_priced`] judges it.
+    /// priced as [`Self::dispatch_cost`] judges it.
     pub(super) fn record_dispatch_spend(
         &self,
         plan_id: &str,
         task_id: &str,
         dispatch: &crate::dispatch::AgentResultDispatch,
     ) {
-        let priced = self.dispatch_priced(dispatch);
+        let priced = self.dispatch_cost(dispatch).priced;
         self.record_task_spend(plan_id, task_id, &dispatch.result.usage, priced);
     }
 
-    /// Read today's spend so far from the costs log, so that a run whose day
-    /// is already spent starts no task ([`Self::plan_dispatch_stop`]).
-    /// Dispatches read it themselves otherwise.
+    /// Read today's spend so far from the costs log, off the runtime's
+    /// threads, so that a run whose day is already spent starts no task
+    /// ([`Self::plan_dispatch_stop`]), and the first model call reads only
+    /// what was appended since.
     pub async fn prime_daily_budget(&self) {
-        if DailyCeiling::from_config(self.config.budget.max_daily_usd) != DailyCeiling::Unlimited {
-            self.daily_baseline().await;
+        if let Some(view) = self.daily_view() {
+            let _ = view.stop_async().await;
         }
     }
 
     /// Refuse a provider dispatch once today's spend reached
-    /// `budget.max_daily_usd`, mirroring the plan ceiling: a policy that
-    /// continues on exhaustion only warns, and `--no-budget` disables the
-    /// check.
+    /// `budget.max_daily_usd`, the log read again: a policy that continues
+    /// on exhaustion only warns, and `--no-budget` disables the check.
     pub(super) async fn admit_daily_budget(&self, spec: &TaskExecutionSpec) -> Result<()> {
         let policy = self.budget_policy;
         if policy.continue_on_exhaustion && policy.ceiling_micro_usd.is_none() {
             return Ok(());
         }
-        let ceiling = DailyCeiling::from_config(self.config.budget.max_daily_usd);
-        if ceiling == DailyCeiling::Unlimited {
+        let Some(view) = self.daily_view() else {
             return Ok(());
-        }
-        let baseline = self.daily_baseline().await;
-        let Some(stop) = daily_stop(ceiling, baseline, self.task_spend.process_spend()) else {
+        };
+        let Some(stop) = view.stop_async().await else {
             return Ok(());
         };
         if policy.continue_on_exhaustion {
@@ -1770,64 +1880,59 @@ impl GraphTaskDispatcher {
             task = %spec.title,
             "{stop}; refusing the provider dispatch"
         );
-        Err(stop.error())
+        Err(daily_stop_error(&stop))
     }
 
-    /// Why no further task may start today under `budget.max_daily_usd`, as
-    /// far as the last read of the costs log for today tells: before that
-    /// read, or once the day is over, the next dispatch decides.
+    /// Why no further task may start today under `budget.max_daily_usd`,
+    /// the log read again.
     pub(super) fn daily_dispatch_stop(&self) -> Option<String> {
-        let policy = self.budget_policy;
-        if policy.continue_on_exhaustion {
+        if self.budget_policy.continue_on_exhaustion {
             return None;
         }
-        let ceiling = DailyCeiling::from_config(self.config.budget.max_daily_usd);
-        let today = chrono::Utc::now().date_naive();
-        let baseline =
-            (*self.daily_budget.baseline.lock()).filter(|baseline| baseline.day == today);
-        daily_stop(ceiling, baseline?, self.task_spend.process_spend()).map(|stop| stop.to_string())
+        self.daily_view()?.stop().map(|stop| daily_stop_text(&stop))
     }
 
-    /// Today's baseline: the one read for today, or a fresh read of the
-    /// costs log. An unreadable log counts as no spend, with a warning.
-    async fn daily_baseline(&self) -> DailyBaseline {
-        let today = chrono::Utc::now().date_naive();
-        let cached = *self.daily_budget.baseline.lock();
-        if let Some(baseline) = cached
-            && baseline.day == today
-        {
-            return baseline;
-        }
-        // Taken before the read: a call that settles meanwhile may count
-        // twice, never not at all.
-        let process_at_read = self.task_spend.process_spend();
-        let logged = match &self.feedback.costs_path {
-            Some(path) => roko_learn::costs_log::CostsLog::at(path)
-                .spend_on(today)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(
-                        path = %path.display(),
-                        %error,
-                        "cannot read today's spend for budget.max_daily_usd; counting none"
-                    );
-                    roko_learn::costs_log::DaySpend::default()
-                }),
-            None => roko_learn::costs_log::DaySpend::default(),
-        };
-        let read = DailyBaseline {
-            day: today,
-            logged,
-            process_at_read,
-        };
-        let mut baseline = self.daily_budget.baseline.lock();
-        match *baseline {
-            Some(stored) if stored.day == today => stored,
-            _ => {
-                *baseline = Some(read);
-                read
+    /// What this run's dispatches and model calls are held to under
+    /// `budget.max_daily_usd`, over the costs log the run writes (none in a
+    /// run that writes no costs log: then it counts this process's spend
+    /// alone); `None` without a daily ceiling.
+    pub(super) fn daily_view(&self) -> Option<GraphDailyView> {
+        let max_daily_usd = self.config.budget.max_daily_usd;
+        let costs_path = self.feedback.costs_path.clone();
+        let ceiling = {
+            let mut cached = self.daily_budget.ceiling.lock();
+            match &*cached {
+                Some((path, bits, ceiling))
+                    if *path == costs_path && *bits == max_daily_usd.to_bits() =>
+                {
+                    Arc::clone(ceiling)
+                }
+                _ => {
+                    let ceiling = match &costs_path {
+                        Some(path) => DailyCeiling::at(path, max_daily_usd),
+                        None => DailyCeiling::without_log(max_daily_usd),
+                    };
+                    let ceiling = Arc::new(ceiling.with_today(self.daily_budget.today));
+                    *cached = Some((costs_path, max_daily_usd.to_bits(), Arc::clone(&ceiling)));
+                    ceiling
+                }
             }
+        };
+        (!ceiling.is_off()).then(|| GraphDailyView {
+            ceiling,
+            task_spend: Arc::clone(&self.task_spend),
+            ledger: Arc::clone(&self.budget_ledger),
+        })
+    }
+
+    /// What an attempt's model calls are held to under `budget.max_daily_usd`
+    /// (bug-219ca7): `None` without a daily ceiling, or under a policy that
+    /// continues on exhaustion.
+    pub(super) fn attempt_daily_view(&self) -> Option<Arc<GraphDailyView>> {
+        if self.budget_policy.continue_on_exhaustion {
+            return None;
         }
+        self.daily_view().map(Arc::new)
     }
 }
 
@@ -1918,7 +2023,7 @@ mod tests {
         let key = "run-1:plan-a:task-1:1";
         reservation.bind_attempt(key);
         let allowance = reservation
-            .allowance(&ledger)
+            .allowance(&ledger, None, None)
             .expect("a ceiling gives the attempt an allowance");
         // The hold is committed with its attempt.
         assert_eq!(committed()["holds"][0]["attempt_key"], key);
@@ -2011,7 +2116,7 @@ mod tests {
         let key = "run-1:plan-a:task-1:1";
         reservation.bind_attempt(key);
         let allowance = reservation
-            .allowance(&ledger)
+            .allowance(&ledger, None, None)
             .expect("the attempt's calls reach its hold");
         let mut seen = vec![spent()];
         for _ in 0..2 {
@@ -2082,7 +2187,7 @@ mod tests {
         let reservation = ledger.reserve("plan-a", policy).expect("reserve");
         reservation.bind_attempt("run-1:plan-a:task-1:1");
         let allowance = reservation
-            .allowance(&ledger)
+            .allowance(&ledger, None, None)
             .expect("a ceiling gives the attempt an allowance");
 
         // The first dispatch: a call that answered, then one a rate limit
@@ -2167,7 +2272,11 @@ mod tests {
             .collect();
         let allowances: Vec<_> = reservations
             .iter()
-            .map(|reservation| reservation.allowance(&ledger).expect("allowance"))
+            .map(|reservation| {
+                reservation
+                    .allowance(&ledger, None, None)
+                    .expect("allowance")
+            })
             .collect();
         let calls = 200_u32;
         let started = std::time::Instant::now();
@@ -3036,6 +3145,18 @@ exit 1
 
     // ── budget.max_daily_usd (bug-ae28ac) ───────────────────────────────
 
+    /// The UTC day these tests run on, whatever the clock says: their costs
+    /// logs are stamped on it, and their dispatchers' budgets read it.
+    fn test_day() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 6, 15).expect("a date")
+    }
+
+    /// Noon (UTC) of the test day, less `days_before` days.
+    fn test_noon(days_before: i64) -> chrono::DateTime<chrono::Utc> {
+        let noon = test_day().and_hms_opt(12, 0, 0).expect("noon").and_utc();
+        noon - chrono::Duration::days(days_before)
+    }
+
     /// A call an earlier run recorded at `timestamp`.
     fn earlier_call(timestamp: chrono::DateTime<chrono::Utc>, cost_usd: f64) -> CostRecord {
         CostRecord {
@@ -3057,17 +3178,17 @@ exit 1
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         }
     }
 
-    /// A batch dispatcher whose workspace costs log holds `earlier` calls,
-    /// under `budget.max_daily_usd = max_daily_usd`. Each call costs $0.10,
-    /// or, unless `priced`, uses tokens at $0 of a model with no price.
+    /// A batch dispatcher on [`test_day`] whose workspace costs log holds
+    /// `earlier` calls, under `budget.max_daily_usd = max_daily_usd`. Each
+    /// call costs $0.10.
     async fn daily_dispatcher(
         temp: &tempfile::TempDir,
         max_daily_usd: f32,
         earlier: &[CostRecord],
-        priced: bool,
     ) -> (GraphTaskDispatcher, TaskDef) {
         let costs_path = temp.path().join(".roko/learn/costs.jsonl");
         std::fs::create_dir_all(costs_path.parent().expect("learn dir")).expect("learn dir");
@@ -3076,18 +3197,15 @@ exit 1
             .map(|record| serde_json::to_string(record).expect("cost record") + "\n")
             .collect::<String>();
         std::fs::write(&costs_path, lines).expect("write the costs log");
-        let cost_usd = if priced { 0.10 } else { 0.0 };
-        let (dispatcher, task) = make_batch_dispatcher(temp, cost_usd, |config| {
+        let (dispatcher, task) = make_batch_dispatcher(temp, 0.10, |config| {
             config.budget.max_daily_usd = max_daily_usd;
-            if !priced && let Some(profile) = config.models.get_mut("batch-model") {
-                profile.slug = "unpriced-test-model".to_string();
-            }
         })
         .await;
-        let dispatcher = dispatcher.with_feedback(GraphFeedbackContext {
+        let mut dispatcher = dispatcher.with_feedback(GraphFeedbackContext {
             costs_path: Some(costs_path),
             ..GraphFeedbackContext::default()
         });
+        dispatcher.daily_budget.today = test_day;
         (dispatcher, task)
     }
 
@@ -3102,13 +3220,12 @@ exit 1
     #[tokio::test]
     async fn graph_daily_budget_blocks_dispatch() {
         let temp = tempdir().expect("tempdir");
-        let now = chrono::Utc::now();
         let earlier = [
-            earlier_call(now - chrono::Duration::days(1), 5.0),
-            earlier_call(now, 0.60),
-            earlier_call(now, 0.40),
+            earlier_call(test_noon(1), 5.0),
+            earlier_call(test_noon(0), 0.60),
+            earlier_call(test_noon(0), 0.40),
         ];
-        let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &earlier, true).await;
+        let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &earlier).await;
         let spec = make_spec(&task);
 
         dispatcher.prime_daily_budget().await;
@@ -3144,8 +3261,8 @@ exit 1
     #[tokio::test]
     async fn the_runs_own_spend_counts_toward_the_daily_ceiling() {
         let temp = tempdir().expect("tempdir");
-        let earlier = [earlier_call(chrono::Utc::now(), 0.15)];
-        let (dispatcher, task) = daily_dispatcher(&temp, 0.20, &earlier, true).await;
+        let earlier = [earlier_call(test_noon(0), 0.15)];
+        let (dispatcher, task) = daily_dispatcher(&temp, 0.20, &earlier).await;
         let spec = make_spec(&task);
         dispatcher.prime_daily_budget().await;
         assert_eq!(dispatcher.plan_dispatch_stop(&spec.plan_id), None);
@@ -3172,18 +3289,121 @@ exit 1
         crate::background_writes::settled(temp.path()).await;
     }
 
+    /// bug-219ca7: a costs log roko cannot read leaves today's spend unknown,
+    /// which refuses the dispatch under a daily ceiling instead of counting
+    /// $0.
+    #[tokio::test]
+    async fn an_unreadable_costs_log_refuses_under_a_daily_ceiling() {
+        let temp = tempdir().expect("tempdir");
+        let (dispatcher, task) = daily_dispatcher(&temp, 5.0, &[]).await;
+        let costs_path = temp.path().join(".roko/learn/costs.jsonl");
+        std::fs::remove_file(&costs_path).expect("remove the costs log");
+        // A directory where the log should be: it cannot be read as one.
+        std::fs::create_dir(&costs_path).expect("a directory in the log's place");
+        let spec = make_spec(&task);
+
+        let stop = dispatcher
+            .plan_dispatch_stop(&spec.plan_id)
+            .expect("today's spend cannot be read");
+        assert!(stop.contains("cannot be read"), "{stop}");
+        let error = dispatcher
+            .dispatch(&spec, Vec::new(), &batch_ctx())
+            .await
+            .expect_err("today's spend cannot be read");
+        assert!(
+            error.to_string().contains("budget.max_daily_usd"),
+            "got {error:?}"
+        );
+        assert!(!provider_ran(&temp), "the provider was never called");
+    }
+
+    /// bug-219ca7: the day's spend is read again before each dispatch, so a row
+    /// another process wrote after the run started counts toward it.
+    #[tokio::test]
+    async fn spend_another_process_records_during_the_run_counts() {
+        let temp = tempdir().expect("tempdir");
+        let earlier = [earlier_call(test_noon(0), 0.15)];
+        let (dispatcher, task) = daily_dispatcher(&temp, 0.20, &earlier).await;
+        let spec = make_spec(&task);
+        dispatcher.prime_daily_budget().await;
+        assert_eq!(dispatcher.plan_dispatch_stop(&spec.plan_id), None);
+
+        let costs_path = temp.path().join(".roko/learn/costs.jsonl");
+        roko_learn::costs_log::CostsLog::at(&costs_path)
+            .append(&earlier_call(test_noon(0), 0.10))
+            .await
+            .expect("another process's row");
+
+        let stop = dispatcher
+            .plan_dispatch_stop(&spec.plan_id)
+            .expect("$0.25 of $0.20 spent");
+        assert!(
+            stop.starts_with("daily budget exhausted: $0.2500"),
+            "{stop}"
+        );
+        let error = dispatcher
+            .dispatch(&spec, Vec::new(), &batch_ctx())
+            .await
+            .expect_err("$0.25 of $0.20 spent");
+        assert!(
+            matches!(
+                error,
+                RokoError::BudgetExceeded { dimension, .. }
+                    if dimension.contains("budget.max_daily_usd")
+            ),
+            "got {error:?}"
+        );
+        assert!(!provider_ran(&temp), "the provider was never called");
+    }
+
+    /// bug-219ca7: the daily ceiling holds before every model call of an attempt,
+    /// not only when the attempt starts: once the day is spent, the
+    /// attempt's next call is refused.
+    #[tokio::test]
+    async fn a_day_spent_during_an_attempt_refuses_its_next_model_call() {
+        let temp = tempdir().expect("tempdir");
+        let earlier = [earlier_call(test_noon(0), 0.15)];
+        let (dispatcher, task) = daily_dispatcher(&temp, 0.20, &earlier).await;
+        let spec = make_spec(&task);
+        let admitted = dispatcher
+            .admit(&spec, &batch_ctx())
+            .await
+            .expect("$0.15 of $0.20 spent: the attempt starts");
+        let allowance = admitted
+            .plan_allowance
+            .clone()
+            .expect("the attempt's allowance");
+        assert_eq!(allowance.refuse_call(), None);
+
+        // The attempt's own call, and a row another process writes.
+        allowance.record_call(0.02, true);
+        assert_eq!(allowance.refuse_call(), None, "$0.17 of $0.20 spent");
+        let costs_path = temp.path().join(".roko/learn/costs.jsonl");
+        roko_learn::costs_log::CostsLog::at(&costs_path)
+            .append(&earlier_call(test_noon(0), 0.05))
+            .await
+            .expect("another process's row");
+
+        let refusal = allowance.refuse_call().expect("$0.22 of $0.20 spent");
+        assert!(refusal.contains("budget.max_daily_usd"), "{refusal}");
+        assert!(
+            refusal.starts_with("daily budget exhausted: $0.2200"),
+            "{refusal}"
+        );
+    }
+
     /// `--no-budget` turns the daily check off, and a daily ceiling of `0.0`
     /// is unlimited, so a spent day still dispatches. `--budget-override`
     /// lifts only the plan ceiling (`a_budget_override_leaves_a_spent_day_spent`).
     #[tokio::test]
     async fn no_budget_and_a_zero_daily_ceiling_let_a_spent_day_dispatch() {
-        let earlier = [earlier_call(chrono::Utc::now(), 3.0)];
+        let earlier = [earlier_call(test_noon(0), 3.0)];
         for (label, max_daily_usd, override_ceiling) in [
             ("--no-budget", 1.0, Some(0.0)),
             ("max_daily_usd = 0", 0.0, None),
         ] {
             let temp = tempdir().expect("tempdir");
-            let (dispatcher, task) = daily_dispatcher(&temp, max_daily_usd, &earlier, true).await;
+            let (dispatcher, task) = daily_dispatcher(&temp, max_daily_usd, &earlier).await;
             let dispatcher = match override_ceiling {
                 Some(ceiling) => dispatcher.with_plan_budget(ceiling, 0.0, true),
                 None => dispatcher,
@@ -3211,8 +3431,8 @@ exit 1
     #[tokio::test]
     async fn a_budget_override_leaves_a_spent_day_spent() {
         let temp = tempdir().expect("tempdir");
-        let earlier = [earlier_call(chrono::Utc::now(), 3.0)];
-        let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &earlier, true).await;
+        let earlier = [earlier_call(test_noon(0), 3.0)];
+        let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &earlier).await;
         // The policy `--budget-override 10` runs with.
         let dispatcher = dispatcher.with_plan_budget(10.0, 0.0, false);
         let spec = make_spec(&task);
@@ -3234,14 +3454,23 @@ exit 1
         assert!(!provider_ran(&temp), "the provider was never called");
     }
 
-    /// A call whose cost was never priced makes the day's spend unknown,
-    /// which counts as over the ceiling: earlier runs' calls, and this
-    /// process's own.
+    /// Record a call of `task` that answered and reported no usage at all, as
+    /// a helper call can (bug-c67afc): its cost is unknown. A run's own call
+    /// never is: roko's tool loop estimates what it streamed, and the Claude
+    /// CLI reports a result.
+    fn record_a_call_of_unknown_cost(dispatcher: &GraphTaskDispatcher, task: &TaskDef) {
+        let spec = make_spec(task);
+        dispatcher.record_task_spend(&spec.plan_id, &task.id, &roko_core::Usage::zero(), false);
+    }
+
+    /// A call whose cost is unknown makes the day's spend unknown, which
+    /// counts as over the ceiling: an earlier run's unpriced row, and this
+    /// process's own call that answered and reported no usage (bug-c67afc).
     #[tokio::test]
     async fn unknown_spend_counts_as_over_the_daily_ceiling() {
         let temp = tempdir().expect("tempdir");
-        let earlier = [earlier_call(chrono::Utc::now(), 0.0)];
-        let (dispatcher, task) = daily_dispatcher(&temp, 5.0, &earlier, true).await;
+        let earlier = [earlier_call(test_noon(0), 0.0)];
+        let (dispatcher, task) = daily_dispatcher(&temp, 5.0, &earlier).await;
         let error = dispatcher
             .dispatch(&make_spec(&task), Vec::new(), &batch_ctx())
             .await
@@ -3253,30 +3482,33 @@ exit 1
         assert!(!provider_ran(&temp));
 
         let temp = tempdir().expect("tempdir");
-        let (dispatcher, task) = daily_dispatcher(&temp, 5.0, &[], false).await;
+        let (dispatcher, task) = daily_dispatcher(&temp, 5.0, &[]).await;
         dispatcher
             .dispatch(&make_spec(&task), Vec::new(), &batch_ctx())
             .await
             .expect("nothing is unknown yet");
+        record_a_call_of_unknown_cost(&dispatcher, &task);
         let mut other = task.clone();
         other.id = "T-OTHER".to_string();
         let error = dispatcher
             .dispatch(&make_spec(&other), Vec::new(), &batch_ctx())
             .await
-            .expect_err("the first call used tokens at $0");
+            .expect_err("a call reported no usage");
         assert!(matches!(error, RokoError::Config(_)), "got {error:?}");
         crate::background_writes::settled(temp.path()).await;
     }
 
     /// backlog 2111 (decision 2110, option a): once a call of a plan with a
     /// ceiling settles unpriced, the plan's spend is unknown, and it admits
-    /// no further call, as the daily ceiling fails closed. Without a ceiling
-    /// the plan dispatches on.
+    /// no further call, as the daily ceiling fails closed. Such a call
+    /// answered and reported no usage (bug-c67afc): a model with no rate is
+    /// counted at the fallback rate instead (SL-02). Without a ceiling the
+    /// plan dispatches on.
     #[tokio::test]
     async fn plan_ceiling_refuses_an_unpriced_call() {
         for ceiling in [Some(1.0), None] {
             let temp = tempdir().expect("tempdir");
-            let (dispatcher, task) = daily_dispatcher(&temp, 0.0, &[], false).await;
+            let (dispatcher, task) = daily_dispatcher(&temp, 0.0, &[]).await;
             let dispatcher = match ceiling {
                 Some(ceiling) => dispatcher.with_plan_budget(ceiling, 0.0, false),
                 None => dispatcher,
@@ -3286,6 +3518,7 @@ exit 1
                 .dispatch(&spec, Vec::new(), &batch_ctx())
                 .await
                 .expect("nothing is unknown yet");
+            record_a_call_of_unknown_cost(&dispatcher, &task);
             let stop = dispatcher.plan_dispatch_stop(&spec.plan_id);
             let mut other = task.clone();
             other.id = "T-OTHER".to_string();
@@ -3300,7 +3533,7 @@ exit 1
                 next.expect("without a ceiling the plan dispatches on");
                 continue;
             }
-            let stop = stop.expect("the first call used tokens at $0");
+            let stop = stop.expect("a call reported no usage");
             assert!(
                 stop.starts_with("plan budget cannot be enforced: 1 unpriced call(s)"),
                 "{stop}"
@@ -3314,10 +3547,13 @@ exit 1
     }
 
     /// bug-1bc222: a model roko prices at a rate of 0 is free, not unpriced.
-    /// Its call uses tokens at $0, as a call of a model with no rate does,
-    /// but neither the day's nor the plan's ceiling counts it as unpriced,
-    /// its cost row says it is priced, and both ceilings admit the next
-    /// call. The same call of a model with no rate still stops both.
+    /// Its call uses tokens at $0, as a call of a model with no rate reports
+    /// them, but neither the day's nor the plan's ceiling counts it as
+    /// unpriced, its cost row says it is priced, and both ceilings admit the
+    /// next call. The same call of a model with no rate is counted at the
+    /// fallback rate, the priciest model's in the price snapshot (SL-02): its
+    /// row is priced at that estimate and names the model whose rates gave
+    /// it, and both ceilings admit the next call too.
     #[tokio::test]
     async fn unpriced_ceiling_ignores_a_genuinely_free_rate() {
         for rate in [Some(0.0), None] {
@@ -3346,15 +3582,14 @@ exit 1
                 .await
                 .unwrap_or_else(|error| panic!("{rate:?}: nothing is unknown yet: {error}"));
 
-            let unpriced = usize::from(rate.is_none());
             assert_eq!(
                 dispatcher.task_spend.process_spend().unpriced_calls,
-                unpriced,
+                0,
                 "{rate:?}: the day's unpriced calls"
             );
             assert_eq!(
                 dispatcher.budget_ledger.plans.lock()[&spec.plan_id].unpriced_calls,
-                unpriced,
+                0,
                 "{rate:?}: the plan's unpriced calls"
             );
             let plan_stop = dispatcher
@@ -3367,48 +3602,29 @@ exit 1
                 .dispatch(&make_spec(&other), Vec::new(), &batch_ctx())
                 .await;
             drop(dispatcher);
+            assert_eq!(plan_stop, None, "{rate:?}: the plan's spend is known");
+            assert_eq!(daily_stop, None, "{rate:?}: the day's spend is known");
+            next.unwrap_or_else(|error| panic!("{rate:?}: both ceilings admit it: {error}"));
             let costs =
                 jsonl_rows_where(&costs_path, 1, |row| row["task_id"] == task.id.as_str()).await;
-            assert_eq!(costs[0]["priced"], rate.is_some(), "{rate:?}: {}", costs[0]);
-
+            let row = &costs[0];
+            assert_eq!(row["priced"], true, "{rate:?}: {row}");
+            let cost_usd = row["cost_usd"].as_f64().expect("cost_usd");
             if rate.is_some() {
-                assert_eq!(plan_stop, None, "a call at a rate of 0 is free");
-                assert_eq!(daily_stop, None, "a call at a rate of 0 is free");
-                next.expect("both ceilings admit the next call");
-                continue;
+                assert_eq!(cost_usd, 0.0, "a call at a rate of 0 is free: {row}");
+                assert!(row.get("priced_as").is_none(), "{row}");
+            } else {
+                assert!(cost_usd > 0.0, "the fallback rate prices it: {row}");
+                assert_eq!(row["priced_as"], "claude-fable-5-1", "{row}");
             }
-            let plan_stop = plan_stop.expect("the plan's spend is unknown");
-            assert!(
-                plan_stop.starts_with("plan budget cannot be enforced: 1 unpriced call(s)"),
-                "{plan_stop}"
-            );
-            let daily_stop = daily_stop.expect("the day's spend is unknown");
-            assert!(
-                daily_stop.contains("1 provider call(s) whose cost was never priced"),
-                "{daily_stop}"
-            );
-            let error = next.expect_err("an unknown spend admits no further call");
-            assert!(matches!(error, RokoError::Config(_)), "got {error:?}");
         }
     }
 
     /// A negative, NaN or infinite ceiling refuses every dispatch.
     #[tokio::test]
     async fn a_malformed_daily_ceiling_fails_closed() {
-        assert_eq!(DailyCeiling::from_config(0.0), DailyCeiling::Unlimited);
-        assert_eq!(
-            DailyCeiling::from_config(1.5),
-            DailyCeiling::MicroUsd(1_500_000)
-        );
-        for value in [-1.0, f32::NAN, f32::INFINITY] {
-            assert!(
-                matches!(DailyCeiling::from_config(value), DailyCeiling::Malformed(_)),
-                "{value}"
-            );
-        }
-
         let temp = tempdir().expect("tempdir");
-        let (dispatcher, task) = daily_dispatcher(&temp, -1.0, &[], true).await;
+        let (dispatcher, task) = daily_dispatcher(&temp, -1.0, &[]).await;
         let error = dispatcher
             .dispatch(&make_spec(&task), Vec::new(), &batch_ctx())
             .await
@@ -3417,32 +3633,6 @@ exit 1
             matches!(&error, RokoError::Config(message) if message.contains("is not a ceiling")),
             "got {error:?}"
         );
-    }
-
-    /// Yesterday's total is never carried into a new UTC day: the first
-    /// dispatch of the day reads the costs log again.
-    #[tokio::test]
-    async fn a_new_utc_day_reads_the_costs_log_again() {
-        let temp = tempdir().expect("tempdir");
-        let (dispatcher, task) = daily_dispatcher(&temp, 1.0, &[], true).await;
-        let today = chrono::Utc::now().date_naive();
-        *dispatcher.daily_budget.baseline.lock() = Some(DailyBaseline {
-            day: today.pred_opt().expect("yesterday"),
-            logged: roko_learn::costs_log::DaySpend {
-                cost_usd: 5.0,
-                unpriced_calls: 0,
-            },
-            process_at_read: ProcessSpend::default(),
-        });
-        let spec = make_spec(&task);
-        assert_eq!(dispatcher.plan_dispatch_stop(&spec.plan_id), None);
-        dispatcher
-            .dispatch(&spec, Vec::new(), &batch_ctx())
-            .await
-            .expect("today's log holds nothing");
-        let baseline = (*dispatcher.daily_budget.baseline.lock()).expect("read today");
-        assert_eq!(baseline.day, today);
-        crate::background_writes::settled(temp.path()).await;
     }
 
     /// bug-f03b0d: a call whose spend the plan budget cannot settle (here a
@@ -3498,7 +3688,9 @@ exit 1
         let ledger = Arc::new(GraphPlanBudgetLedger::default());
         let policy = GraphPlanBudgetPolicy::from_ceiling(0.10, false).with_concurrent_calls(8);
         let reservation = ledger.reserve("plan-a", policy).expect("reservation");
-        let allowance = reservation.allowance(&ledger).expect("a capped plan holds");
+        let allowance = reservation
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         let reserved =
             |ledger: &GraphPlanBudgetLedger| ledger.snapshot("plan-a", policy).reserved_usd;
         assert!(
@@ -3554,7 +3746,9 @@ exit 1
         let ledger = Arc::new(GraphPlanBudgetLedger::default());
         let policy = GraphPlanBudgetPolicy::from_ceiling(0.10, false);
         let first = ledger.reserve("plan-a", policy).expect("reservation");
-        let allowance = first.allowance(&ledger).expect("a capped plan holds");
+        let allowance = first
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         let Err(waiting) = ledger.reserve("plan-a", policy) else {
             panic!("the first attempt holds the whole budget");
         };
@@ -3607,8 +3801,12 @@ exit 1
             matches!(waiting, RokoError::BudgetExceeded { .. }),
             "{waiting:?}"
         );
-        let t2_calls = t2.allowance(&ledger).expect("a capped plan holds");
-        let t4_calls = t4.allowance(&ledger).expect("a capped plan holds");
+        let t2_calls = t2
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
+        let t4_calls = t4
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         for calls in [&t2_calls, &t4_calls] {
             assert_eq!(calls.refuse_call(), None);
             calls.record_call(CALL_USD, true);
@@ -3621,8 +3819,12 @@ exit 1
             (committed(&ledger) - 1.0).abs() < 1e-9,
             "the ceiling is full again"
         );
-        let t1_calls = t1.allowance(&ledger).expect("a capped plan holds");
-        let t3_calls = t3.allowance(&ledger).expect("a capped plan holds");
+        let t1_calls = t1
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
+        let t3_calls = t3
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
 
         for call in 2..=10 {
             for (task, calls) in [("T2", &t2_calls), ("T4", &t4_calls)] {
@@ -3670,7 +3872,9 @@ exit 1
             .reserve("plan-a", policy)
             .expect("an attempt that starts first");
         let caller = ledger.reserve("plan-a", policy).expect("the caller");
-        let calls = caller.allowance(&ledger).expect("a capped plan holds");
+        let calls = caller
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         // Its first call costs $0.05, and it gives back $0.40 of its $0.50,
         // which a later attempt takes.
         assert_eq!(calls.refuse_call(), None);
@@ -3698,7 +3902,9 @@ exit 1
              much as its last, and only $0.0000 of the plan's $1.0000 cap is left"
         );
 
-        let later_calls = later.allowance(&ledger).expect("a capped plan holds");
+        let later_calls = later
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         later_calls.record_call(0.05, true);
         let hold = caller.hold.expect("a capped plan holds");
         assert_eq!(ledger.admit_call("plan-a", hold, policy), Ok(()));
@@ -3725,8 +3931,12 @@ exit 1
         let policy = GraphPlanBudgetPolicy::from_ceiling(1.0, false).with_concurrent_calls(4);
         let first = ledger.reserve("plan-a", policy).expect("reservation");
         let second = ledger.reserve("plan-a", policy).expect("reservation");
-        let first_allowance = first.allowance(&ledger).expect("a capped plan holds");
-        let second_allowance = second.allowance(&ledger).expect("a capped plan holds");
+        let first_allowance = first
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
+        let second_allowance = second
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         // Each holds $0.25 of $1.00; the first spends $0.05 and keeps $0.10.
         first_allowance.record_call(0.05, true);
         let limit = |allowance: &AttemptAllowance| allowance.spend_limit_usd().expect("a limit");
@@ -3737,7 +3947,9 @@ exit 1
         let unlimited = ledger
             .reserve("plan-b", GraphPlanBudgetPolicy::unlimited())
             .expect("reservation");
-        let unlimited_calls = unlimited.allowance(&ledger).expect("its calls are kept");
+        let unlimited_calls = unlimited
+            .allowance(&ledger, None, None)
+            .expect("its calls are kept");
         assert_eq!(unlimited_calls.spend_limit_usd(), None, "nothing to limit");
         drop((first, second));
     }
@@ -3751,7 +3963,9 @@ exit 1
         let ledger = Arc::new(GraphPlanBudgetLedger::default());
         let policy = GraphPlanBudgetPolicy::from_ceiling(1.0, false);
         let reservation = ledger.reserve("plan-a", policy).expect("reservation");
-        let allowance = reservation.allowance(&ledger).expect("a capped plan holds");
+        let allowance = reservation
+            .allowance(&ledger, None, None)
+            .expect("a capped plan holds");
         allowance.record_call(0.0, false);
         let refusal = allowance.refuse_call().expect("its spend is unknown");
         assert!(
@@ -3762,7 +3976,9 @@ exit 1
         let unlimited = ledger
             .reserve("plan-b", GraphPlanBudgetPolicy::unlimited())
             .expect("reservation");
-        let unlimited_calls = unlimited.allowance(&ledger).expect("its calls are kept");
+        let unlimited_calls = unlimited
+            .allowance(&ledger, None, None)
+            .expect("its calls are kept");
         unlimited_calls.record_call(0.0, false);
         assert_eq!(unlimited_calls.refuse_call(), None);
     }
@@ -3910,6 +4126,137 @@ exit 1
             "{again:?}"
         );
         assert_eq!(requests.lock().len(), 2, "and no model call is made");
+    }
+
+    /// SL-02: the task's ceiling holds inside an attempt too, with no plan
+    /// budget set, as the only cap of a workspace that sets none. The tool
+    /// loop asks it between turns: with the task's $0.05, a third call like
+    /// the second ($0.021) would pass it, so the attempt stops cleanly
+    /// budget-exhausted after two, and is not retried. A later attempt of the
+    /// task starts while what it spent is under its ceiling, and its next
+    /// call after that is refused once it is reached.
+    #[tokio::test]
+    async fn a_looping_agent_stops_between_turns_at_its_task_ceiling() {
+        let temp = tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("notes.txt"), "notes\n").expect("seed notes");
+        // Call i reads 10,000 x i tokens and writes 500: $0.011, $0.021, …
+        let turns = (1..=40_u32)
+            .map(|call| {
+                let read = serde_json::json!({ "path": "notes.txt" });
+                let mut turn = tool_call_turn(&format!("call-{call}"), "read_file", read);
+                turn["usage"] = serde_json::json!({
+                    "prompt_tokens": 10_000 * call,
+                    "completion_tokens": 500
+                });
+                turn
+            })
+            .collect();
+        let (base_url, requests) = spawn_openai_mock(turns);
+        let mut config = priced_api_config(base_url);
+        config.budget.max_task_retry_usd = 0.05;
+        let dispatcher = make_bare_dispatcher(config, temp.path())
+            .await
+            .with_feedback(recording_feedback(temp.path()));
+        let task = TaskDef {
+            id: "T01".to_string(),
+            title: "Read the notes".to_string(),
+            model_hint: Some("api-model".to_string()),
+            timeout_secs: FIXTURE_HANG_GUARD_SECS,
+            ..make_task_def("focused")
+        };
+        let spec = make_spec(&task);
+        let ctx = || {
+            CellContext::new()
+                .with_cell_id("T01".to_string())
+                .with_run_id("task-capped".to_string())
+        };
+
+        let error = dispatcher
+            .dispatch(&spec, Vec::new(), &ctx())
+            .await
+            .expect_err("the task's ceiling stops the attempt");
+        assert_eq!(
+            requests.lock().len(),
+            2,
+            "$0.011 + $0.021, and a third like the second passes $0.05"
+        );
+        let RokoError::Gateway {
+            category: "budget",
+            retryable: false,
+            message,
+        } = &error
+        else {
+            panic!("a budget stop the task executor does not retry: {error:?}");
+        };
+        assert!(
+            message.starts_with("task budget exhausted: the attempt's next model call"),
+            "{message}"
+        );
+        assert!(message.contains("budget.max_task_retry_usd"), "{message}");
+        let verdicts = jsonl_rows_where(
+            &temp.path().join(".roko/runs/task-capped/attempts.jsonl"),
+            1,
+            |row| row["schema_version"] == "roko.verdict/1",
+        )
+        .await;
+        assert_eq!(
+            verdicts[0]["outcome"], "budget_exhausted",
+            "{}",
+            verdicts[0]
+        );
+
+        // $0.032 of $0.05: the next attempt starts, and its first call,
+        // $0.031, reaches the ceiling, so it makes no second.
+        dispatcher
+            .dispatch(&spec, Vec::new(), &ctx())
+            .await
+            .expect_err("the task's ceiling stops the second attempt");
+        assert_eq!(requests.lock().len(), 3);
+        let refused = dispatcher
+            .dispatch(&spec, Vec::new(), &ctx())
+            .await
+            .expect_err("no attempt starts at the ceiling");
+        assert!(
+            matches!(
+                refused,
+                RokoError::BudgetExceeded {
+                    dimension: "task_cost_micro_usd",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(requests.lock().len(), 3, "and no model call is made");
+    }
+
+    /// SL-02: a Claude CLI attempt keeps a spend limit of its own,
+    /// `--max-budget-usd`, at the smallest cap left: the task's ceiling,
+    /// `budget.max_task_retry_usd`'s $5 by default, or the day's when that
+    /// is less. With no cap at all the flag is not passed.
+    #[tokio::test]
+    async fn a_claude_cli_attempt_gets_its_task_ceiling_as_its_spend_limit() {
+        let limit = |configure: fn(&mut RokoConfig)| async move {
+            let temp = tempdir().expect("tempdir");
+            let (dispatcher, task) = make_batch_dispatcher(&temp, 0.01, configure).await;
+            dispatcher
+                .dispatch(&make_spec(&task), Vec::new(), &batch_ctx())
+                .await
+                .expect("the attempt runs");
+            let args = std::fs::read_to_string(temp.path().join("provider-args")).expect("args");
+            args.split_whitespace()
+                .skip_while(|arg| *arg != "--max-budget-usd")
+                .nth(1)
+                .map(str::to_string)
+        };
+        assert_eq!(
+            limit(|_| {}).await.as_deref(),
+            Some("5.000000"),
+            "the default"
+        );
+        let day = limit(|config| config.budget.max_daily_usd = 1.5).await;
+        assert_eq!(day.as_deref(), Some("1.500000"), "the day has less left");
+        let uncapped = limit(|config| config.budget.max_task_retry_usd = 0.0).await;
+        assert_eq!(uncapped, None, "no cap, no flag");
     }
 
     /// A try under a $0.05 cap whose scripted calls cost $0.011 and $0.021
@@ -4230,7 +4577,7 @@ exit 1
     /// spend, as a second fence behind roko's check of what it streams. A
     /// run the CLI stopped there is a budget stop: settled budget_exhausted
     /// at the cost the CLI reported, not retried, not a provider failure.
-    /// Without a cap the flag is not passed.
+    /// Without a cap, the task's ceiling off too, the flag is not passed.
     #[tokio::test]
     async fn a_capped_claude_cli_attempt_gets_a_native_spend_limit() {
         // Like Claude Code 2.1.282: given --max-budget-usd, this run passes
@@ -4295,7 +4642,10 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         );
 
         let temp = tempdir().expect("tempdir");
-        let (dispatcher, task) = make_scripted_batch_dispatcher(&temp, script, |_| {}).await;
+        let (dispatcher, task) = make_scripted_batch_dispatcher(&temp, script, |config| {
+            config.budget.max_task_retry_usd = 0.0;
+        })
+        .await;
         dispatcher
             .dispatch(&make_spec(&task), Vec::new(), &batch_ctx())
             .await

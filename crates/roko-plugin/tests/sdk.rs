@@ -3,15 +3,12 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use roko_core::{Body, Kind, Result, Signal};
-use roko_plugin::{EventSource, EventSourceKind, FeedbackCollector, FeedbackSignal, SignalSender};
+use roko_plugin::{EventSource, EventSourceKind, SignalSender};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 struct MockEventSource;
-
-struct MockFeedbackCollector;
 
 #[async_trait]
 impl EventSource for MockEventSource {
@@ -35,25 +32,6 @@ impl EventSource for MockEventSource {
             }
             _ = cancel.cancelled() => Ok(()),
         }
-    }
-}
-
-#[async_trait]
-impl FeedbackCollector for MockFeedbackCollector {
-    fn name(&self) -> &str {
-        "mock-feedback-collector"
-    }
-
-    fn services(&self) -> Vec<String> {
-        vec!["mock".to_string()]
-    }
-
-    fn interval(&self) -> Duration {
-        Duration::from_secs(60)
-    }
-
-    async fn collect(&self, _since: chrono::DateTime<Utc>) -> Result<Vec<FeedbackSignal>> {
-        Ok(Vec::new())
     }
 }
 
@@ -107,16 +85,4 @@ async fn cancellation_token_stops_event_source() {
 #[test]
 fn box_dyn_event_source_is_object_safe() {
     let _source: Box<dyn EventSource> = Box::new(MockEventSource);
-}
-
-#[tokio::test]
-async fn feedback_collector_returns_empty_vec_when_no_feedback_exists() {
-    let collector: Box<dyn FeedbackCollector> = Box::new(MockFeedbackCollector);
-
-    let feedback = collector
-        .collect(chrono::DateTime::<Utc>::UNIX_EPOCH)
-        .await
-        .expect("collector should succeed");
-
-    assert!(feedback.is_empty());
 }

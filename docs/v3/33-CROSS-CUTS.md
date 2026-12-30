@@ -8,13 +8,15 @@
 > cannot be outbid. The production abstraction is a generic signal-bundle enrichment
 > adapter that does not depend on a concrete Cell type.
 
-> **Implementation status (2026-09):** COMPLETE (E44 8/8). `roko-compose` provides
-> `CrossCutFunctor`, `EnrichedCell`, Memory/Daimon/Dreams/Safety functors, all six
-> natural transformations, priority/VCG arbitration, and the dream-output consumer.
-> `roko-cli` launches the non-blocking gate-failure cascade from failed gate completions.
-> Default and HDC `roko-compose` checks and `roko-cli` checks pass; focused tests cover
-> composition order, live-store mutation, affect gating, dream publication, commuting
-> transformations, arbitration, and safety pre-filtering.
+> **Implementation status:** parked. `roko-compose` provides `CrossCutFunctor`,
+> `EnrichedCell`, Memory/Daimon/Dreams/Safety functors, all six natural transformations,
+> priority/VCG arbitration and the dream-output consumer, all behind its `cross-cut-functors`
+> feature, off by default (decisions 9201, 9223), with roko-daimon's somatic TA that the
+> daimon functor reads. Nothing outside roko-compose calls them: no run launches the
+> gate-failure cascade or arbitrates cross-cut bids. `cargo test -p roko-compose --features
+> cross-cut-functors` runs their tests: composition order, live-store mutation, affect
+> gating, dream publication, commuting transformations, arbitration and safety
+> pre-filtering.
 
 > The Rust snippets below reflect the production API. The authoritative sources are in
 > `crates/roko-compose/src/{cross_cut,memory_functor,daimon_functor,dreams_functor,
@@ -32,7 +34,7 @@
 | `SafetyFunctor` | `crates/roko-compose/src/safety_functor.rs` | Capability default-deny pre-filter, contract taint/tool post-filter, `wrap()` outer-position constructor, never short-circuits |
 | Six transformations, `run_gate_failure_cascade` | `crates/roko-compose/src/natural_transforms.rs` | `eta_MN`, `eta_NM`, `eta_MD`, `eta_DM`, `eta_ND`, `eta_DN`, `NaturalTransformation` trait, `GateFailureCascade` evidence struct |
 | `CrossCutArbitrator`, priority, VCG | `crates/roko-compose/src/auction.rs` | `CrossCutId` (Memory/Daimon/Dreams), `CrossCutRecommendation`, `resolve_by_priority`, `resolve_by_vcg`, `CrossCutArbitration` |
-| Runner cascade launch | `crates/roko-cli/src/graph_task_dispatch.rs` | `arbitrate_cross_cut_routing_bias` integrates arbitration into live dispatch |
+| Somatic retrieval | `crates/roko-daimon/src/somatic_ta.rs`, behind roko-daimon's `cross-cut-functors` | `SomaticRetrieval`, `SomaticRetrievalConfig`, which `DaimonFunctor` queries |
 
 **Depends on**: [01](01-SIGNAL.md) (Signal, Pulse, demurrage, HDC fingerprint),
 [02](02-CELL.md) (Cell, protocols), [03](03-GRAPH.md) (Graph composition),
@@ -745,12 +747,12 @@ sequenceDiagram
 
 ### 9.2 Non-Blocking Runner Integration
 
-The runner launches the cascade without blocking the event loop. On a failed gate
-completion, `roko-cli` invokes `run_gate_failure_cascade` in a spawned blocking worker
-(`tokio::spawn` + `spawn_blocking`). If the transformed assessment shows `Struggling`,
-the worker runs a delta dream and publishes its report through `eta_DM` and `eta_DN`.
-Failure within the cascade is logged without changing the gate result or blocking the
-event loop.
+No run launches the cascade: `run_gate_failure_cascade` is parked with the functors, and
+nothing outside roko-compose calls it. The design: on a failed gate completion the runner
+invokes it in a spawned blocking worker (`tokio::spawn` + `spawn_blocking`); if the
+transformed assessment shows `Struggling`, the worker runs a delta dream and publishes its
+report through `eta_DM` and `eta_DN`; a failure within the cascade is logged without
+changing the gate result or blocking the event loop.
 
 The `GateFailureCascade` evidence struct captures the full audit trail:
 
@@ -856,23 +858,23 @@ remaining two are tracked as design follow-ups.
 ### 13.1 Commands
 
 ```bash
-# Cross-cut composition tests (including HDC path)
-cargo test -p roko-compose --features hdc
+# Every cross-cut test: the functors, the transformations, the arbitration
+cargo test -p roko-compose --features cross-cut-functors
 
 # Natural transformations and gate-failure cascade
-cargo test -p roko-compose -- natural_transforms
+cargo test -p roko-compose --features cross-cut-functors -- natural_transforms
 
 # Arbitration (priority, VCG, safety pre-filter)
-cargo test -p roko-compose -- auction::tests
+cargo test -p roko-compose --features cross-cut-functors -- auction::tests
 
 # Individual functor tests
-cargo test -p roko-compose -- memory_functor
-cargo test -p roko-compose -- daimon_functor
-cargo test -p roko-compose -- dreams_functor
-cargo test -p roko-compose -- safety_functor
+cargo test -p roko-compose --features cross-cut-functors -- memory_functor
+cargo test -p roko-compose --features cross-cut-functors -- daimon_functor
+cargo test -p roko-compose --features cross-cut-functors -- dreams_functor
+cargo test -p roko-compose --features cross-cut-functors -- safety_functor
 
-# Full workspace (includes graph dispatch integration)
-cargo test --workspace
+# The somatic retrieval the daimon functor reads
+cargo test -p roko-daimon --features cross-cut-functors -- somatic_ta
 ```
 
 ### 13.2 Key Assertions

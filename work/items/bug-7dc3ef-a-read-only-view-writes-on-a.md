@@ -9,12 +9,16 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-11-13
-updated = 2026-11-13
-last_verified = 2026-11-13
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 guide-v8's read-only check of roko-item10a on a clone"
 discovered_from = "agent:guide-v8 (round v8)"
-anchors = ["crates/roko-cli/src/main.rs"]
+anchors = ["crates/roko-cli/src/main.rs::init_tracing"]
 links = { depends_on = [], blocks = [], related = ["bug-399240", "bug-62760a"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_read_only_view_creates_no_day_log_file' crates/roko-cli/ && cargo test -p roko-cli a_read_only_view_creates_no_day_log_file"
 +++
 
 ## Problem
@@ -41,3 +45,5 @@ or not at all. Check with a snapshot of a fresh workspace copy.
 ## Done when
 
 A view run on a workspace without the day's log file leaves it without one.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. init_tracing (main.rs:1282) builds rolling::daily for every command at main.rs:1329, so the day's .roko/roko.log.<date> is created at startup; it also creates a missing .roko directory first (main.rs:1324-1326), which a view on a workspace without .roko would write too.

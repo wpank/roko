@@ -7,6 +7,9 @@
 //! editor's save refuse it on ([`PlanDiagnostics::blocking`]), naming each.
 //! A run checks its plans before it loads them, so this refusal is the
 //! last line, for a caller that did not, or a plan changed since.
+//! [`load_plans`] checks each plan of a set as `plan validate` checks the
+//! set: a task may read a file that a plan of the set it depends on
+//! (`depends_on_plan`) writes, since the set runs that plan first.
 //!
 //! The one exception is the one-task plan `roko run "<prompt>"` writes from a
 //! request, in its run's directory (`.roko/runs/<run>/`), which no person
@@ -31,8 +34,10 @@ use anyhow::{Context, Result, bail};
 use roko_fs::RokoLayout;
 use tracing::info;
 
+use crate::orchestrator::plan_discovery::PlanDir;
+use crate::plan_policy::PlanOutputs;
 use crate::plan_rules::{self as rules, Layer};
-use crate::plan_validate::{Diagnostic, Severity, validate_plan_text};
+use crate::plan_validate::{Diagnostic, Severity, collect_plan_output_paths, validate_plan_text};
 use crate::task_parser::TasksFile;
 
 /// A loaded plan ready for execution.
@@ -73,6 +78,12 @@ pub fn load_plan_lenient(dir: &Path) -> Option<Plan> {
 /// running (for a request's plan, see `refuses_a_request`). A finding
 /// that does not block is logged, and the plan loads.
 pub fn load_plan(dir: &Path) -> Result<Plan> {
+    load_plan_of_set(dir, &PlanOutputs::new())
+}
+
+/// [`load_plan`] for a plan of a set whose plans write `plan_outputs`
+/// ([`collect_plan_output_paths`]), which the plan is checked with.
+fn load_plan_of_set(dir: &Path, plan_outputs: &PlanOutputs) -> Result<Plan> {
     let tasks_path = dir.join("tasks.toml");
     let content = match std::fs::read_to_string(&tasks_path) {
         Ok(c) => c,
@@ -93,7 +104,7 @@ pub fn load_plan(dir: &Path) -> Result<Plan> {
         .unwrap_or_else(|| "unnamed".to_string());
 
     let workdir = find_workspace_root(dir);
-    let findings = validate_plan_text(dir, &content, None, workdir.as_deref());
+    let findings = validate_plan_text(dir, &content, None, workdir.as_deref(), plan_outputs);
     let request = workdir.as_deref().is_some_and(|workdir| {
         dir.parent() == Some(RokoLayout::for_project(workdir).runs_dir().as_path())
     });
@@ -152,6 +163,8 @@ fn refuses_a_request(finding: &Diagnostic) -> bool {
 ///   [`find_plan_dirs`](crate::orchestrator::plan_discovery::find_plan_dirs)
 ///   discovers — the same plan directories `roko plan list` shows, including
 ///   nested plan sets and excluding `archive/`, `_meta/` and dot-directories.
+///   Each is checked with what the set's plans write, as `plan run`'s
+///   preflight checks the set.
 /// - Never scans `.md` files or modifies anything on disk.
 pub fn load_plans(dir: &Path) -> Result<Vec<Plan>> {
     // Case 1: dir itself is a plan (try reading tasks.toml directly)
@@ -164,11 +177,19 @@ pub fn load_plans(dir: &Path) -> Result<Vec<Plan>> {
     }
 
     // Case 2: a plan set. Plans with only a `plan.md` are not runnable yet.
-    let plan_dirs = crate::orchestrator::plan_discovery::find_plan_dirs(dir)
-        .with_context(|| format!("cannot discover plans in {}", dir.display()))?;
+    let plan_dirs: Vec<PlanDir> = crate::orchestrator::plan_discovery::find_plan_dirs(dir)
+        .with_context(|| format!("cannot discover plans in {}", dir.display()))?
+        .into_iter()
+        .filter(PlanDir::has_tasks)
+        .collect();
+    let tasks_files: Vec<PathBuf> = plan_dirs
+        .iter()
+        .map(|plan_dir| plan_dir.dir.join("tasks.toml"))
+        .collect();
+    let plan_outputs = collect_plan_output_paths(&tasks_files);
     let mut plans = Vec::new();
-    for plan_dir in plan_dirs.iter().filter(|plan_dir| plan_dir.has_tasks()) {
-        match load_plan(&plan_dir.dir) {
+    for plan_dir in &plan_dirs {
+        match load_plan_of_set(&plan_dir.dir, &plan_outputs) {
             Ok(plan) => plans.push(plan),
             Err(e) => {
                 tracing::warn!(dir = %plan_dir.dir.display(), err = %e, "skipping plan with parse error");
@@ -950,6 +971,74 @@ command = "test -d crates"
         assert!(!error.contains("PLAN_036"), "{error}");
     }
 
+    /// gap-4f0538: plan `b` of a set reads `b-input.md`, which plan `a`, the
+    /// plan `b` depends on (`depends_on_plan`), writes, so the set runs `a`
+    /// first. The set passes what `plan run`'s preflight refuses on (its
+    /// validation as a refusal reads it) and loads both plans. `b` loaded on
+    /// its own is still refused: nothing it waits for writes the file.
+    #[test]
+    fn a_read_prerequisite_another_plan_creates_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".roko")).unwrap();
+        let plans = tmp.path().join("plans");
+        write_tasks_toml(
+            &plans.join("a"),
+            r#"
+[meta]
+plan = "a"
+
+[[task]]
+id = "T1"
+title = "Write the input"
+role = "implementer"
+files = ["b-input.md"]
+
+[[task.verify]]
+phase = "test"
+command = "test -f b-input.md"
+"#,
+        );
+        write_tasks_toml(
+            &plans.join("b"),
+            r#"
+[meta]
+plan = "b"
+
+[[task]]
+id = "T1"
+title = "Summarize the input"
+role = "implementer"
+files = ["b-summary.md"]
+depends_on_plan = ["a"]
+
+[task.context]
+read_files = [{ path = "b-input.md", why = "plan a writes it" }]
+
+[[task.verify]]
+phase = "test"
+command = "test -f b-summary.md"
+"#,
+        );
+
+        let refusal =
+            crate::plan_validate::validate_plans_dir_with_workdir(&plans, None, Some(tmp.path()))
+                .unwrap()
+                .as_refusal();
+        assert_eq!(refusal.totals.errors, 0, "{refusal:#?}");
+        let loaded: Vec<String> = load_plans(&plans)
+            .unwrap()
+            .into_iter()
+            .map(|plan| plan.id)
+            .collect();
+        assert_eq!(loaded, ["a", "b"]);
+
+        let error = format!("{:#}", load_plan(&plans.join("b")).unwrap_err());
+        assert!(
+            error.contains("\n  - PLAN_CONTEXT_MISSING [T1]: declared context file `b-input.md`"),
+            "{error}"
+        );
+    }
+
     /// gap-a8d786: two tasks that can run together and write the same file
     /// earn `PLAN_CONCURRENT_OVERLAP`, but the plan still loads: the engine
     /// runs such tasks one after the other.
@@ -992,6 +1081,8 @@ command = "grep -q '///' src/parser.rs"
             tmp.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
         assert!(
             issues

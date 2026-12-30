@@ -307,7 +307,7 @@ pub struct PolicyOutputs {
 
 | Trait | L0 Runtime | L1 Framework | L2 Scaffold | L3 Harness | L4 Orchestration |
 |---|---|---|---|---|---|
-| Score | -- | ToolRelevanceScorer | RelevanceScorer, RecencyScorer | -- | -- |
+| Score | -- | -- | RelevanceScorer, RecencyScorer | -- | -- |
 | Verify | -- | -- | -- | CompileGate, TestGate, etc. | -- |
 | Route | -- | CascadeRouter, LinUCBRouter | -- | -- | -- |
 | Compose | -- | -- | SystemPromptBuilder, ContextComposer | -- | PlanComposer |

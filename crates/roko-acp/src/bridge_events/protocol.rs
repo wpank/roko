@@ -34,16 +34,11 @@ pub enum BridgeEventsError {
     /// Prompt content is not supported by the selected model/dispatch path.
     #[error("unsupported ACP prompt content: {0}")]
     UnsupportedPromptContent(String),
-    /// The persisted ACP session cost budget has been exhausted.
-    #[error(
-        "ACP session budget exceeded: spent ${accumulated_cost_usd:.6} of ${cost_budget_usd:.6} USD"
-    )]
-    BudgetExceeded {
-        /// Configured session ceiling in USD.
-        cost_budget_usd: f64,
-        /// Persisted spend accumulated by completed efficiency events.
-        accumulated_cost_usd: f64,
-    },
+    /// The session's spend reached `[budget] max_session_usd`, or the
+    /// workspace's day reached `[budget] max_daily_usd`, or one of them is
+    /// unknown: the prompt is refused before its model is called.
+    #[error("{0}")]
+    SpendCeiling(roko_learn::spend_ceilings::SpendStop),
 }
 
 impl BridgeEventsError {
@@ -60,14 +55,18 @@ impl BridgeEventsError {
             Self::TaskJoin(e) => Some((INTERNAL_ERROR, format!("task failed: {e}"))),
             Self::Pipeline(e) => Some((INTERNAL_ERROR, format!("pipeline error: {e}"))),
             Self::UnsupportedPromptContent(message) => Some((INVALID_PARAMS, message.clone())),
-            Self::BudgetExceeded {
-                cost_budget_usd,
-                accumulated_cost_usd,
-            } => Some((
+            Self::SpendCeiling(stop) => Some((
                 SESSION_BUDGET_EXCEEDED,
-                format!(
-                    "ACP session budget exceeded: spent ${accumulated_cost_usd:.6} of ${cost_budget_usd:.6} USD; increase budget.max_plan_usd or start an unlimited session"
-                ),
+                match stop {
+                    roko_learn::spend_ceilings::SpendStop::SessionSpent { .. } => format!(
+                        "{stop}; raise {} in roko.toml, or start a new session",
+                        stop.key()
+                    ),
+                    stop if stop.is_spent() => {
+                        format!("{stop}; raise {} in roko.toml", stop.key())
+                    }
+                    stop => stop.to_string(),
+                },
             )),
         }
     }

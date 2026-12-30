@@ -1,5 +1,23 @@
+//! Adapter for the Cursor CLI, `agent acp`, which roko speaks ACP to over
+//! stdio ([`CursorCliAgent`]).
+//!
+//! # A contract
+//!
+//! The CLI runs its own tools, its shell, file edits and web tools, under
+//! `--force`, which approves every command, and the MCP servers of the
+//! user's own Cursor configuration under `--approve-mcps`. roko gives it
+//! nothing that holds those tools to a run's contract: ACP's `session/new`
+//! takes no tool list, and the CLI's own permission rules and sandbox
+//! (`.cursor/cli.json`, `--sandbox`) are not mapped. So a contract that
+//! restricts the agent at all is refused before the CLI starts
+//! ([`crate::provider::contract_support`]), and failover moves the task to a
+//! provider that can enforce it. Only the plugin tools roko serves it
+//! (`local_tool_mcp_servers`) are held to the contract, by roko's own
+//! bridge.
+
 use crate::Agent;
 use crate::cursor_cli_agent::CursorCliAgent;
+use crate::provider::contract_support::refuse_unenforced_contract;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
@@ -25,6 +43,8 @@ impl ProviderAdapter for CursorCliAdapter {
         if provider.kind != self.kind() {
             return Err(AgentCreationError::InvalidKind(provider.kind));
         }
+        // The CLI is held to no contract restriction (see the module doc).
+        refuse_unenforced_contract(self, provider, model, options)?;
 
         let command = provider
             .command
@@ -218,5 +238,82 @@ for line in sys.stdin:
         let agent = adapter.create_agent(&provider, &model, &options);
         assert!(agent.is_ok());
         assert_eq!(agent.unwrap().name(), "default-cmd");
+    }
+
+    /// The Cursor CLI runs its own tools under `--force`, and the MCP
+    /// servers of the user's Cursor configuration under `--approve-mcps`;
+    /// nothing roko passes it holds the agent to a contract. So a contract
+    /// that forbids tools, names the only ones a role may call, or keeps its
+    /// role off the network is refused, naming what it restricts, before the
+    /// CLI starts, and one that restricts nothing runs as before.
+    #[test]
+    fn cursor_cli_adapter_refuses_a_contract_it_cannot_enforce() {
+        use crate::provider::ContractRestriction;
+        use crate::safety::contract::{AgentContract, GovernanceRule};
+
+        let tmp = tempdir().expect("tempdir");
+        let script = tmp.path().join("mock-agent.sh");
+        write_script(&script, &mock_script_body());
+        let provider = ProviderConfig {
+            kind: ProviderKind::CursorCli,
+            command: Some(script.display().to_string()),
+            ..ProviderConfig::default()
+        };
+        let build = |contract: AgentContract| {
+            let options = AgentOptions {
+                agent_contract: Some(contract),
+                ..Default::default()
+            };
+            CursorCliAdapter.create_agent(&provider, &cursor_cli_model(), &options)
+        };
+        let researcher = AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        };
+        let forbids_bash = AgentContract {
+            governance: vec![GovernanceRule::ForbiddenTools(vec!["bash".to_string()])],
+            ..researcher.clone()
+        };
+        for (contract, wanted) in [
+            (
+                forbids_bash,
+                ContractRestriction::ForbiddenTools(vec!["bash".to_string()]),
+            ),
+            (
+                AgentContract::load_for_role("implementer").expect("bundled contract"),
+                ContractRestriction::ForbiddenTools(vec![
+                    "web_fetch".to_string(),
+                    "web_search".to_string(),
+                ]),
+            ),
+            (
+                AgentContract::load_for_role("auto-fixer").expect("bundled contract"),
+                ContractRestriction::NoNetwork,
+            ),
+        ] {
+            match build(contract) {
+                Err(error @ AgentCreationError::ContractUnenforceable { .. }) => {
+                    let AgentCreationError::ContractUnenforceable {
+                        provider,
+                        restriction,
+                        ..
+                    } = &error
+                    else {
+                        unreachable!()
+                    };
+                    assert_eq!(*provider, ProviderKind::CursorCli);
+                    assert_eq!(*restriction, wanted);
+                    assert!(error.to_string().contains("CursorCli"), "{error}");
+                }
+                other => panic!(
+                    "a contract Cursor cannot enforce was taken: {:?}",
+                    other.err()
+                ),
+            }
+        }
+        assert!(
+            build(researcher).is_ok(),
+            "a contract that restricts nothing runs"
+        );
     }
 }

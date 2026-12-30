@@ -27,21 +27,20 @@
     clippy::unnecessary_literal_bound
 )]
 
-pub mod error;
-
 pub mod attention;
+#[cfg(feature = "cross-cut-functors")]
 pub mod auction;
 pub mod budget;
-pub mod budget_predictor;
 pub mod context_assembler;
 pub mod conventions;
-pub mod cost_attribution;
 #[cfg(feature = "cross-cut-functors")]
 pub mod cross_cut;
 #[cfg(feature = "cross-cut-functors")]
 pub mod daimon_functor;
 #[cfg(feature = "cross-cut-functors")]
 pub mod dreams_functor;
+#[cfg(feature = "cross-cut-functors")]
+pub mod error;
 pub mod foraging;
 pub mod gate_feedback;
 #[cfg(feature = "cross-cut-functors")]
@@ -61,26 +60,24 @@ pub mod token_counter;
 pub use attention::{
     ModelAttentionCurves, PositionAttentionModel, dynamic_placement, placement_adjusted_score,
 };
-pub use auction::{
-    ArbitrationMechanism, CrossCutArbitrationResult, CrossCutDecisionKind, CrossCutId,
-    CrossCutRecommendation, resolve_by_priority, resolve_by_vcg,
-};
 #[cfg(feature = "cross-cut-functors")]
-pub use auction::{CrossCutArbitration, CrossCutArbitrator};
+pub use auction::{
+    ArbitrationMechanism, CrossCutArbitration, CrossCutArbitrationResult, CrossCutArbitrator,
+    CrossCutDecisionKind, CrossCutId, CrossCutRecommendation, resolve_by_priority, resolve_by_vcg,
+};
 pub use budget::{
     AdjustedBudget, Complexity, PromptBudget, REFERENCE_CONTEXT_WINDOW_TOKENS, adaptive_budget_for,
     adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
 };
-pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
 pub use context_assembler::{ContextAssembler, ContextChunk, ContextSource, PadState, TaskInput};
 pub use conventions::{ProjectConventions, detect_conventions};
-pub use cost_attribution::{CostAttribution, SectionCost};
 #[cfg(feature = "cross-cut-functors")]
 pub use cross_cut::{CrossCutContext, CrossCutFunctor, CrossCutResult, EnrichedCell, LoopStep};
 #[cfg(feature = "cross-cut-functors")]
 pub use daimon_functor::{DaimonFunctor, PROSPECT_ALPHA, PROSPECT_LAMBDA, prospect_value};
 #[cfg(feature = "cross-cut-functors")]
 pub use dreams_functor::{DreamConsumptionReport, DreamOutputConsumer, DreamsFunctor};
+#[cfg(feature = "cross-cut-functors")]
 pub use error::ComposeError;
 pub use foraging::{
     MultiPatchForager, RetrievalSignal, SourceForagingProfile, estimate_context_sufficiency,

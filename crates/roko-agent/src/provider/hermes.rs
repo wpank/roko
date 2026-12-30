@@ -1,6 +1,23 @@
+//! Adapter for the Hermes agent runtime, on its three transports.
+//!
+//! # A contract
+//!
+//! Hermes runs its own agent loop and tools (its terminal, file, web and
+//! browser toolsets, its skills and memory, the MCP servers of its own
+//! configuration) on every transport. Its HTTP gateway and an ACP session
+//! take their toolsets from Hermes' own configuration, never from the
+//! client, and the one-shot CLI's `--toolsets`, which could narrow them, is
+//! not mapped. So roko holds a Hermes agent to no contract restriction, and
+//! a contract that restricts the agent at all is refused before Hermes
+//! starts ([`crate::provider::contract_support`]); failover moves the task
+//! to a provider that can enforce it. Only the plugin tools roko serves an
+//! ACP session (`local_tool_mcp_servers`) are held to the contract, by
+//! roko's own bridge.
+
 use crate::Agent;
 use crate::hermes::{HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesHttpAgent};
 use crate::hermes::{HermesFlavor, HermesOneShotAgent, HermesOneShotConfig};
+use crate::provider::contract_support::refuse_unenforced_contract;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
@@ -34,6 +51,9 @@ impl ProviderAdapter for HermesProviderAdapter {
         if provider.kind != self.kind() {
             return Err(AgentCreationError::InvalidKind(provider.kind));
         }
+        // No transport is held to a contract restriction (see the module
+        // doc).
+        refuse_unenforced_contract(self, provider, model, options)?;
 
         let timeout_ms = options.effective_timeout_ms(provider.timeout_ms);
         let timeout = Duration::from_millis(timeout_ms);
@@ -99,6 +119,9 @@ impl ProviderAdapter for HermesProviderAdapter {
                 };
                 let config = HermesOneShotConfig {
                     binary: binary.to_string(),
+                    // Hermes' tools act where the CLI starts: the run's
+                    // directory, as the ACP session's (bug-cc24e9).
+                    cwd: working_dir,
                     flavor: HermesFlavor::ChatQuiet,
                     model_override: if model.slug.is_empty() {
                         None
@@ -210,6 +233,52 @@ mod tests {
         assert_eq!(agent.backend_id(), "hermes-oneshot");
     }
 
+    /// bug-cc24e9: Hermes runs its own terminal and file tools wherever its
+    /// one-shot CLI starts, so the CLI starts in the attempt's working
+    /// directory, not roko's. A stand-in `hermes`, never the real one,
+    /// prints where it runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hermes_oneshot_runs_in_the_attempts_working_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = tempfile::tempdir().expect("tempdir");
+        let script = bin.path().join("hermes");
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null\npwd -P\n").expect("write stand-in");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stand-in");
+        let attempt = tempfile::tempdir().expect("tempdir");
+        let provider = ProviderConfig {
+            kind: ProviderKind::Hermes,
+            command: Some(script.to_string_lossy().into_owned()),
+            timeout_ms: Some(10_000),
+            ..ProviderConfig::default()
+        };
+        let model = ModelProfile {
+            provider: "hermes".to_string(),
+            slug: "hermes-3-llama-70b".to_string(),
+            ..Default::default()
+        };
+        let options = AgentOptions {
+            working_dir: Some(attempt.path().to_path_buf()),
+            ..Default::default()
+        };
+        let agent = HermesProviderAdapter
+            .create_agent(&provider, &model, &options)
+            .expect("create hermes oneshot agent");
+        assert_eq!(agent.backend_id(), "hermes-oneshot");
+
+        let input = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("where are you?"))
+            .build();
+        let result = agent.run(&input, &roko_core::Context::now()).await;
+
+        let output = result.output.body.as_text().unwrap_or_default().trim();
+        assert!(result.success, "{output}");
+        let attempt_dir = std::fs::canonicalize(attempt.path()).expect("canonical attempt dir");
+        assert_eq!(std::path::Path::new(output), attempt_dir, "{output}");
+    }
+
     #[test]
     fn hermes_adapter_selects_acp_when_args_contain_acp() {
         let provider = ProviderConfig {
@@ -265,5 +334,83 @@ mod tests {
         let options = AgentOptions::default();
         let result = HermesProviderAdapter.create_agent(&provider, &model, &options);
         assert!(result.is_err());
+    }
+
+    /// Hermes runs its own agent loop and tools on every transport: the HTTP
+    /// gateway and an ACP session take their toolsets from Hermes' own
+    /// configuration, and the one-shot CLI is given none by roko. So under a
+    /// contract that forbids tools or keeps its role off the network each
+    /// transport is refused, naming the restriction, and a contract that
+    /// restricts nothing is built as before.
+    #[test]
+    fn hermes_adapter_refuses_a_contract_it_cannot_enforce() {
+        use crate::provider::ContractRestriction;
+        use crate::safety::contract::AgentContract;
+
+        let hermes = ProviderConfig {
+            kind: ProviderKind::Hermes,
+            command: Some("hermes".to_string()),
+            timeout_ms: Some(5_000),
+            ..ProviderConfig::default()
+        };
+        let transports = [
+            ProviderConfig {
+                command: None,
+                base_url: Some("http://localhost:8642".to_string()),
+                ..hermes.clone()
+            },
+            ProviderConfig {
+                args: Some(vec!["acp".to_string()]),
+                ..hermes.clone()
+            },
+            hermes,
+        ];
+        let model = ModelProfile {
+            provider: "hermes".to_string(),
+            slug: "hermes-3-llama-70b".to_string(),
+            ..Default::default()
+        };
+        let options = |contract: AgentContract| AgentOptions {
+            agent_contract: Some(contract),
+            ..Default::default()
+        };
+        let implementer = AgentContract::load_for_role("implementer").expect("contract");
+        let auto_fixer = AgentContract::load_for_role("auto-fixer").expect("contract");
+        let researcher = AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        };
+        for provider in &transports {
+            let refused =
+                HermesProviderAdapter.create_agent(provider, &model, &options(implementer.clone()));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(AgentCreationError::ContractUnenforceable {
+                        provider: ProviderKind::Hermes,
+                        restriction: ContractRestriction::ForbiddenTools(tools),
+                        ..
+                    }) if tools == &["web_fetch", "web_search"]
+                ),
+                "{provider:?}: {:?}",
+                refused.err()
+            );
+            let refused =
+                HermesProviderAdapter.create_agent(provider, &model, &options(auto_fixer.clone()));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(AgentCreationError::ContractUnenforceable {
+                        restriction: ContractRestriction::NoNetwork,
+                        ..
+                    })
+                ),
+                "{provider:?}: {:?}",
+                refused.err()
+            );
+            let built =
+                HermesProviderAdapter.create_agent(provider, &model, &options(researcher.clone()));
+            assert!(built.is_ok(), "{provider:?}: {:?}", built.err());
+        }
     }
 }

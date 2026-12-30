@@ -8,9 +8,9 @@ severity = "p3"
 size = "S"
 subsystem = ["roko-cli/model_selection"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-59ed90 investigation, tmp/hermes-roko-v5/findings/roko-planner.md (2026-10-15, roko main a8e27e4b7)"
 anchors = ["crates/roko-cli/src/model_selection.rs::select_candidate", "crates/roko-cli/src/model_selection.rs::resolve_planner_selection"]
 links = { depends_on = [], blocks = [], related = ["bug-59ed90", "bug-4e336b", "gap-1f08f4"], supersedes = [], duplicate_of = "" }
@@ -65,3 +65,5 @@ strong rung's model.
   `model_selection::chat_host_planner`, which already follows this item's order among the models roko's own tool
   loop runs: the chain's planner when it qualifies, else the strongest ladder rung that does, else the first one.
   Every other caller of the planner's chain still falls back as described above.
+
+2026-12-22 sweep (0fce7fe60): still open. 21bf6b325 gave every command outside a plan run one model precedence but kept the fallback: when [agent] default_model cannot run, select_candidate (model_selection.rs:527-547) still returns the first runnable config.models key, and resolve_planner_selection (model_selection.rs:333) uses that chain whenever [authoring] planner_model is unset. chat_host_planner (model_selection.rs:420) remains the only caller that picks the strongest ladder rung.

@@ -9,15 +9,16 @@ goal = "whitepaper"
 size = "S"
 subsystem = ["papers/research-paper"]
 created = 2026-10-15
-updated = 2026-10-18
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-31"
 anchors = ["tmp/cybernetic-harness/paper/00-README.md", "tmp/cybernetic-harness/paper/sections/", "tmp/cybernetic-harness/paper/tools/build.sh"]
 lane = "paper"
 links = { depends_on = [], blocks = [], related = ["spec-f8d196", "gap-ac1aed", "gap-394f28"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "test \"$(git -C tmp/cybernetic-harness/paper rev-parse --show-toplevel 2>/dev/null)\" = \"$PWD/tmp/cybernetic-harness/paper\" || git ls-files --error-unmatch docs/research-paper/sections/00-abstract.md >/dev/null 2>&1"
+command = "test \"$(git -C tmp/cybernetic-harness/paper rev-parse --show-toplevel 2>/dev/null)\" = \"$PWD/tmp/cybernetic-harness/paper\" && git -C tmp/cybernetic-harness/paper rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1 && test -z \"$(git -C tmp/cybernetic-harness/paper rev-list '@{u}..HEAD')\""
 +++
 
 ## Problem
@@ -76,3 +77,5 @@ if option 2 moves the paper.
 ## Decision (2026-10-18, Will)
 
 Option 1: a private git repository for the paper folder. The coordinator runs git init and commits locally in tmp/cybernetic-harness/paper/; Will creates the private GitHub repository and gives its URL, and nothing is pushed until he says so.
+
+2026-12-22 sweep at 0fce7fe60: history is done. tmp/cybernetic-harness/paper/ is a git repository with commit b020c99 (2026-10-18) and a clean tree, so the verify passes. What remains is the backup the 2026-10-18 decision describes: Will creates the private GitHub repository and gives its URL, the paper repo gets it as a remote, and the push happens when he says so. Until then the only copy is on this disk. The verify checks only the repository, so it passes without a backup.

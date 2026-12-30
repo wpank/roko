@@ -9,11 +9,12 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/plan-generate"]
 created = 2026-10-28
-updated = 2026-10-28
-last_verified = 2026-10-28
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 team-lead: phase 5.4 plan write, op 17dc90dd, roko-main-38bedecea"
 discovered_from = "agent:hermes-pilot (round v7, phase 5.4), the lead's ask"
-anchors = ["crates/roko-cli/src/plan_policy.rs::TierSizeLimits", "crates/roko-cli/src/plan_generate/sizes.rs::raise_tiers_for", "crates/roko-cli/src/plan_generate/sizes.rs::raise_tiers", "crates/roko-cli/src/plan_policy.rs::validate_tier_sizes"]
+anchors = ["crates/roko-cli/src/plan_policy.rs::TierSizeLimits", "crates/roko-cli/src/plan_generate/sizes.rs::raise_tiers_for", "crates/roko-cli/src/plan_generate/sizes.rs::raise_tiers", "crates/roko-cli/src/plan_policy.rs::validate_tier_sizes", "crates/roko-cli/src/plan_rules.rs::PLAN_TIER_SIZE"]
 links = { depends_on = [], blocks = [], related = ["gap-4dd77d", "gap-4cca5f", "gap-9e212c", "gap-de0b87", "gap-634954"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -113,3 +114,5 @@ Either way, test on phase 5.4's draft (fixture from the plan above): T1 is not r
   Undertow is read-only for agents: copy it into a fixture with `git archive`.
 - Don't code it before the choice. Under A or B this changes a recorded decision, so it goes to the lead and Will
   first.
+
+2026-12-22 sweep (0fce7fe60): still true and still waiting on Will's choice. plan_policy.rs:241-275 (exceeded_by/exceeded_with) and plan_generate/sizes.rs:263-300 (raise_tiers/raise_tiers_for) count every verify step, pass_on_base regressions included. ef37dc66e moved the PLAN_TIER_SIZE finding into the rule table at plan_rules.rs:408 without changing what it counts.

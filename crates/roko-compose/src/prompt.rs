@@ -524,22 +524,6 @@ impl CompositionManifest {
     pub fn from_tag_value(value: &str) -> Option<Self> {
         serde_json::from_str(value).ok()
     }
-
-    /// Included sections in the shape expected by [`crate::CostAttribution`].
-    #[must_use]
-    pub fn included_for_cost_attribution(&self) -> Vec<(String, String, AttentionBidder, usize)> {
-        self.included
-            .iter()
-            .map(|section| {
-                (
-                    section.section_id.clone(),
-                    section.name.clone(),
-                    section.bidder,
-                    section.estimated_tokens,
-                )
-            })
-            .collect()
-    }
 }
 
 /// Included section metadata for composition learning and attribution.
@@ -1616,7 +1600,28 @@ fn render_sections(kept: &[(PromptSection, &Signal)], headers: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roko_std::NoOpScorer;
+
+    /// A scorer that rates every section neutral, so only priority and
+    /// placement decide what the composer keeps.
+    struct NeutralScorer;
+
+    impl roko_core::Cell for NeutralScorer {
+        fn cell_id(&self) -> &str {
+            "neutral-scorer-test"
+        }
+        fn cell_name(&self) -> &str {
+            "NeutralScorer"
+        }
+        fn protocols(&self) -> Vec<roko_core::ProtocolId> {
+            vec![roko_core::ProtocolId::Score]
+        }
+    }
+
+    impl roko_core::traits::Score for NeutralScorer {
+        fn score(&self, _signal: &Signal, _ctx: &Context) -> Score {
+            Score::NEUTRAL
+        }
+    }
 
     fn section(name: &str, content: &str, pri: SectionPriority) -> Signal {
         PromptSection::new(name, content)
@@ -1673,7 +1678,7 @@ mod tests {
             .compose(
                 &sections,
                 &Budget::unlimited(),
-                &NoOpScorer,
+                &NeutralScorer,
                 &Context::at(0),
             )
             .unwrap();
@@ -1693,7 +1698,12 @@ mod tests {
             section("drop", &"word ".repeat(100), SectionPriority::Low),
         ];
         let out = composer
-            .compose(&sections, &Budget::tokens(20), &NoOpScorer, &Context::at(0))
+            .compose(
+                &sections,
+                &Budget::tokens(20),
+                &NeutralScorer,
+                &Context::at(0),
+            )
             .unwrap();
         let text = out.body.as_text().unwrap();
         assert!(text.contains("small important"));
@@ -1721,7 +1731,12 @@ mod tests {
                 .unwrap(),
         ];
         let out = composer
-            .compose(&sections, &Budget::tokens(12), &NoOpScorer, &Context::at(0))
+            .compose(
+                &sections,
+                &Budget::tokens(12),
+                &NeutralScorer,
+                &Context::at(0),
+            )
             .unwrap();
         let text = out.body.as_text().unwrap();
         assert!(text.contains("relevant symbol context") || text.contains("more symbol context"));
@@ -1782,7 +1797,7 @@ mod tests {
             .with_attr("roko.daimon.arousal", "0.8")
             .with_attr("roko.daimon.dominance", "-0.4");
         let out = composer
-            .compose(&sections, &Budget::tokens(16), &NoOpScorer, &ctx)
+            .compose(&sections, &Budget::tokens(16), &NeutralScorer, &ctx)
             .unwrap();
 
         assert_ne!(out.tag("highest_payment_section"), Some("none"));
@@ -1822,7 +1837,12 @@ mod tests {
         ];
 
         let out = composer
-            .compose(&sections, &Budget::tokens(24), &NoOpScorer, &Context::at(0))
+            .compose(
+                &sections,
+                &Budget::tokens(24),
+                &NeutralScorer,
+                &Context::at(0),
+            )
             .unwrap();
         let manifest = CompositionManifest::from_tag_value(
             out.tag(COMPOSITION_MANIFEST_TAG)
@@ -1908,7 +1928,7 @@ mod tests {
             .compose(
                 &sections,
                 &Budget::tokens(2_000),
-                &NoOpScorer,
+                &NeutralScorer,
                 &Context::at(0),
             )
             .unwrap();
@@ -1970,7 +1990,12 @@ mod tests {
                 .without_headers()
                 .with_strategy(requested);
             let out = composer
-                .compose(&sections, &Budget::tokens(16), &NoOpScorer, &Context::at(0))
+                .compose(
+                    &sections,
+                    &Budget::tokens(16),
+                    &NeutralScorer,
+                    &Context::at(0),
+                )
                 .unwrap();
             let manifest =
                 CompositionManifest::from_tag_value(out.tag(COMPOSITION_MANIFEST_TAG).unwrap())
@@ -2009,7 +2034,12 @@ mod tests {
         ];
         // Budget that can only fit the role, not the fluff.
         let out = composer
-            .compose(&sections, &Budget::tokens(20), &NoOpScorer, &Context::at(0))
+            .compose(
+                &sections,
+                &Budget::tokens(20),
+                &NeutralScorer,
+                &Context::at(0),
+            )
             .unwrap();
         let text = out.body.as_text().unwrap();
         assert!(text.contains("you are an agent"));
@@ -2027,7 +2057,7 @@ mod tests {
         let result = composer.compose(
             &sections,
             &Budget::tokens(100),
-            &NoOpScorer,
+            &NeutralScorer,
             &Context::at(0),
         );
         assert!(result.is_err());
@@ -2058,7 +2088,7 @@ mod tests {
             .compose(
                 &[end_sig, start_sig, middle_sig],
                 &Budget::unlimited(),
-                &NoOpScorer,
+                &NeutralScorer,
                 &Context::at(0),
             )
             .unwrap();
@@ -2083,7 +2113,7 @@ mod tests {
             .compose(
                 &sections,
                 &Budget::unlimited(),
-                &NoOpScorer,
+                &NeutralScorer,
                 &Context::at(0),
             )
             .unwrap();
@@ -2123,7 +2153,7 @@ mod tests {
             .compose(
                 &[real_section, fake],
                 &Budget::unlimited(),
-                &NoOpScorer,
+                &NeutralScorer,
                 &Context::at(0),
             )
             .unwrap();
@@ -2153,7 +2183,7 @@ mod tests {
                     max_bytes: None,
                     max_wall_ms: None,
                 },
-                &NoOpScorer,
+                &NeutralScorer,
                 &Context::at(0),
             )
             .unwrap();
@@ -2193,7 +2223,12 @@ mod tests {
             .into_signal()
             .unwrap();
         let out = composer
-            .compose(&[sig], &Budget::unlimited(), &NoOpScorer, &Context::at(0))
+            .compose(
+                &[sig],
+                &Budget::unlimited(),
+                &NeutralScorer,
+                &Context::at(0),
+            )
             .unwrap();
         let text = out.body.as_text().unwrap();
         assert!(text.contains("[truncated"));
@@ -2229,7 +2264,7 @@ mod tests {
         let composer = PromptComposer::new().without_headers();
         let s = section("role", "agent here", SectionPriority::Critical);
         let out = composer
-            .compose(&[s], &Budget::unlimited(), &NoOpScorer, &Context::at(0))
+            .compose(&[s], &Budget::unlimited(), &NeutralScorer, &Context::at(0))
             .unwrap();
         let text = out.body.as_text().unwrap();
         assert!(!text.contains("---"));

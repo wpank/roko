@@ -8,16 +8,16 @@ severity = "p2"
 size = "L"
 subsystem = ["roko-cli/impact-analysis"]
 created = 2026-09-29
-updated = 2026-12-11
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/231-cross-crate-change-impact-scoping.md"
 anchors = ["crates/roko-cli/src/runner/impact_analysis.rs::analyze", "crates/roko-cli/src/graph_task_dispatch/verification.rs::GraphTaskDispatcher::settle_task_verification", "crates/roko-cli/src/dispatch/prompt_builder.rs::declared_impact_context", "crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-cli/src/graph_task_dispatch/verify_focus.rs", "crates/roko-cli/src/commands/impact.rs::cmd_impact"]
 goal = "core"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn graph_impact_gate_compiles_reverse_dependents' crates/roko-cli/ && cargo test -p roko-cli graph_impact_gate_compiles_reverse_dependents && ! grep -A1 -E '\"gates\\.impact_(timeout_ms|max_reverse_dependents|max_targets)\"' crates/roko-cli/src/graph_task_dispatch.rs | grep -q LEGACY_GATES"
+command = "grep -rqw 'fn graph_impact_gate_compiles_reverse_dependents' crates/roko-cli/ && ! grep -A1 -E '\"gates\\.impact_(timeout_ms|max_reverse_dependents|max_targets)\",' crates/roko-cli/src/graph_task_dispatch/inert_settings.rs | grep -q LEGACY_GATES && cargo test -p roko-cli graph_impact_gate_compiles_reverse_dependents"
 +++
 
 ## Problem
@@ -299,3 +299,5 @@ until after the engine-audit convergence work stabilizes the public API surface,
 work will both exercise and potentially reshape the impact-analysis boundaries.
 
 Checked 2026-10-27: 2026-10-26 sweep: graph_task_dispatch.rs was split into a module directory; graph_engine_inert_settings now lives in crates/roko-cli/src/graph_task_dispatch/inert_settings.rs (re-exported at graph_task_dispatch.rs:111), and the gates.impact_* LEGACY_GATES lines moved there too (now conditioned on `!focused`, since gap-1426e4 wired them into focused-mode verify scoping only). The item's verify second clause greps crates/roko-cli/src/graph_task_dispatch.rs directly, which no longer contains those lines at all; that clause currently still produces the correct (fail) overall result only because the first clause (the missing test) already fails the whole && chain, but it is fragile and should point at the new file.
+
+2026-12-22 sweep (0fce7fe60): still open. impact_analysis::analyze is called on the Graph path only in focused mode (graph_task_dispatch/verify_focus.rs:29), where it narrows authored cargo steps (gap-1426e4); outside that only runner/gate_dispatch.rs::run_gate_once (kept for its tests, gap-c42c8e) and roko impact call it. There is still no post-diff reverse-dependent compile in GraphTaskDispatcher::settle_task_verification (graph_task_dispatch/verification.rs:141), no graph_impact_gate_compiles_reverse_dependents test, and no pre-dispatch scope warning (check_declared_change_impact went with runner/preflight.rs in 4cd0e05cf). declared_impact_context (dispatch/prompt_builder.rs:386) still promises the post-diff analyzer in both its FAST and normal texts. The three gates.impact_* keys are still reported inert outside focused mode in graph_task_dispatch/inert_settings.rs:60-75. The verify's last clause greps crates/roko-cli/src/graph_task_dispatch.rs, which no longer mentions impact at all, so it passes vacuously; it should grep graph_task_dispatch/inert_settings.rs.

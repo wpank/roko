@@ -23,6 +23,10 @@
 //! [`RunState`] is the word every status route reports, with its result, its error and when it
 //! ended beside (find-98b6e4). The kinds differ only in what they hold beside it.
 //!
+//! A run that can be stopped (a plan run, a gated prompt run) holds a child of the server's
+//! cancel token, so the server's shutdown stops every one of them, and waits for the ones
+//! [`RunTable::runs_to_settle`] lists (ASYNC-01).
+//!
 //! [`RunStatus`]: crate::state::RunStatus
 //! [`RunState`]: crate::state::RunState
 
@@ -264,6 +268,25 @@ impl RunTable {
             }
             Run::Prompt(_) | Run::Operation(_) => !run.task().is_finished(),
         });
+    }
+
+    /// The ids of the runs a shutdown waits for (ASYNC-01): the plan runs and
+    /// gated prompt runs whose task has not ended. Their work runs on a
+    /// blocking thread until their cancel token, a child of the server's,
+    /// stops it, and the process cannot end while it goes on. An agent's chat
+    /// reply and an operation run on the server's runtime and end with it.
+    #[must_use]
+    pub fn runs_to_settle(&self) -> Vec<String> {
+        self.runs
+            .values()
+            .filter_map(|run| match run {
+                Run::Plan(plan) if !plan.handle.is_finished() => Some(plan.id.clone()),
+                Run::Prompt(prompt) if prompt.cancel.is_some() && !prompt.handle.is_finished() => {
+                    Some(prompt.id.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Take the run under `key` out of the table.

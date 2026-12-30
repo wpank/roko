@@ -79,9 +79,7 @@ impl JudgeOracle for AgentJudgeOracle {
 /// (`1. Root cause`), a range and a scale echo (`0.0-1.0`, `0 to 1`, the `10`
 /// of `out of 10`) are never the score. A line that names a scale other than
 /// 0–1 (`7/10`, `Score (0-10): 1`) holds no score, and a number outside
-/// `[0, 1]` is no score rather than a clamped one. roko-learn's
-/// `quality_judge::parse_score` keeps a copy of this rule: roko-learn does not
-/// depend on roko-gate.
+/// `[0, 1]` is no score rather than a clamped one.
 fn parse_judge_score(answer: &str) -> Option<f32> {
     answer
         .lines()

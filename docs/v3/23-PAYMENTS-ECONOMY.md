@@ -10,9 +10,8 @@
 > enforcement (`BudgetConfig` with six ceilings), five pricing tiers
 > (`PricingTier`), MPP session accounting, reputation tier resolution
 > (`pricing_tier_for()`), dashboard cost events (`BudgetAlert`),
-> `FeedPricingConfig` with per-request and session terms, inference gateway
-> `GatewayEventWriter` cost attribution, and per-agent lifetime cost
-> tracking are shipped. The VCG reputation auction math, three hiring
+> `FeedPricingConfig` with per-request and session terms, and per-agent
+> lifetime cost tracking are shipped. The VCG reputation auction math, three hiring
 > models, take-rate accounting, and fork-chain attribution are specified
 > but not yet integrated into the runtime. Blockchain settlement (x402
 > ERC-3009 signatures, on-chain escrow, KORAI token) is **deprecated** --
@@ -29,7 +28,6 @@
 | Append-only costs log | `crates/roko-learn/src/costs_log.rs` |
 | Feed pricing types | `crates/roko-core/src/feed.rs` |
 | Reputation pricing resolution | `crates/roko-chain/src/reputation_registry.rs` |
-| Gateway cost events | `crates/roko-agent/src/gateway_events.rs` |
 | Budget alert lens | `crates/roko-runtime/src/builtin_lenses_health.rs` |
 | Dashboard cost projection | `crates/roko-runtime/src/projection.rs` |
 | Runtime feedback records | `crates/roko-learn/src/runtime_feedback/records.rs` |
@@ -63,17 +61,35 @@ pub struct CostRecord {
     pub complexity_band: String,   // complexity band
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub cached_tokens: u64,        // 90% discount applied
+    pub cached_tokens: u64,        // prompt-cache reads
     pub cost_usd: f64,             // computed from tokens x price
     pub duration_ms: u64,
     pub success: bool,
     pub session_id: String,
+    pub cost_source: CostSource,   // where the usage came from: provider_usage, cli_usage, estimated, unknown
+    pub priced: Option<bool>,      // false: an unknown cost written as 0
+    pub api_equiv_usd: Option<f64>, // the tokens at the price snapshot's rates
+    pub price_snapshot_id: Option<String>,
+    pub priced_as: Option<String>, // the model whose rates estimated cost_usd (SL-02)
 }
 ```
 
 Each record captures the full attribution chain: which model, which provider, which
 agent role, which plan, which task, and which complexity band. This enables
 multi-dimensional cost analysis after the fact.
+
+**Unknown cost: one rule.** A call is priced at the provider's or CLI's own figure, else
+at the price snapshot's row for its model, else at its `[models.*]` rates, else at
+roko's built-in rates. A call on a model none of them prices is counted at the rates of
+the priciest model the snapshot knows (Fable's in the dated snapshots), so that every
+spend cap binds on it: `cost_usd` is then an estimate, `priced_as` names the model whose
+rates gave it, and `api_equiv_usd` stays null. A call that ran and reported no usage at
+all has nothing to price: `priced = false`, and every reader counts its cost as
+unknown, which refuses the next call under a plan, daily or session cap. One that failed
+before it reported any usage is counted as nothing spent (bug-8793bc, bug-c67afc). The
+plan-run, plan-writing and research paths follow it; chat's API turns, ACP and
+distillation, which price through `ModelCallService`, count an unpriced model as unknown
+(gap-b8291a).
 
 ### 1.2 In-Memory Costs Database
 
@@ -120,9 +136,9 @@ The log supports:
 > **Config section:** `[budget]` in `roko.toml`
 > **Cross-references:** [depth/23-payments/budget-enforcement.md](depth/23-payments/budget-enforcement.md)
 
-Budget enforcement prevents runaway spend. Six independent ceilings operate at
-different granularities. A ceiling of `0.0` means **unlimited** -- the runner
-does not enforce any cap for that dimension.
+Budget enforcement prevents runaway spend. Independent ceilings operate at
+different granularities. A ceiling of `0.0` means **unlimited** -- no cap is
+enforced for that dimension.
 
 ### 2.1 BudgetConfig
 
@@ -132,7 +148,8 @@ pub struct BudgetConfig {
     pub max_task_usd: f32,           // base per-task ceiling
     pub max_turn_usd: f32,           // per-turn ceiling
     pub max_task_retry_usd: f32,     // cumulative across all retries (default $5.00)
-    pub max_daily_usd: f32,          // per-calendar-day, across all plan runs
+    pub max_daily_usd: f32,          // per-calendar-day (UTC), across the workspace's runs and commands
+    pub max_session_usd: f32,        // per ACP or chat session
     pub prompt_token_budget: usize,  // token budget for prompt composition
     pub tier_multipliers: TaskBudgetMultipliers,
     pub max_agent_lifetime_usd: f32, // per-agent cumulative lifetime ceiling
@@ -163,15 +180,16 @@ flowchart TD
     style ALLOW fill:#5db8a3,color:#fff
 ```
 
-### 2.2 Six Budget Dimensions
+### 2.2 Budget Dimensions
 
 | Dimension | Config key | Default | Scope | Enforcement |
 |---|---|---|---|---|
-| **Plan** | `max_plan_usd` | 0.0 (unlimited) | One plan execution | Runner blocks dispatch when cumulative plan cost exceeds ceiling |
+| **Plan** | `max_plan_usd` | 0.0 (unlimited) | One plan execution, nothing else | Runner blocks dispatch when cumulative plan cost exceeds ceiling |
 | **Task** | `max_task_usd` | 0.0 (unlimited) | One task attempt | Multiplied by tier multiplier for effective limit |
 | **Turn** | `max_turn_usd` | 0.0 (unlimited) | One agent turn | Runner aborts turn if single-call cost exceeds ceiling |
-| **Task retry** | `max_task_retry_usd` | 5.0 | All attempts for one task | Suppresses retry, marks task failed with "cumulative cost cap exceeded" |
-| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC) | Reads costs log; blocks new dispatches when daily total reached |
+| **Task retry** | `max_task_retry_usd` | 5.0 | All attempts for one task, and inside each | No attempt starts once the task's spend reaches it; roko's tool loop makes no further model call once that spend, or it and one more call like the attempt's last, would pass it, and the attempt ends budget-exhausted, not retried. A Claude CLI attempt gets the smallest of the task's, the plan's and the day's remainders as its `--max-budget-usd` |
+| **Daily** | `max_daily_usd` | 0.0 (unlimited) | Calendar day (UTC), the workspace's runs and commands | Reads the costs log again, rotated archives included, before every model call of plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools and the per-agent sidecar; dream cycles and distillation are skipped quietly. A row of unknown cost (`priced = false`) or an unreadable log refuses (unknown spend) |
+| **Session** | `max_session_usd` | 0.0 (unlimited) | One ACP or chat session | Checked before each model call of the session; a call of unknown cost leaves its spend unknown, which refuses. A Claude CLI chat turn gets the smallest of the turn's, the session's and the day's remainders as its `--max-budget-usd` |
 | **Agent lifetime** | `max_agent_lifetime_usd` | 0.0 (unlimited) | Agent's cumulative history | Emits `AgentBudgetExhausted` event, drains agent |
 
 ### 2.3 Tier Multipliers
@@ -200,9 +218,13 @@ When the tier is unknown, it infers from the model name: haiku-class maps to
 
 ### 2.4 Ceiling Validation
 
-Negative, `NaN`, and `Inf` values are rejected at pre-flight validation
-(`event_loop::validate_budget_ceilings`). The runner refuses to start if any
-budget value is malformed.
+A negative, `NaN` or infinite ceiling is malformed: the session and daily
+ceilings then refuse every call, and a plan run's dispatch is refused with
+`... is not a ceiling`. The session and daily ceilings are one helper,
+roko-learn's `spend_ceilings`, which plan runs, chat, ACP, research, plan
+generation, the vision loop, roko serve and distillation ask before a model
+call; the per-agent sidecar, dream cycles and serve's provider probe neither
+write cost rows nor ask it yet (gap-48fca4).
 
 ### 2.5 Configuration Example
 
@@ -213,6 +235,7 @@ max_task_usd = 2.0
 max_turn_usd = 1.0
 max_task_retry_usd = 5.0
 max_daily_usd = 100.0
+max_session_usd = 10.0
 max_agent_lifetime_usd = 500.0
 prompt_token_budget = 10000
 
@@ -456,9 +479,10 @@ progressively less. The system rewards iteration.
 
 ## 5. Inference Gateway Cost Accounting
 
-> **Crate:** `roko-gateway`, deleted unused (find-a84e5a; its design is in [20-GATEWAY](20-GATEWAY.md)). A model
-> call `roko serve` makes through roko-agent's `ModelCallService` writes its cost event to `.roko/learn/gateway.jsonl`
-> through `GatewayEventWriter` (`crates/roko-agent/src/gateway_events.rs`).
+> **Crate:** `roko-gateway`, deleted unused (find-a84e5a; its design is in [20-GATEWAY](20-GATEWAY.md)). roko-agent's
+> `GatewayEventWriter`, which `roko serve` kept writing to `.roko/learn/gateway.jsonl` after the gateway went, is deleted
+> too: nothing read the file (ORPH-22). A model call `roko serve` makes through `ModelCallService` records its cost in
+> `.roko/learn/costs.jsonl` (bug-c1f6b8). This section describes the gateway's design.
 > **Cross-references:** [depth/20-gateway/03-cost-accounting.md](depth/20-gateway/03-cost-accounting.md)
 
 The inference gateway is the choke point where all LLM calls pass through. It
@@ -1158,7 +1182,6 @@ maintaining incentive compatibility.
 | PricingTier enum | **Shipped** | `roko-core/src/feed.rs` |
 | FeedPricingConfig | **Shipped** | `roko-core/src/feed.rs` |
 | Reputation tier resolution | **Shipped** | `roko-chain/src/reputation_registry.rs` |
-| Gateway cost events | **Shipped** | `roko-agent/src/gateway_events.rs` |
 | Budget alerts (heartbeat) | **Shipped** | `roko-runtime/src/heartbeat.rs` |
 | Budget alert lens | **Shipped** | `roko-runtime/src/builtin_lenses_health.rs` |
 | Cost projection (dashboard) | **Shipped** | `roko-runtime/src/projection.rs` |
@@ -1183,7 +1206,6 @@ maintaining incentive compatibility.
 | V4 | pricing_tier_for maps scores to tiers | `grep -A15 "fn pricing_tier_for" crates/roko-chain/src/reputation_registry.rs` |
 | V5 | TaskBudgetMultipliers default values | `grep "default_.*_multiplier" crates/roko-core/src/config/budget.rs` |
 | V6 | FeedPricingConfig includes session pricing | `grep -A8 "pub struct FeedPricingConfig" crates/roko-core/src/feed.rs` |
-| V7 | GatewayEventWriter exists | `grep "GatewayEventWriter" crates/roko-agent/src/gateway_events.rs` |
 | V8 | BudgetAlert heartbeat variant | `grep "BudgetAlert" crates/roko-runtime/src/heartbeat.rs` |
 | V9 | Demurrage test exists | `grep "demurrage_reduces_balance" crates/roko-neuro/src/knowledge_store/tests.rs` |
 | V10 | CostsLog spike detection | `grep "is_cost_spike" crates/roko-learn/src/costs_log.rs` |

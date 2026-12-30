@@ -26,7 +26,6 @@ use chrono::{DateTime, Utc};
 const COST_HYSTERESIS_SECS: i64 = 300;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
-use roko_agent::AgentResult;
 use roko_core::DaimonPolicy;
 use roko_core::OperatingFrequency;
 #[cfg(feature = "active-inference")]
@@ -37,7 +36,6 @@ use roko_core::task::{TaskCategory, TaskComplexityBand};
 use roko_fs::with_locked_json_transaction;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 
 #[cfg(feature = "active-inference")]
 use crate::active_inference::{BeliefState, select_tier as select_tier_with_belief};
@@ -49,18 +47,16 @@ pub use crate::cascade::types::{
     CascadeCandidateScore, CascadeModel, CascadeObservationStats, CascadeRouteExplanation,
     CascadeRoutingCandidate, CascadeRoutingExplanation, CascadeSelection, CascadeStage,
     DEFAULT_MAX_FALLBACK_DEPTH, FallbackChain, FallbackEvent, GeminiContextTier, GeminiObservation,
-    KnowledgeHint, KnowledgeRoutingAdvice, PerplexityObservation, RoutingBias, ShadowModelRunner,
-    StageTransition,
+    KnowledgeHint, KnowledgeRoutingAdvice, PerplexityObservation, RoutingBias, StageTransition,
 };
 
 use crate::cascade::helpers::{
     ProviderHealthSnapshotKey, ThinkingPreference, apply_cache_affinity,
     behavioral_state_tier_shift, conductor_load_tier_shift, context_overflow_fallback_for_model,
     cost_pressure_factor, default_latency_sla, default_role_model_table, estimate_total_cost_usd,
-    fallback_chain_for_model, infer_shadow_routing_context, is_free_tier_gemini_model,
-    low_confidence_tier_bonus, model_tier_rank, pareto_adjusted_alpha, pareto_cost_proxy,
-    pareto_latency_proxy, parse_agent_role, pick_tier_extreme, routing_tier_bias_factor,
-    select_with_hysteresis, shadow_quality_score, slug_to_tier, slugs_match,
+    fallback_chain_for_model, low_confidence_tier_bonus, model_tier_rank, pareto_adjusted_alpha,
+    pareto_cost_proxy, pareto_latency_proxy, parse_agent_role, pick_tier_extreme,
+    routing_tier_bias_factor, select_with_hysteresis, slug_to_tier, slugs_match,
     stage_for_observations, static_slug_for_tier, target_tier_rank,
     temperament_exploration_multiplier, temperament_tier_shift, thinking_filtered_candidates,
     thinking_preference,
@@ -78,7 +74,7 @@ use crate::cascade::types::{
 use crate::cfactor::{AgentDispatchBias, CFactor};
 use crate::latency::LatencyTracker;
 use crate::model_router::{
-    CONTEXT_DIM, CandidateArmScore, LinUCBRouter, RoutingContext, compute_routing_reward_v2,
+    CONTEXT_DIM, CandidateArmScore, LinUCBRouter, RoutingContext,
     compute_routing_reward_with_weights,
 };
 use crate::pareto::{ModelObservation, compute_pareto_frontier};
@@ -121,8 +117,6 @@ pub struct CascadeRouter {
     /// Per-(model, category) pass-rate statistics for category-aware
     /// confidence scoring (audit #84).
     category_stats: Mutex<HashMap<(String, TaskCategory), CategoryModelStats>>,
-    /// Optional free-tier Gemini runner used for shadow evaluation.
-    free_tier_shadow_runner: Option<Arc<dyn ShadowModelRunner>>,
     /// Rolling history of gate verdict outcomes, keyed by model.
     ///
     /// Populated via [`Self::record_verdict`] at task completion and blended
@@ -422,7 +416,6 @@ impl CascadeRouter {
                 transitions: Vec::new(),
             }),
             category_stats: Mutex::new(HashMap::new()),
-            free_tier_shadow_runner: None,
             verdict_history: Mutex::new(VerdictHistory::new()),
             verdict_blend_weight: 0.2,
             cost_pressure_until: Mutex::new(None),
@@ -560,13 +553,6 @@ impl CascadeRouter {
     #[must_use]
     pub fn with_linucb(mut self, linucb: LinUCBRouter) -> Self {
         self.linucb = linucb;
-        self
-    }
-
-    /// Enable free-tier Gemini shadow evaluation with the provided runner.
-    #[must_use]
-    pub fn with_free_tier_shadow_runner(mut self, runner: Arc<dyn ShadowModelRunner>) -> Self {
-        self.free_tier_shadow_runner = Some(runner);
         self
     }
 
@@ -2110,59 +2096,6 @@ impl CascadeRouter {
             self.record_confidence_outcome(&event.fallback_slug, fallback_succeeded);
 
         (rate_limited_recorded, fallback_recorded)
-    }
-
-    /// Run a shadow evaluation against a free-tier Gemini model.
-    pub async fn shadow_evaluate(
-        &mut self,
-        prompt: &str,
-        primary_result: &AgentResult,
-        free_model: &str,
-    ) {
-        if !is_free_tier_gemini_model(free_model) {
-            return;
-        }
-
-        let Some(model_idx) = self.model_index_for_slug(free_model) else {
-            return;
-        };
-        let Some(runner) = self.free_tier_shadow_runner.clone() else {
-            return;
-        };
-
-        let prompt = prompt.trim();
-        if prompt.is_empty() {
-            return;
-        }
-
-        let shadow_result = runner.run_shadow(prompt, free_model).await;
-        let quality = shadow_quality_score(prompt, primary_result, &shadow_result);
-        let passed = quality >= 0.65;
-        let ctx = infer_shadow_routing_context(prompt, primary_result);
-        let reward = if passed {
-            compute_routing_reward_v2(
-                quality,
-                0.0,
-                shadow_result.usage.wall_ms as f64,
-                default_latency_sla(slug_to_tier(free_model, &self.tier_map)) as f64,
-            )
-        } else {
-            0.0
-        };
-
-        // P2-LRN-5: keep category_stats in sync with confidence_stats so the
-        // Stage 2 category delta reflects shadow outcomes too.
-        self.record_category_outcome(free_model, ctx.task_category, passed);
-
-        self.observe_internal(
-            &ctx.to_features_for_model(Some(free_model)),
-            model_idx,
-            reward,
-            passed,
-            None,
-            None,
-            1.0,
-        );
     }
 
     /// Record a successful observation from a raw 18-dim context vector.
@@ -5311,59 +5244,6 @@ mod cost_control_integration_tests {
         );
     }
 
-    // ── 2. Budget tracking with model cost accumulation ─────────────────
-
-    /// BudgetGuardrail tracks cost across multiple record_cost calls and
-    /// transitions through all action levels.
-    #[test]
-    fn budget_tracking_with_model_cost_accumulation() {
-        use crate::budget::{BudgetAction, BudgetGuardrail};
-
-        let mut budget = BudgetGuardrail::new(
-            10.0,  // per-task
-            50.0,  // per-session
-            100.0, // per-day
-            0.70,  // warn at 70%
-        );
-
-        // Accumulate cost in small increments at the task level.
-        assert_eq!(budget.record_cost(3.0, "task"), BudgetAction::Ok);
-        assert_eq!(budget.record_cost(2.0, "task"), BudgetAction::Ok);
-        // At $5.0 / $10.0 = 50% — still below warn threshold.
-
-        // Push past 70% warning.
-        match budget.record_cost(2.5, "task") {
-            BudgetAction::Warn { percent_used, .. } => {
-                assert!(
-                    (percent_used - 0.75).abs() < 1e-9,
-                    "percent must be 75% (got {percent_used})"
-                );
-            }
-            other => panic!("expected Warn at 75%, got {other:?}"),
-        }
-
-        // Push past 80% → RouteToCheaper.
-        assert_eq!(
-            budget.record_cost(1.0, "task"),
-            BudgetAction::RouteToCheaper,
-            "85% usage must trigger RouteToCheaper"
-        );
-
-        // Push past 95% → BlockNewSessions.
-        assert_eq!(
-            budget.record_cost(1.0, "task"),
-            BudgetAction::BlockNewSessions,
-            "95% usage must trigger BlockNewSessions"
-        );
-
-        // Push to 100% → Block.
-        assert_eq!(
-            budget.record_cost(0.5, "task"),
-            BudgetAction::Block,
-            "100%+ usage must trigger Block"
-        );
-    }
-
     // ── 3. Rate-limit detection → fallback → recording flow ─────────────
 
     /// Full flow: detect rate limit, advance FallbackChain, record outcome,
@@ -5509,52 +5389,6 @@ mod cost_control_integration_tests {
             haiku_score >= 1.0,
             "fast model must be boosted under cost spike (got {haiku_score})"
         );
-    }
-
-    // ── 6. Budget guardrail resets are independent per scope ─────────────
-
-    /// Resetting task spend must not affect session spend and vice versa.
-    #[test]
-    fn budget_guardrail_resets_are_independent_per_scope() {
-        use crate::budget::{BudgetAction, BudgetGuardrail};
-
-        let mut budget = BudgetGuardrail::new(10.0, 20.0, 100.0, 0.70);
-
-        // Accumulate $8 at task level and $15 at session level.
-        budget.record_cost(8.0, "task");
-        budget.record_cost(15.0, "session");
-
-        // Reset task.
-        budget.reset_task();
-
-        // Task must be clean (new $5 at task level → 50% → Ok).
-        assert_eq!(
-            budget.record_cost(5.0, "task"),
-            BudgetAction::Ok,
-            "task budget must be reset to 0"
-        );
-
-        // Session must still be at $15 + $5 = $20 → 100% → Block.
-        assert_eq!(
-            budget.record_cost(5.0, "session"),
-            BudgetAction::Block,
-            "session spend must not be affected by task reset"
-        );
-    }
-
-    // ── 7. Budget zero limit means unlimited ────────────────────────────
-
-    /// A per_task_limit_usd of 0.0 must never trigger any budget action.
-    #[test]
-    fn budget_zero_limit_means_unlimited() {
-        use crate::budget::{BudgetAction, BudgetGuardrail};
-
-        let mut budget = BudgetGuardrail::new(0.0, 0.0, 0.0, 0.80);
-
-        // Record absurdly large cost — must always be Ok.
-        assert_eq!(budget.record_cost(1_000_000.0, "task"), BudgetAction::Ok);
-        assert_eq!(budget.record_cost(1_000_000.0, "session"), BudgetAction::Ok);
-        assert_eq!(budget.record_cost(1_000_000.0, "day"), BudgetAction::Ok);
     }
 }
 

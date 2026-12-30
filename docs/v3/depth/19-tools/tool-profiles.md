@@ -8,7 +8,7 @@
 
 ## 1. Overview
 
-No profile loads tools for a role. roko-std's registry holds its sixteen local tools, the 19
+No profile loads tools for a role. roko-std's registry holds its fifteen local tools, the 19
 `github.*` definitions and, in a build with `--features chain`, the 17 `chain.*` tools; a run
 adds the tools of the MCP servers and plugins it loads. What a role's agent may run is decided
 call by call: roko-agent's tool policy (`EffectiveToolPolicy`,
@@ -94,8 +94,11 @@ A tool is refused when
 2. a list that narrows the role's tools (the contract's or the task's allowlist, or
    `[agent.roles.<role>] tools`) does not name it;
 3. it needs a capability that is not granted. The tool loop's grant applies to every tool. A
-   tool that is not one of roko-std's sixteen (an MCP server's, a plugin's) needs the role's
-   grant as well, unless a list in 2 names it.
+   tool that is not one of roko-std's fifteen (an MCP server's, a plugin's) needs the role's
+   grant as well, unless the contract's own `allowed_tools` or `[agent.roles.<role>] tools`
+   names it exactly. A glob never lifts the grant, and neither does the task's list, which a
+   model writes into the plan: both only narrow. roko-std's fifteen are the definitions
+   roko-std marks as its own (`ToolSource::Std`), not any tool under one of their names.
 
 The role grants a capability when its name rules let it run every one of roko-std's tools that
 needs it: writing, the five file editors; running commands, `bash` and `run_tests`; the network,
@@ -155,7 +158,20 @@ the network stays the researcher's).
 
 The network is the researcher's alone: a tool loop grants it only to the role whose profile
 reads the web (`roko_std::role_reads_the_web`) and whose contract permits it, whatever other
-profiles name the web tools (gap-da31f2). A role with a profile but no contract (`critic`,
+profiles name the web tools (gap-da31f2). A CLI provider runs its own tools, so its adapter
+reads the same answer (`role_network`) and switches the CLI's web off for every other role:
+the Claude CLI gets `WebFetch` and `WebSearch` in `--disallowed-tools`, Codex's sandbox loses
+its network and web search, and the Gemini CLI's settings leave out its web tools (bug-1c8d6f).
+The Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session cannot be told, so a
+contract that keeps its role off the network, forbids tools or names the only ones it may call is
+refused for them (`roko-agent/src/provider/contract_support.rs`). A model that searches the web
+on its provider's side cannot be told either (`searches_the_web`: every Perplexity model but an
+embedding one, Sonar on another provider, OpenAI's `-search-preview` and `-search-api` models,
+an OpenRouter `:online` model), so it is refused for every role but the researcher, by the agent
+factory and by Graph dispatch, whose failover moves the task on; and the Gemini API asks for
+Google Search grounding only for a role that may reach the network, so for any other a grounding
+model runs on roko's tool loop without it (bug-cf376b). A
+role with a profile but no contract (`critic`,
 `pre-planner`, `doc-verifier`) gets its profile's tools here: a contract that holds only the
 tools its profile denies. A role with neither gets what dispatch runs it under, the restricted
 fallback (section 2), which grants nothing, so safety fails closed and the meta-agent ceilings

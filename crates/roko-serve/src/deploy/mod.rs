@@ -1,12 +1,25 @@
 //! Pluggable deploy backends for creating worker instances.
 //!
 //! The [`DeployBackend`] trait abstracts over different deployment targets
-//! (Railway API, Railway CLI, manual Dockerfile bundles). The [`create_backend`]
+//! (Railway's GraphQL API, manual Dockerfile bundles). The [`create_backend`]
 //! factory reads config to pick the right implementation.
+//!
+//! A worker (`roko worker`) and whatever deploys or calls it share two secrets,
+//! one per direction, both minted fresh for each worker at deploy time:
+//!
+//! - the callback token (`ROKO_WORKER_CALLBACK_TOKEN`), which the worker sends
+//!   as `X-Roko-Worker-Token` with its result, and serve checks against the
+//!   verifier it persists ([`Deployment::callback_token_hash`]);
+//! - the task token ([`WORKER_TOKEN_ENV`]), which the caller sends as
+//!   `Authorization: Bearer` with every `POST /task` and `GET /status`, and the
+//!   worker checks ([`bearer_is_worker_token`]). Off loopback the worker does
+//!   not start without one (SR2-01): its `/task` runs a plan, and the plan's
+//!   verify commands, on the worker.
+//!
+//! Serve keeps the plaintext of both in memory only, never on disk.
 
 pub mod manual;
 pub mod railway_api;
-pub mod railway_cli;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,6 +28,35 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+/// The variable `roko worker` reads its task token from.
+///
+/// Whatever deploys a worker sets it to a token of that worker's own
+/// ([`mint_worker_token`]), so that one worker's token admits nobody to
+/// another; whatever calls the worker sends it as `Authorization: Bearer
+/// <token>`.
+pub const WORKER_TOKEN_ENV: &str = "ROKO_WORKER_TOKEN";
+
+/// A fresh worker task token: `rkwt_` and two random v4 UUIDs, 244 random bits.
+#[must_use]
+pub fn mint_worker_token() -> String {
+    format!(
+        "rkwt_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    )
+}
+
+/// Whether the `Authorization` header value `authorization` carries `expected`
+/// as its bearer token, compared in constant time.
+#[must_use]
+pub fn bearer_is_worker_token(authorization: Option<&str>, expected: &str) -> bool {
+    authorization
+        .and_then(crate::routes::middleware::extract_bearer_token)
+        .is_some_and(|supplied| {
+            crate::routes::middleware::constant_time_eq(supplied.as_bytes(), expected.as_bytes())
+        })
+}
 
 /// Specification for deploying a worker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +149,13 @@ pub struct Deployment {
     /// control-plane restart without persisting the bearer credential itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback_token_hash: Option<String>,
+    /// The worker's task token ([`WORKER_TOKEN_ENV`]), which serve sends as
+    /// `Authorization: Bearer` with each task it proxies to the worker. Kept in
+    /// memory only, never serialized: a serve that restarted since the deploy
+    /// no longer holds it, and cannot proxy to that worker until it is
+    /// redeployed.
+    #[serde(skip)]
+    pub task_token: Option<String>,
 }
 
 /// Status of a deployment.
@@ -181,18 +230,67 @@ pub fn create_backend(
                 environment_id.map(str::to_owned),
             )))
         }
-        "railway-cli" => Ok(Box::new(railway_cli::RailwayCliBackend::new(
-            project_id.map(String::from),
-            environment_id.map(String::from),
-        ))),
         "manual" | "" => Ok(Box::new(manual::ManualBackend::default())),
-        other => anyhow::bail!("unknown deploy backend: {other}"),
+        other => anyhow::bail!(
+            "unknown deploy backend: {other} (the backends are railway-api and manual)"
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SR2-01: each worker gets a token of its own, and a caller is admitted
+    /// only with that token as its bearer.
+    #[test]
+    fn a_worker_admits_only_its_own_bearer_token() {
+        let token = mint_worker_token();
+        assert!(
+            token.starts_with("rkwt_") && token.len() == 5 + 64,
+            "{token}"
+        );
+        assert_ne!(token, mint_worker_token(), "every worker gets its own");
+
+        for admitted in [format!("Bearer {token}"), format!("bearer {token}")] {
+            assert!(
+                bearer_is_worker_token(Some(admitted.as_str()), &token),
+                "{admitted}"
+            );
+        }
+        for refused in [
+            None,
+            Some(String::new()),
+            Some(token.clone()),
+            Some("Bearer ".to_string()),
+            Some(format!("Basic {token}")),
+            Some(format!("Bearer {}", mint_worker_token())),
+            Some(format!("Bearer {}", &token[..token.len() - 1])),
+        ] {
+            assert!(
+                !bearer_is_worker_token(refused.as_deref(), &token),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// bug-3e387f: serve offers the backends that can deploy a worker. The
+    /// Railway CLI backend ran `railway service create` and `railway up
+    /// --image`, which the Railway CLI does not have, and the Railway API
+    /// backend makes the same deploys, so it is gone; asking for it says
+    /// which backends there are.
+    #[test]
+    fn the_railway_cli_backend_is_not_offered() {
+        let refused = create_backend("railway-cli", None, None, None)
+            .err()
+            .expect("the railway-cli backend is refused");
+        assert_eq!(
+            refused.to_string(),
+            "unknown deploy backend: railway-cli (the backends are railway-api and manual)"
+        );
+        assert!(create_backend("manual", None, None, None).is_ok());
+        assert!(create_backend("railway-api", Some("token"), Some("p"), Some("e")).is_ok());
+    }
 
     #[test]
     fn cloud_execution_config_defaults_match_spec() {

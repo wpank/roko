@@ -37,5 +37,9 @@ futures = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+# A file size limit (setrlimit) makes an Activity record's write fail part way in a test.
+libc = "0.2"
+
 [package.metadata.roko]
 layer = 2

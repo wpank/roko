@@ -31,10 +31,14 @@
 //!
 //! Views and roko serve: [`aggregate`], [`anomaly`],
 //! [`cfactor`], [`cost_projection`], [`cost_table`], [`events`], [`feedback_service`],
-//! [`gate_gaming`], [`post_gate_reflection`],
-//! [`provider_model_outcome`], [`retrieval_outcome`], [`section_outcome`].
+//! [`gate_gaming`], [`provider_model_outcome`], [`section_outcome`].
 //!
-//! Other crates: [`budget`] (roko-acp), [`conductor`] (roko-conductor),
+//! Every path that calls a paid model (plan runs, chat, ACP, research, plan
+//! writing, the vision loop, roko serve, distillation): [`spend_ceilings`],
+//! the daily and session ceilings checked before each call, over
+//! [`costs_log`].
+//!
+//! Other crates: [`conductor`] (roko-conductor),
 //! [`heuristics`] and [`pattern_discovery`] (roko-dreams, roko-neuro),
 //! [`hdc_clustering`] (roko-neuro), [`skill_library`] (prompting, roko-compose).
 //!
@@ -55,7 +59,8 @@
 //! | Store | Writer | Rule |
 //! |---|---|---|
 //! | `.roko/episodes.jsonl` | Graph runs (roko-cli `EpisodeSink`); captures ([`runtime_feedback::LearningRuntime`], ACP) | append-only; a learner reads the episode's `learning_label` |
-//! | `costs.jsonl`, `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
+//! | `costs.jsonl` | every paid model call: Graph runs, captures, chat, ACP prompts, roko serve, distillation, each through [`costs_log::CostsLog`], the log's one locked appender | append-only, a row per call or unit of calls; a rotated archive's rows count for their day, and the daily ceiling ([`spend_ceilings`]) reads the day again before every model call |
+//! | `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
 //! | `efficiency-summaries.jsonl`, `gate-outcomes.jsonl`, `retry-outcomes.jsonl`, `knowledge-seeds.jsonl`, `provider-model-outcomes.jsonl` | captures ([`runtime_feedback::LearningRuntime`]) | append-only records derived from the capture's episode |
 //! | `provider-health.json` | the provider-call boundary: Graph dispatch, captures, ACP, serve ([`provider_health`]) | locked merge; the newest record per provider wins |
 //! | `cascade-router.json`, `wal/` | Graph runs: the routing sink journals each settled outcome, and the run saves the router at its end ([`model_call_feedback::ModelCallJournal`]). Calls outside Graph runs (captures, chat, ACP, the vision loop, bench, roko serve) only read it (find-c4e0f8) | the router learns from its own picks' learning labels (decision 4111); a locked delta merge |
@@ -65,7 +70,7 @@
 //! | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 //! | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
 //! | `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` ([`runtime_feedback::refresh_cfactor_snapshot`]) | a snapshot appended on request |
-//! | `skills.json`, `playbook-rules.toml`, `post-gate-reflections.json`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
+//! | `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
 
 #![deny(missing_docs)]
 // Learning crate: numerics/telemetry-heavy with many trait impls returning literal &str,
@@ -101,8 +106,6 @@ pub mod anomaly;
 pub mod bandits;
 /// Bayesian confidence updating using Beta-Binomial conjugate model (AS-07).
 pub mod bayesian_confidence;
-/// Budget tracking and enforcement guardrails for routing decisions.
-pub mod budget;
 /// Bus-backed calibration policy for predict-publish-correct loop (LEARN-09).
 pub mod calibration_policy;
 /// Extracted submodules for cascade router types, helpers, and persistence.
@@ -156,8 +159,6 @@ pub mod pareto;
 pub mod pattern_discovery;
 pub mod playbook;
 pub mod playbook_rules;
-/// Structured post-gate reflections and reflection-derived playbook candidates.
-pub mod post_gate_reflection;
 pub mod prediction;
 pub mod prompt_experiment;
 /// Provider failover, the policy every dispatch path shares (gap-28ceb9).
@@ -167,8 +168,6 @@ pub mod provider_health;
 pub mod provider_model_outcome;
 /// T0 reflex store — condition-action pairs learned from T2 episode promotions.
 pub mod reflex_store;
-/// RAG-10: Retrieval outcome JSONL telemetry with gate-pass correlation.
-pub mod retrieval_outcome;
 /// Guarded commit for the cascade router: held-out and anchor checks before
 /// its snapshot is replaced (P21, 8136).
 pub mod router_commit;
@@ -185,6 +184,7 @@ pub mod section_outcome;
 /// M3: the calibrated self-model that forecasts each arm's pass, false-green, cost and latency.
 pub mod self_model;
 pub mod skill_library;
+pub mod spend_ceilings;
 /// Cost and time estimates for plan tasks on the model ladder, from similar tasks' recent attempts.
 pub mod task_estimate;
 pub mod telemetry;

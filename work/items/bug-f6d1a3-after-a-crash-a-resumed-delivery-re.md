@@ -9,11 +9,12 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-10-26
-updated = 2026-10-27
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask"
 discovered_from = "agent:roko-recovery (round v7, 4d22b94e8)"
-anchors = ["crates/roko-cli/src/graph_execution/delivery.rs", "crates/roko-cli/src/orchestrator/worktree/acceptance.rs", "crates/roko-cli/src/commands/show.rs"]
+anchors = ["crates/roko-cli/src/graph_execution/delivery.rs", "crates/roko-cli/src/graph_execution/batch.rs::resumed_batch", "crates/roko-cli/src/graph_execution/plan_runner/run_services.rs", "crates/roko-cli/src/orchestrator/worktree/acceptance.rs", "crates/roko-core/src/config/schema.rs::ResourcesConfig"]
 links = { depends_on = [], blocks = [], related = ["gap-52df4c", "bug-d63b33", "gap-36f3fb"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -88,3 +89,5 @@ In the kill matrix (`tmp/hermes-roko-v7/roko-recovery/runs/fix-df0e79-454815ee6`
   - bug-d63b33: a dead serve's hub files; CLI runs leave them too.
   - gap-36f3fb: the dead attempt's edits.
   - The roko-recovery p1.
+
+Checked 2026-12-22 at 0fce7fe60: part 4 stays done (454815ee6); parts 1 to 3 remain. Part 3: worktree_max_age_secs is still read by nothing but crates/roko-core/src/config/schema.rs. Parts 1 and 2: the only batch reuse on resume is batch::resumed_batch (graph_execution/batch.rs:720), unchanged in substance since before the kill matrix. Since 44fd876c9 (2026-11-12) a new batch is named roko/work/<slug>, then roko/work/<slug>-2 while that name is taken, so a resume that does not reuse the dead run's batch now leaves roko/work/<slug> and roko/work/<slug>-2 instead of two roko/batch/<id> branches. A rerun of the $0 kill matrix (tmp/hermes-roko-v7/roko-recovery/, points e and e') would settle parts 1 and 2.

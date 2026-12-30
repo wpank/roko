@@ -9,14 +9,17 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["specs"]
 created = 2026-10-04
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-13 follow-up reports 2026-10-04 (PK71 gap-099513, task 8137)"
 discovered_from = "gap-099513 (closed; rule shipped with 8137, never cross-referenced to a spec)"
-anchors = ["tmp/cybernetic-harness/specs/S06-ultrastable-controller.md"]
+anchors = ["tmp/cybernetic-harness/specs/S06-ultrastable-controller.md", "crates/roko-neuro/src/knowledge_store/commit.rs::KnowledgeChecks::invariants"]
 lane = "paper"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qi 'unverified outcome' tmp/cybernetic-harness/specs/S06-ultrastable-controller.md && grep -q 'KnowledgeChecks::invariants' tmp/cybernetic-harness/specs/S06-ultrastable-controller.md && grep -q 'TaskGateVerdict::Unverified' tmp/cybernetic-harness/specs/S06-ultrastable-controller.md"
 +++
 
 ## Problem
@@ -86,3 +89,5 @@ internally documented via a doc comment. It is not mentioned anywhere under
   `kind = "spec"` rather than `gap` for that reason.
 
 Checked 2026-10-27: 2026-10-26: re-checked at HEAD, unchanged from 2026-10-04. commit.rs's line numbers for this logic have drifted a few lines down from the body's cited 207-238/206-208 (fn invariants now starts at line 210) but it is the same function; not a formal anchor change since the structured anchors field only lists the spec markdown file.
+
+2026-12-22 sweep: unchanged at 0fce7fe60. S06 and S03 still define no knowledge-entry 'unverified outcome'. The rule now sits at crates/roko-neuro/src/knowledge_store/commit.rs:255-284 (fn invariants at :258, the check at :283).

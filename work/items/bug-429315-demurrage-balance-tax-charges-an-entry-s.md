@@ -9,16 +9,16 @@ goal = "learning"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-neuro/knowledge"]
 created = 2026-09-28
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "local-audit-2026-09-26"
 discovered_from = "audit:local-defect-review-2026-09-26 (untracked design notes)"
-anchors = ["crates/roko-neuro/src/knowledge_store/gc.rs::apply_demurrage", "crates/roko-serve/src/lib.rs::start_demurrage_timer"]
+anchors = ["crates/roko-neuro/src/knowledge_store/gc.rs::apply_demurrage", "crates/roko-serve/src/lib.rs::start_demurrage_timer", "crates/roko-serve/src/lib.rs::start_knowledge_decay"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! sed -n '/pub fn apply_demurrage(&self)/,/^    }/p' crates/roko-neuro/src/knowledge_store/gc.rs | grep -q 'signed_duration_since(entry.created_at)' && cargo test -p roko-neuro apply_demurrage_charges_only_elapsed_interval  (current `cargo test -p roko-neuro knowledge_store` passes while the bug exists)"
+command = "! sed -n '/pub fn apply_demurrage(&self)/,/^    }/p' crates/roko-neuro/src/knowledge_store/gc.rs | grep -q 'signed_duration_since(entry.created_at)' && grep -rqw 'fn apply_demurrage_charges_only_elapsed_interval' crates/roko-neuro/ && cargo test -p roko-neuro apply_demurrage_charges_only_elapsed_interval"
 +++
 
 `apply_demurrage` (`knowledge_store/gc.rs:203`) computes the tax from `now - created_at` (`:208-210`) on every pass instead of the time since the previous pass.
@@ -32,3 +32,5 @@ Fix: store a last-taxed timestamp and tax only the elapsed interval; test that t
 Checked 2026-10-27: 2026-10-26 sweep: re-verified unfixed; line numbers drifted (roko-serve/src/lib.rs start_demurrage_timer now at :2821, called unconditionally at :578, was :2632/:469). gap-8752ce remains open so the timer still runs by default on every roko serve.
 
 2026-11-12 (gap-8752ce, f94014685): `roko serve`'s demurrage timer is parked behind the `knowledge-decay` feature, off by default, so a default build no longer runs this bug. It stays held (dec-e70592); a build with `--features knowledge-decay` still runs it.
+
+2026-12-22 sweep at 0fce7fe60: unchanged. gc.rs::apply_demurrage still charges now - created_at on every pass (gc.rs:246). Its only production caller is start_demurrage_timer (roko-serve/src/lib.rs:2654, the call at :2749), compiled only with --features knowledge-decay; start_knowledge_decay (:2626, called at :539) returns None in a default build.

@@ -9,12 +9,12 @@ goal = "golden-path"
 size = "S"
 subsystem = ["roko-cli/tests"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-c013c5 golden-path live runs (2026-10-16)"
 discovered_from = "gap-c013c5"
-anchors = ["crates/roko-cli/tests/golden_path_acceptance.rs::golden_path_live", "crates/roko-cli/tests/golden_path_acceptance.rs::plan_command"]
+anchors = ["crates/roko-cli/tests/golden_path_acceptance.rs::golden_path_live", "crates/roko-cli/tests/golden_path_acceptance.rs::plan_command", "crates/roko-cli/tests/golden_path_acceptance.rs::live_report"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-f30b8e", "gap-c013c5"], supersedes = [], duplicate_of = "" }
 

@@ -264,7 +264,6 @@ if any axis is non-finite.
 | `CascadeRouter` | Routes to models based on effective score of prior outcomes |
 | `GraduationCell` | Checks `effective() >= min_score` for Pulse promotion |
 | `promote_to_working()` | Compares `effective()` against min_score parameter |
-| `QualityJudge` | Produces 5-dimensional assessments mapped to Score axes |
 | `BayesianConfidence` | Updates confidence based on evidence accumulation |
 
 ---
@@ -286,6 +285,5 @@ grep 'pub.*f32' crates/roko-core/src/score.rs | head -7
 | File | Contents |
 |---|---|
 | `crates/roko-core/src/score.rs` | Score struct, effective formula, operators, constants |
-| `crates/roko-std/src/scorer.rs` | Standard scorer implementations |
-| `crates/roko-learn/src/quality_judge.rs` | QualityJudge multi-dimensional scorer |
+| `crates/roko-compose/src/scorer.rs` | `SectionScorer`, `GoalDirectedHeuristicScorer`: the prompt composer's scorers |
 | `crates/roko-learn/src/bayesian_confidence.rs` | BayesianConfidence evidence updater |

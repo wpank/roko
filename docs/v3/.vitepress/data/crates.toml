@@ -1,0 +1,178 @@
+# What the docs site says about each crate it draws: the editorial half of crates.json.
+#
+# The crate drawing (components/ArchitectureExplorer.vue) imports crates.json, which
+# tools/docs_integrity/crate_graph.py writes from this file and from the workspace manifests; the
+# tool also writes explorer/architecture.md's static Mermaid diagram and crate tables from the same
+# data. This file holds only what no manifest knows: the tiers the drawing groups crates into, and
+# for each crate its tier, its docs page and a one-line description. Each crate's layer and
+# dependencies come from its Cargo.toml, so they are not written here.
+#
+# After editing this file or a crate's dependencies, run
+#
+#     python3 tools/docs_integrity/crate_graph.py
+#
+# and commit crates.json and explorer/architecture.md with the change. Docs Lint runs it with
+# --check, which also fails when a workspace member that declares a layer has no entry here, when
+# an entry names a crate that is not a member, or when a docs page below does not exist.
+#
+# Keep counts out of the descriptions (lines, tests, routes, tools): nothing checks them, so they
+# go stale.
+
+# The tiers, in the order the 2D explorer stacks its rows, top to bottom.
+tiers = [
+  { id = "primitives", label = "Primitives" },
+  { id = "kernel", label = "Kernel" },
+  { id = "engine", label = "Engine" },
+  { id = "agent", label = "Agent" },
+  { id = "cognitive", label = "Cognitive" },
+  { id = "surface", label = "Surface" },
+  { id = "infra", label = "Infra" },
+]
+
+# One table per crate, in the order the 2D explorer lays out each tier's row. `page` is a path
+# on the docs site, as a Markdown link inside docs/v3 would write it from the site root.
+
+[crates.roko-primitives]
+tier = "primitives"
+page = "/01-SIGNAL"
+description = "Dependency-free compute primitives: hyperdimensional (HDC) vectors, the PAD affect vector and the inference tier type."
+
+[crates.roko-core]
+tier = "kernel"
+page = "/01-SIGNAL"
+description = "The kernel: the Signal type, the kernel traits, the configuration schema and loader, and the types every roko crate shares."
+
+[crates.roko-fs]
+tier = "kernel"
+page = "/01-SIGNAL"
+description = "The filesystem side of roko's state: the signal log behind the kernel Store, locked JSON and JSONL writes, per-run event indexes and disk housekeeping."
+
+[crates.roko-std]
+tier = "kernel"
+page = "/19-TOOLS-PLUGINS"
+description = "The built-in agent tools, the path sandbox that guards them and the per-role tool profiles, plus in-memory and no-op kernel trait implementations."
+
+[crates.roko-graph]
+tier = "engine"
+page = "/03-GRAPH"
+description = "The Graph engine, roko's only plan executor: a DAG of Cells that pass Signals, with topology, cost state and checkpoints."
+
+[crates.roko-gate]
+tier = "engine"
+page = "/07-GATES"
+description = "Verification: the gates that check an attempt's work, the rung pipeline, the analysis of their failures and the deep audits."
+
+[crates.roko-compose]
+tier = "engine"
+page = "/06-COMPOSITION"
+description = "Prompt assembly: the role system prompt every agent runs with, and the composer that fits prompt sections to a token budget."
+
+[crates.roko-plugin]
+tier = "engine"
+page = "/19-TOOLS-PLUGINS"
+description = "Plugin manifests, the signed extension-package contract, and the event sources that turn cron ticks and file changes into signals."
+
+[crates.roko-conductor]
+tier = "engine"
+page = "/30-CONDUCTOR"
+description = "Watchers that scan a running attempt's signals for trouble, and the policy that decides whether to carry on, restart the attempt or fail the run."
+
+[crates.roko-runtime]
+tier = "engine"
+page = "/04-EXECUTION"
+description = "Async infrastructure: event buses, cancellation, process supervision, the dashboard state hub and runtime-event logs."
+
+[crates.roko-execution]
+tier = "engine"
+page = "/04-EXECUTION"
+description = "The workspace diagnostics behind roko doctor, and the authored-graph controller behind roko graph run."
+
+[crates.roko-agent]
+tier = "agent"
+page = "/05-AGENT"
+description = "The agents roko runs: provider adapters, the tool loop, the tool dispatcher and its safety layer, the MCP client and agent process supervision."
+
+[crates.roko-daimon]
+tier = "cognitive"
+page = "/11-AFFECT"
+description = "The affect engine: a pleasure, arousal and dominance state that task outcomes move and that can shift routing."
+
+[crates.roko-learn]
+tier = "cognitive"
+page = "/08-LEARNING"
+description = "Learning: episodes, pattern discovery, model routing, bandits, playbooks, prompt experiments and efficiency events."
+
+[crates.roko-neuro]
+tier = "cognitive"
+page = "/09-MEMORY"
+description = "The durable knowledge store: the lessons runs learn, and how they are admitted, ranked, promoted and retired."
+
+[crates.roko-dreams]
+tier = "cognitive"
+page = "/10-DREAMS"
+description = "Offline consolidation: a dream replays past episodes, distils them into knowledge and playbooks, and writes a report."
+
+[crates.roko-cli]
+tier = "surface"
+page = "/28-CLI"
+description = "The roko binary: runs prompts and plans, shows runs as they go, reports what roko has learned, and serves the HTTP control plane and portal."
+
+[crates.roko-serve]
+tier = "surface"
+page = "/26-HTTP-API"
+description = "The HTTP control plane: REST routes, SSE and WebSocket streams and webhook ingestion on one port (6677 by default)."
+
+[crates.roko-acp]
+tier = "surface"
+page = "/27-ACP"
+description = "roko as a coding agent inside an editor: an Agent Client Protocol server, JSON-RPC 2.0 over stdio."
+
+[crates.roko-agent-server]
+tier = "surface"
+page = "/depth/26-http/04-sidecar-api"
+description = "The per-agent HTTP sidecar: one long-running agent's messaging, predictions, research and task queue behind REST and a WebSocket."
+
+[crates.roko-chain]
+tier = "infra"
+page = "/23-PAYMENTS-ECONOMY"
+description = "Chain client primitives and local registry, marketplace, arena and DeFi state machines. Parked: a default build leaves it out (decision 9201)."
+
+[crates.roko-index]
+tier = "infra"
+page = "/34-CODE-INTELLIGENCE"
+description = "Code intelligence: parses source files into symbols, links them into a graph, ranks them with PageRank and fingerprints them for similarity search."
+
+[crates.roko-lang-rust]
+tier = "infra"
+page = "/depth/34-code-intel/language-providers"
+description = "The Rust LanguageProvider: imports and top-level symbols from Rust source text."
+
+[crates.roko-lang-typescript]
+tier = "infra"
+page = "/depth/34-code-intel/language-providers"
+description = "The TypeScript and JavaScript LanguageProvider: imports and top-level symbols from TS and JS source text."
+
+[crates.roko-lang-go]
+tier = "infra"
+page = "/depth/34-code-intel/language-providers"
+description = "The Go LanguageProvider: imports and top-level symbols from Go source text."
+
+[crates.roko-mcp-code]
+tier = "infra"
+page = "/34-CODE-INTELLIGENCE"
+description = "A stdio MCP server that answers code-intelligence queries (search, symbols, references, callers, assembled context) from a roko-index workspace index."
+
+[crates.roko-mcp-github]
+tier = "infra"
+page = "/depth/19-tools/mcp-github"
+description = "GitHub for roko: an MCP server that gives agents github.* tools, and the REST client roko-cli calls directly."
+
+[crates.roko-mcp-stdio]
+tier = "infra"
+page = "/depth/19-tools/mcp-architecture"
+description = "The JSON-RPC 2.0 framing roko's MCP servers share: one request or response per line on stdin and stdout."
+
+[crates.agent-relay]
+tier = "infra"
+page = "/18-CONNECTIVITY"
+description = "A standalone relay between agents: WebSocket presence, agent cards, message forwarding and topic pub/sub."

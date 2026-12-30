@@ -9,8 +9,9 @@ goal = "truth"
 size = "M"
 subsystem = ["benchmarks/speclint"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-ba2841 (worker, 2026-10-27)"
 discovered_from = "gap-ba2841"
 anchors = ["benchmarks/viabilitybench/speclint/speclint.py::HARD_FAILS", "crates/roko-gate/src/spec_quality.rs::HARD_FAILS"]
@@ -62,3 +63,5 @@ If it does not, record that decision in speclint's docstring and close this as `
 
 speclint reports HF6 for the fixture as roko does, and the `[[verify]]` passes; or the decision not to port is
 recorded.
+
+2026-12-22 sweep: still open at 0fce7fe60; speclint.py has HF1-HF5 only and no HF6 fixture is vendored. The only commit touching the anchors since 2026-10-27 is a formatting change (a83d5d67d).

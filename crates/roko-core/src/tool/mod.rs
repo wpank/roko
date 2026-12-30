@@ -17,7 +17,7 @@
 //!   as the `tools[]` field of their API request and run the full
 //!   tool-call loop locally.
 //!
-//! The same 16 canonical tools (§36.b) are built in `roko-std`; their
+//! The same 15 canonical tools (§36.b) are built in `roko-std`; their
 //! [`ToolDef`]s register into a `StaticToolRegistry` (§36.9) that both
 //! backend families consult.
 //!
@@ -54,24 +54,16 @@
 //! | [`TraceSink`] + [`TraceBuilder`] | Runtime-agnostic trace sinks + RAII assembly |
 //! | [`ToolMetrics`] + [`MetricsSink`] + [`MetricsKey`] | Aggregated PHR/PMR/TSQ/schema/arg/selection metrics |
 //! | [`compute_reward`] + [`RewardConfig`] | Composite tool-call reward |
-//! | [`MemoryPointer`] | Large-tool-result pointer for context-pressure mitigation |
-//! | [`ToolRelevanceScorer`] + [`KeywordOverlapScorer`] | Progressive tool discovery |
 
 pub mod aliases;
 pub mod call;
 pub mod def;
-pub mod discovery;
-pub mod execution_record;
 pub mod format;
 pub mod handler;
 pub mod metrics;
-pub mod pointer;
 pub mod registry;
-pub mod relevance;
 pub mod source_adapter;
 pub mod trace;
-/// RAII guard ensuring TraceSink::finish is called on every terminal path.
-pub mod trace_finish_guard;
 pub mod transcript;
 
 pub use aliases::{ALIASES, ToolAlias};
@@ -79,7 +71,6 @@ pub use call::{Artifact, ToolCall, ToolError, ToolResult, ToolResultContent};
 pub use def::{
     OutboundPolicy, ToolCategory, ToolConcurrency, ToolDef, ToolPermission, ToolSchema, ToolSource,
 };
-pub use execution_record::{ToolExecutionEnvelope, ToolExecutionRecord};
 pub use format::{ToolFormat, ToolFormatProfile, profile_for_model};
 pub use handler::{
     AtomicCancel, AuditSink, CallTimeout, CancelToken, CorrelationEnvelope, ExternalAction,
@@ -89,9 +80,7 @@ pub use metrics::{
     MetricsKey, MetricsSink, NoopMetricsSink, RewardConfig, ToolMetrics, compute_reward,
     galileo_tsq,
 };
-pub use pointer::MemoryPointer;
 pub use registry::{ToolRegistry, VecToolRegistry};
-pub use relevance::{KeywordOverlapScorer, ToolRelevanceScorer};
 pub use source_adapter::{
     AcpAdapter, AdapterContext, CliJsonlAdapter, EventSourceKind, ProviderStreamAdapter,
     RawSourceEvent, RemoteRelayAdapter, RuntimeAdapter, SourceAdapter,
@@ -100,5 +89,4 @@ pub use trace::{
     CancelSource, FailureKind, FailureTrace, NoopTraceSink, ToolOutcome, ToolTrace, ToolTraceEvent,
     TraceBuilder, TraceId, TraceSink, TraceStep, classify_tool_error,
 };
-pub use trace_finish_guard::TraceFinishGuard;
 pub use transcript::{ToolLifecycleStatus, TranscriptEvent, TranscriptEventMeta, TranscriptRecord};

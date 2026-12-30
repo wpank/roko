@@ -11,9 +11,9 @@ size = "M"
 hold = "waits on Will's deferred decision(s) 9303 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK89"
 anchors = ["crates/roko-serve/src/routes/mod.rs", "crates/roko-serve/src/routes/sse.rs"]
 lane = "rust-cold"
@@ -69,3 +69,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
   `sequence_holds` exists outside `estimate.py`, its tests, and `replay.py`'s offline CLI.
 
 Checked 2026-10-27: 2026-10-26 sweep: dependencies gap-940e44 and gap-4119fb have both closed done since last_verified (2026-10-02); only decision 9303 now blocks this item.
+
+2026-12-22 sweep: unchanged at 0fce7fe60; still held for decision 9303. No /api/audit/estimates, /api/audit/incidents or SSE audit event exists in roko-serve, and crates/roko-serve/src/routes/audit.rs was never created. The nearest surface is GET /api/showcase/m4/audits (crates/roko-serve/src/routes/showcase/views.rs:233), which only serves a bundle's precomputed m4-audits view; showcase/scope.rs:16 allowlists POST /showcase/m4/audits/draw, which no route answers.

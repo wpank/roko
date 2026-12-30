@@ -151,7 +151,7 @@ Per-role overrides (`[agent.roles.<name>]`):
 | Parameter | Type | Default | Range | Description |
 |---|---|---|---|---|
 | `max_plan_usd` | f32 | `50.0` | 0.01-10,000 | Max spend per plan |
-| `max_session_usd` | f32 | `100.0` | 0.01-50,000 | Max spend per session |
+| `max_session_usd` | f32 | `0.0` (off) | 0 or more | Max spend of one ACP or chat session, checked before each model call |
 | `max_task_usd` | f32 | `10.0` | 0.01-1,000 | Max spend per task |
 | `warn_threshold` | f32 | `0.8` | 0.1-0.99 | Fraction triggering warning |
 | `block_threshold` | f32 | `0.95` | 0.5-1.0 | Fraction blocking new tasks |
@@ -270,7 +270,7 @@ Some parameters constrain each other. The config loader validates these on start
 |---|---|---|
 | Budget ordering | `warn_threshold`, `block_threshold` | `warn < block` |
 | Reward weights | `cost_weight`, `latency_weight`, `quality_weight` | Sum == 1.0 (within 0.01 tolerance) |
-| Max agents vs budget | `max_agents`, `max_session_usd` | `max_agents * max_task_usd <= max_session_usd` (warning) |
+| Max agents vs budget | `max_agents`, `max_turn_usd`, `max_plan_usd` | `max_agents * max_turn_usd * 10 <= max_plan_usd` (warning) |
 | Gate iterations vs pipeline | `gates.max_iterations`, `pipeline.*.max_iterations` | Pipeline value overrides gate default |
 | Model availability | `agent.default_model`, provider entries | Default model's provider must exist |
 

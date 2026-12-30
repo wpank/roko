@@ -1,5 +1,5 @@
 {
-  "description": "Golden vectors for the config fingerprint (S01 section 4.7): \"b3:\" + hex(blake3(canon(redact(config)))). canon is RFC 8785 JSON canonicalization: object keys sorted by UTF-16 code units, no insignificant whitespace, ECMAScript number form (5.0 is 5, 1e21 is 1e+21), integers written exactly, and only quote, backslash and control characters escaped. redact replaces the value of every key that names a secret with \"<redacted>\", unless the value is a number or a boolean, which cannot be a secret; redacted_keys counts the replaced values. A key names a secret when its last `_`- or `-`-separated word is one of KEY, KEYS, APIKEY, TOKEN, AUTHTOKEN, SECRET, SECRETS, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL or CREDENTIALS (ASCII case-insensitive: `api_key`, `auth_token`, `client_secret`, `secrets`), when it has no lowercase letter (an environment variable's name, `GITHUB_TOKEN`) and any of its words is one, or when it is `extra_headers`. A key that only mentions such a word is a setting and stays in the hash (`max_tokens`, `max_output_tokens`, `role_token_budgets`, `api_key_env`). Every implementation (roko_core::config::fingerprint, the S08 driver) must reproduce each case.",
+  "description": "Golden vectors for the config fingerprint (S01 section 4.7): \"b3:\" + hex(blake3(canon(redact(config)))). canon is RFC 8785 JSON canonicalization: object keys sorted by UTF-16 code units, no insignificant whitespace, ECMAScript number form (5.0 is 5, 1e21 is 1e+21), integers written exactly, and only quote, backslash and control characters escaped. redact replaces the value of every key that names a secret with \"<redacted>\", unless the value is a number or a boolean, which cannot be a secret; redacted_keys counts the replaced values. A key names a secret when its last `_`- or `-`-separated word is one of KEY, KEYS, APIKEY, AUTHORIZATION, SECRETS, PASS, PASSWD, PASSPHRASE, PWD, PAT, DSN, CREDENTIAL or CREDENTIALS or ends in PASSWORD, TOKEN or SECRET (ASCII case-insensitive: `api_key`, `auth_token`, `client_secret`, `secrets`, `db_pass`, `pgpassword`), when two of its words in a row are private and key, api and key, or auth and token and its last word is not env (`api_key_prod`), when it has no lowercase letter (an environment variable's name, `GITHUB_TOKEN`) and roko_core::child_env::is_secret_env_name calls it a credential's (any of its words is one of those, or AUTH, COOKIE or PRIVATE when its last word is not one that names a place, an owner or a mode, such as URL, SOCK, USER or MODE), or when it is `extra_headers`. A key that only mentions such a word is a setting and stays in the hash (`max_tokens`, `max_output_tokens`, `role_token_budgets`, `api_key_env`). Every implementation (roko_core::config::fingerprint, the S08 driver) must reproduce each case.",
   "cases": [
     {
       "name": "empty object",
@@ -154,6 +154,46 @@
       "canonical": "{\"a\":3,\"s\":\"line\\nbreak \\\"quoted\\\" \\\\ tab\\t ctrl\\u0001 é ✓ 😀 /\",\"z\":2,\"é\":1}",
       "redacted_keys": 0,
       "hash": "b3:760cd081edc77a3b9feba7dcbd0ddbdd6f26a5cfac76a3c81c0d13ba083c4fad"
+    },
+    {
+      "name": "passwords, access tokens and DSNs by every name, and key pairs anywhere in a key",
+      "input": {
+        "database": {
+          "host": "db.internal",
+          "db_pass": "hunter2",
+          "mysql_pwd": "hunter3",
+          "pgpassword": "hunter4",
+          "sentry_dsn": "https://key@o1.ingest.sentry.io/2"
+        },
+        "github": {
+          "github_pat": "github_pat_11abc",
+          "accesstoken": "at-1"
+        },
+        "plugins": {
+          "deploy": {
+            "api_key_prod": "k-1",
+            "private_key_hex": "0xabc",
+            "auth_token_v2": "t-2",
+            "api_key_env": "DEPLOY_API_KEY",
+            "region": "eu-west-1"
+          }
+        },
+        "serve": {
+          "auth": {
+            "enabled": true
+          }
+        },
+        "agent": {
+          "env": {
+            "PGPASSWORD": "pg-1",
+            "NPM_CONFIG__AUTH": "npm-1",
+            "SSH_AUTH_SOCK": "/tmp/agent.sock"
+          }
+        }
+      },
+      "canonical": "{\"agent\":{\"env\":{\"NPM_CONFIG__AUTH\":\"<redacted>\",\"PGPASSWORD\":\"<redacted>\",\"SSH_AUTH_SOCK\":\"/tmp/agent.sock\"}},\"database\":{\"db_pass\":\"<redacted>\",\"host\":\"db.internal\",\"mysql_pwd\":\"<redacted>\",\"pgpassword\":\"<redacted>\",\"sentry_dsn\":\"<redacted>\"},\"github\":{\"accesstoken\":\"<redacted>\",\"github_pat\":\"<redacted>\"},\"plugins\":{\"deploy\":{\"api_key_env\":\"DEPLOY_API_KEY\",\"api_key_prod\":\"<redacted>\",\"auth_token_v2\":\"<redacted>\",\"private_key_hex\":\"<redacted>\",\"region\":\"eu-west-1\"}},\"serve\":{\"auth\":{\"enabled\":true}}}",
+      "redacted_keys": 11,
+      "hash": "b3:1d440dcfa3d451a8146d27759c7621d831764f7d4b658a88bc4062b4fc97b376"
     }
   ]
 }

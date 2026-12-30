@@ -24,7 +24,7 @@ use roko_serve::runtime::{
 };
 
 use crate::config::{Config, RepoRegistry};
-use crate::graph_execution::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
+use crate::graph_execution::plan_runner::PlanRunInterruptHandle;
 use crate::plan_generate;
 use crate::runner::tui_bridge::TuiBridge;
 use crate::state_hub::SharedStateHub;
@@ -359,24 +359,29 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &Path,
         plan_dir: &Path,
     ) -> anyhow::Result<Option<CheckpointRun>> {
-        let plans = crate::runner::plan_loader::load_plans(plan_dir)?;
-        let [plan] = plans.as_slice() else {
-            return Ok(None);
-        };
-        let options = crate::graph_checkpoint::ResumeOptions {
-            force_resume: true,
-            ..crate::graph_checkpoint::ResumeOptions::default()
-        };
-        let preview = crate::graph_checkpoint::preview_plan_resume(workdir, plan, 1, &options)?;
-        // A checkpoint still `running` is its run's while that run's process
-        // lives; one whose process died stopped (bug-693bb3).
-        let running =
-            preview.status == Some(crate::graph_checkpoint::GraphCheckpointStatus::Running);
-        let stopped = running
-            && preview.run_id.as_deref().is_some_and(|run_id| {
-                crate::graph_checkpoint::running_checkpoint_has_stopped(workdir, run_id)
-            });
-        Ok(checkpoint_run_of(&preview, stopped))
+        let (workdir, plan_dir) = (workdir.to_path_buf(), plan_dir.to_path_buf());
+        on_blocking_pool(move || {
+            let plans = crate::runner::plan_loader::load_plans(&plan_dir)?;
+            let [plan] = plans.as_slice() else {
+                return Ok(None);
+            };
+            let options = crate::graph_checkpoint::ResumeOptions {
+                force_resume: true,
+                ..crate::graph_checkpoint::ResumeOptions::default()
+            };
+            let preview =
+                crate::graph_checkpoint::preview_plan_resume(&workdir, plan, 1, &options)?;
+            // A checkpoint still `running` is its run's while that run's
+            // process lives; one whose process died stopped (bug-693bb3).
+            let running =
+                preview.status == Some(crate::graph_checkpoint::GraphCheckpointStatus::Running);
+            let stopped = running
+                && preview.run_id.as_deref().is_some_and(|run_id| {
+                    crate::graph_checkpoint::running_checkpoint_has_stopped(&workdir, run_id)
+                });
+            Ok(checkpoint_run_of(&preview, stopped))
+        })
+        .await
     }
 
     async fn restore_checkpoint_run(
@@ -503,19 +508,23 @@ impl CliRuntime for RokoCliRuntime {
     }
 
     async fn list_plans(&self, workdir: &std::path::Path) -> anyhow::Result<Vec<PlanSummaryDto>> {
-        // A workspace with no plans directory is empty, not broken: report an empty
-        // list rather than a 500. Every other discovery failure is a real error and
-        // must stay visible to the operator.
-        let mut summaries = match crate::plan::summarize_discovered_plans(workdir) {
-            Ok(summaries) => summaries,
-            Err(crate::orchestrator::DiscoveryError::DirMissing(_)) => Vec::new(),
-            Err(error) => {
-                return Err(anyhow::Error::new(error)
-                    .context(format!("failed to discover plans in {}", workdir.display())));
-            }
-        };
-        summaries.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(summaries.into_iter().map(plan_summary_to_dto).collect())
+        let workdir = workdir.to_path_buf();
+        on_blocking_pool(move || {
+            // A workspace with no plans directory is empty, not broken: report
+            // an empty list rather than a 500. Every other discovery failure is
+            // a real error and must stay visible to the operator.
+            let mut summaries = match crate::plan::summarize_discovered_plans(&workdir) {
+                Ok(summaries) => summaries,
+                Err(crate::orchestrator::DiscoveryError::DirMissing(_)) => Vec::new(),
+                Err(error) => {
+                    return Err(anyhow::Error::new(error)
+                        .context(format!("failed to discover plans in {}", workdir.display())));
+                }
+            };
+            summaries.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(summaries.into_iter().map(plan_summary_to_dto).collect())
+        })
+        .await
     }
 
     async fn load_plan_summary(
@@ -523,31 +532,38 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &std::path::Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<PlanSummaryDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
-        let mut summary = crate::plan::summarize_plan_info(&plan_info);
-        crate::plan::overlay_graph_checkpoint_status(workdir, std::slice::from_mut(&mut summary));
-        let mut dto = plan_summary_to_dto(summary);
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
+            let mut summary = crate::plan::summarize_plan_info(&plan_info);
+            crate::plan::overlay_graph_checkpoint_status(
+                &workdir,
+                std::slice::from_mut(&mut summary),
+            );
+            let mut dto = plan_summary_to_dto(summary);
 
-        // Enrich estimated_minutes from tasks.toml when available.
-        if let Some(tasks_path) = crate::plan::tasks_path(&plan_info) {
-            if tasks_path.is_file() {
-                if let Ok(tasks_file) = crate::task_parser::TasksFile::parse(&tasks_path) {
-                    dto.estimated_minutes = plan_estimated_minutes(&tasks_file);
+            // Enrich estimated_minutes from tasks.toml when available.
+            if let Some(tasks_path) = crate::plan::tasks_path(&plan_info) {
+                if tasks_path.is_file() {
+                    if let Ok(tasks_file) = crate::task_parser::TasksFile::parse(&tasks_path) {
+                        dto.estimated_minutes = plan_estimated_minutes(&tasks_file);
+                    }
                 }
             }
-        }
 
-        Ok(Some(dto))
+            Ok(Some(dto))
+        })
+        .await
     }
 
     async fn load_plan_tasks(
@@ -555,46 +571,51 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &std::path::Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<PlanTasksDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
 
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
 
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
+            if !tasks_path.is_file() {
+                return Ok(None);
+            }
 
-        let tasks_file = crate::task_parser::TasksFile::parse(&tasks_path)
-            .with_context(|| format!("failed to parse tasks at {}", tasks_path.display()))?;
+            let tasks_file = crate::task_parser::TasksFile::parse(&tasks_path)
+                .with_context(|| format!("failed to parse tasks at {}", tasks_path.display()))?;
 
-        let task_count = tasks_file.tasks.len();
-        let tasks: Vec<PlanTaskDto> = tasks_file.tasks.iter().map(task_to_dto).collect();
+            let task_count = tasks_file.tasks.len();
+            let tasks: Vec<PlanTaskDto> = tasks_file.tasks.iter().map(task_to_dto).collect();
 
-        Ok(Some(PlanTasksDto {
-            plan_id: plan_id.to_string(),
-            task_count,
-            tasks,
-            // The listing's title, not `[meta].plan`, which is the plan id (bug-e0624e).
-            title: Some(crate::plan::plan_title(&plan_info)),
-            max_parallel: crate::plan_policy::plan_max_parallel(&tasks_file),
-            // What else roko checks, so a surface counts every check from the
-            // start (gap-c1726f).
-            plan_checks: tasks_file.meta.verify.iter().map(verify_to_dto).collect(),
-            workspace_rungs: tasks_file.meta.runs_workspace_rungs(),
-            // The tasks route names them from serve's config (PORT-08).
-            workspace_rung_names: Vec::new(),
-        }))
+            Ok(Some(PlanTasksDto {
+                plan_id,
+                task_count,
+                tasks,
+                // The listing's title, not `[meta].plan`, which is the plan id
+                // (bug-e0624e).
+                title: Some(crate::plan::plan_title(&plan_info)),
+                max_parallel: crate::plan_policy::plan_max_parallel(&tasks_file),
+                // What else roko checks, so a surface counts every check from
+                // the start (gap-c1726f).
+                plan_checks: tasks_file.meta.verify.iter().map(verify_to_dto).collect(),
+                workspace_rungs: tasks_file.meta.runs_workspace_rungs(),
+                // The tasks route names them from serve's config (PORT-08).
+                workspace_rung_names: Vec::new(),
+            }))
+        })
+        .await
     }
 
     /// The plan's remaining tasks priced where dispatch would run them, from
@@ -604,28 +625,34 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &std::path::Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<roko_learn::task_estimate::PlanEstimate>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
-        let tasks_toml = std::fs::read_to_string(&tasks_path)
-            .with_context(|| format!("read {}", tasks_path.display()))?;
-        let config = load_effective_roko_config(workdir, &self.repo_registry)?;
-        let plan_id = crate::plan::stable_plan_id(&plan_info);
-        crate::plan_estimate::estimate_plan_tasks(workdir, &config, plan_id, &tasks_toml).map(Some)
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let repo_registry = self.repo_registry.clone();
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
+            if !tasks_path.is_file() {
+                return Ok(None);
+            }
+            let tasks_toml = std::fs::read_to_string(&tasks_path)
+                .with_context(|| format!("read {}", tasks_path.display()))?;
+            let config = load_effective_roko_config(&workdir, &repo_registry)?;
+            let plan_id = crate::plan::stable_plan_id(&plan_info);
+            crate::plan_estimate::estimate_plan_tasks(&workdir, &config, plan_id, &tasks_toml)
+                .map(Some)
+        })
+        .await
     }
 
     async fn plan_source(
@@ -633,40 +660,45 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &Path,
         plan_id: &str,
     ) -> anyhow::Result<Option<PlanSourceDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
 
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
 
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
+            if !tasks_path.is_file() {
+                return Ok(None);
+            }
 
-        let toml = std::fs::read_to_string(&tasks_path)
-            .with_context(|| format!("failed to read tasks.toml at {}", tasks_path.display()))?;
+            let toml = std::fs::read_to_string(&tasks_path).with_context(|| {
+                format!("failed to read tasks.toml at {}", tasks_path.display())
+            })?;
 
-        let rel_path = tasks_path
-            .strip_prefix(workdir)
-            .unwrap_or(&tasks_path)
-            .to_string_lossy()
-            .into_owned();
+            let rel_path = tasks_path
+                .strip_prefix(&workdir)
+                .unwrap_or(&tasks_path)
+                .to_string_lossy()
+                .into_owned();
 
-        Ok(Some(PlanSourceDto {
-            id: plan_id.to_string(),
-            path: rel_path,
-            toml,
-        }))
+            Ok(Some(PlanSourceDto {
+                id: plan_id,
+                path: rel_path,
+                toml,
+            }))
+        })
+        .await
     }
 
     async fn validate_plan_source(
@@ -675,42 +707,47 @@ impl CliRuntime for RokoCliRuntime {
         plan_id: &str,
         toml: Option<String>,
     ) -> anyhow::Result<Option<PlanValidationDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
-
-        // Where the plan's tasks.toml is, or would be for a plan that is only
-        // a legacy `.md` file.
-        let tasks_path = crate::plan::tasks_path(&plan_info)
-            .unwrap_or_else(|| plan_info.path.with_extension("").join("tasks.toml"));
-        let plan_dir = tasks_path.parent().unwrap_or(workdir);
-        let source_text = match toml {
-            Some(text) => text,
-            None => {
-                if !tasks_path.is_file() {
-                    return Ok(None);
-                }
-                std::fs::read_to_string(&tasks_path).with_context(|| {
-                    format!("failed to read tasks.toml at {}", tasks_path.display())
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let models = self.config.models.clone();
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
                 })?
-            }
-        };
+            else {
+                return Ok(None);
+            };
 
-        let report = crate::plan_authoring::validate_plan_source(
-            workdir,
-            plan_dir,
-            &source_text,
-            &self.config.models,
-        );
-        Ok(Some(plan_source_report_to_dto(report)))
+            // Where the plan's tasks.toml is, or would be for a plan that is
+            // only a legacy `.md` file.
+            let tasks_path = crate::plan::tasks_path(&plan_info)
+                .unwrap_or_else(|| plan_info.path.with_extension("").join("tasks.toml"));
+            let plan_dir = tasks_path.parent().unwrap_or(&workdir);
+            let source_text = match toml {
+                Some(text) => text,
+                None => {
+                    if !tasks_path.is_file() {
+                        return Ok(None);
+                    }
+                    std::fs::read_to_string(&tasks_path).with_context(|| {
+                        format!("failed to read tasks.toml at {}", tasks_path.display())
+                    })?
+                }
+            };
+
+            let report = crate::plan_authoring::validate_plan_source(
+                &workdir,
+                plan_dir,
+                &source_text,
+                &models,
+            );
+            Ok(Some(plan_source_report_to_dto(report)))
+        })
+        .await
     }
 
     async fn save_plan_source(
@@ -719,29 +756,30 @@ impl CliRuntime for RokoCliRuntime {
         plan_id: &str,
         toml: String,
     ) -> anyhow::Result<Option<PlanValidationDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
-            return Ok(None);
-        };
+        let (workdir, plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let models = self.config.models.clone();
+        on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&workdir, &plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        plan_id,
+                        workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
 
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
+            let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
+                return Ok(None);
+            };
 
-        let report = crate::plan_authoring::save_plan_source(
-            workdir,
-            &tasks_path,
-            &toml,
-            &self.config.models,
-        )?;
-        Ok(Some(plan_source_report_to_dto(report)))
+            let report =
+                crate::plan_authoring::save_plan_source(&workdir, &tasks_path, &toml, &models)?;
+            Ok(Some(plan_source_report_to_dto(report)))
+        })
+        .await
     }
 
     async fn create_plan(
@@ -750,49 +788,49 @@ impl CliRuntime for RokoCliRuntime {
         slug: &str,
         title: &str,
     ) -> anyhow::Result<CreatePlanOutcome> {
-        let plans_root = crate::plan::plans_dir(workdir);
-        let plan_dir = plans_root.join(slug);
-        let tasks_toml_path = plan_dir.join("tasks.toml");
+        let (workdir, slug, title) = (workdir.to_path_buf(), slug.to_string(), title.to_string());
+        let models = self.config.models.clone();
+        on_blocking_pool(move || {
+            let plans_root = crate::plan::plans_dir(&workdir);
+            let plan_dir = plans_root.join(&slug);
+            let tasks_toml_path = plan_dir.join("tasks.toml");
 
-        // If a plan with this slug already exists, report it rather than overwrite.
-        if tasks_toml_path.is_file() {
-            return Ok(CreatePlanOutcome::AlreadyExists {
-                slug: slug.to_string(),
-            });
-        }
+            // If a plan with this slug already exists, report it rather than
+            // overwrite.
+            if tasks_toml_path.is_file() {
+                return Ok(CreatePlanOutcome::AlreadyExists { slug });
+            }
 
-        let source = crate::plan_authoring::starter_plan_source(slug, title);
-        let report = crate::plan_authoring::validate_plan_source(
-            workdir,
-            &plan_dir,
-            &source,
-            &self.config.models,
-        );
-        if !report.valid {
-            return Ok(CreatePlanOutcome::Rejected {
-                validation: plan_source_report_to_dto(report),
-            });
-        }
+            let source = crate::plan_authoring::starter_plan_source(&slug, &title);
+            let report =
+                crate::plan_authoring::validate_plan_source(&workdir, &plan_dir, &source, &models);
+            if !report.valid {
+                return Ok(CreatePlanOutcome::Rejected {
+                    validation: plan_source_report_to_dto(report),
+                });
+            }
 
-        // Create plan directory and write files.
-        std::fs::create_dir_all(&plan_dir)
-            .with_context(|| format!("create plan directory {}", plan_dir.display()))?;
-        std::fs::write(&tasks_toml_path, &source)
-            .with_context(|| format!("write tasks.toml at {}", tasks_toml_path.display()))?;
-        let plan_md_path = plan_dir.join("plan.md");
-        std::fs::write(&plan_md_path, format!("# {title}\n"))
-            .with_context(|| format!("write plan.md at {}", plan_md_path.display()))?;
+            // Create plan directory and write files.
+            std::fs::create_dir_all(&plan_dir)
+                .with_context(|| format!("create plan directory {}", plan_dir.display()))?;
+            std::fs::write(&tasks_toml_path, &source)
+                .with_context(|| format!("write tasks.toml at {}", tasks_toml_path.display()))?;
+            let plan_md_path = plan_dir.join("plan.md");
+            std::fs::write(&plan_md_path, format!("# {title}\n"))
+                .with_context(|| format!("write plan.md at {}", plan_md_path.display()))?;
 
-        let rel_path = plan_dir
-            .strip_prefix(workdir)
-            .unwrap_or(&plan_dir)
-            .to_string_lossy()
-            .into_owned();
+            let rel_path = plan_dir
+                .strip_prefix(&workdir)
+                .unwrap_or(&plan_dir)
+                .to_string_lossy()
+                .into_owned();
 
-        Ok(CreatePlanOutcome::Created {
-            slug: slug.to_string(),
-            path: rel_path,
+            Ok(CreatePlanOutcome::Created {
+                slug,
+                path: rel_path,
+            })
         })
+        .await
     }
 
     async fn revise_plan(
@@ -801,25 +839,25 @@ impl CliRuntime for RokoCliRuntime {
         plan_id: &str,
         feedback: &str,
     ) -> anyhow::Result<Option<RevisionDto>> {
-        let Some(plan_info) =
-            crate::plan::discover_plan_by_id(workdir, plan_id).with_context(|| {
-                format!(
-                    "failed to discover plan '{}' in {}",
-                    plan_id,
-                    workdir.display()
-                )
-            })?
-        else {
+        let (io_workdir, io_plan_id) = (workdir.to_path_buf(), plan_id.to_string());
+        let tasks_path = on_blocking_pool(move || {
+            let Some(plan_info) = crate::plan::discover_plan_by_id(&io_workdir, &io_plan_id)
+                .with_context(|| {
+                    format!(
+                        "failed to discover plan '{}' in {}",
+                        io_plan_id,
+                        io_workdir.display()
+                    )
+                })?
+            else {
+                return Ok(None);
+            };
+            Ok(crate::plan::tasks_path(&plan_info).filter(|tasks_path| tasks_path.is_file()))
+        })
+        .await?;
+        let Some(tasks_path) = tasks_path else {
             return Ok(None);
         };
-
-        let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-            return Ok(None);
-        };
-
-        if !tasks_path.is_file() {
-            return Ok(None);
-        }
 
         let outcome = crate::plan_authoring::revise_plan_source(
             workdir,
@@ -839,7 +877,14 @@ impl CliRuntime for RokoCliRuntime {
         workdir: &Path,
         run_id: Option<&str>,
     ) -> anyhow::Result<serde_json::Value> {
-        Ok(crate::effects_apply::effects_report(workdir, run_id))
+        let (workdir, run_id) = (workdir.to_path_buf(), run_id.map(str::to_string));
+        on_blocking_pool(move || {
+            Ok(crate::effects_apply::effects_report(
+                &workdir,
+                run_id.as_deref(),
+            ))
+        })
+        .await
     }
 
     async fn decide_effect(
@@ -851,8 +896,11 @@ impl CliRuntime for RokoCliRuntime {
         use crate::effects_apply::{DecideError, EffectDecision, McpEffectApplier};
         use roko_serve::runtime::EffectDecisionError;
 
-        let config = load_effective_roko_config(workdir, &self.repo_registry)
-            .map_err(|error| EffectDecisionError::Failed(format!("{error:#}")))?;
+        let (io_workdir, repo_registry) = (workdir.to_path_buf(), self.repo_registry.clone());
+        let config =
+            on_blocking_pool(move || load_effective_roko_config(&io_workdir, &repo_registry))
+                .await
+                .map_err(|error| EffectDecisionError::Failed(format!("{error:#}")))?;
         let applier = McpEffectApplier::new(workdir.to_path_buf(), config.clone());
         let decision = EffectDecision {
             approve: decision.approve,
@@ -867,6 +915,7 @@ impl CliRuntime for RokoCliRuntime {
                     DecideError::AlreadyDecided(id, outcome) => {
                         EffectDecisionError::AlreadyDecided(id, outcome.to_string())
                     }
+                    DecideError::InFlight(id) => EffectDecisionError::InFlight(id),
                     DecideError::Io(error) => EffectDecisionError::Failed(error.to_string()),
                 })?;
         serde_json::to_value(record).map_err(|error| EffectDecisionError::Failed(error.to_string()))
@@ -977,6 +1026,19 @@ impl RokoCliRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(chains.entry(key).or_insert_with(|| chain).clone())
     }
+}
+
+/// Run `read` on tokio's blocking pool and await it. Serve awaits the
+/// runtime's plan, checkpoint and effect reads and writes on its worker
+/// threads, and these walk directories and read and write files: on a worker
+/// they stalled every other request while the disk answered (ASYNC-08,
+/// gap-6199dd).
+async fn on_blocking_pool<T: Send + 'static>(
+    read: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|error| anyhow::anyhow!("a blocking read failed: {error}"))?
 }
 
 fn load_serve_extension_chain(
@@ -1147,20 +1209,23 @@ fn run_plan_on_local_runtime(
         let roko_config = load_effective_roko_config(&workdir, &repo_registry)?;
         let dangerously_skip_permissions = roko_config.runner.dangerously_skip_permissions;
 
+        // The hub writes `.roko/events.jsonl` on a thread of its own, so the
+        // run's gate results are read from it once the lines published before
+        // each read are written.
+        let event_log = state_hub.clone();
+        event_log.flush_event_log(EVENT_LOG_FLUSH_WAIT);
         let events_offset = runner_events_offset(&workdir);
 
         // Create the interrupt handle shared between the cancel bridge and the
-        // graph run. The first `cancel.cancelled()` fires `PlanRunInterrupt::Cancel`,
-        // which cancels the in-flight graph, SIGTERMs/SIGKILLs agent processes,
-        // finalizes the checkpoint as `interrupted`, and returns exit code 130.
-        // The run names the cancel as such, not as a SIGINT (bug-1d09e8).
+        // graph run. When the token fires, the run stops: as `Shutdown` when
+        // serve is shutting down (the token's parent, the server's, was
+        // cancelled; ASYNC-01), as `Cancel` when the run itself was cancelled,
+        // never as a SIGINT (bug-1d09e8). The stop cancels the in-flight graph,
+        // SIGTERMs/SIGKILLs agent processes and finalizes the checkpoint as
+        // `interrupted`.
         let interrupt_handle = PlanRunInterruptHandle::default();
-        if let Some(cancel_token) = cancel {
-            let handle_for_cancel = interrupt_handle.clone();
-            tokio::spawn(async move {
-                cancel_token.cancelled().await;
-                handle_for_cancel.request(PlanRunInterrupt::Cancel);
-            });
+        if let Some(cancel) = cancel {
+            interrupt_handle.stop_when_cancelled(cancel);
         }
 
         // The run takes the id the server returned to its client, so the
@@ -1205,6 +1270,7 @@ fn run_plan_on_local_runtime(
 
         let success = exit_code == crate::exit_codes::EXIT_SUCCESS;
 
+        event_log.flush_event_log(EVENT_LOG_FLUSH_WAIT);
         let gate_results = collect_runner_gate_results(&workdir, events_offset, &plan_ids)
             .unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "failed to collect runner gate evidence");
@@ -1290,7 +1356,7 @@ fn run_prompt_plan_on_local_runtime(
         Ok(prompt_plan_result(
             &report,
             &snapshot,
-            cancel.is_cancelled(),
+            roko_serve::state::RunState::of_stop(&cancel),
         ))
     })
 }
@@ -1335,12 +1401,13 @@ fn refuse_unscreened_chat_run(
 }
 
 /// What a prompt run reports to serve: its id; its verdict, which
-/// [`roko_serve::state::RunState::of_ended_run`] gives from its task's outcome
-/// as for plan runs; its output and its cost.
+/// [`roko_serve::state::RunState::of_ended_run`] gives from how it was
+/// `stopped`, if it was, and its task's outcome, as for plan runs; its output
+/// and its cost.
 pub(crate) fn prompt_plan_result(
     report: &roko_runtime::run_report::WorkflowRunReport,
     snapshot: &roko_core::DashboardSnapshot,
-    cancelled: bool,
+    stopped: Option<roko_serve::state::RunState>,
 ) -> roko_serve::runtime::PromptPlanResult {
     use roko_core::dashboard_snapshot::classify_task_outcome;
     use roko_serve::state::RunState;
@@ -1351,7 +1418,7 @@ pub(crate) fn prompt_plan_result(
         .filter(|task| task.plan_id == report.run_id)
         .filter_map(|task| task.outcome.as_deref())
         .map(classify_task_outcome);
-    let verdict = RunState::of_ended_run(cancelled, report.success, tasks);
+    let verdict = RunState::of_ended_run(stopped, report.success, tasks);
     roko_serve::runtime::PromptPlanResult {
         run_id: report.run_id.clone(),
         verdict,
@@ -1608,10 +1675,11 @@ pub(crate) async fn dispatch_bench_prompt(
         model_config.agent.default_model = model.clone();
     }
     // `[routing]` names the fallback models, the disabled providers and the
-    // exhaustion cooldown the failover follows.
-    model_config.routing = roko_core::config::loader::load_config_unified(workdir)
-        .unwrap_or_default()
-        .routing;
+    // exhaustion cooldown the failover follows; `[budget]` the day's
+    // ceiling, which is the workspace's whatever config the caller passed.
+    let workspace_config =
+        roko_core::config::loader::load_config_unified(workdir).unwrap_or_default();
+    model_config.routing = workspace_config.routing;
 
     let model_key = model_override
         .map(ToString::to_string)
@@ -1638,7 +1706,15 @@ pub(crate) async fn dispatch_bench_prompt(
             );
         }
     };
+    // The day's ceiling, before each call, a failover's included
+    // (bug-219ca7); each call's cost row counts toward it. A refusal is no
+    // provider's failure.
+    let day =
+        roko_learn::spend_ceilings::DailyCeiling::for_workspace(workdir, &workspace_config.budget);
     loop {
+        day.admit_async(roko_learn::spend_ceilings::Unlogged::default())
+            .await
+            .map_err(|stop| anyhow::anyhow!("the call was refused: {stop}"))?;
         let call_config = candidate
             .config
             .clone()
@@ -1727,14 +1803,16 @@ async fn call_bench_model(
     service.call(request).await.map_err(anyhow::Error::from)
 }
 
-/// The feedback a bench call records: its efficiency row and cost, and no
+/// The feedback a bench call records: its efficiency row and its cost row,
+/// where `roko status` and the daily ceiling read spend (bug-219ca7), and no
 /// router observation. A bench call is a capture, which no check settles, and
-/// Graph runs own the router (find-c4e0f8).
+/// Graph runs own the router (find-c4e0f8). Nothing else costs its call.
 fn bench_feedback_sink(workdir: &Path) -> Arc<dyn roko_core::foundation::FeedbackSink> {
     Arc::new(
         roko_learn::feedback_service::FeedbackService::from_roko_dir(
             roko_fs::RokoLayout::for_project(workdir).root(),
-        ),
+        )
+        .with_cost_records(),
     )
 }
 
@@ -1746,6 +1824,11 @@ pub(crate) struct BenchDispatchResult {
     /// The model the provider reported serving the call.
     pub(crate) model: String,
 }
+
+/// How long a serve plan run waits for the hub's event log to catch up
+/// before it reads the log: the lines are usually written within
+/// milliseconds, unless another process holds the log's lock.
+const EVENT_LOG_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn runner_events_offset(workdir: &Path) -> u64 {
     std::fs::metadata(runner_events_path(workdir))
@@ -2590,30 +2673,7 @@ files = ["src/parser.rs"]
 phase = "test"
 command = "grep -q '///' src/parser.rs"
 "#;
-        let runtime = RokoCliRuntime::new(Config::default(), RepoRegistry::default());
-        let state = std::sync::Arc::new(
-            roko_serve::state::AppState::new(
-                workdir.path().to_path_buf(),
-                runtime.into_arc(),
-                roko_core::config::schema::RokoConfig::default(),
-                std::sync::Arc::from(
-                    roko_serve::deploy::create_backend("manual", None, None, None)
-                        .expect("manual backend"),
-                ),
-            )
-            .expect("serve state"),
-        );
-        let app = roko_serve::routes::build_router(
-            std::sync::Arc::clone(&state),
-            &[],
-            roko_core::config::ServeAuthConfig {
-                enabled: false,
-                ..roko_core::config::ServeAuthConfig::default()
-            },
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (state, base) = served(workdir.path()).await;
         let client = reqwest::Client::new();
 
         let saved = client
@@ -2657,6 +2717,107 @@ command = "grep -q '///' src/parser.rs"
             .await
             .unwrap();
         assert!(refused.is_none(), "{refused:?}");
+    }
+
+    /// gap-574794: serve's plan routes check a plan as one of the
+    /// workspace's plans. Plan `b` reads `a/src/lib.rs`, which plan `a`, the
+    /// plan it depends on (`depends_on_plan`), writes: `PUT
+    /// /api/plans/b/source` saves it (200, the file written) and `POST
+    /// /api/plans/b/validate` says it is valid, as a run of the set takes
+    /// it. A run of `b` alone is still refused, since it does not run `a`
+    /// first, and says the file comes from plan `a` (gap-d3a273).
+    #[tokio::test]
+    async fn the_editor_saves_a_plan_that_reads_what_a_plan_beside_it_writes() {
+        let workdir = tempfile::tempdir().unwrap();
+        let plans = workdir.path().join("plans");
+        let starter = crate::plan_authoring::starter_plan_source;
+        for id in ["a", "b"] {
+            std::fs::create_dir_all(plans.join(id)).unwrap();
+            std::fs::write(plans.join(id).join("tasks.toml"), starter(id, "Start")).unwrap();
+        }
+        let reads_a = starter("b", "Summarize a").replace(
+            "depends_on = []\n",
+            "depends_on = []\ndepends_on_plan = [\"a\"]\n\n[task.context]\n\
+             read_files = [{ path = \"a/src/lib.rs\", why = \"plan a writes it\" }]\n",
+        );
+        let (state, base) = served(workdir.path()).await;
+        let client = reqwest::Client::new();
+
+        let saved = client
+            .put(format!("{base}/api/plans/b/source"))
+            .json(&serde_json::json!({ "toml": reads_a }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+        let saved: serde_json::Value = saved.json().await.unwrap();
+        assert_eq!(saved["saved"], true, "{saved}");
+        assert_eq!(saved["errors"], serde_json::json!([]), "{saved}");
+        assert_eq!(
+            std::fs::read_to_string(plans.join("b/tasks.toml")).unwrap(),
+            reads_a
+        );
+
+        let checked: serde_json::Value = client
+            .post(format!("{base}/api/plans/b/validate"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(checked["valid"], true, "{checked}");
+
+        let set = state
+            .runtime
+            .validate_plan_run(workdir.path(), &plans, None)
+            .await
+            .unwrap();
+        assert!(set.is_none(), "{set:?}");
+        let alone = state
+            .runtime
+            .validate_plan_run(workdir.path(), &plans.join("b"), None)
+            .await
+            .unwrap()
+            .expect("a run of b alone is refused");
+        assert_eq!(
+            alone.errors,
+            [
+                "PLAN_CONTEXT_MISSING: declared context file `a/src/lib.rs` does not exist yet: \
+                 plan `a`, which this task depends on, writes it, and this run does not include \
+                 `a`; run `a` first, or run the set: `roko plan run plans`"
+            ]
+        );
+    }
+
+    /// Serve `workdir` through this runtime and serve's routes, without
+    /// auth, on a port the OS picks: the server's state and its base URL.
+    async fn served(workdir: &Path) -> (std::sync::Arc<roko_serve::state::AppState>, String) {
+        let runtime = RokoCliRuntime::new(Config::default(), RepoRegistry::default());
+        let state = std::sync::Arc::new(
+            roko_serve::state::AppState::new(
+                workdir.to_path_buf(),
+                runtime.into_arc(),
+                roko_core::config::schema::RokoConfig::default(),
+                std::sync::Arc::from(
+                    roko_serve::deploy::create_backend("manual", None, None, None)
+                        .expect("manual backend"),
+                ),
+            )
+            .expect("serve state"),
+        );
+        let app = roko_serve::routes::build_router(
+            std::sync::Arc::clone(&state),
+            &[],
+            roko_core::config::ServeAuthConfig {
+                enabled: false,
+                ..roko_core::config::ServeAuthConfig::default()
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (state, base)
     }
 
     /// A plan-set directory (no top-level tasks.toml) must also be returned

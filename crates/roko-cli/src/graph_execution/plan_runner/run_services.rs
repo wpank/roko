@@ -516,8 +516,10 @@ pub(super) async fn build(
     if !quiet && !json {
         graph_task_dispatcher.announce_call_reservation();
     }
-    // `budget.max_daily_usd`: today's spend before this run, read once, so a
-    // run whose day is already spent starts no task (bug-ae28ac).
+    // `budget.max_daily_usd`: today's spend before this run, read off the
+    // runtime's threads, so a run whose day is already spent starts no task
+    // (bug-ae28ac); each dispatch and model call reads what was appended
+    // since (bug-219ca7).
     graph_task_dispatcher.prime_daily_budget().await;
     for plan_id in held_plans {
         graph_task_dispatcher.hold_for_approval(plan_id);

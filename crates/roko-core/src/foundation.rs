@@ -4,7 +4,6 @@
 //! - `ModelCaller` - call LLMs (implemented by roko-agent)
 //! - `FeedbackSink` - record feedback (implemented by roko-learn)
 //! - `EventConsumer` - observe runtime events (implemented by adapters)
-//! - `EffectExecutor` - execute side-effects (implemented by roko-runtime)
 
 use crate::runtime_event::RuntimeEvent;
 use crate::tool::ToolDef;
@@ -906,66 +905,6 @@ pub fn with_event_persist_publish_order<T>(operation: impl FnOnce() -> T) -> T {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     operation()
-}
-
-// -- EffectExecutor --
-
-/// A side-effect the workflow engine needs to execute.
-#[derive(Debug, Clone)]
-pub enum Effect {
-    /// Spawn an agent with the given role and prompt.
-    SpawnAgent {
-        run_id: String,
-        role: String,
-        model: String,
-        system_prompt: String,
-        user_prompt: String,
-        workdir: PathBuf,
-    },
-    /// Run verification gates.
-    RunGates { run_id: String, config: GateConfig },
-    /// Create a git commit.
-    Commit {
-        run_id: String,
-        workdir: PathBuf,
-        message: String,
-    },
-    /// Persist a state checkpoint.
-    Checkpoint {
-        run_id: String,
-        state_json: String,
-        path: PathBuf,
-    },
-}
-
-/// Outcome from executing an effect.
-#[derive(Debug, Clone)]
-pub enum EffectOutcome {
-    /// Agent completed with output.
-    AgentDone {
-        agent_id: String,
-        output: String,
-        tokens_used: u64,
-        cost_usd: f64,
-        files_changed: Vec<String>,
-    },
-    /// Gates completed.
-    GatesDone { report: GateReport },
-    /// Commit created.
-    CommitDone { hash: String, message: String },
-    /// Checkpoint saved.
-    CheckpointDone { path: String },
-    /// Effect failed.
-    Failed { error: String },
-}
-
-/// Execute a side-effect (spawn agent, run gates, commit, checkpoint).
-///
-/// The state machine decides WHAT to do; the EffectExecutor decides HOW.
-#[async_trait]
-pub trait EffectExecutor: Send + Sync {
-    /// Execute the given effect, returning the outcome.
-    async fn execute(&self, effect: Effect) -> Result<EffectOutcome>;
 }
 
 // -- AffectPolicy --

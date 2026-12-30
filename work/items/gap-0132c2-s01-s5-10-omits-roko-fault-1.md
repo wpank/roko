@@ -9,12 +9,12 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-learn/loop-audit"]
 created = 2026-10-03
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-7 follow-up reports 2026-10-03 (PK42 gap-2b3c1b)"
 discovered_from = "gap-2b3c1b"
-anchors = ["crates/roko-learn/src/loop_audit/ledger.rs::FaultRecord", "crates/roko-learn/src/loop_audit/faults.rs"]
+anchors = ["crates/roko-learn/src/loop_audit/ledger.rs::FaultRecord", "crates/roko-learn/src/loop_audit/faults.rs", "tmp/cybernetic-harness/specs/S01-instrumentation.md:557"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
@@ -92,3 +92,5 @@ signal before anyone relies on it.
   for a regression.
 
 2026-10-15 (status-quo assessment at 7b6a5af44, finding 41): also, C4 (and E2) cannot fail as specified: the empirical-Bernstein radius is about 2300/n, so at any realistic n the check passes whatever the data (A06: "C4 passes only vacuously"). When S01 §5.10 gets `spend_cap_usd`, also restate C4's acceptance with a bound that a broken loop can fail, or mark it as not decidable at pilot scale.
+
+2026-12-22 (sweep at 0fce7fe60): (1) is still open: S01 §5.10 (S01-instrumentation.md:557-561) lists no spend_cap_usd, while FaultRecord has it (loop_audit/ledger.rs:392). (2) is settled: faults::enable has production callers in fault-injection builds, the admin route POST /api/learn/loops/{id}/fault (roko-serve routes/learning/loops.rs:297, :424) and roko learn loops' ROKO_FAULTS path (roko-cli commands/learn_loops.rs:157). (3), whether C4 passes only vacuously at default settings, still needs 5130's replay run to settle.

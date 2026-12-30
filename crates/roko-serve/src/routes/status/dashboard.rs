@@ -8,32 +8,45 @@ use axum::extract::{Path as AxumPath, State};
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
+use crate::routes::blocking::blocking_io;
 use crate::state::AppState;
 use roko_runtime::process::{ProcessSessionLedger, default_process_session_ledger_path};
 
 /// `GET /api/dashboard` — dashboard scaffold as JSON.
-pub async fn dashboard(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let info = state.runtime.dashboard_scaffold(&state.workdir);
-    Json(json!({ "rendered": info.rendered }))
+///
+/// The runtime renders it from the workspace's files, on the blocking pool.
+pub async fn dashboard(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let (runtime, workdir) = (Arc::clone(&state.runtime), state.workdir.clone());
+    let info = blocking_io(move || Ok(runtime.dashboard_scaffold(&workdir))).await?;
+    Ok(Json(json!({ "rendered": info.rendered })))
 }
 
 /// `GET /api/status` — session status overview.
+///
+/// The session counts, the process ledger and the branch are read from
+/// files, on the blocking pool.
 pub async fn session_status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let ss = state.runtime.session_status(state.workdir.clone());
     let supervised_processes = state.supervisor.snapshots().await;
     let process_ledger_path = default_process_session_ledger_path(&state.workdir);
-    let process_sessions = {
-        let ledger = ProcessSessionLedger::load(&process_ledger_path).map_err(|err| {
+    let (runtime, workdir, ledger_path) = (
+        Arc::clone(&state.runtime),
+        state.workdir.clone(),
+        process_ledger_path.clone(),
+    );
+    let (ss, process_sessions, branch) = blocking_io(move || {
+        let ss = runtime.session_status(workdir.clone());
+        let ledger = ProcessSessionLedger::load(&ledger_path).map_err(|err| {
             ApiError::internal(format!(
                 "load process session ledger {}: {err}",
-                process_ledger_path.display()
+                ledger_path.display()
             ))
         })?;
         // load() returns a default (empty) ledger when the file does not exist,
         // so we always have a valid summary — no separate existence check needed.
-        Some(ledger.state_summary(Some(24 * 60 * 60 * 1_000), unix_ms()))
-    };
-    let branch = git_branch(&state.workdir);
+        let process_sessions = Some(ledger.state_summary(Some(24 * 60 * 60 * 1_000), unix_ms()));
+        Ok((ss, process_sessions, git_branch(&workdir)))
+    })
+    .await?;
     Ok(Json(json!({
         "session_id": ss.session_id,
         "workdir": ss.workdir,
@@ -177,6 +190,7 @@ pub async fn operation_status(
         // Its handle was collected a minute after it ended, or a restart lost
         // it: the kept record says how it ended (bug-a0f01e).
         None => finished_operation(&state, &id)
+            .await
             .map(|finished| {
                 status_json(
                     &id,

@@ -9,12 +9,12 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "paper-review-2026-10-16 (gap-aed6f1)"
 discovered_from = "gap-aed6f1"
-anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/graph_checkpoint.rs::prepare_graph_checkpoint_for_run"]
+anchors = ["crates/roko-cli/src/commands/plan.rs::PlanRunArgs", "crates/roko-cli/src/graph_checkpoint/resume.rs::prepare_graph_checkpoint_for_run"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-aed6f1"], supersedes = [], duplicate_of = "" }
 
@@ -65,3 +65,5 @@ The `[[verify]]` command passes: the stale phrase is gone and the flag's doc nam
 
 Found by the research-paper review (gap-aed6f1), whose §7.4 had repeated the re-queue claim; the paper now says an
 edited plan is refused and a forced resume runs every task again.
+
+2026-12-22 sweep (main 0fce7fe60): still open, smaller. The one stale doc left is PlanRunArgs::force_resume at commands/plan.rs:321 (the flag moved into PlanRunArgs in b4d8ee639). crates/roko-cli/src/resolved_overrides.rs and crates/roko-execution/src/overrides.rs are deleted (370be42a2, fcce1cf84), so plan steps 2 is moot. prepare_graph_checkpoint_for_run is now in graph_checkpoint/resume.rs, and its tests in graph_checkpoint/tests.rs (preview_refuses_an_edited_plan_unless_forced :780, force_resume_archives_drifted_state_and_starts_new_run :1278).

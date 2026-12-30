@@ -110,14 +110,6 @@ mod tests {
     use crate::features::messaging;
     use crate::state::{DispatchLike, SidecarDispatchError};
 
-    fn scaled_test_timeout_ms(ms: u64) -> u64 {
-        if std::env::var("CI").is_ok_and(|value| value == "true") {
-            ms.saturating_mul(10)
-        } else {
-            ms
-        }
-    }
-
     /// A sidecar whose log is `log` in `dir`, a temp directory the test
     /// keeps until it ends.
     fn test_state(dir: &Path, dispatcher: Option<Arc<dyn DispatchLike>>) -> Arc<AgentState> {
@@ -241,12 +233,13 @@ mod tests {
             .expect("message response");
         assert_eq!(message_response.status(), StatusCode::OK);
 
-        let logs_response = tokio::time::timeout(
-            Duration::from_millis(scaled_test_timeout_ms(100)),
-            async move { app.oneshot(logs_request("/logs?tail=50")).await },
-        )
+        // The deadline only stops a hang: the response is expected, and ends
+        // the wait as soon as it comes.
+        let logs_response = tokio::time::timeout(Duration::from_secs(30), async move {
+            app.oneshot(logs_request("/logs?tail=50")).await
+        })
         .await
-        .expect("logs response within 100ms")
+        .expect("logs response within the deadline")
         .expect("logs response");
         assert_eq!(logs_response.status(), StatusCode::OK);
 

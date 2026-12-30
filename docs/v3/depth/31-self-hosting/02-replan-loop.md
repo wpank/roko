@@ -1,14 +1,15 @@
 # 31-02 -- Gate-Failure Replan Controller
 
 > **Parent:** [31-SELF-HOSTING.md](../../31-SELF-HOSTING.md) section 3
-> **Source:** `crates/roko-execution/src/replan_controller.rs`
+> **Source:** none (see the status note)
 > **Cross-references:** [07-GATES](../../07-GATES.md) (gate pipeline, failure
 > classification), [04-EXECUTION](../../04-EXECUTION.md) (plan mutation,
 > checkpoint extension)
 >
-> **Status (2026-09-29, at `7c556bc0a`): BUILT-UNWIRED.** Nothing outside
-> `replan_controller.rs` uses the controller. On Graph runs a failed task is retried
-> with its gate feedback up to `max_retries` and then fails; no replan strategy runs.
+> **Status: not built.** The controller (`crates/roko-execution/src/replan_controller.rs`)
+> had no caller and was deleted (`192d14d20`); the page describes its design. On Graph runs
+> a failed task is retried with its gate feedback up to `max_retries` and then fails; no
+> replan strategy runs.
 
 ---
 
@@ -242,6 +243,6 @@ max_replans = 3                 # Per-run cap (clamped to absolute max of 5)
 
 ## References
 
-- Source: `crates/roko-execution/src/replan_controller.rs`
+- Source: none; the controller was `crates/roko-execution/src/replan_controller.rs` until `192d14d20`
 - Plan mutation contract: `crates/roko-core/src/plan_mutation.rs`
 - Gate failure classification: `crates/roko-gate/src/compile_errors.rs`

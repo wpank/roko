@@ -38,14 +38,10 @@ pub mod health;
 pub mod interventions;
 /// Complex event pattern detection with temporal hysteresis (COND-07).
 pub mod pattern_detector;
-/// Self-healing conductor recovery strategies (COND-06).
-pub mod self_healing;
 pub mod state_machine;
 pub mod stuck_detection;
 pub mod threshold_learner;
 pub mod watchers;
-/// Yerkes-Dodson pressure-performance framework (COND-04).
-pub mod yerkes_dodson;
 
 // Re-export core types for convenience.
 pub use roko_core::{
@@ -65,11 +61,9 @@ pub use interventions::{
     BanditPolicy, InterventionPolicy, Severity, WatcherOutput, WorstSeverityPolicy,
 };
 pub use pattern_detector::{CompoundPattern, PatternDetector, WatcherFamily};
-pub use self_healing::{HealingAction, SelfHealingPolicy, SelfHealingState};
 pub use state_machine::{PhaseTransition, phase_timeout};
 pub use stuck_detection::{
     ActivityEntry, CooldownFilter, MetaCognitionAction, MetaCognitionAssessment, MetaCognitionHook,
     StuckDetector, StuckKind, StuckSignal, StuckThresholds,
 };
 pub use threshold_learner::{AdaptiveThreshold, InterventionOutcome, ThresholdLearner};
-pub use yerkes_dodson::YerkesDodson;

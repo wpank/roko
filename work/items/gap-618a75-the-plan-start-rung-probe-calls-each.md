@@ -9,11 +9,11 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-15
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-46"
-anchors = ["crates/roko-cli/src/dispatch/rung_probe.rs::run_probe", "crates/roko-cli/src/dispatch/rung_probe.rs::probe_rung", "crates/roko-cli/src/dispatch/rung_probe.rs::probe_ladder"]
+anchors = ["crates/roko-cli/src/dispatch/rung_probe.rs::run_probe", "crates/roko-cli/src/dispatch/rung_probe.rs::probe_rung", "crates/roko-cli/src/dispatch/rung_probe.rs::probe_ladder", "crates/roko-agent/src/immune_boundary.rs::drive_streaming_inner"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["q-85053f"], supersedes = [], duplicate_of = "" }
 
@@ -69,3 +69,5 @@ Evidence: `tmp/status-quo/2026-10-15/live/H-live-run.md` "Findings beyond D1-D16
 cost record (N3), and decision 3 (2026-10-15) keeps it charged to attempt 1 (q-85053f).
 
 Checked 2026-10-27: 2026-10-26: echo_tool moved from line 233 to 248. Commit 7440f7be7 (2026-10-21) touched this file for HTTP 4xx refusal classification (shared with gap-466060), not streaming.
+
+Checked 2026-12-22 at 0fce7fe60: still open. The probe calls agent.run with no live_output, so ImmuneBoundary::run (crates/roko-agent/src/immune_boundary.rs:903) takes the non-streaming path; an attempt streams because GraphTaskDispatcher::live_output_tap (graph_task_dispatch/watchdog.rs:781) gives it a live output. A fix can give the probe a LiveOutput sink (drained and discarded) so it reaches drive_streaming_inner as an attempt does. Lines moved: probe_ladder :145, probe_rung :485, run_probe :523, echo_tool :569.

@@ -14,22 +14,30 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 ## Main types and functions
 
 - `EventBus` (`src/event_bus.rs`): a typed, bounded broadcast channel with a replay ring and monotonic sequence
-  numbers. `global_event_bus` and `runtime_event_bus` are process-wide buses; `emit_runtime_event_with_cursor`
-  publishes a runtime event with the per-run cursor its durable consumer returned.
+  numbers. An event takes its number, enters the ring and is broadcast under one lock, so the three orders agree;
+  `subscribe_from` takes the retained events and a live receiver at one point, so a late subscriber misses nothing
+  and sees nothing twice. `global_event_bus` and `runtime_event_bus` are process-wide buses;
+  `emit_runtime_event_with_cursor` publishes a runtime event with the per-run cursor its durable consumer returned.
 - `PulseBus` (`src/pulse_bus.rs`): the kernel `Bus` implementation, an `EventBus` of `Pulse`s with topic filters.
 - `CancelToken` (`src/cancel.rs`): cooperative, hierarchical cancellation; cancelling a parent cancels its children.
+  `is_cancelled_by_ancestor` tells a cancel that came through a parent from one of the token itself: roko serve
+  gives each run a child of its own token, and a run stopped by serve's shutdown ends `interrupted`, not `cancelled`.
 - `ProcessSupervisor` and `ProcessHandle` (`src/process.rs`): spawn, track, stop with a grace period, and reap child
   processes; `ProcessSessionLedger` persists their sessions. roko-serve runs its agent sidecars with it
   (`crates/roko-serve/src/state.rs`); roko-cli's plan-run control adapter
-  (`crates/roko-cli/src/graph_execution/control_adapter.rs`) and dashboard hold one to stop agents.
+  (`crates/roko-cli/src/graph_execution/control_adapter.rs`) and dashboard hold one to stop agents. A child's stdin
+  is closed and its stdout and stderr go to bounded logs in `SpawnConfig::output_dir`, or nowhere
+  (`src/process/output.rs`): never into a pipe nobody reads, where the child would block once ~64 KiB were written.
+  Each child belongs to one task from its spawn to its exit (`watch_child`): it reaps the child the moment it exits,
+  so an exited child leaves the supervisor's table with its exit recorded, and it stops the child when its handle
+  asks or its own cancellation token fires.
 - `StateHub`, `SharedStateHub` and `StateHubSender` (`src/state_hub.rs`): `DashboardEvent`s go in; a `watch` channel
   of the folded `DashboardSnapshot`, a broadcast channel of events and a replay ring for late subscribers come out.
-  `StateHub::with_event_log` also appends each event to a JSONL log. A plan run's hub feeds the run view and the
-  dashboard; serve's feeds `GET /api/events`. `SharedStateHub::bootstrap_from_workdir` seeds a hub from the durable
-  stores a dashboard shows before its first live event (roko-core's `DashboardSnapshot::load_from_workdir`); run
-  state reaches a hub only as events.
-- `RuntimeEventDashboardProjector` (`src/runtime_event_dashboard.rs`): the one mapping from a runtime-event envelope
-  to dashboard events, deduplicated by event id.
+  `StateHub::with_event_log` also appends each event to a JSONL log, written by a thread of the log's own
+  (`src/event_log.rs`): publishing only queues the line, and `StateHub::flush_event_log` waits until the lines
+  queued so far are written. A plan run's hub feeds the run view and the dashboard; serve's feeds `GET /api/events`.
+  `SharedStateHub::bootstrap_from_workdir` seeds a hub from the durable stores a dashboard shows before its first
+  live event (roko-core's `DashboardSnapshot::load_from_workdir`); run state reaches a hub only as events.
 - `JsonlLogger` (`src/jsonl_logger.rs`): serve's runtime-event log, with a per-run index. `HttpEventSink`
   (`src/http_event_sink.rs`) forwards runtime events over HTTP; `crates/roko-acp/src/event_forward.rs` uses it.
 - `WorkflowRunReport` (`src/run_report.rs`): the report of a one-task `roko run`, built by
@@ -41,8 +49,8 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `ConnectorRuntime` and `HttpJsonConnector` (`src/connector_runtime.rs`): supervised HTTP JSON transports for
   roko-core's `connector::Connect` contract. Nothing outside this crate's tests starts one.
 - `src/lifecycle.rs`: domain-neutral agent lifecycle records, which roko-cli's knowledge helpers use.
-- `DemurrageConsumer` (`src/demurrage_consumer.rs`): the tick loop of serve's knowledge-demurrage timer, which only
-  roko-serve's parked `knowledge-decay` feature starts.
+- `DemurrageConsumer` (`src/demurrage_consumer.rs`, behind the `knowledge-decay` feature): the tick loop of serve's
+  knowledge-demurrage timer, which only roko-serve's parked `knowledge-decay` feature starts.
 
 ## Invariants and files
 
@@ -54,8 +62,13 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `JsonlLogger` opens its log, its writer lease and each run's index without following a link, in directories that
   `roko_core::roko_dir` creates and judges.
 - Compacting a StateHub event log rewrites a window of whole lines atomically, so a replay never reads half a line.
-- `ProcessSupervisor` keeps the handles of its cancellation watchers and reaps them, so a watcher that panics is
-  logged rather than lost.
+- Publishing into a StateHub never does file I/O and never waits for another process: the line is queued under the
+  publish lock (so the log is in publish order), and the log's thread takes the file's `.lock` sibling, the one every
+  writer of the file takes, for each batch. A queue that holds more than 8 MiB of lines drops lines, counted and
+  logged; the log is best-effort. The thread counts the file's lines incrementally and reads the whole file only to
+  compact it.
+- `ProcessSupervisor` keeps the handles of the tasks that own its children, which also watch their cancellation
+  tokens, and reaps them, so a task that panics is logged rather than lost. Each ends with its child.
 
 Files it reads and writes:
 
@@ -65,6 +78,9 @@ Files it reads and writes:
   run's events reach the same file through roko-cli's own writer (`crates/roko-cli/src/graph_execution/event_log.rs`).
 - `.roko/state/process-sessions.json`: `ProcessSessionLedger`, at `default_process_session_ledger_path`, for serve's
   agent routes.
+- A supervised child's `stdout.log` and `stderr.log`, in the `output_dir` its caller names: for serve's agent
+  sidecars `.roko/runtime/agents/<id>/`. Each keeps the newest `OUTPUT_LOG_MAX_BYTES` (1 MiB) and the MiB before in
+  `<log>.1`; a new start moves the last start's logs there first.
 
 ## Cargo features
 
@@ -74,6 +90,8 @@ Files it reads and writes:
 - `channels` (off by default; parked, decision 9201): the modules `platforms` (`ChatBridge`, `PlatformRegistry`),
   `adapters` (the stub platform adapters), `channel_binding` (`ChannelBindingRouter`) and the `reactive_agent`
   supervisor they run on. It turns on roko-core's `channels` config types; no other crate forwards it.
+- `knowledge-decay` (off by default; parked, decision 9201): the module `demurrage_consumer`. roko-serve's
+  `knowledge-decay` feature, the one that starts serve's knowledge-demurrage timer, turns it on.
 
 ## Testing
 
@@ -82,6 +100,7 @@ cargo test -p roko-runtime
 cargo test -p roko-runtime --test process_supervisor
 cargo check -p roko-runtime --features cognitive-clock
 cargo check -p roko-runtime --features channels
+cargo test -p roko-runtime --features knowledge-decay   # the demurrage consumer's tests
 ```
 
 - `tests/process_supervisor.rs`: spawning, stopping and reaping real child processes.
@@ -101,7 +120,10 @@ cargo check -p roko-runtime --features channels
   serve's run routes (bug-02f151, 6c0113045).
 - `ProcessSupervisor`'s cancellation watchers were fire-and-forget tasks; keeping their handles makes a failure
   visible (gap-7b065c, e6304ffa7).
-- Runtime events become dashboard events in one projector, not in each producer, so two producers cannot map the
-  same event differently (#248).
+- Nothing noticed a supervised child exit by itself: it stayed in the table, counted as a running agent by health,
+  metrics, the dashboard and the daemon, and its cancellation watcher waited for a token that might never fire. A
+  task that owns the child and waits for it fixes both (ASYNC-06, bug-9e4ab2).
+- The runtime-event-to-dashboard projector (#248) had one user, serve's runtime-event bridge; both had no other
+  caller and were deleted (find-82e2ad, find-03841b). A producer publishes its own `DashboardEvent`s to a `StateHub`.
 - The cognitive clock and the channel layer are parked because nothing on the plan path, in serve or in the CLI
   drives them (068dfd104; e5f84c149, decision 12, gap-7ebc4f).

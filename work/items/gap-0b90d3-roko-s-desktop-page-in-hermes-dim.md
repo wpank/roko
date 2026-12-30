@@ -9,11 +9,15 @@ goal = "hermes"
 size = "S"
 subsystem = ["nous/plugin"]
 created = 2026-11-13
-updated = 2026-11-13
-last_verified = 2026-11-13
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "plugin-dash-v8, round v8 2026-11-13: measured after the contrast fix (hermes-plugin-roko 4175f29, 0ac7527); the lead asked for a p3 if the same rule could not fix them"
 anchors = ["../hermes-plugin-roko/desktop/plugin.js"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "git -C ../hermes-plugin-roko grep -qE 'rk-sunk|rk-module-2' main -- tests/desktop/test_desktop_contrast.py"
 +++
 
 ## Problem

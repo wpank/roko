@@ -24,7 +24,7 @@ pub(super) async fn list_reviews(
 
     for task in &plan.tasks {
         // A Graph attempt held for approval (gap-0d64d5).
-        if let Some(hold) = graph_review_hold(&state.workdir, &id, &task.id) {
+        if let Some(hold) = graph_review_hold(&state.workdir, &id, &task.id).await {
             let files = parse_diff_output(
                 hold["numstat"].as_str().unwrap_or_default(),
                 hold["patch"].as_str().unwrap_or_default(),
@@ -143,7 +143,7 @@ pub(super) async fn submit_review(
 
     // A held Graph attempt (gap-0d64d5): the plan run waiting on it reads
     // the decision and merges or fails the attempt itself.
-    if let Some(hold) = graph_review_hold(&state.workdir, &id, &task_id) {
+    if let Some(hold) = graph_review_hold(&state.workdir, &id, &task_id).await {
         let decision = match body.decision.as_str() {
             "approve" => "approved",
             "reject" => "rejected",
@@ -279,7 +279,7 @@ pub(super) async fn task_diff(
         )));
     }
 
-    if let Some(hold) = graph_review_hold(&state.workdir, &id, &task_id) {
+    if let Some(hold) = graph_review_hold(&state.workdir, &id, &task_id).await {
         let files = parse_diff_output(
             hold["numstat"].as_str().unwrap_or_default(),
             hold["patch"].as_str().unwrap_or_default(),
@@ -297,7 +297,7 @@ pub(super) async fn task_diff(
         )));
     }
 
-    if let Some((commit, plan_branch)) = graph_task_commit(&state.workdir, &id, &task_id) {
+    if let Some((commit, plan_branch)) = graph_task_commit(&state.workdir, &id, &task_id).await {
         let base = format!("{commit}^");
         let files = git_range_diff(&state.workdir, &[&base, &commit]).await?;
         return Ok(Json(diff_response(
@@ -495,27 +495,45 @@ pub(super) fn parse_diff_output(numstat_str: &str, full_diff_str: &str) -> Vec<D
 
 /// The review hold of `task_id` in `plan_id`: a verified Graph attempt
 /// waiting for approval before it is accepted, with what it changed
-/// (gap-0d64d5). The plan run writes it and removes it once decided.
-pub(super) fn graph_review_hold(
+/// (gap-0d64d5). The plan run writes it and removes it once decided. It is
+/// read on the blocking pool.
+pub(super) async fn graph_review_hold(
     workdir: &std::path::Path,
     plan_id: &str,
     task_id: &str,
 ) -> Option<Value> {
     let path = roko_fs::RokoLayout::for_project(workdir).review_hold(plan_id, task_id);
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    crate::routes::blocking::blocking_io(move || {
+        Ok(std::fs::read(path)
+            .ok()
+            .and_then(|hold| serde_json::from_slice(&hold).ok()))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The commit a Graph run recorded for `task_id`'s last accepted attempt
 /// in `plan_id`, and the plan branch it went onto: the
 /// `workspace.attempt_commit` and `workspace.plan_branch` tags of the task's
 /// last output in the plan's activity log
-/// (`.roko/state/graph/<plan>/activities.jsonl`).
-pub(super) fn graph_task_commit(
+/// (`.roko/state/graph/<plan>/activities.jsonl`), which is read on the
+/// blocking pool.
+pub(super) async fn graph_task_commit(
     workdir: &std::path::Path,
     plan_id: &str,
     task_id: &str,
 ) -> Option<(String, Option<String>)> {
     let activities = roko_fs::RokoLayout::for_project(workdir).graph_activities_path(plan_id);
+    let task_id = task_id.to_string();
+    crate::routes::blocking::blocking_io(move || Ok(task_commit_in(&activities, &task_id)))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// [`graph_task_commit`]'s scan of the activity log at `activities`.
+fn task_commit_in(activities: &std::path::Path, task_id: &str) -> Option<(String, Option<String>)> {
     let log = std::fs::read_to_string(activities).ok()?;
     log.lines()
         .rev()

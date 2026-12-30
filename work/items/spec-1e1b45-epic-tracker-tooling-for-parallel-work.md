@@ -9,15 +9,18 @@ goal = "tooling"
 size = "L"
 subsystem = ["tools/work"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e14"
 discovered_from = "tmp/cybernetic-harness/workstreams/assessment/W1-work-graph-audit.md (R1–R7); W7-orchestration-model.md; W13-active-sessions-coordination.md"
-anchors = ["tools/work.py::validate", "tools/work.py::pick_next", "tools/work.py::cmd_claim", "work/lanes.toml"]
+anchors = ["tools/work.py::validate", "tools/work.py::pick_next", "tools/work.py::cmd_claim", "work/lanes.toml", "tools/install_work_skills.sh"]
 doc = "tmp/cybernetic-harness/workstreams/PLAN.md"
 lane = "tracker"
 links = { depends_on = ["gap-130a3e", "gap-d1f787", "gap-823dce", "gap-c9e61b", "gap-2bc1b9", "gap-25065c", "dec-b75b96", "gap-d6fd3c"], blocks = [], related = ["spec-f2463d"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test -n \"$(find work/done -name 'gap-d6fd3c-*')\" && test -L ~/.claude/skills/work-next && test -L ~/.claude/skills/work-batch && test -L ~/.claude/skills/work-sweep && python3 tools/test_work.py"
 +++
 
 ## Problem
@@ -95,3 +98,5 @@ This is the implementation plan. One agent at a time works on `tools/work.py`.
 Checked 2026-10-27: 2026-10-26 sweep: gap-25065c closed as superseded (counts as resolved, not done). Still open: gap-d6fd3c (work skills at user level). Separately found: the 2026-10-15 decision to lower [lane.rust-hot] max from 4 to 2 in work/lanes.toml was never applied -- the file still reads max = 4 at line 41, so rust-hot alone can still take the whole 4-slot rust pool instead of being capped at 2. Worth a follow-up item or a direct edit confirming or re-deciding this.
 
 Removed [[verify]] `test -f work/lanes.toml && grep -qw 'def test_next_mix_respects_lane_caps' tools/test_work.py && grep -qw 'def test_next_treats_files_changed_in_other_worktrees_as_busy' tools/test_work.py && grep -qw 'def test_claim_refuses_an_overlapping_footprint' tools/test_work.py && grep -qw 'def test_epics_view_counts_children' tools/test_work.py && grep -qw 'def test_new_writes_every_field_from_flags' tools/test_work.py && python3 tools/test_work.py`: it passes while the problem still exists.
+
+Checked 2026-12-22 at 0fce7fe60: the epic is still open only for gap-d6fd3c. ~/.claude/skills/ has no work-next, work-batch or work-sweep symlinks; tools/install_work_skills.sh exists and the skill files no longer contain the checkout path, so running that script in the main checkout is the remaining step. work/lanes.toml:41 still sets [lane.rust-hot] max = 4; the 2026-10-15 decision to lower it to 2 has still not been applied.

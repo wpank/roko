@@ -38,14 +38,38 @@ pub(super) const UNGUARDED_IN_CHECKOUT: &str = "unguarded_in_checkout";
 
 /// Agents whose commands roko cannot check before they run: they bring their
 /// own shells, and Codex's stream broker acts only once a command has
-/// started. They run only in per-task worktrees, where a `git stash` or
-/// `git clean -fdx` cannot reach the operator's work (decision 1214).
-const UNGUARDED_CLI_KINDS: [ProviderKind; 4] = [
+/// started. Hermes runs its terminal and file tools on every transport, and
+/// an OpenClaw ACP session runs the gateway's; an OpenClaw `infer` run is one
+/// model call that runs no tool, and is not one of them
+/// ([`runs_unguarded_tools`]). They run only in per-task worktrees, where a
+/// `git stash` or `git clean -fdx` cannot reach the operator's work
+/// (decision 1214, bug-cc24e9).
+const UNGUARDED_CLI_KINDS: [ProviderKind; 6] = [
     ProviderKind::CodexCli,
     ProviderKind::CursorCli,
     ProviderKind::CursorAcp,
     ProviderKind::GeminiCli,
+    ProviderKind::Hermes,
+    ProviderKind::OpenClaw,
 ];
+
+/// Whether an agent of `kind` for `provider` runs tools roko cannot guard
+/// ([`UNGUARDED_CLI_KINDS`]): any of those kinds but an OpenClaw `infer`
+/// run, which runs none.
+fn runs_unguarded_tools(
+    kind: ProviderKind,
+    provider: Option<&roko_core::config::schema::ProviderConfig>,
+) -> bool {
+    match kind {
+        ProviderKind::OpenClaw => provider.is_none_or(|provider| {
+            matches!(
+                provider.transport(),
+                roko_core::config::ProviderTransport::Acp { .. }
+            )
+        }),
+        kind => UNGUARDED_CLI_KINDS.contains(&kind),
+    }
+}
 
 /// `role` of the cost and efficiency rows of a call failover refused, by
 /// roko-core's name for it: roko-serve's run summary picks them out by it.
@@ -435,9 +459,10 @@ impl GraphTaskDispatcher {
     /// above the routed one runs under that rung's turns, and `allowance`
     /// under its time and spend.
     ///
-    /// In the operator's shared checkout, a Codex, Cursor or Gemini CLI agent
-    /// is passed over the same way, pinned or not, unless `[runner]
-    /// allow_unguarded_agents_in_checkout` is set (decision 1214).
+    /// In the operator's shared checkout, a Codex, Cursor or Gemini CLI
+    /// agent, Hermes or an OpenClaw ACP session is passed over the same way,
+    /// pinned or not, unless `[runner] allow_unguarded_agents_in_checkout` is
+    /// set (decision 1214).
     ///
     /// Returns the dispatch with the models failover passed over, which the
     /// attempt's records carry beside the one that ran. A call a provider
@@ -643,6 +668,7 @@ impl GraphTaskDispatcher {
                     &dispatch,
                     u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     self.pricing_snapshot().as_deref(),
+                    self.dispatch_cost(&dispatch),
                 ),
             )
             .await;
@@ -1241,7 +1267,7 @@ impl GraphTaskDispatcher {
     }
 
     /// The kind of agent `target` runs, when it is one roko cannot guard
-    /// ([`UNGUARDED_CLI_KINDS`]) and this attempt would run it in the
+    /// ([`runs_unguarded_tools`]) and this attempt would run it in the
     /// operator's shared checkout: the dispatcher has no per-task worktrees,
     /// and `[runner] allow_unguarded_agents_in_checkout` is off. The kind is
     /// the CLI protocol's when `target` runs a CLI, so a legacy
@@ -1259,7 +1285,7 @@ impl GraphTaskDispatcher {
             crate::dispatch::ProviderRuntime::Cli(cli) => cli.descriptor.provider_kind,
             _ => target.provider_kind,
         };
-        UNGUARDED_CLI_KINDS.contains(&kind).then_some(kind)
+        runs_unguarded_tools(kind, target.provider_config.as_ref()).then_some(kind)
     }
 
     /// The provider id of `candidate` when it can take the task now, else why not.
@@ -1514,10 +1540,10 @@ fn no_guarded_provider(passed_over: &[String]) -> RokoError {
         retryable: false,
         message: format!(
             "no guarded provider for a shared-checkout attempt: {}. Codex, Cursor and \
-             Gemini CLI agents have no roko command guard, so they run only in per-task \
-             worktrees: run the plan with --worktree-per-task, route the task to a guarded \
-             provider such as claude_cli, or set [runner] allow_unguarded_agents_in_checkout \
-             = true to accept the risk.",
+             Gemini CLI agents, Hermes and OpenClaw ACP sessions have no roko command guard, \
+             so they run only in per-task worktrees: run the plan with --worktree-per-task, \
+             route the task to a guarded provider such as claude_cli, or set [runner] \
+             allow_unguarded_agents_in_checkout = true to accept the risk.",
             passed_over.join("; ")
         ),
     }
@@ -3059,9 +3085,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// (bug-db046a). The calls it takes stay in flight until it has refused
     /// one, however late that call comes, and then for `hold`, so a call the
     /// refused task makes within `hold` finds it still full; a call it takes
-    /// after that is answered at once. Its base URL has a path of its own:
-    /// the process-wide limiter keeps what a refusal taught by endpoint, and
-    /// another test's stand-in may have had the same port.
+    /// after that is answered at once. Its base URL has a path of its own
+    /// ([`stand_in_base_url`](crate::graph_task_dispatch::tests::stand_in_base_url)).
     fn spawn_concurrency_limited_mock(
         capacity: usize,
         hold: Duration,
@@ -3070,7 +3095,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     ) -> (String, Arc<parking_lot::Mutex<Vec<(Instant, u16)>>>) {
         use std::io::Write;
 
-        use crate::graph_task_dispatch::tests::{openai_mock_wire, read_mock_request};
+        use crate::graph_task_dispatch::tests::{
+            openai_mock_wire, read_mock_request, stand_in_base_url,
+        };
 
         /// The calls the stand-in has in flight, and when it refused one.
         #[derive(Default)]
@@ -3080,10 +3107,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         }
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!(
-            "http://{}/concurrency-limited/v1",
-            listener.local_addr().expect("mock addr")
-        );
+        let base_url = stand_in_base_url(&listener);
         let served = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let log = Arc::clone(&served);
         let provider = Arc::new((
@@ -3145,14 +3169,13 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// provider sees one 429 in all; and every task passes in its one try,
     /// on the rung's model, with nowhere to fail over.
     ///
-    /// The provider has an id of its own (bug-db046a). Every OpenAI-compatible
-    /// call first takes a slot of the process-wide limiter's calls a minute,
-    /// kept by provider id, and the other tests' stand-ins are all
-    /// `mock_api`: once their calls have used a minute's slots, each call
-    /// waits for the next slot, a second apart. The refused task's next call
-    /// could then reach the run's limiter only after the stand-in has
-    /// answered the other two, and the test would pass whether or not the
-    /// limiter holds calls back.
+    /// The provider has an id of its own and the stand-in an endpoint of its
+    /// own (bug-db046a), and the run's limiter of requests a minute is the
+    /// test's own (gap-fd15bb): no other test's calls take the slots its
+    /// calls wait for. Had they used them up, each call would wait for the
+    /// next, a second apart, and the refused task's next call could reach the
+    /// run's limiter only after the stand-in had answered the other two: the
+    /// test would pass whether or not the limiter holds calls back.
     #[tokio::test]
     async fn three_tasks_at_once_on_one_provider_share_its_rate_limit_and_spend_no_try() {
         const RUN: &str = "three-at-once";
@@ -3311,12 +3334,72 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         task
     }
 
+    /// How long a held-call test waits for the task's call to reach the
+    /// run's limiter before it fails, instead of hanging.
+    const REACH_GUARD: Duration = Duration::from_secs(FIXTURE_HANG_GUARD_SECS / 2);
+
+    /// Wait until the run's limiter holds the task's `call`th call to the mid
+    /// rung's provider back at `endpoint`, which another try's call fills at
+    /// the one call at once a 429 taught it takes (gap-fbb0bc). A held-call
+    /// test ends the other call a set time after this, so the hold lasts that
+    /// long however late the call comes: a slow start or a slow first answer
+    /// moves the hold, not its length.
+    ///
+    /// The task's call takes its slot of the provider's requests a minute on
+    /// the run's limiter, then its place among the calls at once, with no
+    /// await between, and a test's runtime has one thread: once the call has
+    /// its slot, the limiter has let it out or held it back. Held, it has not
+    /// reached the stand-in (`requests` has only the calls before it), and
+    /// the other try's call is the only one in flight at the endpoint.
+    async fn held_at_the_limiter(
+        dispatcher: &GraphTaskDispatcher,
+        endpoint: &str,
+        requests: &parking_lot::Mutex<Vec<serde_json::Value>>,
+        call: u64,
+    ) {
+        let slots_taken = || {
+            dispatcher
+                .factory
+                .rate_limiter()
+                .snapshot()
+                .into_iter()
+                .find(|provider| provider.provider_id == "mid_api")
+                .map_or(0, |provider| provider.rpm_used)
+        };
+        tokio::time::timeout(REACH_GUARD, async {
+            while slots_taken() < call {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the task's call {call} never reached the run's limiter"));
+        assert_eq!(
+            requests.lock().len() as u64,
+            call - 1,
+            "call {call} went out while the endpoint was full"
+        );
+        assert_eq!(
+            roko_agent::openai_compat_backend::shared_rate_limiter().own_calls(endpoint),
+            Some(roko_agent::rate_limit::OwnCalls {
+                in_flight: 1,
+                limit: 1
+            }),
+            "only the other try's call is in flight: call {call} is held"
+        );
+    }
+
     /// bug-62ae1e, phase 2.2's loop: another try's call holds the mid rung's
     /// endpoint at the one call at once a rate limit showed it takes, so the
     /// limiter holds the task's call back. The call waits for its slot
     /// (bug-33a61f) instead of the try handing itself to the strong rung's
     /// model: once that call ends, it goes out and the mid model finishes the
     /// task. The held call never counts against the provider's health.
+    ///
+    /// The other call ends six seconds after the task's call is held
+    /// ([`held_at_the_limiter`]). A held call that failed instead of waiting,
+    /// with no wait for the run's own calls either, would have handed the try
+    /// to the strong rung's model by then: the tool loop's own three tries of
+    /// a rate-limited call take about three seconds.
     #[tokio::test]
     async fn a_held_call_waits_for_a_slot_instead_of_a_substitute() {
         const RUN: &str = "held-for-a-slot";
@@ -3336,22 +3419,18 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let spec = make_spec(&mid_rung_task());
         let ctx = CellContext::new().with_run_id(RUN.to_string());
         // Another try's call is in flight on the endpoint, which a 429 taught
-        // takes one call at once; it ends six seconds in, after the tool
-        // loop's own three calls gave up.
+        // takes one call at once.
         let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
         let endpoint = roko_agent::openai_compat_backend::chat_endpoint(&base_url);
         let other = limiter.admit(&endpoint).expect("the other try's call");
         limiter.note_rate_limited(&endpoint);
-        let release = tokio::spawn(async move {
+
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), async {
+            held_at_the_limiter(&dispatcher, &endpoint, &requests, 1).await;
             tokio::time::sleep(Duration::from_secs(6)).await;
             drop(other);
         });
-
-        dispatcher
-            .dispatch(&spec, Vec::new(), &ctx)
-            .await
-            .expect("the mid model runs the task once the slot is free");
-        release.await.expect("the other call ended");
+        dispatched.expect("the mid model runs the task once the slot is free");
         assert!(logged_models(&models).is_empty(), "no substitute ran");
         assert_eq!(
             requests.lock().len(),
@@ -3391,10 +3470,12 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     ) -> (String, Arc<parking_lot::Mutex<Vec<serde_json::Value>>>) {
         use std::io::Write;
 
-        use crate::graph_task_dispatch::tests::{openai_mock_wire, read_mock_request};
+        use crate::graph_task_dispatch::tests::{
+            openai_mock_wire, read_mock_request, stand_in_base_url,
+        };
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = stand_in_base_url(&listener);
         let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let requests = Arc::clone(&captured);
         let url = base_url.clone();
@@ -3416,21 +3497,47 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         (base_url, captured)
     }
 
+    /// Another try's call, which a held-call test's stand-in takes on the
+    /// endpoint when a request it names reaches it, and the test ends.
+    type OtherCall = Arc<parking_lot::Mutex<Option<roko_agent::rate_limit::AdmittedCall>>>;
+
+    /// A hook for [`spawn_hooked_openai_mock`]: when the agent's first call
+    /// reaches the stand-in, another try's call joins it in flight, kept in
+    /// `other`, and a 429 teaches the endpoint takes one call at once.
+    fn another_try_joins_the_first_call(other: OtherCall) -> impl Fn(usize, &str) {
+        move |index, base_url| {
+            if index > 0 {
+                return;
+            }
+            let endpoint = roko_agent::openai_compat_backend::chat_endpoint(base_url);
+            let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
+            *other.lock() = Some(limiter.admit(&endpoint).expect("another try's call"));
+            limiter.note_rate_limited(&endpoint);
+        }
+    }
+
     /// bug-33a61f: a call the limiter holds back mid-run waits for its slot
     /// in place, marked queued, and the agent's conversation goes on. When
     /// the agent's first call reaches the mid rung's provider, another try's
     /// call joins it and a 429 teaches the endpoint takes one call at once,
-    /// so the agent's next call is held until that call ends, 8 s later. It
-    /// then goes out in the same run, carrying the first call's tool result.
-    /// The mid rung bounds a try at 5 s, and the attempt's watchdog leaves the
-    /// queued wait out of that time, as it does out of a stall's silence, so
-    /// the run's third call still goes out.
+    /// so the agent's next call is held until that call ends, which is
+    /// longer than the mid rung's bound of a try: 9 s after the call is held
+    /// ([`held_at_the_limiter`]), against 8 s. It then goes out in the same
+    /// run, carrying the first call's tool result. The attempt's watchdog
+    /// leaves the queued wait out of the try's time, as it does out of a
+    /// stall's silence, so the run's third call still goes out.
+    ///
+    /// The rest of the try, outside the queued wait, has the 8 s to itself:
+    /// its start, three model calls and two tool calls, under a second
+    /// unless the runner is very slow.
     #[tokio::test]
     async fn a_call_held_mid_run_waits_and_continues_its_conversation() {
+        const TRY_BOUND_SECS: u64 = 8;
         let temp = tempdir().expect("tempdir");
         let models = temp.path().join("claude-models.log");
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &models);
+        let other = OtherCall::default();
         let (base_url, requests) = spawn_hooked_openai_mock(
             vec![
                 tool_call_turn(
@@ -3445,36 +3552,22 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
                 ),
                 final_turn("wrote hello.txt"),
             ],
-            |index, base_url| {
-                if index > 0 {
-                    return;
-                }
-                let endpoint = roko_agent::openai_compat_backend::chat_endpoint(base_url);
-                let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
-                let other = limiter.admit(&endpoint).expect("another try's call");
-                limiter.note_rate_limited(&endpoint);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(8));
-                    drop(other);
-                });
-            },
+            another_try_joins_the_first_call(Arc::clone(&other)),
         );
         let (dispatcher, _health) = held_rung_dispatcher(&claude, &base_url, &temp, |config| {
-            config.routing.ladder.max_secs = [("mid".to_string(), 5)].into();
+            config.routing.ladder.max_secs = [("mid".to_string(), TRY_BOUND_SECS)].into();
         })
         .await;
         let spec = make_spec(&mid_rung_task());
         let ctx = CellContext::new().with_run_id("held-mid-run".to_string());
+        let endpoint = roko_agent::openai_compat_backend::chat_endpoint(&base_url);
 
-        let started = Instant::now();
-        dispatcher
-            .dispatch(&spec, Vec::new(), &ctx)
-            .await
-            .expect("mid finishes the task in one run");
-        assert!(
-            started.elapsed() >= Duration::from_secs(7),
-            "the held call waited for its slot"
-        );
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), async {
+            held_at_the_limiter(&dispatcher, &endpoint, &requests, 2).await;
+            tokio::time::sleep(Duration::from_secs(TRY_BOUND_SECS + 1)).await;
+            drop(other.lock().take());
+        });
+        dispatched.expect("mid finishes the task in one run");
         assert!(logged_models(&models).is_empty(), "no substitute ran");
         let requests = requests.lock();
         assert_eq!(
@@ -3501,16 +3594,21 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
     /// bug-33a61f with bug-5e597a: a call held for a slot that then waits long
     /// for its answer keeps both rules. Its hold is queued, so the stall
     /// watchdog leaves it out, and the wait in flight is bounded by its
-    /// provider's `timeout_ms`, not by `task_stall_secs`. Held about 4 s, then
-    /// answered 5 s after it goes out, with `task_stall_secs = 2` and
-    /// `timeout_ms = 8000`, the run goes on in one go: past 120 s at full
-    /// scale, the same two rules.
+    /// provider's `timeout_ms`, not by `task_stall_secs`. Held 8 s
+    /// ([`held_at_the_limiter`]), then answered 5 s after it goes out, with
+    /// `task_stall_secs = 2` and `timeout_ms = 10000`, the run goes on in one
+    /// go: past 120 s at full scale, the same two rules. Were the hold not
+    /// queued, the call would be silent 13 s from its start, 3 s past its
+    /// provider's timeout, and cut; queued, it is silent 5 s, and the 5 s
+    /// left before the timeout are for the stand-in's thread and the client.
     #[tokio::test]
     async fn a_held_call_that_then_waits_long_keeps_its_queue_and_its_providers_timeout() {
         let temp = tempdir().expect("tempdir");
         let models = temp.path().join("claude-models.log");
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &models);
+        let other = OtherCall::default();
+        let joins_the_first_call = another_try_joins_the_first_call(Arc::clone(&other));
         let (base_url, requests) = spawn_hooked_openai_mock(
             vec![
                 tool_call_turn(
@@ -3520,20 +3618,12 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
                 ),
                 final_turn("wrote hello.txt"),
             ],
-            |index, base_url| {
+            move |index, base_url| {
                 if index > 0 {
                     // The held call, once out, waits 5 s for its answer.
                     std::thread::sleep(Duration::from_secs(5));
-                    return;
                 }
-                let endpoint = roko_agent::openai_compat_backend::chat_endpoint(base_url);
-                let limiter = roko_agent::openai_compat_backend::shared_rate_limiter();
-                let other = limiter.admit(&endpoint).expect("another try's call");
-                limiter.note_rate_limited(&endpoint);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(4));
-                    drop(other);
-                });
+                joins_the_first_call(index, base_url);
             },
         );
         let (dispatcher, _health) = held_rung_dispatcher(&claude, &base_url, &temp, |config| {
@@ -3542,16 +3632,19 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
                 .providers
                 .get_mut("mid_api")
                 .expect("the mid rung's API provider")
-                .timeout_ms = Some(8_000);
+                .timeout_ms = Some(10_000);
         })
         .await;
         let spec = make_spec(&mid_rung_task());
         let ctx = CellContext::new().with_run_id("held-then-slow".to_string());
+        let endpoint = roko_agent::openai_compat_backend::chat_endpoint(&base_url);
 
-        dispatcher
-            .dispatch(&spec, Vec::new(), &ctx)
-            .await
-            .expect("mid finishes the task in one run");
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), async {
+            held_at_the_limiter(&dispatcher, &endpoint, &requests, 2).await;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            drop(other.lock().take());
+        });
+        dispatched.expect("mid finishes the task in one run");
         assert!(logged_models(&models).is_empty(), "no substitute ran");
         let requests = requests.lock();
         assert_eq!(requests.len(), 2, "write, then done: one run");
@@ -3859,6 +3952,33 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         assert_eq!(outcomes, ["provider_error", "passed"], "{verdicts:?}");
     }
 
+    /// A rung-probe test's config: [`ladder_failover_config`] (cheap, mid,
+    /// strong) with the mid rung's API at `base_url`, under `provider`. A
+    /// probe calls outside any run, so it takes its slot of requests a minute
+    /// from the process-wide limiter, which keeps slots by provider id: each
+    /// probe test names its provider apart, so no two tests share one
+    /// (gap-fbb0bc).
+    fn probed_ladder_config(claude: &Path, base_url: String, provider: &str) -> RokoConfig {
+        let rungs = [
+            ("cheap", "cheap-model"),
+            ("mid", "mid-model"),
+            ("strong", "strong-model"),
+        ];
+        let mut config = ladder_failover_config(claude, &rungs);
+        let mut mid_api = config
+            .providers
+            .shift_remove("mid_api")
+            .expect("the mid rung's API provider");
+        mid_api.base_url = Some(base_url);
+        config.providers.insert(provider.to_string(), mid_api);
+        config
+            .models
+            .get_mut("mid-model")
+            .expect("the mid rung's model")
+            .provider = provider.to_string();
+        config
+    }
+
     /// backlog 1121 (decision 1119, 3-A): at plan start each rung model that
     /// roko's tool loop drives gets one tool-use probe; the CLI rungs bring
     /// their own tools and get none. The `mid` rung's model answers with
@@ -3887,14 +4007,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let (base_url, requests) = spawn_openai_mock(vec![reasoning_only]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "blank_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
 
@@ -3946,14 +4059,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let (base_url, requests) = spawn_openai_mock(vec![refused.clone(), refused]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "refused_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
 
@@ -3966,9 +4072,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let reason = failed.get("mid-1").expect("the mid rung failed its probe");
         assert_eq!(
             reason,
-            "request_refused: mid_api refused the request (HTTP 400): Function tools with \
-             reasoning_effort are not supported for gpt-5.4-mini in /v1/chat/completions. \
-             (param reasoning_effort)"
+            "request_refused: refused_probe_api refused the request (HTTP 400): Function \
+             tools with reasoning_effort are not supported for gpt-5.4-mini in \
+             /v1/chat/completions. (param reasoning_effort)"
         );
         let cached = RungProbes::load(&RungProbes::path(temp.path()));
         assert_eq!(&cached.models["mid-1"].reason, reason);
@@ -3996,14 +4102,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         ]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "billed_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
         let path = RungProbes::path(temp.path());
@@ -4011,8 +4110,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         let billed = |probed_at_ms: i64| {
             let probe = RungProbe {
                 passed: false,
-                reason: "insufficient_credits: mid_api refused the request (HTTP 402): payment \
-                         required"
+                reason: "insufficient_credits: billed_probe_api refused the request (HTTP 402): \
+                         payment required"
                     .to_string(),
                 probed_at_ms,
             };
@@ -4068,14 +4167,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         ]);
         let claude = temp.path().join("fake-claude.sh");
         model_logging_claude(&claude, &temp.path().join("claude-models.log"));
-        let rungs = [
-            ("cheap", "cheap-model"),
-            ("mid", "mid-model"),
-            ("strong", "strong-model"),
-        ];
-        let mut config = ladder_failover_config(&claude, &rungs);
-        let mid_api = config.providers.get_mut("mid_api").expect("mid_api");
-        mid_api.base_url = Some(base_url);
+        let config = probed_ladder_config(&claude, base_url, "cleared_probe_api");
         let ladder = RoutingLadder::from_config(&config).expect("every rung can run");
         let run_started_ms = chrono::Utc::now().timestamp_millis();
         let path = RungProbes::path(temp.path());
@@ -4231,7 +4323,10 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"in
             .as_str()
             .expect("failover reason");
         assert!(
-            reason.contains("cannot enforce the resolved agent contract"),
+            reason.contains(
+                "provider `codex_cli` (codex_cli) cannot enforce the `implementer` contract's \
+                 tool allowlist"
+            ),
             "{reason}"
         );
     }
@@ -4335,7 +4430,7 @@ exec sleep 5
         );
         assert_eq!(
             policy["denied_operations"],
-            serde_json::json!(["web_search"])
+            serde_json::json!(["web_search", "mcp_tool_call"])
         );
         assert_eq!(policy["network_off"], true);
         assert_eq!(policy["denial"], "web_search denied by policy: rust");
@@ -4508,6 +4603,221 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"in
             .await
             .expect("codex runs once the operator allows it");
         assert_eq!(invocations(&codex_calls), 1);
+    }
+
+    /// bug-cc24e9 (decision 1214): Hermes runs its own terminal and file
+    /// tools on every transport and an OpenClaw ACP session the gateway's, so
+    /// neither takes an attempt in the operator's shared checkout. An
+    /// OpenClaw `infer` run is one model call that runs no tool, and does.
+    #[tokio::test]
+    async fn hermes_and_an_openclaw_acp_session_never_run_in_the_shared_checkout() {
+        let temp = tempdir().expect("tempdir");
+        let provider = |kind, command: Option<&str>, args: Option<&str>, base_url: Option<&str>| {
+            ProviderConfig {
+                kind,
+                command: command.map(str::to_string),
+                args: args.map(|arg| vec![arg.to_string()]),
+                base_url: base_url.map(str::to_string),
+                ..ProviderConfig::default()
+            }
+        };
+        let agents = [
+            (
+                "hermes-cli",
+                provider(ProviderKind::Hermes, Some("hermes"), None, None),
+            ),
+            (
+                "hermes-acp",
+                provider(ProviderKind::Hermes, Some("hermes"), Some("acp"), None),
+            ),
+            (
+                "hermes-http",
+                provider(
+                    ProviderKind::Hermes,
+                    None,
+                    None,
+                    Some("http://127.0.0.1:8642"),
+                ),
+            ),
+            (
+                "openclaw-acp",
+                provider(ProviderKind::OpenClaw, Some("openclaw"), Some("acp"), None),
+            ),
+            (
+                "openclaw-infer",
+                provider(ProviderKind::OpenClaw, Some("openclaw"), None, None),
+            ),
+        ];
+        let dispatcher_for = |allow_unguarded: bool| {
+            let mut config = fixture_config();
+            config.providers.clear();
+            config.models.clear();
+            config.runner.allow_unguarded_agents_in_checkout = allow_unguarded;
+            for (id, provider) in &agents {
+                config.providers.insert((*id).to_string(), provider.clone());
+                let profile = ModelProfile {
+                    provider: (*id).to_string(),
+                    slug: format!("{id}-model"),
+                    ..ModelProfile::default()
+                };
+                config.models.insert(format!("{id}-model"), profile);
+            }
+            make_bare_dispatcher(config, temp.path())
+        };
+        let candidate = |id: &str| DispatchCandidate {
+            model_key: format!("{id}-model"),
+            config: None,
+        };
+
+        let dispatcher = dispatcher_for(false).await;
+        for (id, provider) in &agents {
+            let target = dispatcher.resolve_candidate(&candidate(id));
+            let unguarded = dispatcher.unguarded_in_checkout(&target);
+            if *id == "openclaw-infer" {
+                assert_eq!(unguarded, None, "{id}");
+            } else {
+                assert_eq!(unguarded, Some(provider.kind), "{id}");
+            }
+        }
+        // The operator may accept the risk.
+        let dispatcher = dispatcher_for(true).await;
+        for (id, _) in &agents {
+            let target = dispatcher.resolve_candidate(&candidate(id));
+            assert_eq!(dispatcher.unguarded_in_checkout(&target), None, "{id}");
+        }
+    }
+
+    /// A model that searches the web on its provider's side, here a
+    /// Perplexity Sonar model with tools, would put an implementer on the
+    /// network, which is the researcher's alone (gap-1149ce). Failover passes
+    /// it over before any call, runs the task on a provider that keeps the
+    /// role off the network, and records why, naming the role, the provider
+    /// and the model.
+    #[tokio::test]
+    async fn a_model_that_searches_the_web_fails_over_before_any_call() {
+        let temp = tempdir().expect("tempdir");
+        let workdir = temp.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("workdir");
+        let claude = temp.path().join("fake-claude.sh");
+        write_executable(
+            &claude,
+            r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"ran"}}'
+printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
+"#,
+        );
+        let (sonar_url, sonar_requests) = spawn_openai_mock(vec![final_turn("sonar ran")]);
+        let provider =
+            |kind, command: Option<&Path>, base_url: Option<&str>, key_env: Option<&str>| {
+                ProviderConfig {
+                    kind,
+                    base_url: base_url.map(str::to_string),
+                    api_key_env: key_env.map(str::to_string),
+                    command: command.map(|path| path.display().to_string()),
+                    timeout_ms: Some(FIXTURE_PROVIDER_TIMEOUT_MS),
+                    ttft_timeout_ms: Some(FIXTURE_PROVIDER_TIMEOUT_MS),
+                    connect_timeout_ms: Some(FIXTURE_PROVIDER_TIMEOUT_MS),
+                    ..ProviderConfig::default()
+                }
+            };
+        let mut config = fixture_config();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.default_model = "claude-sonnet-4-6".to_string();
+        config.agent.bare_mode = false;
+        config.providers.insert(
+            "claude_cli".to_string(),
+            provider(ProviderKind::ClaudeCli, Some(&claude), None, None),
+        );
+        // `PATH` is always set, standing in for `PERPLEXITY_API_KEY`.
+        config.providers.insert(
+            "perplexity".to_string(),
+            provider(
+                ProviderKind::PerplexityApi,
+                None,
+                Some(&sonar_url),
+                Some("PATH"),
+            ),
+        );
+        config.models.insert(
+            "claude-sonnet-4-6".to_string(),
+            ModelProfile {
+                provider: "claude_cli".to_string(),
+                slug: "claude-sonnet-4-6".to_string(),
+                ..ModelProfile::default()
+            },
+        );
+        config.models.insert(
+            "sonar-pro".to_string(),
+            ModelProfile {
+                provider: "perplexity".to_string(),
+                slug: "sonar-pro".to_string(),
+                context_window: 128_000,
+                max_output: Some(1_024),
+                max_tools: Some(32),
+                supports_tools: true,
+                tool_format: "openai_json".to_string(),
+                cost_input_per_m: Some(3.0),
+                cost_output_per_m: Some(15.0),
+                ..ModelProfile::default()
+            },
+        );
+        // Keys in the environment must not synthesize other usable providers.
+        for (id, kind) in [
+            ("anthropic", ProviderKind::AnthropicApi),
+            ("openai", ProviderKind::OpenAiCompat),
+            ("gemini", ProviderKind::GeminiApi),
+        ] {
+            let keyless = provider(kind, None, None, Some("ROKO_TEST_FAILOVER_KEY_NEVER_SET"));
+            config.providers.insert(id.to_string(), keyless);
+        }
+        let config = Arc::new(config);
+        let factory =
+            Arc::new(SharedAgentFactory::new(Arc::clone(&config), None, None, None).await);
+        let dispatcher = GraphTaskDispatcher::new(factory, Arc::clone(&config), workdir.clone())
+            .with_feedback(recording_feedback(&workdir));
+        let task = TaskDef {
+            id: "T12".to_string(),
+            title: "Implement without the web".to_string(),
+            model_hint: Some("sonar-pro".to_string()),
+            timeout_secs: FIXTURE_HANG_GUARD_SECS,
+            ..make_task_def("focused")
+        };
+        let run = "graph-search-model-failover-run";
+        dispatcher
+            .dispatch(
+                &make_spec(&task),
+                Vec::new(),
+                &CellContext::new().with_run_id(run.to_string()),
+            )
+            .await
+            .expect("claude_cli runs the task");
+        drop(dispatcher);
+
+        assert!(
+            sonar_requests.lock().is_empty(),
+            "the Sonar model was called"
+        );
+        let verdicts = jsonl_rows_where(
+            &workdir.join(".roko/runs").join(run).join("attempts.jsonl"),
+            1,
+            |row| row["schema_version"] == "roko.verdict/1",
+        )
+        .await;
+        let executed = &verdicts[0]["executed"];
+        assert_eq!(executed["provider"], "claude_cli");
+        assert_eq!(executed["failover_chain"], serde_json::json!(["sonar-pro"]));
+        let reason = executed["failover_reason"]
+            .as_str()
+            .expect("failover reason");
+        for named in [
+            "provider `perplexity`",
+            "the `implementer` contract's network ban",
+            "model `sonar-pro` breaks by searching the web on the provider's side",
+        ] {
+            assert!(reason.contains(named), "{reason}");
+        }
     }
 
     /// `roko init` workspaces configure only `claude_cli` and the default

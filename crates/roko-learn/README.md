@@ -26,7 +26,8 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 - `latency` -- rolling latency EMAs and percentiles for routing feedback
 - `anomaly` -- runaway loop, cost spike, and quality degradation detection
 - `pareto` -- cost-quality Pareto frontier computation
-- `budget` -- budget tracking and enforcement guardrails
+- `spend_ceilings` -- the daily and session spend ceilings each paid path asks before a model call
+- `costs_log` -- `costs.jsonl`, its one locked appender and the day's reader
 - `efficiency` / `aggregate` -- per-turn efficiency JSONL telemetry
 - `bayesian_confidence` -- Beta-Binomial confidence updating (AS-07)
 - `conductor` -- learned intervention policy for conductor retries/aborts
@@ -61,7 +62,8 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | Store | Writer | Rule |
 |---|---|---|
 | `.roko/episodes.jsonl` | Graph runs (roko-cli `EpisodeSink`); captures (`LearningRuntime`, ACP) | append-only; a learner reads the episode's `learning_label` |
-| `costs.jsonl`, `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
+| `costs.jsonl` | the paid model calls of Graph runs, captures, chat, ACP prompts, roko serve and distillation, each through `CostsLog`, the log's one locked appender | append-only, a row per call or unit of calls; a rotated archive's rows count for their day, and the daily ceiling (`spend_ceilings`) reads the day again before every model call. A row with `priced = false` is an unknown cost, which the ceilings count as unknown; one with `priced_as` was counted at the rates of the priciest model the price snapshot knows because its own model has none, an estimate (bug-8793bc). Fields are only ever added, so older binaries read newer rows |
+| `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
 | `efficiency-summaries.jsonl`, `gate-outcomes.jsonl`, `retry-outcomes.jsonl`, `knowledge-seeds.jsonl`, `provider-model-outcomes.jsonl` | captures (`LearningRuntime`) | append-only records derived from the capture's episode |
 | `provider-health.json` | the provider-call boundary: Graph dispatch, captures, ACP, serve | locked merge; the newest record per provider wins |
 | `cascade-router.json`, `wal/` | Graph runs: the routing sink journals each settled outcome, and the run saves the router at its end (`ModelCallJournal`). Calls outside Graph runs (captures, chat, ACP, the vision loop, bench, roko serve) only read it (find-c4e0f8) | the router learns from its own picks' learning labels (decision 4111); a locked delta merge |
@@ -71,4 +73,4 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
 | `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` (`refresh_cfactor_snapshot`) | a snapshot appended on request |
-| `skills.json`, `playbook-rules.toml`, `post-gate-reflections.json`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
+| `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |

@@ -11,11 +11,11 @@ size = "M"
 hold = "waits on Will's deferred decision(s) 9303 (tmp/backlog/2026-10-02-complete-and-wire/DECISIONS.md)"
 subsystem = ["roko-serve/showcase"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK90"
-anchors = ["crates/roko-serve/src", "crates/roko-serve/src/routes"]
+anchors = ["crates/roko-serve/src/routes/showcase/admin.rs", "crates/roko-serve/src/routes/showcase/mod.rs", "crates/roko-serve/src/showcase/mod.rs"]
 lane = "rust-cold"
 parent = "spec-0b3a32"
 links = { depends_on = ["gap-f61823", "gap-08120e", "gap-9e3134", "gap-4119fb", "gap-fcb44c"], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -71,3 +71,5 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
   404"). No fix needed in preflight.sh itself; once this item's admin-freeze route (9352) lands,
   P9 becomes a hard PASS/FAIL check automatically. Flagging so whoever implements 9352 knows
   `deploy/showcase/preflight.sh` is already watching for it.
+
+2026-12-22 sweep: unchanged at 0fce7fe60; still held for decision 9303. roko-serve has no ShowcaseLedger, no showcase/ledger.rs or showcase/pricing.rs, and no POST /api/showcase/admin/freeze or caps route (routes/showcase/mod.rs:23-38 mounts only the read views, economics and admin/login-unlock), so deploy/showcase/preflight.sh's P9 still skips.

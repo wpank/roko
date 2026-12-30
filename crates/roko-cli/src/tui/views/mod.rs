@@ -132,10 +132,6 @@ pub enum SubView {
     LearningExperiments,
     /// Knowledge store health: entry counts and tier distribution (RAG-06).
     LearningKnowHealth,
-    /// RAG retrieval stats: precision, latency, miss rate (RAG-06).
-    LearningRagStats,
-    /// RAG retrieval A/B experiment outcomes (RAG-06).
-    LearningRagExperiments,
 
     // ── Region 5 additions ──
     /// Safety incident viewer (quarantine / taint propagation) (P2-06).
@@ -203,8 +199,6 @@ impl SubView {
                 SubView::LearningPlaybooks,
                 SubView::LearningExperiments,
                 SubView::LearningKnowHealth,
-                SubView::LearningRagStats,
-                SubView::LearningRagExperiments,
             ],
             Tab::Providers => &[
                 SubView::ProviderOverview,
@@ -252,8 +246,6 @@ impl SubView {
             Self::LearningPlaybooks => "Playbooks",
             Self::LearningExperiments => "Experiments",
             Self::LearningKnowHealth => "Kno.Health",
-            Self::LearningRagStats => "RAG Stats",
-            Self::LearningRagExperiments => "RAG Exp",
             Self::SafetyIncidents => "Safety",
             Self::ProviderOverview => "Overview",
             Self::ProviderCost => "Cost",

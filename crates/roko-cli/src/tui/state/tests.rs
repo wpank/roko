@@ -2902,6 +2902,7 @@ fn snapshot_of_run(plan_ids: &[&str], costs: &[(&str, f64)]) -> roko_core::Dashb
     snap.apply(&DashboardEvent::PlanCompleted {
         plan_id: "earlier".to_string(),
         success: true,
+        outcome: None,
     });
     snap.apply(&DashboardEvent::PlanSetLoaded {
         plans: plan_ids

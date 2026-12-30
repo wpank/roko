@@ -14,6 +14,7 @@
 //! - **Budget** (`BudgetTracker` and `BudgetEnforcer` for resource limit enforcement)
 //! - **Condition** (conditional edge evaluation with `CompareOp` and `Condition`)
 //! - **Cells** (built-in cell implementations: `AgentCell`, `ComposeCell`, `GraduationCell`)
+//! - **Checkpoint files** (setting a checkpoint's files aside and putting them back, journaled)
 //!
 //! # Example
 //!
@@ -46,13 +47,13 @@ pub mod budget;
 pub mod builtin_cells;
 pub mod cell;
 pub mod cells;
+pub mod checkpoint_files;
 pub mod condition;
 pub mod control;
 pub mod convert;
 pub mod delivery;
 pub mod engine;
 pub mod error;
-pub mod events;
 pub mod exclusion;
 pub mod fingerprint;
 pub mod hot;
@@ -103,13 +104,6 @@ pub use roko_core::{LensConfig, LensRegistration, LensRegistry};
 pub use workspace::{
     ExecutionWorkspaceProvider, WorkspaceAttemptId, WorkspaceError, WorkspaceLease,
     WorkspaceLeaseState, WorkspaceReconcileResult, WorkspaceReleasePolicy,
-};
-
-// Re-export graph execution event contract (#246).
-pub use events::{
-    BudgetAmounts, CommonFields, DispatchFields, EventSeqCounter, GRAPH_EVENT_SCHEMA_VERSION,
-    GraphEventDelivery, GraphEventDisposition, GraphEventError, GraphEventSink,
-    GraphExecutionEvent, NodeFields, TerminalStats, WaveFields,
 };
 
 // Re-export approval, control, and cancellation ports (#255).

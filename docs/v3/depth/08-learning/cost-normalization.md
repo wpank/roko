@@ -42,12 +42,22 @@ pub struct CostRecord {
     pub complexity_band: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cached_tokens: u64,
     pub cost_usd: f64,
     pub duration_ms: u64,
     pub success: bool,
     pub session_id: String,
+    pub cost_source: CostSource,
+    pub priced: Option<bool>,
+    pub api_equiv_usd: Option<f64>,
+    pub price_snapshot_id: Option<String>,
+    pub priced_as: Option<String>,
 }
 ```
+
+`priced_as` names the model whose rates estimated `cost_usd` when the call's own model has no rate: the priciest
+model of the price snapshot (bug-8793bc). Such a row's `api_equiv_usd` stays null, so cost-per-success queries
+that read only `api_equiv_usd` leave it out.
 
 ### 2.1 CostSummary
 
@@ -112,6 +122,11 @@ Loaded from configuration and updated periodically as providers change pricing.
 
 ## 5. Budget Guardrails
 
+This section is a design; the code has no `BudgetGuardrail` and no 80% or 95%
+steps. What is enforced is `[budget]`: a plan's, task's and turn's ceilings, and
+`max_session_usd` and `max_daily_usd`, which refuse a model call outright
+([budget enforcement](../23-payments/budget-enforcement.md)).
+
 ```rust
 pub struct BudgetGuardrail {
     pub per_task_limit: f64,
@@ -170,16 +185,23 @@ Route to selected model (or cheaper alternative)
 ```rust
 pub struct CostsLog {
     path: PathBuf,
-    fsync: bool,
 }
 ```
 
+Every writer of `costs.jsonl` appends through `CostsLog` (bug-cc81ce): one
+record per line, under the file's `<file>.lock`, rotated to a timestamped
+archive at the default `[resources] log_rotation_max_mb`.
+
 Key operations:
 
-- `CostsLog::at(path)` -- construct a log at `path` with fsync enabled.
-- `CostsLog::append(record)` -- append one `CostRecord` as a JSON line.
-- `CostsLog::append_all(records)` -- batch append with a single open/close.
-- `CostsLog::read_all(path)` -- read all records, tolerant of corrupt lines.
+- `CostsLog::at(path)` -- the log at `path`.
+- `CostsLog::append(record)` / `append_all(records)` -- append records, one
+  JSON line each.
+- `CostsLog::read_all()` -- read the live file's records, tolerant of
+  corrupt lines.
+- `CostsLog::spend_on(day)` and `DayLog` -- one UTC day's spend, read
+  from the live file and the archives rotated that day or later, so a rotation
+  hides none of it; the daily ceiling reads it through `DayLog`.
 
 `CostsDb` is the in-memory companion used for real-time queries. `CostsLog`
 provides durability: each completed call is appended, and the log is replayed
@@ -194,8 +216,9 @@ Cost data feeds back into routing through two paths:
 1. **Direct cost penalty** -- the confidence stage subtracts a cost penalty
    from each model's score, biasing toward cheaper models when pass rates
    are similar.
-2. **Budget guardrail enforcement** -- when limits approach, the guardrail
-   forces cheaper models or blocks requests.
+2. **Budget enforcement** -- a plan at its ceiling stops dispatching, and
+   routing receives the plan's remaining budget; the daily and session
+   ceilings refuse calls without steering routing.
 
 This creates cybernetic feedback loop 6 (Cost->Routing): higher costs trigger
 routing changes that reduce costs, which relaxes budget pressure, which may

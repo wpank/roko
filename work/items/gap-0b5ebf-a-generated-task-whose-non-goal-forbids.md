@@ -9,12 +9,16 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-exact (split from bug-3b3bb6, plan item 5)"
 discovered_from = "agent:hermes-pilot (round v7 phase 5, run 1f677933)"
-anchors = ["crates/roko-cli/src/plan_generate/"]
+anchors = ["crates/roko-cli/src/plan_generate.rs", "crates/roko-cli/src/plan_generate/", "crates/roko-cli/src/graph_task_dispatch/blocked.rs::stated_blocker"]
 links = { depends_on = [], blocks = [], related = ["bug-3b3bb6", "gap-4dd77d"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqF 'Blocked: ' crates/roko-cli/src/plan_generate.rs crates/roko-cli/src/plan_generate/ && grep -rqw 'fn a_non_goal_forbidding_another_tasks_file_names_the_blocked_route' crates/roko-cli/src/ && cargo test -p roko-cli --lib a_non_goal_forbidding_another_tasks_file_names_the_blocked_route"
 +++
 
 ## Problem
@@ -61,3 +65,5 @@ A test pins the wording.
 
 - Split from bug-3b3bb6 (plan item 5) when its roko side and template rule landed.
 - Related: bug-3b3bb6, gap-4dd77d (draft repairs).
+
+2026-12-22 sweep (0fce7fe60): still open. No `Blocked:` text appears anywhere in plan_generate.rs or plan_generate/ (the planner prompt and the five phase modules fa8eb8bb0 split pipeline.rs into), so a generated non-goal that forbids another task's file still reads as a flat ban. The route itself is live at dispatch (graph_task_dispatch/blocked.rs). The item has no [[verify]]; one is suggested.

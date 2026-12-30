@@ -2,7 +2,10 @@
 //!
 //! Only an episode that passed a gate is distilled, unless `[learning]
 //! distill_ungated` says every episode, and a frozen workspace distils none
-//! (bug-f8655e). Under `[learning] guarded_commit` = `observe` or `enforce`,
+//! (bug-f8655e). A distillation is a paid call nobody waits for: once the
+//! day's spend reaches `[budget] max_daily_usd` it is skipped quietly, and
+//! its cost row counts toward the day like any other call's (bug-50c19a). Under
+//! `[learning] guarded_commit` = `observe` or `enforce`,
 //! a distillation's entries go through the knowledge store's guard as a batch
 //! of their own, `distill:<episode>`, proposed as soon as they are written:
 //! the batch commits only when the episode succeeded and failed no gate, and
@@ -26,6 +29,7 @@ use roko_learn::costs_db::CostRecord;
 use roko_learn::efficiency::AgentEfficiencyEvent;
 use roko_learn::episode_logger::Episode;
 use roko_learn::guarded_commit::{CommitDecision, GuardMode, Proposer};
+use roko_learn::spend_ceilings::{DailyCeiling, Unlogged};
 use tokio::task;
 
 use crate::distiller::episode_source_id;
@@ -140,6 +144,7 @@ impl DistillationSpend {
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         };
         let efficiency_event = AgentEfficiencyEvent {
             agent_id: format!("{}/{DISTILLATION_ROLE}", self.episode_id),
@@ -164,13 +169,17 @@ impl DistillationSpend {
             ..AgentEfficiencyEvent::default()
         };
 
-        let learn_dir = roko_fs::RokoLayout::for_project(&self.workdir).learn_dir();
-        for (file_name, line) in [
-            ("costs.jsonl", serde_json::to_string(&cost_record)),
-            ("efficiency.jsonl", serde_json::to_string(&efficiency_event)),
+        let layout = roko_fs::RokoLayout::for_project(&self.workdir);
+        let costs = roko_learn::costs_log::CostsLog::at(layout.costs_path());
+        let efficiency_path = layout.learn_dir().join("efficiency.jsonl");
+        for (path, written) in [
+            (costs.path(), costs.append(&cost_record).await),
+            (
+                efficiency_path.as_path(),
+                append_learn_line(&efficiency_path, serde_json::to_string(&efficiency_event)).await,
+            ),
         ] {
-            let path = learn_dir.join(file_name);
-            if let Err(error) = append_learn_line(&path, line).await {
+            if let Err(error) = written {
                 tracing::warn!(
                     path = %path.display(),
                     task_id = %self.task_id,
@@ -226,6 +235,17 @@ async fn distill_episode(
     let Some(delivery) = distillation_delivery(&episode, &config.learning) else {
         return Ok(());
     };
+    // bug-50c19a: a distillation is paid work nobody waits for, so once the day's
+    // spend reaches `budget.max_daily_usd` it is skipped, quietly.
+    let day = DailyCeiling::for_workspace(&workdir, &config.budget);
+    if let Err(stop) = day.admit_async(Unlogged::default()).await {
+        tracing::debug!(
+            episode = episode_source_id(&episode),
+            %stop,
+            "the daily spend ceiling skips the episode's distillation"
+        );
+        return Ok(());
+    }
 
     // Use an empty model string so the ModelCaller resolves via its own
     // default — this respects whatever model the workspace has configured
@@ -598,6 +618,53 @@ mod tests {
             delivered.reason,
             "episode ep-write-1 succeeded and ran no gate"
         );
+    }
+
+    /// bug-50c19a: once today's spend reaches `budget.max_daily_usd`, a
+    /// distillation is skipped quietly: no model call, no entry, no error.
+    /// Under the ceiling it distils as before.
+    #[tokio::test]
+    async fn a_spent_day_skips_distillation_quietly() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workdir = temp.path();
+        std::fs::write(
+            workdir.join("roko.toml"),
+            "schema_version = 2\n[budget]\nmax_daily_usd = 1.0\n[learning]\n\
+             guarded_commit = \"off\"\n",
+        )
+        .expect("write roko.toml");
+        // Each row for today and for tomorrow: distillation reads the clock's
+        // day, which may be tomorrow by then (CONTRIBUTING, "The clock").
+        let now = chrono::Utc::now();
+        let rows = |cost_usd: f64| {
+            [now, now + chrono::Duration::days(1)]
+                .iter()
+                .map(|at| {
+                    serde_json::json!({
+                        "timestamp": at.to_rfc3339(),
+                        "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                        "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                        "complexity_band": "focused", "input_tokens": 1000,
+                        "output_tokens": 200, "cached_tokens": 0, "cost_usd": cost_usd,
+                        "duration_ms": 1000, "success": true, "session_id": "", "priced": true,
+                    })
+                    .to_string()
+                        + "\n"
+                })
+                .collect::<String>()
+        };
+        let learn = roko_fs::RokoLayout::for_project(workdir).learn_dir();
+        std::fs::create_dir_all(&learn).expect("learn dir");
+        let costs = learn.join("costs.jsonl");
+        std::fs::write(&costs, rows(0.75)).expect("costs log");
+
+        assert_eq!(distil(workdir, episode("ep-under", true, &[true])).await, 1);
+        std::fs::write(&costs, rows(0.75) + &rows(0.25)).expect("the day is spent");
+        assert_eq!(distil(workdir, episode("ep-spent", true, &[true])).await, 0);
+        let entries = KnowledgeStore::for_workdir(workdir)
+            .read_all()
+            .expect("read");
+        assert_eq!(entries.len(), 1, "{entries:#?}");
     }
 
     /// bug-f8655e: with `guarded_commit = "off"`, an episode that passed its

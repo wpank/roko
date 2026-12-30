@@ -2215,11 +2215,11 @@ fn render_prompt_stats_panel(
 // Dream view (sub-tab 7)
 // ---------------------------------------------------------------------------
 
-/// Render the dream cycle state panel: journal entries, archive summary, and
-/// phase metadata from the pre-loaded [`TuiState::dream_view_cache`].
+/// Render the dream cycle state panel: journal entries and phase metadata
+/// from the pre-loaded [`TuiState::dream_view_cache`].
 ///
 /// The cache is refreshed on a 5-second cadence by
-/// [`TuiState::refresh_dream_cache`]; this function no longer reads from disk.
+/// [`TuiState::refresh_dream_cache`]; this function reads nothing from disk.
 fn render_dream_view(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, theme: &Theme) {
     let block = Block::bordered()
         .title(Span::styled(" Dreams ", theme.section_header()))
@@ -2253,41 +2253,6 @@ fn render_dream_view(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, th
                     Span::styled(entry.phase.clone(), theme.label()),
                     Span::styled(": ", theme.muted()),
                     Span::styled(entry.summary.clone(), theme.value()),
-                ]));
-            } else {
-                lines.push(Line::from(Span::styled(
-                    format!("    {}", entry.raw),
-                    theme.muted(),
-                )));
-            }
-        }
-    }
-
-    lines.push(Line::from(Span::raw("")));
-
-    // ── Archive ────────────────────────────────────────────────────────────
-    lines.push(Line::from(Span::styled("archive", theme.label())));
-
-    if cache.archive_entry_count == 0 {
-        lines.push(Line::from(Span::styled(
-            "  (no archive entries yet)",
-            theme.muted(),
-        )));
-    } else {
-        lines.push(Line::from(vec![
-            Span::styled("  entries: ", theme.muted()),
-            Span::styled(cache.archive_entry_count.to_string(), theme.value()),
-        ]));
-        lines.push(Line::from(Span::styled("  recent:", theme.muted())));
-        for entry in &cache.archive_recent {
-            if entry.raw.is_empty() {
-                lines.push(Line::from(vec![
-                    Span::styled("    [", theme.muted()),
-                    Span::styled(entry.kind.clone(), theme.info()),
-                    Span::styled("] q=", theme.muted()),
-                    Span::styled(format!("{:.2}", entry.quality_score), theme.value()),
-                    Span::styled(": ", theme.muted()),
-                    Span::styled(entry.summary.clone(), theme.muted()),
                 ]));
             } else {
                 lines.push(Line::from(Span::styled(

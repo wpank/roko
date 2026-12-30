@@ -8,8 +8,9 @@ severity = "p3"
 size = "M"
 subsystem = ["roko-cli/graph-dispatch", "roko-agent/model-call"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v7, roko-effort's survey of which calls bug-29014c reaches (2026-10-26, $0 capture), the lead's ask"
 discovered_from = "agent:roko-effort (bug-29014c, which calls are tool-less)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/routing_context.rs::CheapFactoryAgent", "crates/roko-agent/src/model_call_service.rs::build_agent_options", "crates/roko-agent/src/provider/openai_compat.rs::tool_registry_for_options", "crates/roko-cli/src/dispatch/provider.rs::agent_options"]
@@ -96,3 +97,5 @@ one above shows the error-enrichment request at about 100 tokens. The `[[verify]
 - The measurement's records are in `tmp/hermes-roko-v7/roko-effort/helper-catalog/`:
   `helper-error-enrichment-request.json` (the helper's body), `implementer-turn-request.json`, the scratch config and
   the stand-in upstream (`capture_up2.py`).
+
+Checked 2026-12-22 at 0fce7fe60: still open. dispatch_v2.rs::agent_options, named under Where, is now crates/roko-cli/src/dispatch/provider.rs::agent_options (ca111eb0c); the other anchors hold.

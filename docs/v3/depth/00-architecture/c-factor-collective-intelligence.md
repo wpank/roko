@@ -333,17 +333,19 @@ The point is to adjust process, not to sandbag the metric.
 
 ## 6. C-Factor in the Current Architecture
 
-### 6.1 CFactorSummary
+### 6.1 The snapshot
 
-The runner computes per-task `CFactorSummary` metrics (E25 advanced learning loops,
-10/10). The summary includes turn-taking entropy, peer-prediction accuracy, and a
-cohort-level scalar. This is wired into the runner dispatch/completion path.
+roko-learn's `CFactor` (`crates/roko-learn/src/cfactor.rs`) is the c-factor snapshot
+that `roko status` and the TUI show. roko-core's `CohortMetrics` and `CohortWeights`
+(`crates/roko-core/src/cfactor.rs`) are the five process variables and their learnable
+weights, which roko-runtime's derived lenses combine into the composite score.
 
-### 6.2 CFactorPolicy
+### 6.2 No React policy
 
-`CFactorPolicy` exists in `roko-core` and is wired into the routing stack as a live
-signal. The broader continuous-measurement doctrine described in this chapter is
-target-state for the full Bus/Substrate instrumentation.
+`CFactorPolicy`, the React policy that emitted coordination warnings from a c-factor
+summary, was deleted with `CFactorSource` because no code built either (find-f760fe).
+The continuous-measurement doctrine described in this chapter is target-state for the
+full Bus/Substrate instrumentation.
 
 ### 6.3 Surfacing
 
@@ -370,7 +372,7 @@ The metric should help the system see process quality, not hide it.
 
 | Phase | Status |
 |---|---|
-| 1. Metrics-only | `CFactorSummary` wired in runner (E25 10/10) |
+| 1. Metrics-only | roko-learn's `CFactor` snapshot, which `roko status` and the TUI show |
 | 2. Dashboard tile and alerts | StateHub projection available |
 | 3. Passive optimization | Target-state |
 | 4. Conditional Policy actuation | Target-state |
@@ -400,5 +402,5 @@ The metric should help the system see process quality, not hide it.
 - [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- Cross-cut integration and VCG arbitration
 - [autocatalytic-and-cybernetics.md](autocatalytic-and-cybernetics.md) -- c-factor feedback loop
-- `crates/roko-learn/src/` -- CFactorSummary computation
-- `crates/roko-core/` -- CFactorPolicy
+- `crates/roko-learn/src/cfactor.rs` -- the `CFactor` snapshot
+- `crates/roko-core/src/cfactor.rs` -- `CohortMetrics`, `CohortWeights`

@@ -453,6 +453,122 @@ async fn jobs_events_are_visible_over_websocket() {
     server.abort();
 }
 
+/// The next text frame of `socket`, or `None` when none comes within `wait`.
+async fn ws_text_within(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    wait: Duration,
+) -> Option<String> {
+    timeout(wait, async {
+        loop {
+            match socket.next().await {
+                Some(Ok(message)) if message.is_text() => {
+                    return message.into_text().expect("text frame").to_string();
+                }
+                Some(Ok(_)) => {}
+                Some(Err(error)) => panic!("websocket error: {error}"),
+                None => panic!("websocket closed"),
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+/// ASYNC-03: an event published while `/ws` is still sending a new client
+/// its backlog reaches that client, once, right after the backlog. The
+/// handler takes the backlog and starts its live stream at one point; it
+/// used to subscribe only after sending the whole backlog, and the client
+/// never saw what was published meanwhile.
+#[tokio::test]
+async fn ws_event_published_while_the_backlog_is_sent_arrives_once() {
+    use roko_serve::events::ServerEvent;
+
+    const BACKLOG: usize = 1024;
+    let (_dir, state, app) = test_app_state();
+    let output = |agent_id: &str, content: String| ServerEvent::AgentOutput {
+        agent_id: agent_id.to_string(),
+        run_id: None,
+        content,
+        done: false,
+        metadata: None,
+    };
+    // 8 MiB of backlog through small socket buffers: the server is still
+    // sending it when the client has read the first frame.
+    for index in 0..BACKLOG {
+        state
+            .event_bus
+            .publish(output(&format!("backlog-{index}"), "x".repeat(8 * 1024)));
+    }
+    let listening = tokio::net::TcpSocket::new_v4().expect("a socket");
+    listening
+        .set_send_buffer_size(16 * 1024)
+        .expect("a small send buffer");
+    listening
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("bind the ws server");
+    let listener = listening.listen(16).expect("listen");
+    let addr = listener.local_addr().expect("listener addr");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve test app");
+    });
+    let connecting = tokio::net::TcpSocket::new_v4().expect("a socket");
+    connecting
+        .set_recv_buffer_size(16 * 1024)
+        .expect("a small receive buffer");
+    let stream = connecting.connect(addr).await.expect("connect");
+    let (mut socket, _) = tokio_tungstenite::client_async(
+        format!("ws://{addr}/ws"),
+        tokio_tungstenite::MaybeTlsStream::Plain(stream),
+    )
+    .await
+    .expect("upgrade to a websocket");
+
+    // The first frame shows the server has taken the backlog.
+    let first = ws_text_within(&mut socket, Duration::from_secs(5))
+        .await
+        .expect("the backlog's first frame");
+    assert!(
+        first.contains("\"backlog-0\""),
+        "{}",
+        first.chars().take(200).collect::<String>()
+    );
+    state
+        .event_bus
+        .publish(output("published-while-sending", String::new()));
+
+    let mut backlog_frames = 1;
+    loop {
+        let Some(text) = ws_text_within(&mut socket, Duration::from_secs(10)).await else {
+            panic!(
+                "the event published while the server sent the backlog never came \
+                 ({backlog_frames} of {BACKLOG} backlog frames read)"
+            );
+        };
+        if text.contains("\"published-while-sending\"") {
+            break;
+        }
+        backlog_frames += 1;
+    }
+    assert_eq!(
+        backlog_frames, BACKLOG,
+        "the live event comes after the backlog"
+    );
+
+    // Once: nothing repeats it before the next event.
+    state
+        .event_bus
+        .publish(output("published-after", String::new()));
+    let next = ws_text_within(&mut socket, Duration::from_secs(5))
+        .await
+        .expect("the next live event");
+    assert!(next.contains("\"published-after\""), "{next}");
+
+    let _ = socket.close(None).await;
+    server.abort();
+}
+
 // ---------------------------------------------------------------------------
 // Signals
 // ---------------------------------------------------------------------------
@@ -714,6 +830,7 @@ async fn bridge_converts_multiple_event_types() {
     sender.publish(roko_core::DashboardEvent::PlanCompleted {
         plan_id: "plan-bridge".to_string(),
         success: true,
+        outcome: None,
     });
     let ev: serde_json::Value =
         serde_json::from_str(&next_ws_text(&mut socket).await).expect("parse plan_completed");

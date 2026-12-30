@@ -203,7 +203,7 @@ and arguments must never be reflected into any host-visible diagnostic.
 ## HandlerResolver
 
 The dispatcher does not depend on `roko-std` (the crate that provides
-the 16 built-in tool handlers). Instead, callers pass a
+the 15 built-in tool handlers). Instead, callers pass a
 `HandlerResolver` trait implementation:
 
 ```rust

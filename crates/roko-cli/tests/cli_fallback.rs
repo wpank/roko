@@ -109,7 +109,6 @@ const NESTED_COMMANDS: &[&[&str]] = &[
     &["knowledge", "dream", "report"],
     &["knowledge", "dream", "schedule"],
     &["knowledge", "dream", "journal"],
-    &["knowledge", "dream", "archive"],
     &["knowledge", "custody", "list"],
     &["knowledge", "custody", "show"],
     &["knowledge", "custody", "verify"],

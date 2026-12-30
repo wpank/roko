@@ -3,13 +3,15 @@ id = "bug-5f9fa4"
 kind = "bug"
 title = "A Claude CLI agent prices its usage at the snapshot of its working directory, so a call in a scratch directory warns 'no price snapshot' and grows a process-wide cache"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/claude_cli"]
 created = 2026-10-26
-updated = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-ee2752 (worker, 2026-10-26): helper calls moved to scratch directories"
 discovered_from = "bug-ee2752"
 anchors = ["crates/roko-agent/src/claude_cli_agent.rs::priced_observation", "crates/roko-agent/src/provider/claude_cli.rs", "crates/roko-core/src/pricing_snapshot.rs::shared"]
@@ -67,3 +69,5 @@ prices its observation at that snapshot and logs no warning.
 
 The unit test passes; a helper call in a scratch directory under a pinned workspace snapshot logs no
 `no price snapshot` warning.
+
+2026-12-22 sweep: still true at 0fce7fe60. ClaudeCliAgent::priced_observation is still the only PriceSnapshot::shared caller that passes a working directory instead of the workspace. dispatch_v2::api_equiv, named in Problem, moved to crates/roko-cli/src/dispatch/pricing.rs::api_equiv and pricing_snapshot_for to crates/roko-cli/src/dispatch/provider.rs (ca111eb0c).

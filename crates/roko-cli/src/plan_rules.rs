@@ -86,10 +86,13 @@ pub struct PlanRule {
     pub layer: Layer,
     /// Whether an error-severity finding of it keeps the plan from running.
     pub blocks_run: bool,
-    /// The rule the lint reports this rule's findings as, when it reports
-    /// them as another: the lint then leaves this rule out, so one finding
+    /// The rules the lint reports this rule's findings as, when it reports
+    /// them as another's: the lint then leaves this rule out, so one finding
     /// is not shown twice, and a plan is still refused on it when it blocks.
-    pub lint_reports_as: Option<&'static PlanRule>,
+    /// A refusal lists such a finding as this rule and leaves out the lint's
+    /// form of it, which names the same task and file
+    /// ([`as_refusal`](crate::plan_validate::PlanDiagnostics::as_refusal)).
+    pub lint_reports_as: &'static [&'static PlanRule],
     /// Whether the rule asks whether the plan's tasks.toml is saved, which a
     /// check of the text in hand answers by holding it.
     pub checks_saved_file: bool,
@@ -111,7 +114,7 @@ impl PlanRule {
             severity,
             layer,
             blocks_run: matches!(severity, Severity::Error),
-            lint_reports_as: None,
+            lint_reports_as: &[],
             checks_saved_file: false,
             summary,
         }
@@ -502,7 +505,7 @@ pub static PLAN_CONTEXT_PATH: PlanRule = PlanRule::error(
     "a read_files entry is not a safe path in the repository",
 );
 pub static PLAN_CONTEXT_MISSING: PlanRule = PlanRule {
-    lint_reports_as: Some(&PLAN_031),
+    lint_reports_as: &[&PLAN_030, &PLAN_031],
     ..PlanRule::error(
         "PLAN_CONTEXT_MISSING",
         Policy,
@@ -712,7 +715,7 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::*;
-    use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+    use crate::plan_policy::{PlanExecutionPolicy, PlanOutputs, validate_plan_context};
     use crate::task_parser::TasksFile;
 
     /// A plan that breaks many rules at once; two of its tasks have
@@ -824,6 +827,8 @@ read_files = [{ path = "docs/missing.md" }]
                 workspace.path(),
                 &workspace.path().join("unsaved"),
                 PlanExecutionPolicy::fast(),
+                &PlanOutputs::new(),
+                &PlanOutputs::new(),
             )
             .into_iter()
             .map(|violation| violation.rule.id.to_string()),
@@ -863,12 +868,12 @@ read_files = [{ path = "docs/missing.md" }]
     /// stops a run, and only overlapping writers leave a plan runnable.
     #[test]
     fn rule_properties_say_what_the_special_cases_were() {
-        assert_eq!(PLAN_CONTEXT_MISSING.lint_reports_as, Some(&PLAN_031));
+        assert_eq!(PLAN_CONTEXT_MISSING.lint_reports_as, [&PLAN_030, &PLAN_031]);
         assert!(PLAN_CONTEXT_MISSING.blocks_run);
         assert!(PLAN_ARTIFACT_MISSING.checks_saved_file);
         let shown_as_other: Vec<&str> = ALL
             .iter()
-            .filter(|rule| rule.lint_reports_as.is_some())
+            .filter(|rule| !rule.lint_reports_as.is_empty())
             .map(|rule| rule.id)
             .collect();
         assert_eq!(shown_as_other, ["PLAN_CONTEXT_MISSING"]);

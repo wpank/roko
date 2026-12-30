@@ -242,7 +242,7 @@ pub async fn get_shared_run(
     State(state): State<Arc<AppState>>,
     Path(token): Path<String>,
 ) -> Response {
-    match load_transcript(&state, &token) {
+    match load_transcript_off_worker(&state, token).await {
         TranscriptLookup::Found(loaded) => Json(json!(loaded.transcript)).into_response(),
         TranscriptLookup::Expired { expires_at } => expired_share_response(expires_at),
         TranscriptLookup::Missing => StatusCode::NOT_FOUND.into_response(),
@@ -338,7 +338,16 @@ pub async fn create_share(
             return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
         }
     };
-    if let Err(e) = write_share(&state.workdir, &token, metadata.clone(), &transcript) {
+    // On the blocking pool (gap-6199dd), as the transcript was read.
+    let (workdir, share_token) = (state.workdir.clone(), token.clone());
+    let (share_metadata, share_transcript) = (metadata.clone(), transcript.clone());
+    let written = tokio::task::spawn_blocking(move || {
+        write_share(&workdir, &share_token, share_metadata, &share_transcript)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()));
+    if let Err(e) = written {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": format!("write failed: {e}")})),
@@ -361,7 +370,7 @@ pub async fn create_share(
 /// handed off to the portal SPA so the client-side router can handle it
 /// (e.g. the portal's live run-detail view at `/runs/<run-id>`).
 pub async fn get_run_html(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    match load_transcript(&state, &id) {
+    match load_transcript_off_worker(&state, id.clone()).await {
         TranscriptLookup::Found(loaded) => {
             let html = render_html(&loaded.transcript);
             Html(html).into_response()
@@ -418,6 +427,15 @@ fn load_transcript_record(state: &AppState, token: &str) -> Option<LoadedTranscr
         metadata,
         transcript,
     })
+}
+
+/// [`load_transcript`] of share `id`, on the blocking pool (gap-6199dd): it
+/// reads the share's files.
+async fn load_transcript_off_worker(state: &Arc<AppState>, id: String) -> TranscriptLookup {
+    let state = Arc::clone(state);
+    tokio::task::spawn_blocking(move || load_transcript(&state, &id))
+        .await
+        .unwrap_or(TranscriptLookup::Missing)
 }
 
 fn load_transcript(state: &AppState, id: &str) -> TranscriptLookup {

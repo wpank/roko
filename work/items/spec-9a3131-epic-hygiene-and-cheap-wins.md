@@ -9,9 +9,9 @@ goal = "tooling"
 size = "L"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-cli/main", "roko-serve/routes", "roko-core/config", "docs/v3", ".github/workflows"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e15"
 discovered_from = "tmp/cybernetic-harness/tldr/05-GAPS-AND-PROPOSALS.md (P0 #6-7, §3, §5); workstreams/assessment/W5-contention-parallelism.md (rec 2-3); W6-build-verify-throughput.md"
 anchors = ["crates/roko-cli/src/graph_task_dispatch.rs", "crates/roko-cli/src/main.rs", "crates/roko-serve/src/routes/plans.rs", "crates/roko-core/src/config/learning.rs::LearningConfig", "docs/v3/", ".github/workflows/ci.yml"]
@@ -135,3 +135,5 @@ This is the implementation plan.
 Checked 2026-10-27: 2026-10-26 sweep: effectively done except find-8cc7ac (CI has never passed on main) and setting required status checks on main, both of which need the repo author. The epic's first verify command now passes in full; only the CI-dependent second verify and find-8cc7ac block formal closure.
 
 Removed [[verify]] `test -f crates/roko-cli/src/graph_task_dispatch/verification.rs && test -f crates/roko-serve/src/routes/plans/run_control.rs && ! grep -qE 'enum (LearnCmd|PlanCmd) [{]' crates/roko-cli/src/main.rs && grep -q '^dream_on_completion = false' roko.toml && ! grep -q 'This is law' docs/v3/30-CONDUCTOR.md`: it passes while the problem still exists.
+
+2026-12-22 sweep at 0fce7fe60: all children are closed except find-8cc7ac; dec-01be49 closed 2026-10-09, so its checklist box can be ticked. What remains is find-8cc7ac (a green CI run on main and required status checks on main, a GitHub setting only the author can change) and this epic's [[verify]], which needs gh to settle. The 2026-10-03 cheap-win note still holds: GraphExecutionControlAdapter (graph_execution/control_adapter.rs:86) is only re-exported from graph_execution/mod.rs:56 and constructed nowhere outside its own tests, and no open item tracks it.

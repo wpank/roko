@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,6 +21,62 @@ use super::provenance::{build_provenance, render_provenance_card};
 use super::{CognitiveEvent, Result};
 
 // ── Slash command dispatch ───────────────────────────────────────────
+
+/// What a slash command's workflow pipeline is held to: the workspace's
+/// daily ceiling, asked before each step (bug-219ca7). A slash command
+/// draws on no session cap. Its phases count their cost on it whether the
+/// ceiling is set or not ([`record_slash_pipeline_spend`]).
+fn pipeline_day_guard(workdir: &Path) -> Arc<roko_learn::spend_ceilings::SpendGuard> {
+    let budget = roko_core::config::loader::load_config_unified(workdir)
+        .unwrap_or_default()
+        .budget;
+    let day = roko_learn::spend_ceilings::DailyCeiling::for_workspace(workdir, &budget);
+    Arc::new(roko_learn::spend_ceilings::SpendGuard::new(day))
+}
+
+/// Write the cost row of a slash command's workflow pipeline (`/express`,
+/// `/full`): what its phases cost, as `spend` counted them, and the tokens
+/// they used, as a prompt's pipeline writes its row (gap-9580c8), so the day
+/// counts them. A pipeline that ran no phase writes none.
+async fn record_slash_pipeline_spend(
+    workdir: &Path,
+    session_id: &str,
+    model: &str,
+    spend: &roko_learn::spend_ceilings::SpendGuard,
+    run: &crate::session::SharedWorkflowRun,
+) {
+    let (usage, completed) = run.lock().await.as_ref().map_or_else(
+        || (roko_core::Usage::default(), false),
+        |run| {
+            (
+                run.usage,
+                run.pipeline.phase == crate::pipeline::PipelinePhase::Complete,
+            )
+        },
+    );
+    let spent = spend.unit_spent();
+    if spent == roko_learn::spend_ceilings::Unlogged::default() && usage.total_tokens() == 0 {
+        return;
+    }
+    let event = roko_learn::efficiency::AgentEfficiencyEvent {
+        agent_id: session_id.to_string(),
+        backend: roko_core::agent::ProviderKind::ClaudeCli
+            .label()
+            .to_string(),
+        model: model.to_string(),
+        model_used: model.to_string(),
+        input_tokens: u64::from(usage.input_tokens),
+        output_tokens: u64::from(usage.output_tokens),
+        cache_read_tokens: u64::from(usage.cache_read_tokens),
+        cache_write_tokens: u64::from(usage.cache_create_tokens),
+        cost_usd: spent.usd(),
+        cost_usd_without_cache: spent.usd(),
+        outcome: if completed { "success" } else { "failure" }.to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        ..roko_learn::efficiency::AgentEfficiencyEvent::default()
+    };
+    super::append_acp_cost_row(workdir, session_id, &event, spent.unpriced_calls == 0).await;
+}
 
 /// Runs a roko CLI slash command and streams the output as ACP updates.
 pub(crate) async fn run_slash_command(
@@ -372,7 +429,8 @@ Use the Workflow dropdown in the status bar to select, or:
                     .as_ref()
                     .map(render_provenance_card);
             let knowledge_context = knowledge.context_text();
-            return Ok(crate::runner::run_workflow_pipeline(
+            let spend = pipeline_day_guard(workdir);
+            let ran = crate::runner::run_workflow_pipeline(
                 session_id,
                 args,
                 knowledge_context,
@@ -384,15 +442,19 @@ Use the Workflow dropdown in the status bar to select, or:
                     clippy_enabled: true,
                     tests_enabled: true,
                     review_strictness: "standard".to_string(),
-                    model_slug: model_key,
+                    model_slug: model_key.clone(),
                     mcp_config: None,
                     sandbox_level: roko_core::config::schema::RunnerSandboxLevel::default(),
+                    spend: Some(Arc::clone(&spend)),
+                    claude_command: crate::runner::CLAUDE_CLI_BIN.to_string(),
                 },
                 cancel_token,
                 event_sender,
-                shared_run,
+                shared_run.clone(),
             )
-            .await?);
+            .await;
+            record_slash_pipeline_spend(workdir, session_id, &model_key, &spend, &shared_run).await;
+            return Ok(ran?);
         }
         "full" => {
             require_args!("full", "<prompt>");
@@ -404,7 +466,8 @@ Use the Workflow dropdown in the status bar to select, or:
                     .as_ref()
                     .map(render_provenance_card);
             let knowledge_context = knowledge.context_text();
-            return Ok(crate::runner::run_workflow_pipeline(
+            let spend = pipeline_day_guard(workdir);
+            let ran = crate::runner::run_workflow_pipeline(
                 session_id,
                 args,
                 knowledge_context,
@@ -416,15 +479,19 @@ Use the Workflow dropdown in the status bar to select, or:
                     clippy_enabled: true,
                     tests_enabled: true,
                     review_strictness: "standard".to_string(),
-                    model_slug: model_key,
+                    model_slug: model_key.clone(),
                     mcp_config: None,
                     sandbox_level: roko_core::config::schema::RunnerSandboxLevel::default(),
+                    spend: Some(Arc::clone(&spend)),
+                    claude_command: crate::runner::CLAUDE_CLI_BIN.to_string(),
                 },
                 cancel_token,
                 event_sender,
-                shared_run,
+                shared_run.clone(),
             )
-            .await?);
+            .await;
+            record_slash_pipeline_spend(workdir, session_id, &model_key, &spend, &shared_run).await;
+            return Ok(ran?);
         }
         "review-this" => {
             return run_shell_command(session_id, "git diff", workdir, cancel_token, event_sender)

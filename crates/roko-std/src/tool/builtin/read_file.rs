@@ -21,7 +21,7 @@ pub const DESCRIPTION: &str = "Read the contents of a UTF-8 file from the worktr
 /// Build the [`ToolDef`] for `read_file`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Read,

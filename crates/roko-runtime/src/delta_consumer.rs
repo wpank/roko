@@ -330,8 +330,9 @@ impl DeltaConsumer {
     /// This is a stub that will be connected to `roko-dreams::staging` and
     /// `roko-neuro::knowledge_store` when those systems are wired.
     fn run_integration_phase(&self) -> IntegrationPhaseReport {
-        // The actual implementation will call:
-        // - roko_dreams::staging::StagingBuffer::promote_validated()
+        // A staged dream hypothesis waits for waking validation before it
+        // may reach the knowledge store (roko-dreams' staging buffer
+        // promotes none, bug-7e0556); then:
         // - roko_neuro::knowledge_store promote_tier()
         IntegrationPhaseReport {
             entries_promoted: 0,

@@ -50,7 +50,7 @@ Analyzed all trait implementations found across the workspace:
 | Trait | Implementations | Representative examples |
 |---|---|---|
 | Store | 4+ | MemorySubstrate, FileSubstrate, HdcSubstrate, ChainSubstrate |
-| Score | 7+ | SumScorer, RelevanceScorer, ReputationScorer, NoOpScorer |
+| Score | 3+ | SectionScorer, GoalDirectedHeuristicScorer, VerdictAwareScorer |
 | Verify (Gate) | 19+ | ShellGate, PropertyTestGate, LlmJudgeGate, FactCheckGate, WalletGate |
 | Route | 7+ | CascadeRouter, LinUCBRouter, WeightedRouter, RoundRobinRouter |
 | Compose | 5+ | PromptComposer, ContextPackComposer, SystemPromptBuilder |
@@ -198,7 +198,8 @@ verify_ctx : Signal -> Verdict         (Verify)
 decide_ctx : Vec<Signal> -> Vec<Signal>         (React)
 ```
 
-**Identity morphisms**: NoOp implementations (NoOpScorer, NoOpRouter, etc.)
+**Identity morphisms**: a scorer that rates every signal neutral, a gate that passes
+every signal. roko keeps these only as test doubles, inside the tests that use them.
 
 **Composition**: Pipeline steps compose via standard function composition:
 

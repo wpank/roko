@@ -146,6 +146,15 @@ Tags: `latest` (main only), `sha-<short>`, `v<version>` (on version tags).
 
 Workers receive their configuration as a base64-encoded `ROKO_TEMPLATE_JSON` env var. The control plane URL is passed via `ROKO_CONTROL_PLANE_URL`.
 
+A worker runs each task it is sent, and the task's plan runs its verify commands on the worker, so `POST /task` and `GET /status` need the worker's task token as a bearer token, and the worker does not start on its public address without one. `roko deploy railway --workers` sets a token of its own on each worker service, as its `ROKO_WORKER_TOKEN` variable, and prints where it is, never the token. Read it from the service's variables to send a task:
+
+```bash
+curl -X POST https://<worker>/task \
+  -H "Authorization: Bearer $ROKO_WORKER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"params": {"github_owner": "acme", "github_repo": "widget", "plan_slug": "ship-it", "github_token": "<token>"}}'
+```
+
 ## Environment Variables
 
 ### All services
@@ -168,8 +177,13 @@ Workers receive their configuration as a base64-encoded `ROKO_TEMPLATE_JSON` env
 | Variable | Description |
 |---|---|
 | `ROKO_TEMPLATE_JSON` | Base64-encoded agent template (set automatically by deploy) |
+| `ROKO_WORKER_TOKEN` | The task token `POST /task` and `GET /status` need as a bearer token; one per worker (set automatically by deploy) |
 | `ROKO_CONTROL_PLANE_URL` | Control plane URL for callbacks (set automatically) |
 | `ROKO_DEPLOYMENT_ID` | Deployment tracking ID |
+| `ROKO_WORKER_CALLBACK_TOKEN` | Sent as `X-Roko-Worker-Token` with each callback (set automatically) |
+| `ROKO_WORKER_GITHUB_TOKEN` | Optional: the worker's own GitHub token, for a task that carries no `github_token`; it never falls back to `GITHUB_TOKEN` |
+| `ROKO_WORKER_GITHUB_MCP_COMMAND`, `ROKO_WORKER_GITHUB_MCP_ARGS` | Optional: the GitHub MCP server pull requests are opened through (default `roko-mcp-github`) |
+| `ROKO_WORKER_WORKSPACE_DIR` | Optional: where each task's directory, and its clone, goes (default `/tmp/roko-workspace`) |
 | `ANTHROPIC_API_KEY` | LLM provider key |
 | `OPENAI_API_KEY` | For OpenAI-compat backends |
 

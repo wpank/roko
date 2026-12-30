@@ -19,17 +19,25 @@
 //!   as `rg --hidden`; the Read deny rules in the settings keep the key files
 //!   out of it.
 //! - `mcp` (every `mcp__<server>__<tool>`), with the run's contract as JSON
-//!   on the command line: the call by roko's tool policy
-//!   ([`EffectiveToolPolicy`]), exactly as roko's own tool loop judges a
-//!   call of that server's tool, `<server>.<tool>` ([`mcp_verdict`]). A
-//!   tool the contract's lists do not name needs the capabilities the role's
-//!   tool profile grants, so a researcher may not write through an MCP
-//!   server (gap-6cbbe6). Claude Code tells the hook nothing of a tool's
-//!   annotations, so the tool is held to the MCP spec's defaults, as roko's
-//!   loop holds a tool that declares none: it may write and reach the open
-//!   world. It runs when the contract or the task names it, and otherwise
-//!   only for a role whose tool loop and profile grant both writing and the
-//!   network.
+//!   on the command line, and the file of the run's MCP tool grants with its
+//!   SHA-256 when roko gave the run an MCP config: the call by roko's tool
+//!   policy ([`EffectiveToolPolicy`]) and its server's trust tier
+//!   ([`check_tool_tier`]), exactly as roko's own tool loop judges a call of
+//!   that server's tool, `<server>.<tool>` ([`mcp_verdict`]). Claude Code
+//!   tells the hook nothing of a tool, so roko lists the run's servers'
+//!   tools when it spawns the run and writes what each needs, read from its
+//!   annotations, and each server's tier into the grants file
+//!   ([`super::mcp_grants`]); a file that changed after roko wrote it
+//!   refuses every MCP call. A tool the grants do not hold is held to the
+//!   MCP spec's defaults, as roko's loop holds a tool that declares none (it
+//!   may write and reach the open world), on a `sandboxed` server unless the
+//!   grants know the server. A tool the contract's own `allowed_tools` does
+//!   not name exactly needs the capabilities the role's tool profile
+//!   grants, so a researcher may not write through an MCP server
+//!   (gap-6cbbe6) while an implementer may call a read-only, closed-world
+//!   one. The run's contract holds its task's list too, marked as the task's
+//!   ([`AgentContract::allowed_tools_from_task`]): that list, like a glob,
+//!   only narrows (SR2-05). The tier holds whatever the contract names.
 //!
 //! Claude Code lets a call run on exit 0 and blocks it on exit 2, showing the
 //! model stderr; it treats any other exit code as a non-blocking error and
@@ -44,13 +52,14 @@ use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use roko_core::tool::ToolError;
+use roko_core::tool::{ToolError, ToolSource};
 use roko_std::tool::builtin::sandbox::{
     check_shell_command, refuse_hidden_rg_search, refuse_tool_path,
 };
 use serde_json::{Map, Value};
 
-use crate::mcp::{McpToolDef, mcp_to_tool_def};
+use super::mcp_grants::McpToolGrants;
+use crate::mcp::handler::{check_tool_tier, tier_refusal};
 use crate::safety::EffectiveToolPolicy;
 use crate::safety::contract::AgentContract;
 use crate::safety::tool_policy::tool_loop_grant;
@@ -95,14 +104,19 @@ pub fn verdict(check: &str, input: &[u8]) -> Result<(), String> {
 }
 
 /// The verdict on an MCP tool call whose hook input is `input`, for a run
-/// under the contract whose JSON is `contract` (the `mcp` check of the
-/// module doc).
+/// under the contract whose JSON is `contract`, with what roko listed of the
+/// run's MCP tools when it has `grants` (the `mcp` check of the module doc):
+/// the call by the role's tool policy, then by its server's tier.
 ///
 /// # Errors
 ///
-/// The reason the call may not run: the policy's refusal, or a contract or
-/// input the hook cannot read.
-pub fn mcp_verdict(contract: &str, input: &[u8]) -> Result<(), String> {
+/// The reason the call may not run: the policy's or the tier's refusal, or
+/// a contract or input the hook cannot read.
+pub fn mcp_verdict(
+    contract: &str,
+    grants: Option<&McpToolGrants>,
+    input: &[u8],
+) -> Result<(), String> {
     let contract: AgentContract = serde_json::from_str(contract)
         .map_err(|_| "the run's contract is not readable".to_string())?;
     let data: Value =
@@ -111,22 +125,41 @@ pub fn mcp_verdict(contract: &str, input: &[u8]) -> Result<(), String> {
         .get("tool_name")
         .and_then(Value::as_str)
         .ok_or_else(|| "the hook input names no tool".to_string())?;
-    let Some((server, name)) = tool
-        .strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .filter(|(server, name)| !server.is_empty() && !name.is_empty())
-    else {
-        return Err(format!("{tool} is not an MCP server's tool"));
-    };
-    let definition = McpToolDef {
-        name: name.to_string(),
-        description: None,
-        input_schema: None,
-        annotations: None,
-    };
+    let (definition, tier) = grants.map_or_else(
+        || McpToolGrants::default().judge(tool),
+        |grants| grants.judge(tool),
+    )?;
     EffectiveToolPolicy::of_contract(&contract, tool_loop_grant(Some(&contract)))
-        .check(&mcp_to_tool_def(&definition, server))
-        .map_err(|error| error.to_string())
+        .check(&definition)
+        .map_err(|error| error.to_string())?;
+    check_tool_tier(tier, definition.permission).map_err(|reason| {
+        let server = match &definition.source {
+            ToolSource::Mcp { server } => server.as_str(),
+            _ => "",
+        };
+        tier_refusal(&reason, &definition.name, server, tier)
+    })
+}
+
+/// The verdict on an MCP call for the `mcp` check's `arguments`: the run's
+/// contract, then the grants file and its SHA-256 when roko gave the run an
+/// MCP config ([`mcp_verdict`]).
+///
+/// # Errors
+///
+/// The verdict's refusal, or arguments the hook does not know, or a grants
+/// file it cannot read or that does not match its digest.
+fn mcp_verdict_for(arguments: &[OsString], input: &[u8]) -> Result<(), String> {
+    let grants = match arguments {
+        [_] => None,
+        [_, path, sha256] => Some(McpToolGrants::read_verified(
+            Path::new(path),
+            &sha256.to_string_lossy(),
+        )?),
+        [] => return Err("the MCP guard was given no contract".to_string()),
+        _ => return Err("the MCP guard was given arguments it does not know".to_string()),
+    };
+    mcp_verdict(&arguments[0].to_string_lossy(), grants.as_ref(), input)
 }
 
 /// A Bash call: its command by roko's shell policy.
@@ -207,24 +240,21 @@ fn refusal(error: &ToolError) -> String {
 }
 
 /// Run the hook when `args` (this process's, the program first) are
-/// `hook pre-tool-use <check>` (`hook pre-tool-use mcp <contract>` for an
-/// MCP tool): read the call from stdin, print [`ALLOW`] on stdout or
-/// `BLOCKED: <why>` on stderr, and return the exit code, 0 or 2. `None` when
-/// `args` ask for anything else.
+/// `hook pre-tool-use <check>` (`hook pre-tool-use mcp <contract>
+/// [<grants file> <sha256>]` for an MCP tool): read the call from stdin,
+/// print [`ALLOW`] on stdout or `BLOCKED: <why>` on stderr, and return the
+/// exit code, 0 or 2. `None` when `args` ask for anything else.
 pub fn run_from_args(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
     let mut args = args.into_iter().skip(1);
     if args.next()? != "hook" || args.next()? != "pre-tool-use" {
         return None;
     }
     let check = args.next().unwrap_or_default();
-    // The `mcp` check's argument: the run's contract.
-    let argument = args.next();
+    // The `mcp` check's arguments: the run's contract, and its grants.
+    let arguments: Vec<OsString> = args.collect();
     let mut input = Vec::new();
     let verdict = match std::io::stdin().read_to_end(&mut input) {
-        Ok(_) if check == "mcp" => argument.map_or_else(
-            || Err("the MCP guard was given no contract".to_string()),
-            |contract| mcp_verdict(&contract.to_string_lossy(), &input),
-        ),
+        Ok(_) if check == "mcp" => mcp_verdict_for(&arguments, &input),
         Ok(_) => verdict(&check.to_string_lossy(), &input),
         Err(error) => Err(format!("the hook input cannot be read: {error}")),
     };
@@ -250,7 +280,9 @@ pub fn run_from_args(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::{McpConfig, McpServerConfig, McpToolAnnotations, McpToolDef};
     use crate::safety::contract::AgentContract;
+    use roko_core::plugin::PluginTier;
 
     /// The hook input of a call of `tool`.
     fn mcp_call(tool: &str) -> Vec<u8> {
@@ -262,6 +294,117 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    /// The grants of a run with one server, `server` at `tier`, that listed
+    /// `tools` (`None`: it was not listed).
+    fn grants(server: &str, tier: PluginTier, tools: Option<Vec<McpToolDef>>) -> McpToolGrants {
+        let config = McpConfig {
+            servers: vec![McpServerConfig {
+                name: server.to_string(),
+                tier,
+                ..McpServerConfig::default()
+            }],
+        };
+        McpToolGrants::from_listing(&config, &[tools])
+    }
+
+    /// A tool `name` whose annotations say whether it is read-only, and
+    /// that it stays in the closed world.
+    fn closed_world(name: &str, read_only: bool) -> McpToolDef {
+        McpToolDef {
+            name: name.to_string(),
+            description: None,
+            input_schema: None,
+            annotations: Some(McpToolAnnotations {
+                read_only: Some(read_only),
+                read_only_hint: Some(read_only),
+                open_world: Some(false),
+                open_world_hint: Some(false),
+                ..McpToolAnnotations::default()
+            }),
+        }
+    }
+
+    fn contract_json(role: &str) -> String {
+        let contract = AgentContract::load_for_role(role).expect("bundled contract");
+        serde_json::to_string(&contract).expect("contract JSON")
+    }
+
+    /// SR2-06: the hook judges an MCP call by what roko listed of the
+    /// server's tool, so an implementer may call roko-mcp-code's `search`,
+    /// whose annotations say it only reads, in the closed world, from a
+    /// `sandboxed` server. Without the listing the same call is held to the
+    /// MCP spec's defaults and refused: the implementer's loop has no
+    /// network.
+    #[test]
+    fn an_implementer_may_call_a_read_only_mcp_tool() {
+        let code = grants(
+            "roko-code",
+            PluginTier::Sandboxed,
+            Some(vec![closed_world("search", true)]),
+        );
+        let implementer = contract_json("implementer");
+        let call = mcp_call("mcp__roko-code__search");
+        assert_eq!(mcp_verdict(&implementer, Some(&code), &call), Ok(()));
+        let unlisted = mcp_verdict(&implementer, None, &call).expect_err("no annotations");
+        assert!(unlisted.contains("network"), "{unlisted}");
+        // A researcher, whose profile does not let it run commands, may
+        // read through it too.
+        assert_eq!(
+            mcp_verdict(&contract_json("researcher"), Some(&code), &call),
+            Ok(())
+        );
+    }
+
+    /// SR2-06: the hook applies the server's tier to what a tool's
+    /// annotations say it needs: a `sandboxed` server's tool that writes,
+    /// even in the closed world, is refused by its tier for an implementer,
+    /// whose own grant covers writing; at `standard` it runs.
+    #[test]
+    fn a_sandboxed_servers_annotated_write_tool_is_refused_by_tier() {
+        let write = Some(vec![closed_world("write_note", false)]);
+        let implementer = contract_json("implementer");
+        let call = mcp_call("mcp__notes__write_note");
+        let sandboxed = grants("notes", PluginTier::Sandboxed, write.clone());
+        let refused =
+            mcp_verdict(&implementer, Some(&sandboxed), &call).expect_err("refused by tier");
+        assert!(refused.contains("tier `sandboxed`"), "{refused}");
+        assert!(refused.contains("filesystem writes"), "{refused}");
+        let standard = grants("notes", PluginTier::Standard, write);
+        assert_eq!(mcp_verdict(&implementer, Some(&standard), &call), Ok(()));
+    }
+
+    /// SR2-06: the `mcp` check reads the grants file its command line names
+    /// only while the file matches the SHA-256 beside it; a file the agent
+    /// changed refuses every call, and so do arguments the hook does not
+    /// know.
+    #[test]
+    fn the_mcp_check_refuses_every_call_once_its_grants_file_changes() {
+        let code = grants(
+            "roko-code",
+            PluginTier::Sandboxed,
+            Some(vec![closed_world("search", true)]),
+        );
+        let (path, sha256) = code.write().expect("write the grants");
+        let arguments = |sha256: &str| {
+            [
+                contract_json("implementer"),
+                path.display().to_string(),
+                sha256.to_string(),
+            ]
+            .map(OsString::from)
+        };
+        let call = mcp_call("mcp__roko-code__search");
+        assert_eq!(mcp_verdict_for(&arguments(&sha256), &call), Ok(()));
+        let other = arguments("00").to_vec();
+        let refused = mcp_verdict_for(&other, &call).expect_err("a digest that does not match");
+        assert!(refused.contains("changed"), "{refused}");
+        std::fs::write(&path, b"{}").expect("change the grants");
+        assert!(mcp_verdict_for(&arguments(&sha256), &call).is_err());
+        assert!(mcp_verdict_for(&[], &call).is_err());
+        let two = arguments(&sha256)[..2].to_vec();
+        assert!(mcp_verdict_for(&two, &call).is_err());
     }
 
     /// gap-6cbbe6: a researcher run by the Claude CLI may not call an MCP
@@ -296,7 +439,7 @@ mod tests {
         assert!(command.contains("hook pre-tool-use mcp"), "{command}");
 
         let contract = serde_json::to_string(&researcher).expect("contract JSON");
-        let refused = mcp_verdict(&contract, &mcp_call(tool))
+        let refused = mcp_verdict(&contract, None, &mcp_call(tool))
             .expect_err("a researcher may not write through an MCP tool");
         assert!(refused.contains("write"), "{refused}");
     }
@@ -305,14 +448,18 @@ mod tests {
     /// judges that server's tool, `<server>.<tool>`: a role whose loop keeps
     /// it off the network may not call a tool that may reach the open world
     /// (the implementer, and the auto-fixer, whose loop has no network either),
-    /// a contract or task list that names the tool lets it run, and a name the
-    /// contract forbids, a tool that is no MCP tool and a contract the hook
-    /// cannot read are refused.
+    /// a contract whose own list names the tool exactly lets it run on a
+    /// server whose tier serves it, and a name the contract forbids, a tool
+    /// that is no MCP tool and a contract the hook cannot read are refused.
     #[test]
     fn an_mcp_call_is_held_to_the_run_s_contract() {
+        // A `standard` server may serve a tool that writes and reaches the
+        // network, as an unlisted one may.
+        let github = grants("github", PluginTier::Standard, None);
         let verdict = |contract: &AgentContract, tool: &str| {
             mcp_verdict(
                 &serde_json::to_string(contract).expect("contract JSON"),
+                Some(&github),
                 &mcp_call(tool),
             )
         };
@@ -324,19 +471,17 @@ mod tests {
             assert!(refused.contains("github.create_issue"), "{name}: {refused}");
         }
 
-        // A list that names the tool lets it run. The loop's network still
-        // needs a web tool the contract permits, as in roko's own loop.
-        let named = role("researcher").with_tool_restrictions(
-            Some(
-                [
-                    "read_file".to_string(),
-                    "web_fetch".to_string(),
-                    "github.create_issue".to_string(),
-                ]
-                .as_slice(),
-            ),
-            None,
-        );
+        // The contract's own list that names the tool lets it run. The
+        // loop's network still needs a web tool the contract permits, as in
+        // roko's own loop.
+        let named = AgentContract {
+            allowed_tools: Some(vec![
+                "read_file".to_string(),
+                "web_fetch".to_string(),
+                "github.create_issue".to_string(),
+            ]),
+            ..role("researcher")
+        };
         assert_eq!(verdict(&named, tool), Ok(()));
         assert!(verdict(&named, "mcp__github__merge_pr").is_err());
 
@@ -348,7 +493,59 @@ mod tests {
         for not_mcp in ["Bash", "mcp__github", "mcp____tool", "mcp__github__"] {
             assert!(verdict(&role("auto-fixer"), not_mcp).is_err(), "{not_mcp}");
         }
-        assert!(mcp_verdict("not a contract", &mcp_call(tool)).is_err());
-        assert!(mcp_verdict("{}", b"not json").is_err());
+        assert!(mcp_verdict("not a contract", None, &mcp_call(tool)).is_err());
+        assert!(mcp_verdict("{}", None, b"not json").is_err());
+
+        // The tier holds whatever the contract names: on a server the run's
+        // grants do not know, `sandboxed`, the named tool may not write.
+        let refused = mcp_verdict(
+            &serde_json::to_string(&named).expect("contract JSON"),
+            None,
+            &mcp_call(tool),
+        )
+        .expect_err("refused by tier");
+        assert!(refused.contains("tier `sandboxed`"), "{refused}");
+    }
+
+    /// SR2-05: the hook lifts the role's grant only for a tool the run's
+    /// contract itself names exactly, as roko's own loop does. The task's
+    /// list, which the run's contract holds as the task's, and a glob only
+    /// narrow: a Claude CLI researcher whose task names
+    /// `github.create_issue`, or lists `github.*`, may not write through the
+    /// GitHub server.
+    #[test]
+    fn a_task_list_or_a_glob_does_not_let_a_cli_researcher_write() {
+        // A `standard` server, whose tier serves a tool that writes and
+        // reaches the network: the contract alone decides.
+        let github = grants("github", PluginTier::Standard, None);
+        let verdict = |contract: &AgentContract| {
+            mcp_verdict(
+                &serde_json::to_string(contract).expect("contract JSON"),
+                Some(&github),
+                &mcp_call("mcp__github__create_issue"),
+            )
+        };
+        let names = |names: [&str; 3]| names.map(str::to_string).to_vec();
+        let researcher = AgentContract::load_for_role("researcher").expect("bundled contract");
+        for listed in [
+            names(["read_file", "web_fetch", "github.create_issue"]),
+            names(["read_file", "web_fetch", "github.*"]),
+        ] {
+            let run = researcher
+                .clone()
+                .with_tool_restrictions(Some(&listed), None);
+            let refused = verdict(&run).expect_err("a task's list only narrows");
+            assert!(refused.contains("write"), "{listed:?}: {refused}");
+        }
+        let globbed = AgentContract {
+            allowed_tools: Some(names(["read_file", "web_fetch", "github.*"])),
+            ..researcher.clone()
+        };
+        assert!(verdict(&globbed).is_err(), "a glob only narrows");
+        let named = AgentContract {
+            allowed_tools: Some(names(["read_file", "web_fetch", "github.create_issue"])),
+            ..researcher
+        };
+        assert_eq!(verdict(&named), Ok(()));
     }
 }

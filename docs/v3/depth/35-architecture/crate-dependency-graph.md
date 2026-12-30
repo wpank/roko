@@ -118,7 +118,7 @@ roko-fs -> roko-core, roko-primitives
     JSONL substrate on disk. FileSubstrate, GC, workspace layout (RokoLayout).
 
 roko-std -> roko-core, roko-chain
-    Default trait implementations: SumScorer, StaticToolRegistry, MemorySubstrate.
+    Built-in tools and their path sandbox: StaticToolRegistry, RoleToolProfile, MemorySubstrate.
     The roko-chain dep is for ChainSubstrate stubs (cross-tier, but the dep is
     minimal -- just type re-exports).
 ```

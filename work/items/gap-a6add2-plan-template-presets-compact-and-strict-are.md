@@ -8,12 +8,12 @@ severity = "p3"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/workflow-audit (roko-7d migration, 2026-10-02)"
 discovered_from = "audit:tmp/workflow-audit/"
-anchors = ["crates/roko-cli/src/plan_generate.rs::PlanTemplateKind"]
+anchors = ["crates/roko-cli/src/plan_generate.rs::PlanTemplateKind", "crates/roko-cli/src/plan_generate/pipeline.rs::PlanRequest"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-3eef6b"], supersedes = [], duplicate_of = "" }
 
@@ -56,3 +56,5 @@ Pick one:
 
 - Found by the workflow-audit migration (session roko-7d, 2026-10-02). Coordinate with gap-3eef6b (the dead
   `DefaultPlanGenerator`), whose tests are the presets' only callers.
+
+2026-12-22 sweep (0fce7fe60): still open. DefaultPlanGenerator went in b491719b1 (gap-3eef6b), so the presets' only callers now are plan_generate.rs's own tests (:1029, :1038); every generate path resolves the template with resolve(None) (pipeline.rs:1136, :1151), and draft_repairs.rs:40 carries the kind it is given. No --template flag exists on roko plan generate or roko run --plan.

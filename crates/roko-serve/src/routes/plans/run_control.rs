@@ -37,15 +37,16 @@ fn queued_run_for(table: &RunTable, id: &str) -> Option<(usize, QueuedPlanRun)> 
         })
 }
 
-/// How a plan run ended (G43): [`RunState::of_ended_run`] over whether it was
-/// cancelled, whether the runtime reported success, and the last outcome
-/// each task of `plans` published into `hub` from `first_seq` on, with
-/// `failure` as the error of a run that failed.
+/// How a plan run ended (G43): [`RunState::of_ended_run`] over how it was
+/// stopped, if it was (`stopped`, [`RunState::of_stop`] of its token),
+/// whether the runtime reported success, and the last outcome each task of
+/// `plans` published into `hub` from `first_seq` on, with `failure` as the
+/// error of a run that failed.
 fn plan_run_end(
     hub: &roko_runtime::SharedStateHub,
     first_seq: u64,
     plans: &[String],
-    cancelled: bool,
+    stopped: Option<RunState>,
     success: bool,
     failure: Option<String>,
 ) -> RunStatus {
@@ -65,7 +66,7 @@ fn plan_run_end(
         .values()
         .map(String::as_str)
         .map(classify_task_outcome);
-    let state = RunState::of_ended_run(cancelled, success, tasks);
+    let state = RunState::of_ended_run(stopped, success, tasks);
     let error = (state == RunState::Failed)
         .then(|| failure.unwrap_or_else(|| "a task of the run failed".to_string()));
     RunStatus::ended(state, error)
@@ -644,9 +645,22 @@ pub(crate) fn workspace_busy(table: &RunTable) -> Option<LiveRun> {
         })
 }
 
+/// 409 once the server's shutdown has begun (ASYNC-01): a run started then
+/// would be stopped at once. The caller checks it under the run table's
+/// write lock, so every run that starts is one the shutdown waits for.
+pub(crate) fn refuse_while_shutting_down(state: &AppState) -> Result<(), ApiError> {
+    if state.cancel.is_cancelled() {
+        return Err(ApiError::conflict(
+            "roko serve is shutting down; start the run once it is back",
+        ));
+    }
+    Ok(())
+}
+
 /// Start the run `spec` describes, or queue it behind the live run
 /// (decision 9105). Returns the run's place in the queue, 1 being next, or
-/// `None` when it started. A full queue refuses the run with 409.
+/// `None` when it started. A full queue refuses the run with 409, and so
+/// does a server that is shutting down.
 async fn start_or_queue_plan_run(
     state: &Arc<AppState>,
     spec: PlanRunSpec,
@@ -655,6 +669,7 @@ async fn start_or_queue_plan_run(
     // TOCTOU race). A queue left waiting with no live run starts first, and
     // this run goes behind it.
     let mut table = state.runs.write().await;
+    refuse_while_shutting_down(state)?;
     start_queued_run(state, &mut table);
     let Some(live) = workspace_busy(&table) else {
         launch_plan_run(state, &mut table, spec, false);
@@ -808,9 +823,10 @@ fn launch_single_plan_run(
     let resume = spec.resume;
 
     // Create the cancel token before spawning so the task can observe it.
-    // The `pause_plan` handler calls `cancel.cancel()` on the stored copy;
-    // the clone moved into the task is what the task actually checks.
-    let cancel = CancelToken::new();
+    // It is a child of the server's: the cancel route stops this run alone
+    // through the stored copy, and the server's shutdown stops every run
+    // (ASYNC-01). The clone moved into the task is what the run checks.
+    let cancel = state.cancel.child();
     let task_cancel = cancel.clone();
 
     // Every hub event of this run is sequenced at or after this point.
@@ -846,6 +862,7 @@ fn launch_single_plan_run(
                 ..PlanRunOptions::default()
             };
             let outcome = run_plans(&state_for_task, &plan_dir, options, revalidate).await;
+            let stopped = RunState::of_stop(&task_cancel);
             let (success, failure) = match outcome {
                 Ok(PlanExecutionResult { success, .. }) => {
                     // Emit an explicit failure event so the portal's alert
@@ -855,7 +872,9 @@ fn launch_single_plan_run(
                     // embedded in the message string because
                     // DashboardEvent::Error carries no structured plan_id
                     // field; the portal cannot recover it separately.
-                    let failure = if success {
+                    // A run a cancel or serve's shutdown stopped returns
+                    // unsuccessful, and nothing in it failed (bug-7256b9).
+                    let failure = if success || stopped.is_some() {
                         None
                     } else {
                         Some(match spec_gate_refusal(&state_for_task, &run_id).await {
@@ -883,7 +902,7 @@ fn launch_single_plan_run(
                 &hub,
                 first_run_seq,
                 std::slice::from_ref(&plan_id),
-                task_cancel.is_cancelled(),
+                stopped,
                 success,
                 failure,
             );
@@ -895,6 +914,8 @@ fn launch_single_plan_run(
                 bus.publish(ServerEvent::PlanCompleted {
                     plan_id: plan_id.clone(),
                     success,
+                    // A stop is no failure (bug-8f1297).
+                    outcome: stopped.map(|stopped| stopped.as_str().to_string()),
                 });
             }
             publish_plan_run_completed(&bus, &run_id, status.state);
@@ -932,7 +953,8 @@ fn launch_plan_set_run(
     let bus = state.event_bus.clone();
     let live_agent_output = state.effective_live_agent_output();
     let resume = spec.resume;
-    let cancel = CancelToken::new();
+    // A child of the server's token, as a single plan run's is (ASYNC-01).
+    let cancel = state.cancel.child();
     let task_cancel = cancel.clone();
     let plan_target = spec.plan_dir.clone();
     let run_id = spec.run_id.clone();
@@ -990,7 +1012,7 @@ fn launch_plan_set_run(
             &hub,
             first_run_seq,
             &plans,
-            task_cancel.is_cancelled(),
+            RunState::of_stop(&task_cancel),
             success,
             failure,
         );
@@ -1319,6 +1341,7 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
         state.event_bus.publish(ServerEvent::PlanCompleted {
             plan_id: id.to_string(),
             success: false,
+            outcome: Some(RunState::Cancelled.as_str().to_string()),
         });
         // The aborted task never reached its own run_completed.
         publish_plan_run_completed(&state.event_bus, &run_id, RunState::Cancelled);
@@ -1364,7 +1387,7 @@ fn cancel_queued_run(state: &AppState, table: &mut RunTable, id: &str) -> Result
         members: spec.members,
         status: RunStatus::ended(RunState::Cancelled, None),
         handle: tokio::spawn(async {}),
-        cancel: CancelToken::new(),
+        cancel: state.cancel.child(),
         max_usd: spec.max_usd,
         started_at: chrono::Utc::now(),
     };

@@ -187,26 +187,6 @@ pub fn start_dream_loop(state: Arc<AppState>, config: DreamLoopConfig) -> Result
     }))
 }
 
-/// Run one dream cycle immediately using the existing stores and agent config.
-///
-/// This mirrors the daemon bootstrap path, but executes the batch once instead
-/// of waiting for the idle scheduler.
-///
-/// # Errors
-///
-/// Returns an error if the dream cycle cannot be constructed, the last dream
-/// checkpoint cannot be restored, or the cycle itself fails to run.
-pub async fn run_dream_cycle_now(
-    state: Arc<AppState>,
-    config: DreamLoopConfig,
-) -> Result<DreamCycleReport> {
-    let mut cycle = build_dream_cycle(&state, &config).await?;
-    restore_last_dream_at(&state, &mut cycle)?;
-    let report = cycle.run().await.context("run dream cycle")?;
-    apply_dream_affect_feedback(&state, &report).await;
-    Ok(report)
-}
-
 /// Load the latest persisted dream report from the report directory.
 ///
 /// Returns `Ok(None)` when no report exists yet.
@@ -767,7 +747,6 @@ mod tests {
             hypnagogia_entries_count: 0,
             staging_buffer_stats: None,
             intensive_mode_active: false,
-            phase_budget_summary: None,
         };
 
         apply_dream_affect_feedback_to_engine(&mut engine, &report, &[]);
@@ -808,7 +787,6 @@ mod tests {
             hypnagogia_entries_count: 0,
             staging_buffer_stats: None,
             intensive_mode_active: false,
-            phase_budget_summary: None,
         };
 
         apply_dream_affect_feedback_to_engine(&mut engine, &report, &[]);
@@ -857,7 +835,6 @@ mod tests {
             hypnagogia_entries_count: 0,
             staging_buffer_stats: None,
             intensive_mode_active: false,
-            phase_budget_summary: None,
         };
         let episodes = vec![
             dreamed_episode(
@@ -928,7 +905,6 @@ mod tests {
             hypnagogia_entries_count: 0,
             staging_buffer_stats: None,
             intensive_mode_active: false,
-            phase_budget_summary: None,
         };
         let mut first = Episode::new("Implementer", "task-a").succeeded();
         first.episode_id = "ep-3".to_string();

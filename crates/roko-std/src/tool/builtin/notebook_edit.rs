@@ -20,7 +20,7 @@ pub const DESCRIPTION: &str = "Edit, insert, or delete a cell in a Jupyter noteb
 /// Build the [`ToolDef`] for `notebook_edit`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Notebook,

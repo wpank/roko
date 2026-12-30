@@ -195,10 +195,8 @@ fn release_hold(roko: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     state["phase"] = json!("idle");
-    let path = Controller::state_path(roko);
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, serde_json::to_string_pretty(&state)?)?;
-    std::fs::rename(&temp, &path)?;
+    // M1's controller writes the same file (`Controller::save`), atomically.
+    roko_core::io::atomic_write_json(&Controller::state_path(roko), &state)?;
     let row = ControllerRow::Hold {
         event: HoldEvent::Release,
         reason: "ack".to_string(),

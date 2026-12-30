@@ -8,9 +8,9 @@ severity = "p3"
 size = "S"
 subsystem = ["external/nunchi-dashboard"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/workflow-audit (roko-7d migration, 2026-10-02)"
 discovered_from = "audit:tmp/workflow-audit/"
 anchors = ["crates/roko-serve/src/routes/plans/authoring.rs::GenerateRequest"]
@@ -61,3 +61,5 @@ that repository; ask before opening a PR there.
 - Found by the workflow-audit migration (session roko-7d, 2026-10-02).
 
 Checked 2026-10-27: 2026-10-26 sweep: unchanged; the fix belongs in the separate nunchi-dashboard repo, which the item already notes.
+
+2026-12-22 sweep at 0fce7fe60: unchanged in the dashboard repo (rokoApi.ts last changed 2026-04-25). Since c99e07aa4 (2026-12-16) serve has no /api/research routes at all, so the Why-it-matters replacement POST /api/research/enhance-plan/{plan} no longer exists, and the dashboard's /research/analyze, /research/enhance-plan and /research/enhance-tasks calls (rokoApi.ts:635, :681, :695) now 404 as well. The remaining replacements are POST /api/plans/generate and GET/PUT /api/plans/{id}/source; research has no HTTP route now.

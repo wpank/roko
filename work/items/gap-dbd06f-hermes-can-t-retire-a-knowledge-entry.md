@@ -9,11 +9,12 @@ goal = "hermes"
 size = "S"
 subsystem = ["roko-serve/neuro"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7 roko-learnguard closing bug-2ad4fa, the lead's decision (a p3 follow-up)"
 discovered_from = "agent:roko-learnguard (round v7)"
-anchors = ["crates/roko-serve/src/routes/aggregator.rs", "crates/roko-neuro/src/knowledge_store/retire.rs::KnowledgeStore::retire"]
+anchors = ["crates/roko-serve/src/routes/aggregator.rs", "crates/roko-serve/src/routes/route_guard.rs::ROUTE_GUARDS", "crates/roko-neuro/src/knowledge_store/retire.rs::KnowledgeStore::retire"]
 links = { depends_on = [], blocks = [], related = ["bug-2ad4fa"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -65,3 +66,5 @@ In round v7 the pilot retired phase 5's gamed lesson (`runtime_3c3b9654100195f1`
 ## Notes
 
 - Filed by roko-learnguard when it closed bug-2ad4fa, as the lead decided (p3 follow-up).
+
+2026-12-22 sweep at 0fce7fe60: unchanged. Since fbe637a85 (2026-12-11) routes/route_permissions.rs is gone: a new route's scope and permission go in one row of ROUTE_GUARDS in crates/roko-serve/src/routes/route_guard.rs, which its tests require for every mutating route.

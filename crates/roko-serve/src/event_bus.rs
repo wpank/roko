@@ -13,7 +13,7 @@
 
 // Re-export the Envelope type so existing serve code that imports
 // `crate::event_bus::Envelope` keeps compiling.
-pub use roko_runtime::event_bus::Envelope;
+pub use roko_runtime::event_bus::{Envelope, Subscription};
 
 /// Broadcast receiver for live server event envelopes.
 pub type Receiver<E> = tokio::sync::broadcast::Receiver<Envelope<E>>;
@@ -43,6 +43,13 @@ impl<E: Clone + Send + Sync + 'static> EventBus<E> {
     /// Subscribe to live events.
     pub fn subscribe(&self) -> Receiver<E> {
         self.inner.subscribe()
+    }
+
+    /// Subscribe to live events and take the retained events from
+    /// `after_seq` on, at one point of the bus, so no event published
+    /// between the two is lost or delivered twice.
+    pub fn subscribe_from(&self, after_seq: u64) -> Subscription<E> {
+        self.inner.subscribe_from(after_seq)
     }
 
     /// Return a snapshot of events published after `after_seq`.

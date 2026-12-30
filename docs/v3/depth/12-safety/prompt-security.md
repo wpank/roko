@@ -150,7 +150,8 @@ The safety layer includes mechanisms to detect and mitigate LLM hallucination:
   reliability over time.
 - **Cross-verification** -- Multiple verification sources (deterministic checks,
   compilation, test execution) provide independent confirmation.
-- **Quality judge** -- `roko-learn/src/quality_judge.rs` evaluates output quality.
+- **LLM judge** -- the LLM-judge rung (`roko-gate/src/llm_judge_gate.rs`) asks a model
+  (`roko-gate/src/agent_judge.rs`) for one 0-1 score of an output.
 
 ---
 
@@ -231,4 +232,4 @@ The combined defense is stronger than any individual layer.
 | Shell-command policy (`check_shell_command`) | `crates/roko-std/src/tool/builtin/sandbox.rs`, `sandbox/shell.rs` |
 | ScrubPolicy | `crates/roko-agent/src/safety/scrub.rs` |
 | ToolDispatcher validation | `crates/roko-agent/src/dispatcher/validate.rs` |
-| Quality judge | `crates/roko-learn/src/quality_judge.rs` |
+| LLM judge rung | `crates/roko-gate/src/llm_judge_gate.rs`, `crates/roko-gate/src/agent_judge.rs` |

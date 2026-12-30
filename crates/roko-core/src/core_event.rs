@@ -239,7 +239,11 @@ pub fn core_event_to_dashboard_events(event: &CoreEvent) -> Vec<DashboardEvent> 
                     task_id: workflow_task_id(run_id),
                     outcome: workflow_outcome_label(outcome),
                 },
-                DashboardEvent::PlanCompleted { plan_id, success },
+                DashboardEvent::PlanCompleted {
+                    plan_id,
+                    success,
+                    outcome: None,
+                },
             ]
         }
         RuntimeEvent::PhaseTransition { run_id, from, to } => {

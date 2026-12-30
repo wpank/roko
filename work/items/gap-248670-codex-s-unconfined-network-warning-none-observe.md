@@ -9,9 +9,9 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-3 follow-up reports 2026-10-02 (w3-pk05 gap-843aef)"
 discovered_from = "gap-843aef (backlog task 1213)"
 anchors = ["crates/roko-agent/src/provider/claude_cli.rs::codex_sandbox_args", "crates/roko-agent/src/safety/sandbox.rs::allows_sandbox_bypass"]
@@ -89,3 +89,5 @@ is missing.
   already-tested design choice (backlog task 1213, `gap-843aef`, done). This item is about visibility after the
   fact, not about confining Codex further.
 - Related: gap-baab0a (done) is a different concern (Codex's own tool-call output policy enforcement), not this.
+
+2026-12-22 sweep: unchanged at 0fce7fe60. The line references moved: codex_sandbox_args is now at claude_cli.rs:322 and SandboxLevel::allows_sandbox_bypass at safety/sandbox.rs:113.

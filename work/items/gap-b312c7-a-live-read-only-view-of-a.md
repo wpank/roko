@@ -9,12 +9,16 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-11-13
-updated = 2026-11-13
-last_verified = 2026-11-13
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8 roko-recovery finding (phase 7's terminal capture had to poll plan status)"
 discovered_from = "agent:roko-recovery (round v8)"
-anchors = ["crates/roko-cli/src/plan_status_view.rs"]
+anchors = ["crates/roko-cli/src/plan_status_view.rs", "crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/graph_execution/run_view.rs::RunView::start_replaying"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -A10 'Status {' crates/roko-cli/src/commands/plan.rs | grep -q 'follow: bool' && grep -rqw 'fn plan_status_follow_redraws_until_the_run_ends' crates/roko-cli/src && cargo test -p roko-cli plan_status_follow_redraws_until_the_run_ends"
 +++
 
 ## Problem
@@ -48,3 +52,5 @@ reader in `roko-fs`'s `run_index.rs`.
 
 `roko plan status <dir> --follow` follows a run started by serve to its end and writes nothing. Not this round
 (the lead, round v8).
+
+2026-12-22 sweep (main 0fce7fe60): still open. No --follow on `roko plan status <dir>` (PlanCmd::Status, commands/plan.rs:275); `roko show --follow` exists but streams serve's SSE events and needs a running serve. RunView::start_replaying is at graph_execution/run_view.rs:1627.

@@ -9,12 +9,12 @@ goal = "tooling"
 size = "S"
 subsystem = ["tests"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-3 follow-up reports 2026-10-02 (w3-pk73 gap-5e9292)"
 discovered_from = "gap-5e9292 (PK73, domains-and-assistant runner work)"
-anchors = ["tests/endpoint_smoke.py", "crates/roko-serve/src/routes/run.rs::start_run"]
+anchors = ["tests/endpoint_smoke.py", "crates/roko-serve/src/routes/run.rs::start_run", "crates/roko-serve/src/routes/runs.rs::get_run_summary"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -86,3 +86,5 @@ later gated-one-task-plan change (`f0c15452d`) or the summary route (`f4ade3ffc`
   whoever picks this item up.
 
 Checked 2026-10-27: 2026-10-26: crates/roko-serve/src/routes/run.rs gained further behavior since filing (run naming, prompt queueing behind the live run, --domain pack selection, /mcp annotation) that the still-unrun script does not account for; the gap between the script and the route has widened, not narrowed.
+
+2026-12-22 sweep: still open at 0fce7fe60. d2b1fa4d6 (2026-12-11) changed the script's gate-history request to /api/gates/{gate}/history; the script is still in no CI workflow and still does not call the summary route, which is GET /api/runs/{run_id}/summary in crates/roko-serve/src/routes/runs.rs:60 (get_run_summary), not run.rs. Every read route the script calls still exists after the serve route cuts (executor/state, signals, gates/summary, episodes, knowledge, statehub/snapshot, events, plans).

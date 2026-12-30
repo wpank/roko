@@ -17,7 +17,12 @@
 > the end-to-end cycle from `roko plan run` and `roko knowledge dream run`.
 > Schema distillation (target design) is specified but not yet
 > implemented -- three independent 2025-2026 papers converge on CLS-based
-> parametric consolidation as the next step.
+> parametric consolidation as the next step. A dream writes only what its
+> review model distilled into the knowledge store, at the Transient tier and
+> the dream channel's trust; its template-built hypotheses stay in its report
+> and staging buffer, which promotes nothing until waking validation exists,
+> and prompts withhold a dream's knowledge until a run confirms it
+> (bug-7e0556, 2026-12).
 
 ### Implementation sources
 
@@ -31,7 +36,7 @@
 | Staging buffer | `crates/roko-dreams/src/staging.rs` | `StagingBuffer`, `StagingEntry`, `ConfidenceStage` |
 | Routing advice | `crates/roko-dreams/src/routing_advice.rs` | `DreamRoutingAdvice`, `RoutingRecommendation`, `PatternSummary` |
 | Threat rehearsal | `crates/roko-dreams/src/threat.rs` | `ThreatScenario`, `enumerate_threats`, `threat_warning_entries` |
-| Phase 2 stubs | `crates/roko-dreams/src/phase2/` | Sleep-time compute budget tracker, dream journal, advanced dream constructs |
+| Phase 2 parts in use | `crates/roko-dreams/src/phase2/` | `DreamJournal`, the heuristic fitness classes |
 | Episode logger (input) | `crates/roko-learn/src/episode_logger.rs` | `Episode`, `EpisodeLogger` -- source data for replay |
 | Pattern discovery | `crates/roko-learn/src/pattern_discovery.rs` | `CrossEpisodeConsolidator`, `PatternMiner` |
 | Knowledge store (output) | `crates/roko-neuro/` | `KnowledgeStore`, `KnowledgeEntry`, `KnowledgeTier`, tier progression |
@@ -1002,6 +1007,10 @@ WSCL (Sorrenti et al. 2024, "Wake-Sleep Consolidated Learning") reported a compl
 
 ### Compute budget allocation
 
+No code splits a dream's budget across its phases: the per-phase budget tracker charged
+each phase a made-up cost per entry, no cycle was ever given one, and it was deleted
+(gap-fadf83). The design:
+
 ```
 dream_budget_usd = inference_daily_usd * dream_fraction
 ```
@@ -1179,7 +1188,6 @@ roko knowledge dream run            # Run a dream cycle now
 roko knowledge dream report         # Show latest dream report
 roko knowledge dream schedule       # Show next scheduled dream
 roko knowledge dream journal        # List journal entries
-roko knowledge dream archive        # Archive old entries
 ```
 
 ---

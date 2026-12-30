@@ -8,11 +8,12 @@ severity = "p3"
 size = "S"
 subsystem = ["roko-cli/demo"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-171238 (2026-10-27)"
 discovered_from = "gap-171238"
-anchors = ["crates/roko-cli/src/demo_cmd.rs::cmd_demo_setup"]
+anchors = ["crates/roko-cli/src/demo_cmd.rs::cmd_demo_setup", "crates/roko-cli/src/commands/demo.rs::cmd_demo"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-171238"], supersedes = [], duplicate_of = "" }
 
@@ -69,3 +70,5 @@ A failing release build makes `roko demo setup` exit non-zero: test
 
 Found while writing 28-CLI.md's `roko demo` section (gap-171238). The test must not run a real
 release build.
+
+2026-12-22 sweep (main 0fce7fe60): unchanged. The exit code now comes from commands/demo.rs::cmd_demo (main.rs only dispatches to it), which returns EXIT_SUCCESS after cmd_demo_setup returns Ok(()) on a failed build (demo_cmd.rs:51).

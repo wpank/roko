@@ -23,7 +23,11 @@ export type TaskStatus =
   | 'skipped'
   | 'cancelled';
 
-export type PlanPhase = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+/**
+ * A plan's phase. `interrupted`: its run ended because its roko process stopped (a crash, or `roko serve`
+ * stopping it), not because anything failed; it can be resumed, as a cancelled one can (bug-a4b5bd).
+ */
+export type PlanPhase = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
 export interface CheckRun {
   name: string;

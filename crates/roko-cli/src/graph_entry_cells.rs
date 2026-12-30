@@ -349,7 +349,7 @@ fn run(
         Ok(crate::serve_runtime::prompt_plan_result(
             &report,
             &snapshot,
-            cancel.is_cancelled(),
+            RunState::of_stop(&cancel),
         ))
     })
 }
@@ -466,7 +466,7 @@ impl Cell for PlanRunCell {
             &self.hub,
             first_seq,
             &plan_ids,
-            cancel.is_cancelled(),
+            RunState::of_stop(&cancel),
             success,
         );
         let snapshot = self.hub.current_snapshot();
@@ -487,14 +487,14 @@ impl Cell for PlanRunCell {
 }
 
 /// How a plan run that published into `hub` from `first_seq` on ended, as
-/// serve settles one: [`RunState::of_ended_run`] over whether it was
-/// cancelled, whether it succeeded, and the last outcome each task of
-/// `plans` published.
+/// serve settles one: [`RunState::of_ended_run`] over how it was `stopped`,
+/// if it was, whether it succeeded, and the last outcome each task of `plans`
+/// published.
 fn ended_plan_run(
     hub: &SharedStateHub,
     first_seq: u64,
     plans: &[String],
-    cancelled: bool,
+    stopped: Option<RunState>,
     success: bool,
 ) -> RunState {
     let mut outcomes = BTreeMap::new();
@@ -513,7 +513,7 @@ fn ended_plan_run(
         .values()
         .map(String::as_str)
         .map(classify_task_outcome);
-    RunState::of_ended_run(cancelled, success, tasks)
+    RunState::of_ended_run(stopped, success, tasks)
 }
 
 /// Run the plan in `plan_dir` as `config` says and serve runs a plan, on
@@ -529,7 +529,7 @@ fn run_plan(
     run_id: String,
     cancel: CancelToken,
 ) -> anyhow::Result<(Vec<String>, i32)> {
-    use crate::graph_execution::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
+    use crate::graph_execution::plan_runner::PlanRunInterruptHandle;
 
     let roko_config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -561,11 +561,7 @@ fn run_plan(
     let local = tokio::task::LocalSet::new();
     let exit_code = local.block_on(&runtime, async move {
         let interrupt = PlanRunInterruptHandle::default();
-        let stop = interrupt.clone();
-        tokio::spawn(async move {
-            cancel.cancelled().await;
-            stop.request(PlanRunInterrupt::Cancel);
-        });
+        interrupt.stop_when_cancelled(cancel);
         crate::graph_execution::plan_runner::run_graph_plan_in_run(
             crate::graph_execution::GraphPlanRunParams {
                 output: crate::graph_execution::RunOutput::quiet(),

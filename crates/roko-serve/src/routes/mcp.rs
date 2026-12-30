@@ -568,10 +568,11 @@ async fn call_tool(
         }
         "recall" => {
             let (query, limit) = recall_args(&arguments)?;
-            super::neuro::query_knowledge(state, &query, limit)
+            super::neuro::query_knowledge(state, &query, limit).await
         }
         "run_prompt" => {
             let prompt = required_str(&arguments, name, "prompt")?.to_string();
+            refuse_spent_day(state).await?;
             let options = PromptPlanOptions {
                 domain: optional_domain(&arguments)?,
                 max_usd: Some(run_cap(state, &arguments)?),
@@ -585,6 +586,7 @@ async fn call_tool(
             let plan_id = required_str(&arguments, name, "plan_id")?.to_string();
             let start = plan_start(&arguments)?;
             let max_usd = run_cap(state, &arguments)?;
+            refuse_spent_day(state).await?;
             let origin = mcp_origin(auth);
             start_plan(state, plan_id, start, origin, max_usd).await
         }
@@ -592,11 +594,13 @@ async fn call_tool(
             // gap-fe4225: a spec path is read by serve, exactly as written.
             let prompt = arguments.get("prompt").and_then(Value::as_str);
             let spec_path = arguments.get("spec_path").and_then(Value::as_str);
-            let request = super::plans::plan_request_text(&state.workdir, prompt, spec_path)
+            let request = super::plans::plan_request(&state.workdir, prompt, spec_path)
+                .await
                 .map_err(|error| JsonRpcError::invalid_params(error.message))?;
             let title = optional_title(&arguments)?;
             // gap-33d458: a cap the call names, under the run tools' ceiling.
             let cap = super::plans::GenerationCap::resolve(state, mcp_cap(state, &arguments)?);
+            refuse_spent_day(state).await?;
             let origin = mcp_origin(auth);
             Ok(generate_plan(state, request, &origin, title, cap, spec_path).await)
         }
@@ -606,7 +610,9 @@ async fn call_tool(
         }
         "confirm_pending" => {
             let run_id = required_str(&arguments, name, "run_id")?;
-            Ok(json!({ "pending": confirm_holds(&state.workdir, run_id) }))
+            pending_confirmations(state, run_id)
+                .await
+                .map(|pending| json!({ "pending": pending }))
         }
         "confirm_answer" => {
             let run_id = required_str(&arguments, name, "run_id")?;
@@ -657,6 +663,13 @@ async fn call_tool(
         Ok(value) => tool_result(&value),
         Err(error) => tool_failure(&error),
     })
+}
+
+/// [`confirm_holds`] on the blocking pool: it reads every review hold of
+/// every plan, and a host polls it while a run waits on a confirm rung.
+async fn pending_confirmations(state: &AppState, run_id: &str) -> Result<Vec<Value>, ApiError> {
+    let (workdir, run_id) = (state.workdir.clone(), run_id.to_string());
+    super::blocking::blocking_io(move || Ok(confirm_holds(&workdir, &run_id))).await
 }
 
 /// The confirmations (9137) the tasks of run `run_id` wait for: their review
@@ -729,7 +742,8 @@ async fn confirm_answer(
     state: &Arc<AppState>,
     answer: &ConfirmAnswer<'_>,
 ) -> Result<Value, ApiError> {
-    let held = confirm_holds(&state.workdir, answer.run_id)
+    let held = pending_confirmations(state, answer.run_id)
+        .await?
         .into_iter()
         .find(|hold| hold["task_id"] == answer.task_id && hold["attempt_key"] == answer.attempt_key)
         .ok_or_else(|| {
@@ -877,6 +891,19 @@ fn mcp_cap(state: &AppState, arguments: &Value) -> Result<Option<f64>, JsonRpcEr
     }
 }
 
+/// Refuse paid work over `/mcp` once today's spend reached `[budget]
+/// max_daily_usd` (bug-390c5c): a chat host's runs and generations are capped
+/// one at a time by `[serve.mcp] max_run_usd`, and together by the day. A run
+/// that starts reads the day again before each of its model calls.
+async fn refuse_spent_day(state: &AppState) -> Result<(), JsonRpcError> {
+    let budget = state.load_roko_config().budget.clone();
+    roko_learn::spend_ceilings::DailyCeiling::for_workspace(&state.workdir, &budget)
+        .admit_async(roko_learn::spend_ceilings::Unlogged::default())
+        .await
+        .map(|_| ())
+        .map_err(|stop| JsonRpcError::invalid_params(format!("{stop}; nothing was started")))
+}
+
 /// The origin of a run a chat host starts over `/mcp` (9116): the calling
 /// credential's name, or `local` when auth is off.
 fn mcp_origin(auth: Option<&AuthContext>) -> RunOrigin {
@@ -921,7 +948,27 @@ async fn run_status(
     run_id: &str,
     wait_secs: u64,
 ) -> Result<Value, ApiError> {
-    let mut summary = run_or_operation(state, run_id).await?;
+    run_status_with(state, run_id, wait_secs, || run_or_operation(state, run_id)).await
+}
+
+/// [`run_status`], with `read` as its read of the run's summary. The summary
+/// is read again only when a look finds something it is read from changed
+/// ([`super::runs::SummaryMarks`], ASYNC-09): a look costs a few reads of what
+/// changed, a summary reads the run's whole index and the workspace's costs
+/// log. The marks are taken before the first read, so a change during it
+/// shows at the next look.
+async fn run_status_with<F, Fut>(
+    state: &Arc<AppState>,
+    run_id: &str,
+    wait_secs: u64,
+    mut read: F,
+) -> Result<Value, ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, ApiError>>,
+{
+    let mut marks = super::runs::SummaryMarks::take(state, run_id).await;
+    let mut summary = read().await?;
     let first_state = summary["state"].clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
     while summary["active"] == true
@@ -929,7 +976,9 @@ async fn run_status(
         && tokio::time::Instant::now() < deadline
     {
         tokio::time::sleep(WAIT_POLL).await;
-        summary = run_or_operation(state, run_id).await?;
+        if marks.changed(state, run_id).await {
+            summary = read().await?;
+        }
     }
     Ok(summary)
 }
@@ -946,8 +995,10 @@ async fn run_or_operation(state: &Arc<AppState>, id: &str) -> Result<Value, ApiE
 }
 
 /// The state of operation `id` as `run_status` reports a run's: `running`,
-/// then `succeeded` with its result, `failed` with its error, or `cancelled`
-/// (a plan write that was stopped, bug-36ce72). A running
+/// then `succeeded` with its result, `failed` with its error, `cancelled`
+/// (a plan write that was stopped, bug-36ce72), or `interrupted` with why
+/// and when, as an interrupted run's summary says, for one serve's shutdown
+/// stopped (bug-a0f01e). A running
 /// operation says how long it has run, and one that reports progress
 /// carries its latest report, and keeps it once it ends (gap-11d870). A
 /// finished one whose handle is gone is read from the kept record of
@@ -968,7 +1019,7 @@ async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
     let (kind, run_state, status, elapsed_secs, progress) = match held {
         Some(held) => held,
         None => {
-            let finished = crate::operations::finished_operation(state, id)?;
+            let finished = crate::operations::finished_operation(state, id).await?;
             let run_state = finished.status.state;
             (
                 finished.kind,
@@ -979,6 +1030,14 @@ async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
             )
         }
     };
+    let interrupted = (run_state == RunState::Interrupted).then(|| {
+        json!({
+            "reason": status.error.as_deref().unwrap_or(
+                crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON
+            ),
+            "at": status.ended_at,
+        })
+    });
     let mut summary = json!({
         "run_id": id,
         "kind": kind,
@@ -987,6 +1046,9 @@ async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
         "result": status.result.filter(|_| run_state == RunState::Succeeded),
         "error": status.error.filter(|_| run_state == RunState::Failed),
     });
+    if let Some(interrupted) = interrupted {
+        summary["interrupted"] = interrupted;
+    }
     if let Some(elapsed_secs) = elapsed_secs {
         summary["elapsed_secs"] = json!(elapsed_secs);
     }
@@ -2525,6 +2587,56 @@ mod tests {
         runtime.gate.add_permits(1);
     }
 
+    /// bug-390c5c: once today's spend reaches `[budget] max_daily_usd`, a
+    /// chat host's `run_prompt`, `plan_run` and `plan_generate` are refused
+    /// with why, before anything starts; under it they start.
+    #[tokio::test]
+    async fn mcp_paid_work_is_refused_once_the_day_is_spent() {
+        let runtime = Arc::new(HeldPlans::new());
+        let mut config = open_config();
+        config.serve.mcp.max_run_usd = 3.0;
+        config.budget.max_daily_usd = 1.0;
+        let (_dir, state, open) = state_and_router(runtime.clone(), config);
+        // Today's and tomorrow's: the route reads the clock's day, which may
+        // be tomorrow by then (CONTRIBUTING, "The clock").
+        let now = chrono::Utc::now();
+        let rows = [now, now + chrono::Duration::days(1)]
+            .iter()
+            .map(|at| {
+                json!({
+                    "timestamp": at.to_rfc3339(),
+                    "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                    "role": "implementer", "plan_id": "earlier-plan", "task_id": "T1",
+                    "complexity_band": "focused", "input_tokens": 1000, "output_tokens": 200,
+                    "cached_tokens": 0, "cost_usd": 1.0, "duration_ms": 1000, "success": true,
+                    "session_id": "", "priced": true,
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        let learn = state.workdir.join(".roko").join("learn");
+        std::fs::create_dir_all(&learn).expect("learn dir");
+        std::fs::write(learn.join("costs.jsonl"), rows).expect("costs log");
+
+        let refused = [
+            (
+                "run_prompt",
+                json!({ "prompt": "fix the parser", "max_usd": 1.0 }),
+            ),
+            ("plan_run", json!({ "plan_id": "alpha", "max_usd": 1.0 })),
+            ("plan_generate", json!({ "prompt": "plan the parser fix" })),
+        ];
+        for (id, (name, arguments)) in (1..).zip(refused) {
+            let (_, body) = post_mcp(&open, &call(id, name, arguments), &[]).await;
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("budget.max_daily_usd"), "{name}: {body}");
+        }
+        assert!(state.runs.read().await.is_empty());
+        assert!(runtime.prompts.lock().expect("lock prompt runs").is_empty());
+        assert!(runtime.run_ids().is_empty());
+    }
+
     /// gap-5fda00: a prompt run the `run_prompt` tool starts publishes the
     /// live agent output the server's plan runs do: the runtime gets the
     /// server's effective setting.
@@ -2763,6 +2875,58 @@ mod tests {
         assert!(untimed["deadline_at"].is_null(), "{body}");
     }
 
+    /// ASYNC-08: `confirm_pending` reads the review holds on the blocking
+    /// pool, not on the thread that serves the call. A hold that is a FIFO
+    /// blocks its read until another thread writes it; meanwhile the same
+    /// single-threaded runtime keeps running its other tasks.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn confirm_pending_reads_the_holds_off_the_runtime_thread() {
+        let (dir, open) = router(no_auth());
+        let holds = roko_fs::RokoLayout::for_project(dir.path())
+            .state_dir()
+            .join("review-holds")
+            .join("p1");
+        std::fs::create_dir_all(&holds).expect("the holds directory");
+        let fifo = holds.join("T1.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo {}", fifo.display());
+        // The hold's writer answers the read a second from now. It is not
+        // joined: if nothing ever reads the FIFO, it waits until the test
+        // binary exits.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            let hold = json!({
+                "kind": "confirm",
+                "plan_id": "p1",
+                "task_id": "T1",
+                "run_id": "run-1",
+                "attempt_key": "run-1:p1:T1:1",
+                "held_at": "2026-10-13T14:28:53+00:00",
+            });
+            std::fs::write(&fifo, hold.to_string()).expect("write the hold");
+        });
+
+        let pending = call(1, "confirm_pending", json!({ "run_id": "run-1" }));
+        let reply = tokio::spawn(async move { post_mcp(&open, &pending, &[]).await });
+        let started = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let ticked = started.elapsed();
+        let (_, body) = reply.await.expect("the call");
+
+        assert!(
+            ticked < Duration::from_millis(500),
+            "the runtime stalled {ticked:?} while the call read the holds"
+        );
+        assert_eq!(
+            body["result"]["structuredContent"]["pending"][0]["task_id"], "T1",
+            "{body}"
+        );
+    }
+
     /// A runtime that holds one staged effect, `effect-1`, until it is
     /// decided, and counts how often it applied it.
     #[derive(Default)]
@@ -2895,6 +3059,137 @@ mod tests {
         assert_eq!(summary["active"], false, "{summary}");
         assert_eq!(summary["result"]["answer"], 42, "{summary}");
         assert!(operation_state(&state, "op-2").await.is_none());
+    }
+
+    /// bug-a0f01e: `run_status` of an operation serve's shutdown stopped
+    /// says it was interrupted and why, before a restart and after it, from
+    /// the kept record.
+    #[tokio::test]
+    async fn run_status_says_serve_stopped_an_operation() {
+        let (dir, state, _router) =
+            state_and_router(Arc::new(crate::runtime::NoOpRuntime), RokoConfig::default());
+        crate::operations::spawn_operation(
+            &state,
+            "op-long".into(),
+            "research".into(),
+            "research",
+            std::future::pending::<crate::operations::OperationOutcome>(),
+        )
+        .await;
+        state.shutdown_within(Duration::from_millis(50)).await;
+        let restarted = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                RokoConfig::default(),
+                Arc::new(crate::deploy::manual::ManualBackend::default()),
+            )
+            .expect("AppState::new"),
+        );
+
+        for state in [&state, &restarted] {
+            let summary = operation_state(state, "op-long")
+                .await
+                .expect("the operation answers");
+            assert_eq!(summary["state"], "interrupted", "{summary}");
+            assert_eq!(summary["active"], false, "{summary}");
+            assert_eq!(
+                summary["interrupted"]["reason"],
+                crate::interrupted_runs::SERVE_STOPPED_OPERATION_REASON,
+                "{summary}"
+            );
+        }
+    }
+
+    /// Append `rows` to run `run_id`'s own index in `state`'s workspace.
+    fn append_to_index(state: &AppState, run_id: &str, rows: &[Value]) {
+        let (_, mut index) =
+            roko_fs::run_index::open_run_index_append(&state.layout.events_jsonl_path(), run_id)
+                .expect("the run's index");
+        for row in rows {
+            let line = format!("{row}\n");
+            std::io::Write::write_all(&mut index, line.as_bytes()).expect("append a row");
+        }
+    }
+
+    /// A plan run `run_id` this server holds as running, whose index records
+    /// its start.
+    async fn running_run(state: &AppState, run_id: &str) {
+        state.runs.write().await.insert(
+            "waited-on".to_string(),
+            crate::run_table::Run::Plan(crate::state::PlanHandle {
+                id: run_id.to_string(),
+                plan_dir: state.workdir.join("plans/waited-on"),
+                members: vec!["waited-on".to_string()],
+                status: crate::state::RunStatus::running(),
+                handle: tokio::spawn(std::future::pending()),
+                cancel: roko_runtime::cancel::CancelToken::new(),
+                max_usd: None,
+                started_at: chrono::Utc::now(),
+            }),
+        );
+        append_to_index(
+            state,
+            run_id,
+            &[
+                json!({"type": "plan_started", "run_id": run_id, "plan_id": "waited-on", "tasks_total": 1}),
+            ],
+        );
+    }
+
+    /// ASYNC-09: a `run_status` wait reads the run's summary again only when
+    /// something it is read from changed. Over three seconds of a run that
+    /// does not change it reads it once; output the run streams changes
+    /// nothing a summary reads; a row it reads, appended during the wait, has
+    /// it read the summary again. Time is paused: the wait's one-second looks
+    /// pass as soon as nothing else runs.
+    #[tokio::test(start_paused = true)]
+    async fn run_status_reads_the_summary_again_only_when_the_run_changed() {
+        let (_dir, state, _router) =
+            state_and_router(Arc::new(crate::runtime::NoOpRuntime), open_config());
+        let run_id = "5d9a7c3e-2b41-4f0e-9a6d-8c1e2f3a4b5c";
+        running_run(&state, run_id).await;
+
+        assert_eq!(
+            reads_in_a_wait(&state, run_id, &[]).await,
+            1,
+            "nothing changed"
+        );
+        let streamed = json!({"type": "agent_output", "run_id": run_id, "plan_id": "waited-on",
+            "task_id": "t1", "text": "thinking"});
+        assert_eq!(
+            reads_in_a_wait(&state, run_id, &[streamed]).await,
+            1,
+            "streamed output is not read"
+        );
+        let started = json!({"type": "task_started", "run_id": run_id, "plan_id": "waited-on",
+            "task_id": "t1", "title": "t1", "phase": "implement"});
+        assert_eq!(
+            reads_in_a_wait(&state, run_id, &[started]).await,
+            2,
+            "a row the summary reads"
+        );
+    }
+
+    /// How many times a three-second `run_status` wait over the running run
+    /// `run_id` reads its summary, when `appended` goes into the run's index
+    /// right after the first read.
+    async fn reads_in_a_wait(state: &Arc<AppState>, run_id: &str, appended: &[Value]) -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reads = AtomicUsize::new(0);
+        let counted = &reads;
+        let summary = run_status_with(state, run_id, 3, move || async move {
+            let summary = run_or_operation(state, run_id).await;
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                append_to_index(state, run_id, appended);
+            }
+            summary
+        })
+        .await
+        .expect("the run's status");
+        assert_eq!(summary["state"], "running", "{summary}");
+        reads.into_inner()
     }
 
     /// A runtime whose plan write reports its first planner call settled,

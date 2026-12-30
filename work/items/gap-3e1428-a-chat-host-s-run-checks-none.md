@@ -9,11 +9,15 @@ goal = "truth"
 size = "M"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "find-2ba86d (hermes-plugin-roko dogfood 2026-10-13, run 7557c030), split out 2026-10-27"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/judge_step.rs::judge_attempt", "crates/roko-core/src/config/gates.rs"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/judge_step.rs::judge_attempt", "crates/roko-cli/src/graph_task_dispatch/judge_step.rs::judge_task_description", "crates/roko-core/src/config/gates.rs"]
 links = { depends_on = [], blocks = [], related = ["find-2ba86d"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_host_run_whose_change_breaks_a_stated_constraint_settles_unverified' crates/roko-cli/src && cargo test -p roko-cli --lib a_host_run_whose_change_breaks_a_stated_constraint_settles_unverified"
 +++
 
 ## Problem
@@ -68,3 +72,5 @@ settles `unverified` with the constraint named in the verdict; and a helper that
 ## Notes
 
 Split out of find-2ba86d on 2026-10-27: the coordinator kept the LLM judge out of that item's scope.
+
+2026-12-22 sweep at 0fce7fe60: still open. Since filing, 5baf2e9c7 made a try whose model checks were skipped settle unverified naming them (judge_step.rs:39-41, HelperCalls::skip_model_check), but the judge stays opt-in, has no constraint-by-constraint mode, and no fallback model. The item has no [[verify]].

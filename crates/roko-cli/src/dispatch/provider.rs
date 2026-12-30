@@ -13,8 +13,8 @@
 //! [`ProviderDispatcher::run_agent_result_bridge_with_tools_and_cli_mcp`] makes
 //! the call: it refuses a contract the provider cannot enforce
 //! ([`validate_contract_support`]), builds the agent through roko-agent's
-//! provider factory (`create_agent_for_model`; CLI providers included, there is
-//! no other agent path), runs it, prices its usage ([`super::pricing`]), and
+//! provider factory (`create_agent_for_model_async`; CLI providers included,
+//! there is no other agent path), runs it, prices its usage ([`super::pricing`]), and
 //! records what the call says about its provider: one provider-health record,
 //! and the call's model-call row, which never teaches the cascade router
 //! (bug-07bc75). The attempt's verdict, not the call, is what learners read.
@@ -29,12 +29,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use roko_agent::AgentResult;
 use roko_agent::AgentRuntimeEvent;
 use roko_agent::model_call_service::ProviderOutcomeRecorder;
+use roko_agent::provider::create_agent_for_model_async;
 use roko_agent::provider::{AgentOptions, LocalToolMcpServer, ProviderSemaphores};
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::contract::AgentContract;
-use roko_agent::{AgentResult, create_agent_for_model};
+use roko_agent::safety::role_network;
 use roko_core::agent::{ProviderKind, resolve_model, try_resolve_model};
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
 use roko_core::pricing_snapshot::PriceSnapshot;
@@ -227,10 +229,9 @@ pub struct ProviderDispatcher {
     config: Arc<RokoConfig>,
     resolver: ProviderDispatchResolver,
     semaphores: Arc<ProviderSemaphores>,
-    /// Runtime-scoped per-provider rate limiter.
-    ///
-    /// When present, threaded into `AgentOptions.rate_limiter` so HTTP-backed
-    /// provider adapters call `acquire(provider_id)` before each LLM request.
+    /// The run's limiter of each provider's requests and tokens a minute
+    /// ([`Self::with_rate_limiter`]), passed to every agent as
+    /// `AgentOptions::rate_limiter`.
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     /// Runtime-scoped shared provider health registry (E48-T05).
     ///
@@ -310,12 +311,20 @@ impl ProviderDispatcher {
         }
     }
 
-    /// Attach a runtime-scoped rate limiter.
+    /// Give every agent this dispatcher creates `limiter`, the run's limiter
+    /// of each provider's requests and tokens a minute.
     ///
-    /// The limiter is built once per run from `[providers.<name>].limits` in
-    /// roko.toml and shared by every concurrent task dispatch via
-    /// `SharedAgentFactory`. This ensures all agents share a single RPM/TPM
-    /// budget per provider rather than each maintaining independent counters.
+    /// `SharedAgentFactory` builds it once per run from the providers'
+    /// `[providers.<name>.limits]` in roko.toml and hands it to the dispatcher
+    /// of every task dispatch, so the run's concurrent agents share one count
+    /// per provider. Each call roko's tool loop makes, on an OpenAI-wire kind
+    /// (OpenAI-compatible, Cerebras, Perplexity) or the Anthropic API, waits
+    /// for a slot of the provider's `rpm` on it, said on the agent's live
+    /// output as queued, and the tokens it reports, answered whole or
+    /// streamed, count toward the provider's `tpm`
+    /// (`AgentOptions::rate_limiter`). What a provider's
+    /// rate limits taught about the calls at once it takes is not on it: that
+    /// stays process-wide (`openai_compat_backend::shared_rate_limiter`).
     pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
         self.rate_limiter = Some(limiter);
         self
@@ -427,12 +436,13 @@ impl ProviderDispatcher {
             // yielding a truthful error when no supported bridge exists.
             options.pre_discovered_local_tools = local_tool_runtime;
         }
-        let agent =
-            create_agent_for_model(&self.config, &request.model_key, options).map_err(|err| {
-                ProviderDispatchError::AgentCreation {
-                    model_key: request.model_key.clone(),
-                    message: err.to_string(),
-                }
+        // Built off the run's runtime when it discovers MCP tools itself, as it
+        // does when the factory's one discovery failed (ASYNC-10).
+        let agent = create_agent_for_model_async(&self.config, &request.model_key, options)
+            .await
+            .map_err(|err| ProviderDispatchError::AgentCreation {
+                model_key: request.model_key.clone(),
+                message: err.to_string(),
             })?;
 
         let input = Signal::builder(Kind::Prompt)
@@ -574,10 +584,8 @@ impl ProviderDispatcher {
             dangerously_skip_permissions: request.dangerously_skip_permissions,
             name: request.agent_id.clone(),
             max_turns: request.max_turns,
-            // Thread the runtime-scoped rate limiter through to provider adapters.
-            // HTTP-backed adapters (OpenAI-compat, Anthropic API, Gemini) will call
-            // `limiter.acquire(provider_id)` before each live LLM request so that
-            // all concurrent task dispatches share one RPM/TPM budget per provider.
+            // The run's requests and tokens a minute per provider, shared by
+            // its concurrent dispatches.
             rate_limiter: self.rate_limiter.clone(),
             // Thread the runner cancel token through to the ToolLoopAgent so
             // task-level cancellation halts in-progress tool execution.
@@ -658,20 +666,28 @@ fn target_supports_per_call_local_mcp(target: &ProviderDispatchSpec) -> bool {
 
 /// Refuse a provider that cannot enforce the request's agent contract.
 ///
-/// Codex's built-in tools have no binding allowlist, so it cannot honour a
-/// contract that names the only tools a role may use (gap-baab0a). An agent
-/// that runs its own tools cannot stage or refuse a tool call that acts on
-/// the outside world, so it cannot honour a contract whose outbound policy
-/// is `stage` or `deny` (9131, gap-1a4563). Graph failover moves such a task
-/// to a provider that can, and fails it when none is left.
+/// An agent that runs its own tools cannot stage or refuse a tool call that
+/// acts on the outside world, so it cannot honour a contract whose outbound
+/// policy is `stage` or `deny` (9131, gap-1a4563). What else a provider's
+/// agent can be held to is roko-agent's to say
+/// ([`roko_agent::provider::unenforced_restriction`]): Codex cannot honour a
+/// tool allowlist (gap-baab0a), and the Cursor CLI, Cursor's ACP fallback,
+/// Hermes and an OpenClaw ACP session cannot honour any restriction, so a
+/// contract that forbids tools, names the only ones a role may call, or
+/// keeps its role off the network is refused for them. A model that searches
+/// the web on its provider's side (every Perplexity model, Sonar elsewhere,
+/// OpenAI's search models, OpenRouter's `:online` ones) cannot be kept off
+/// the network by any provider, so it is refused for every role but the
+/// researcher (gap-1149ce). Graph failover moves such a task to a provider
+/// that can, and fails it when none is left.
 pub(crate) fn validate_contract_support(
     request: &AgentDispatchRequest,
     target: &ProviderDispatchSpec,
 ) -> Result<(), ProviderDispatchError> {
-    let outbound = request
-        .agent_contract
-        .as_ref()
-        .map_or(OutboundPolicy::Allow, AgentContract::outbound_policy);
+    let Some(contract) = request.agent_contract.as_ref() else {
+        return Ok(());
+    };
+    let outbound = contract.outbound_policy();
     if outbound != OutboundPolicy::Allow && runs_own_tools(target) {
         return Err(ProviderDispatchError::OutboundPolicyUnsupported {
             provider_id: target.provider_id.clone(),
@@ -679,40 +695,32 @@ pub(crate) fn validate_contract_support(
             policy: outbound,
         });
     }
-    let allowlist = request
-        .agent_contract
-        .as_ref()
-        .is_some_and(|contract| contract.allowed_tools.is_some());
-    if allowlist && target.provider_kind == ProviderKind::CodexCli {
-        return Err(ProviderDispatchError::ContractUnsupported {
+    // A target whose provider is not configured is judged as its kind's
+    // adapter would judge a provider with no settings, and one whose model
+    // has no profile by its slug.
+    let provider = target
+        .provider_config
+        .clone()
+        .unwrap_or_else(|| ProviderConfig {
+            kind: target.provider_kind,
+            ..ProviderConfig::default()
+        });
+    let model = target
+        .model_profile
+        .clone()
+        .unwrap_or_else(|| ModelProfile {
+            provider: target.provider_id.clone(),
+            slug: target.model_slug.clone(),
+            ..ModelProfile::default()
+        });
+    match roko_agent::provider::unenforced_restriction(&provider, &model, contract) {
+        None => Ok(()),
+        Some(unenforced) => Err(ProviderDispatchError::ContractUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
-        });
+            unenforced: unenforced.describe(&contract.role),
+        }),
     }
-    if request.agent_contract.is_none()
-        || matches!(
-            target.provider_kind,
-            ProviderKind::ClaudeCli
-                | ProviderKind::AnthropicApi
-                | ProviderKind::OpenAiCompat
-                | ProviderKind::PerplexityApi
-                | ProviderKind::GeminiApi
-                | ProviderKind::GeminiCli
-                | ProviderKind::CerebrasApi
-                | ProviderKind::CursorAcp
-                | ProviderKind::CursorCli
-                | ProviderKind::CodexCli
-                | ProviderKind::Hermes
-                | ProviderKind::OpenClaw
-        )
-    {
-        return Ok(());
-    }
-
-    Err(ProviderDispatchError::ContractUnsupported {
-        provider_id: target.provider_id.clone(),
-        kind: target.provider_kind,
-    })
 }
 
 /// Whether `target`'s agent runs its own tools, out of reach of roko's tool
@@ -1025,7 +1033,8 @@ impl roko_agent::tool_loop::TurnBudget for PricedCalls {
     fn record_call(&self, usage: &roko_core::Usage, facts: roko_agent::tool_loop::CallFacts<'_>) {
         let mut usage = *usage;
         let pricing = price_target_usage(&mut usage, &self.target, self.snapshot.as_deref());
-        // A call that used no tokens cost nothing, priced or not.
+        // A model with no price is counted at the fallback rate (SL-02), and
+        // a call that used no token cost nothing.
         let priced = pricing != CallPricing::Unpriced || usage.has_known_cost();
         self.allowance
             .record_finished_call(&self.target.model_slug, &usage, priced, facts);
@@ -1216,7 +1225,7 @@ fn tool_policy_record(
             .into_iter()
             .map(str::to_string)
             .collect(),
-        network_off: !contract.permits_network(),
+        network_off: !role_network(contract),
         denial,
     })
 }
@@ -1384,6 +1393,11 @@ pub enum ProviderDispatchError {
     ContractUnsupported {
         provider_id: String,
         kind: ProviderKind,
+        /// What of the contract the provider's agent cannot be held to:
+        /// "the `<role>` contract's <restriction>", and the model that breaks
+        /// it when it searches the web on the provider's side
+        /// ([`roko_agent::provider::Unenforced::describe`]).
+        unenforced: String,
     },
     OutboundPolicyUnsupported {
         provider_id: String,
@@ -1427,9 +1441,13 @@ impl fmt::Display for ProviderDispatchError {
             Self::AgentCreation { model_key, message } => {
                 write!(f, "failed to create agent for `{model_key}`: {message}")
             }
-            Self::ContractUnsupported { provider_id, kind } => write!(
+            Self::ContractUnsupported {
+                provider_id,
+                kind,
+                unenforced,
+            } => write!(
                 f,
-                "provider `{provider_id}` ({kind}) cannot enforce the resolved agent contract"
+                "provider `{provider_id}` ({kind}) cannot enforce {unenforced}"
             ),
             Self::OutboundPolicyUnsupported {
                 provider_id,
@@ -1698,8 +1716,15 @@ mod tests {
         let mut cli = kind_target(ProviderKind::OpenAiCompat);
         cli.runtime = ProviderRuntime::Cli(CliProviderConfig::codex("p", "codex"));
         let mut request = fake_claude_request(Path::new("."), 1_000);
+        // The researcher's role, which may reach the network, so that the
+        // outbound policy is all the contract restricts: a Perplexity model
+        // searches the web and takes no other role (gap-1149ce).
+        let researcher = AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        };
         for policy in [OutboundPolicy::Stage, OutboundPolicy::Deny] {
-            request.agent_contract = Some(AgentContract::default().with_outbound_policy(policy));
+            request.agent_contract = Some(researcher.clone().with_outbound_policy(policy));
             for kind in own_tools {
                 let refused = validate_contract_support(&request, &kind_target(kind));
                 assert!(
@@ -1717,11 +1742,159 @@ mod tests {
                 assert!(taken.is_ok(), "{kind:?}: {taken:?}");
             }
         }
-        request.agent_contract = Some(AgentContract::default());
+        // A contract that allows such calls and restricts nothing else.
+        request.agent_contract = Some(researcher);
         for kind in own_tools {
             assert!(validate_contract_support(&request, &kind_target(kind)).is_ok());
         }
         assert!(validate_contract_support(&request, &cli).is_ok());
+    }
+
+    /// The Cursor CLI, Cursor's ACP fallback, Hermes on each transport and an
+    /// OpenClaw ACP session hold their agents to no contract restriction, so
+    /// a contract that forbids tools, names the only ones a role may call or
+    /// keeps its role off the network is refused for them before any call,
+    /// naming the restriction, and failover moves the task on. An OpenClaw
+    /// `infer` run calls no tool and takes every contract; so does each of
+    /// them under a contract that restricts nothing.
+    #[test]
+    fn agents_held_to_no_restriction_cannot_take_a_restricting_contract() {
+        let provider = |kind, command: Option<&str>, args: Option<&str>, base_url: Option<&str>| {
+            ProviderConfig {
+                kind,
+                command: command.map(str::to_string),
+                args: args.map(|arg| vec![arg.to_string()]),
+                base_url: base_url.map(str::to_string),
+                ..ProviderConfig::default()
+            }
+        };
+        let target = |config: ProviderConfig| ProviderDispatchSpec {
+            provider_config: Some(config.clone()),
+            ..kind_target(config.kind)
+        };
+        let unguarded = [
+            provider(ProviderKind::CursorCli, Some("agent"), None, None),
+            provider(ProviderKind::CursorAcp, None, None, None),
+            provider(ProviderKind::Hermes, Some("hermes"), None, None),
+            provider(ProviderKind::Hermes, Some("hermes"), Some("acp"), None),
+            provider(
+                ProviderKind::Hermes,
+                None,
+                None,
+                Some("http://127.0.0.1:8642"),
+            ),
+            provider(ProviderKind::OpenClaw, Some("openclaw"), Some("acp"), None),
+        ];
+        let infer = provider(ProviderKind::OpenClaw, Some("openclaw"), None, None);
+        let mut request = fake_claude_request(Path::new("."), 1_000);
+        for (contract, named) in [
+            (
+                AgentContract::load_for_role("implementer").expect("bundled contract"),
+                "ForbiddenTools: web_fetch, web_search",
+            ),
+            (
+                AgentContract::load_for_role("auto-fixer").expect("bundled contract"),
+                "the network is the researcher's alone",
+            ),
+            (
+                AgentContract::restricted("unknown-role"),
+                "allowed_tools names no tool",
+            ),
+        ] {
+            request.agent_contract = Some(contract);
+            for config in &unguarded {
+                let refused = validate_contract_support(&request, &target(config.clone()));
+                match refused {
+                    Err(error @ ProviderDispatchError::ContractUnsupported { .. }) => {
+                        assert!(error.to_string().contains(named), "{config:?}: {error}");
+                    }
+                    other => panic!("{config:?} took a contract it cannot enforce: {other:?}"),
+                }
+            }
+            assert!(validate_contract_support(&request, &target(infer.clone())).is_ok());
+        }
+        request.agent_contract = Some(AgentContract {
+            role: "researcher".to_string(),
+            ..AgentContract::default()
+        });
+        for config in unguarded.iter().chain([&infer]) {
+            let taken = validate_contract_support(&request, &target(config.clone()));
+            assert!(taken.is_ok(), "{config:?}: {taken:?}");
+        }
+    }
+
+    /// A model that searches the web on its provider's side, every
+    /// Perplexity model and Sonar on another provider, puts whatever role it
+    /// runs on the network, which is the researcher's alone (gap-1149ce). So
+    /// it is refused for a role kept off the network before any call, naming
+    /// the role, the provider and the model, and failover moves the task on;
+    /// the researcher takes it, and a model that does not search takes any
+    /// role.
+    #[test]
+    fn a_model_that_searches_the_web_cannot_take_a_role_kept_off_the_network() {
+        let target = |provider_id: &str, kind, slug: &str| ProviderDispatchSpec {
+            provider_id: provider_id.to_string(),
+            model_key: slug.to_string(),
+            model_slug: slug.to_string(),
+            model_profile: Some(ModelProfile {
+                provider: provider_id.to_string(),
+                slug: slug.to_string(),
+                supports_tools: true,
+                ..ModelProfile::default()
+            }),
+            provider_config: Some(ProviderConfig {
+                kind,
+                ..ProviderConfig::default()
+            }),
+            ..kind_target(kind)
+        };
+        let searching = [
+            target("perplexity", ProviderKind::PerplexityApi, "sonar-pro"),
+            target(
+                "perplexity",
+                ProviderKind::PerplexityApi,
+                "sonar-deep-research",
+            ),
+            target(
+                "openrouter",
+                ProviderKind::OpenAiCompat,
+                "perplexity/sonar-pro",
+            ),
+        ];
+        let plain = target("openai", ProviderKind::OpenAiCompat, "gpt-5.4-mini");
+        let mut request = fake_claude_request(Path::new("."), 1_000);
+        for role in ["implementer", "strategist", "auto-fixer"] {
+            request.agent_contract =
+                Some(AgentContract::load_for_role(role).expect("bundled contract"));
+            for target in &searching {
+                match validate_contract_support(&request, target) {
+                    Err(error @ ProviderDispatchError::ContractUnsupported { .. }) => {
+                        let message = error.to_string();
+                        for named in [
+                            format!("provider `{}`", target.provider_id),
+                            format!("the `{role}` contract's network ban"),
+                            format!(
+                                "model `{}` breaks by searching the web on the provider's side",
+                                target.model_slug
+                            ),
+                        ] {
+                            assert!(message.contains(&named), "{message}");
+                        }
+                    }
+                    other => panic!("{} ran as {role}: {other:?}", target.model_slug),
+                }
+            }
+            assert!(
+                validate_contract_support(&request, &plain).is_ok(),
+                "{role}"
+            );
+        }
+        request.agent_contract =
+            Some(AgentContract::load_for_role("researcher").expect("bundled contract"));
+        for target in searching.iter().chain([&plain]) {
+            let taken = validate_contract_support(&request, target);
+            assert!(taken.is_ok(), "{}: {taken:?}", target.model_slug);
+        }
     }
 
     /// gap-cf427e: serve refuses a chat host's run, and routing skips a
@@ -1807,12 +1980,43 @@ mod tests {
         assert_eq!(record.allowed_tools, None);
         assert_eq!(record.forbidden_tools, ["web_fetch", "web_search"]);
         assert_eq!(record.enforcement, "broker");
-        assert_eq!(record.denied_operations, ["web_search"]);
+        assert_eq!(record.denied_operations, ["web_search", "mcp_tool_call"]);
         assert!(record.network_off);
         assert_eq!(record.denial.as_deref(), Some(denial));
 
         let claude = kind_target(ProviderKind::ClaudeCli);
         assert_eq!(tool_policy_record(&request, &claude, &result), None);
+    }
+
+    /// bug-1c8d6f (gap-1149ce): a Codex attempt's record says the network was
+    /// off unless its role is the researcher, whose contract lets it reach
+    /// the network: a strategist's and an auto-fixer's contracts forbid no
+    /// web tool, yet both run offline, with web search and MCP calls denied.
+    #[test]
+    fn a_codex_attempt_records_the_network_as_the_researchers_alone() {
+        let codex = kind_target(ProviderKind::CodexCli);
+        let result = AgentResult::ok(Signal::builder(Kind::AgentOutput).build());
+        for (role, network_off) in [
+            ("strategist", true),
+            ("auto-fixer", true),
+            ("researcher", false),
+        ] {
+            let mut request = fake_claude_request(Path::new("."), 1_000);
+            request.agent_contract =
+                Some(AgentContract::load_for_role(role).expect("bundled contract"));
+            let record = tool_policy_record(&request, &codex, &result).expect("a Codex record");
+            assert_eq!(record.network_off, network_off, "{role}");
+            let denied = &record.denied_operations;
+            assert_eq!(
+                denied.iter().any(|operation| operation == "web_search"),
+                network_off,
+                "{role}: {denied:?}"
+            );
+            assert!(
+                denied.iter().any(|operation| operation == "mcp_tool_call"),
+                "{role}: {denied:?}"
+            );
+        }
     }
 
     #[test]

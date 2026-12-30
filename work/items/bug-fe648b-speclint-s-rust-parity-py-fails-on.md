@@ -9,11 +9,12 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-gate/spec-quality"]
 created = 2026-10-19
-updated = 2026-10-19
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7-roko-planner"
 discovered_from = "agent:roko-planner (round v7, 2026-10-19, parity check of gap-d21da9)"
-anchors = ["benchmarks/viabilitybench/speclint/rust_parity.py::dynamic_records", "crates/roko-cli/src/spec_red_on_base.rs::run_step"]
+anchors = ["benchmarks/viabilitybench/speclint/rust_parity.py::dynamic_records", "crates/roko-cli/src/spec_red_on_base.rs::run_step", "crates/roko-cli/src/plan_validate.rs::collect_tasks_files"]
 links = { depends_on = [], blocks = [], related = ["gap-d21da9"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -72,3 +73,5 @@ exits 0 on a fresh build of main.
 
 Found while checking that round v7's red-on-base change (gap-d21da9) kept parity: it did, as the old binary shows the
 same three differences.
+
+2026-12-22 sweep: no commit since 2026-10-19 changed rust_parity.py or the fixture; rust_parity.py:178 still sets SPECLINT_FLAKY_COUNTER in roko's environment only, which the check environment drops. Whether roko still scores no task of plans/_fixtures/tss-v1-example and plans/demos/_cli/demo-resume-recovery needs `python3 benchmarks/viabilitybench/speclint/rust_parity.py --roko "$PWD/target/debug/roko"` on a fresh build of main.

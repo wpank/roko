@@ -2,11 +2,11 @@
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/advanced-dream-concepts.md`
 > Canonical source: v1 `docs/archive/v1/10-dreams/17-advanced-dream-concepts.md`
-> Implementation: `crates/roko-dreams/src/cycle.rs` (nightmare checks),
-> `crates/roko-dreams/src/phase2/` (stubs for sharing, journals, advanced constructs)
-> Status: **Partial** -- nightmare detection pipeline is specified and basic harm
-> checks run during consolidation; dream sharing protocol and temporal validity
-> tracking remain target design
+> Implementation: `crates/roko-dreams/src/phase2/advanced.rs` (the dream journal and archive)
+> Status: **Specified** -- the nightmare detection pipeline, the dream sharing protocol
+> and temporal validity tracking are target design. Their type shells in `phase2/`
+> had no caller and were deleted (ORPH-02); no dream cycle screens for nightmares
+> (`nightmares_detected` in a journal entry is always 0)
 
 ---
 

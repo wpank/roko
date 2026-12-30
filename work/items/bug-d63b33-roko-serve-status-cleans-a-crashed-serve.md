@@ -9,12 +9,16 @@ goal = "hermes"
 size = "S"
 subsystem = ["roko-cli/serve"]
 created = 2026-10-19
-updated = 2026-10-26
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "roko-autostart round, roko-serve worker note at 513890e42"
-anchors = ["crates/roko-cli/src/serve_lifecycle.rs"]
+anchors = ["crates/roko-cli/src/serve_lifecycle.rs::clean_stale_serve", "crates/roko-serve/src/endpoint.rs::remove_advertisement_if_owned", "crates/roko-cli/src/state_hub_ipc.rs"]
 parent = "spec-13c7ba"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn stale_serve_cleanup_removes_its_hub_files' crates/roko-cli/ && cargo test -p roko-cli stale_serve_cleanup_removes_its_hub_files"
 +++
 
 ## Problem
@@ -59,3 +63,5 @@ Low priority. A new serve start replaces both files.
     two, as this item says.
   - The fix should clean a dead owner's hub files wherever roko finds them: at run start, at serve start, and in
     `serve status`.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. The stale cleanup is crates/roko-cli/src/serve_lifecycle.rs::clean_stale_serve, which delegates to crates/roko-serve/src/endpoint.rs::remove_advertisement_if_owned (token, serve.json, registry only). The hub files are written and removed by crates/roko-cli/src/state_hub_ipc.rs (token removal at :449 on exit, pointer removal in remove_bound_socket :237).

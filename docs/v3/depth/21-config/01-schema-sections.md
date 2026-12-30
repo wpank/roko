@@ -113,7 +113,7 @@ serialized default config lacks.
 | `sandbox_level` | RunnerSandboxLevel | `"restrict"` | Live enforcement: `none`, `observe`, `restrict`, `isolate`, or `quarantine` |
 | `dangerously_skip_permissions` | bool | false | Run agents without the provider's own permission checks (Claude `--dangerously-skip-permissions`, the Codex and Gemini bypass modes). Off by default, and nothing turns it on by itself: `roko plan run`, the direct agent flows (`plan generate`, `research`, and the one-task path of `roko run`), the in-process chat session (`ChatAgentSession`: plain `roko` on a terminal, `roko "<prompt>"` and `roko agent chat --provider`), template dispatch in `roko serve` and the legacy ACP pipeline read this key, and the other spawn paths never skip. Rejected in strict/shared config |
 | `worktree_per_task` | bool | true | `roko plan run` runs each task in its own git worktree and delivers finished plans into the run's batch branch, `roko/work/<slug>`, never the operator's checkout; the run ends with the `git merge` that takes the work (gap-4ec59f). A workdir that is not the top level of a git checkout with a commit runs its tasks in the shared working tree. `--worktree-per-task` and `--no-worktree-per-task` override it per run, and a server's runs follow the server's value |
-| `allow_unguarded_agents_in_checkout` | bool | false | Whether a task attempt in the operator's shared checkout (no worktree of its own) may run on a Codex, Cursor or Gemini CLI agent. roko cannot check those CLIs' commands before they run, so by default failover passes them over there, and an attempt no other provider can take fails with `no guarded provider for a shared-checkout attempt` (decision 1214). Set it to accept the risk |
+| `allow_unguarded_agents_in_checkout` | bool | false | Whether a task attempt in the operator's shared checkout (no worktree of its own) may run on a Codex, Cursor or Gemini CLI agent, Hermes or an OpenClaw ACP session. roko cannot check those agents' commands before they run, so by default failover passes them over there, and an attempt no other provider can take fails with `no guarded provider for a shared-checkout attempt` (decision 1214, bug-cc24e9). An OpenClaw `infer` run runs no tool and is not passed over. Set it to accept the risk |
 
 ---
 
@@ -236,12 +236,35 @@ and never fails the task, so no verify step runs it. A `judge` rung advises unle
 
 ## `[budget]` -- BudgetConfig
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `max_plan_usd` | f64 | 0.0 | Plan spending ceiling (0 = unlimited) |
-| `max_task_usd` | f64 | 0.0 | Per-task ceiling |
-| `max_turn_usd` | f32 | 0.0 | Per-turn ceiling |
-| `prompt_token_budget` | u32 | 8000 | Token budget for prompt composition |
+Every ceiling is in USD, and `0` turns it off. A negative, NaN or infinite value is malformed: the session and
+daily ceilings then refuse every call. Defaults come from `BudgetConfig` (`crates/roko-core/src/config/budget.rs`).
+
+| Field | Type | Default | What it caps |
+|-------|------|---------|--------------|
+| `max_plan_usd` | f32 | 0.0 | One plan run, and nothing else. `roko plan run --budget-override` replaces it for one run |
+| `max_task_usd` | f32 | 0.0 | One task of a plan run, scaled by `tier_multipliers` |
+| `max_task_retry_usd` | f32 | 5.0 | One task of a plan run, across all its attempts and inside each: no attempt starts once the task's spend reaches it, and roko's tool loop makes no further model call once that spend, or it and one more call like the attempt's last, would pass it. A Claude CLI attempt gets what is left, or the plan's or the day's remainder when smaller, as its own `--max-budget-usd`. With the defaults it is the only cap a workspace has |
+| `max_turn_usd` | f32 | 0.0 | One model call of a plan run. A Claude CLI chat turn gets the smallest of it and what the session and the day have left as its `--max-budget-usd`; with none of the three set, no flag |
+| `max_session_usd` | f32 | 0.0 | One ACP or chat session, across its prompts or turns, checked before each model call. A call that ran and reported no usage leaves the session's spend unknown, which refuses the next call |
+| `max_daily_usd` | f32 | 0.0 | One UTC day of the workspace, across the runs and commands that record to the costs log: plan runs, chat, ACP, research, plan generation, the vision loop, roko serve's dispatch and MCP tools, the per-agent sidecar, dream cycles, distillation. The day's spend is read again from `.roko/learn/costs.jsonl`, rotated archives included, before every model call; a sidecar turn is refused (`402`), and a dream cycle and a distillation are skipped quietly, once the day is spent. A row whose cost is unknown (`priced = false`), or a costs log that cannot be read, leaves the day's spend unknown, which refuses the next call. `--no-budget` lifts it for a plan run |
+| `alert_at_percent` | [u8] | [50, 80] | Percentages of a plan's ceiling at which a plan run raises a budget alert |
+| `prompt_token_budget` | usize | 10000 | Token budget for prompt composition |
+| `tier_multipliers` | table | 0.2 / 1.0 / 3.0 / 5.0 | Multipliers of `max_task_usd` for mechanical, standard, complex and expert tasks |
+| `max_agent_lifetime_usd` | f32 | 0.0 | Not enforced: no code reads it |
+
+A plan run, plan writing and research count a call on a model roko has no rate for (no price-snapshot row, no
+`[models.*]` rates, no built-in rate) at the rates of the priciest model the price snapshot knows, so that every cap
+they keep binds on it: an estimate, which the call's cost row marks with `priced_as` (bug-8793bc). A plan or daily
+cap still refuses such a model before its first call (gap-8548e3), except on the Claude CLI, which reports its own
+cost; a run whose only cap is its tasks' ceiling calls it and counts the estimate. Chat's API turns, ACP and
+distillation price through `ModelCallService`, which still counts such a call as unknown (gap-b8291a).
+
+The session and daily ceilings are one helper, roko-learn's `spend_ceilings` (`DailyCeiling`, `SessionCeiling`,
+`SpendGuard`), which the paths the `max_daily_usd` row names ask before a model call. Serve's provider probe
+(`POST /api/providers/{id}/test`) writes its cost row, so the day counts it, but a spent day does not refuse it
+(gap-48fca4). `max_plan_usd` used to cap more than plans; a config
+that sets it is told once, in one sentence, where it would have: an ACP session or roko serve's dispatch while
+`max_session_usd` is unset, `roko run "<prompt>"` while `max_daily_usd` is unset.
 
 ---
 
@@ -328,8 +351,6 @@ The `dreams` and `knowledge` fields are the two sub-tables below.
 |-------|------|---------|-------------|
 | `transient_confirmations` | u32 | 2 | Confirmations for Transient -> Working promotion, with confidence at least 0.5. A Graph run re-tiers the entries it confirms by it, from a pass that surfaced an entry or a lesson that repeats it (`roko_neuro::PromotionRule`) |
 | `working_contexts` | u32 | 3 | Distinct contexts for Working -> Consolidated promotion, with confidence at least 0.6; read as `transient_confirmations` is |
-| `consolidated_age_days` | u32 | 14 | Minimum age in days for Consolidated -> Persistent promotion. No effect |
-| `demotion_balance_threshold` | f64 | 0.1 | Minimum balance before an entry is considered for demotion. No effect |
 
 ---
 
@@ -457,6 +478,9 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `prompt.role` | v1 key that nothing read from roko.toml; `--role` chooses the agent role (bug-d5051e) |
 | `prompt.files`, `prompt.budgets`, `prompt.context_budgets` | v1 keys that nothing read (bug-d5051e) |
 | `serve.port` | `[server].port` sets the same port, and `roko serve` counted only one of the two; set the port in `[server].port` (bug-76085e) |
+| `timeouts.hard_run_secs`, `task_attempt_secs`, `gate_effect_secs`, `agent_silence_secs`, `scheduler_no_progress_secs`, `dream_consolidation_secs`, `workspace_lock_secs`, `post_run_cleanup_secs`, `acp_request_ms`, `graph_node_secs`, `lost_effect_secs` | Only Runner-v2 read them, or nothing did. `[timeouts] plan_total_secs` caps a plan run, `agent_dispatch_secs` (or a task's `timeout_secs`) a task attempt, the three gate-step keys the gates, `tool_execution_ms` an agent's tool call (an ACP tool call has a fixed two minutes), and `[conductor] task_stall_secs` ends an attempt that falls silent (find-8208c3) |
+| `learning.knowledge.consolidated_age_days`, `learning.knowledge.demotion_balance_threshold` | Nothing read them: no knowledge entry is promoted past Consolidated, and nothing demotes by balance (find-bc8c2f) |
+| `[conductor.watchers.context_window_pressure]`, `cost_overrun`, `review_loop`, `spec_drift`, `stuck_pattern`, `time_overrun`, `worktree_count`, and `conductor.context_window_small_tokens`, `context_window_opus_tokens`, `context_pressure_lookback` | Their conductor watchers were removed because no Graph run could feed them (find-06bbc6, find-a2f66a); the four watchers a Graph run feeds keep their sections (find-bc8c2f) |
 
 ---
 

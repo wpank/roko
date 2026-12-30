@@ -450,6 +450,8 @@ impl<'a> DraftRepairs<'a> {
             workdir_ref,
             plan_dir,
             crate::plan_policy::PlanExecutionPolicy::for_environment(),
+            &crate::plan_policy::PlanOutputs::new(),
+            &crate::plan_policy::PlanOutputs::new(),
         );
         ctx_violations.retain(|v| !v.rule.checks_saved_file);
 
@@ -504,6 +506,8 @@ impl<'a> DraftRepairs<'a> {
             workdir_ref,
             plan_dir,
             crate::plan_policy::PlanExecutionPolicy::for_environment(),
+            &crate::plan_policy::PlanOutputs::new(),
+            &crate::plan_policy::PlanOutputs::new(),
         );
         remaining.retain(|v| !v.rule.checks_saved_file);
 

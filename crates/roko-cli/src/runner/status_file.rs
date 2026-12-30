@@ -451,19 +451,24 @@ impl GraphRunStatus {
 
 /// The terminal phase for a `RunCompleted` outcome label, in the status
 /// file's phase vocabulary (`completed`, `cancelled`, `failed`), plus
-/// `unverified` for a run whose plans ran no check (bug-db89d4).
+/// `unverified` for a run whose plans ran no check (bug-db89d4) and
+/// `interrupted` for one `roko serve`'s shutdown stopped (ASYNC-01).
 fn terminal_phase(outcome: &str) -> &'static str {
     match outcome {
         "succeeded" | "completed" => "completed",
         "cancelled" | "canceled" => "cancelled",
         "unverified" => "unverified",
+        "interrupted" => "interrupted",
         _ => "failed",
     }
 }
 
 /// Whether `phase` says the run ended (see [`terminal_phase`]).
 fn is_terminal_phase(phase: &str) -> bool {
-    matches!(phase, "completed" | "failed" | "cancelled" | "unverified")
+    matches!(
+        phase,
+        "completed" | "failed" | "cancelled" | "unverified" | "interrupted"
+    )
 }
 
 /// Keeps `<state_dir>/status.json` current for one Graph run.
@@ -667,6 +672,7 @@ mod tests {
             cleanup_degraded: false,
             surviving_agent_ids: Vec::new(),
             surviving_agent_pids: Vec::new(),
+            reason: None,
         }
     }
 
@@ -786,6 +792,7 @@ mod tests {
         status.apply(&DashboardEvent::PlanCompleted {
             plan_id: "p1".to_string(),
             success: true,
+            outcome: None,
         });
         let file = status.to_file();
         assert_eq!((file.running_tasks, file.finished_tasks), (0, 1));

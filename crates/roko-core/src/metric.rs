@@ -1,9 +1,11 @@
 //! `TaskMetric` — the raw data foundation for Roko's continuous-tuning loops.
 //!
-//! Every gate verdict produces one [`TaskMetric`] record. Records are appended
-//! to `.roko/runs/{run_id}/metrics.jsonl` by the persistence layer
-//! (`roko-fs::metrics::MetricsLog`) and consumed by the five optimization
-//! loops described in `tmp/roko-progress/roko-continuous-tuning.md`.
+//! A [`TaskMetric`] is one settled attempt's record: the dashboard builds one
+//! per verdict in the newest runs' attempt ledgers
+//! (`.roko/runs/<run>/attempts.jsonl`, roko-cli's `attempt_ledger_metrics`)
+//! and computes its headline numbers from them. The five optimization loops
+//! they were meant to feed are described in
+//! `tmp/roko-progress/roko-continuous-tuning.md`.
 //!
 //! The join key across every record is [`ConfigHash`]: a 16-char BLAKE3
 //! prefix of the run's canonical `RokoConfig`. All analysis slices by

@@ -22,7 +22,8 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
 - `create_agent_for_model`, `AgentOptions`, `ProviderAdapter`, `adapter_for_kind` (`src/provider/mod.rs`): the one
   constructor. It resolves the model key to a provider profile, picks the static adapter for the provider's
   `ProviderKind` (`crates/roko-core/src/agent.rs`), applies the role's safety layer, timeouts and credential scrub,
-  and wraps the agent in the immune boundary.
+  and wraps the agent in the immune boundary. Async callers use `create_agent_for_model_async`, which builds an
+  agent that discovers its MCP tools on tokio's blocking pool, so discovery never holds a runtime's thread.
 - The adapters come in two families:
   - **Opaque harnesses** run their own tool loop, and roko reads their event stream: `ClaudeCliAgent`
     (`src/claude_cli_agent.rs`), the Codex CLI (`ExecAgent` with `src/provider/codex_cli/`), `CursorCliAgent` and
@@ -57,8 +58,12 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   SIGKILL, resource limits, the provider-credential scrub, and a PID registry that finds orphans after a crash.
 - Immune screening: `ImmuneScreenedAgent` (`src/immune_boundary.rs`) screens a provider's final output, and
   `src/tool_immune.rs` screens tool results and keeps durable per-tool controls.
-- `ProviderRateLimiter` (`src/rate_limit.rs`): per-provider request and token throttling that consults provider
-  health.
+- `ProviderRateLimiter` (`src/rate_limit.rs`): per-provider requests and tokens a minute, which a plan run builds
+  from `[providers.<id>.limits]` and passes to its agents (`AgentOptions::rate_limiter`), and the calls at once each
+  endpoint's rate limits showed it takes, which every OpenAI-compatible call learns on one process-wide limiter
+  (`openai_compat_backend::shared_rate_limiter`). A call held back while the endpoint is at that limit waits in a
+  first-come queue per endpoint, and each slot that frees goes to the call that has waited longest. It consults
+  provider health.
 
 ## Invariants and files
 
@@ -69,9 +74,22 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
 - Only the in-process tool loops send tool calls through `ToolDispatcher`. A harness runs its own tools; for the
   Claude CLI, roko's `--settings` install PreToolUse hooks that run `roko hook pre-tool-use`
   (`src/claude_cli_agent/hook.rs`), which applies the same shell policy (`check_shell_command`) and key-file rules,
-  and, under a contract, holds each MCP tool call to it with the dispatcher's `EffectiveToolPolicy`. A Gemini CLI run
-  under a contract that restricts its tools gets them as the CLI's own `tools.core` allowlist, with MCP servers shut
-  out, in a system settings file of its own (`src/provider/gemini_cli.rs`).
+  and, under a contract, holds each MCP tool call to it with the dispatcher's `EffectiveToolPolicy` and to its
+  server's tier, by the annotations roko lists from the run's MCP servers when it spawns the run
+  (`src/claude_cli_agent/mcp_grants.rs`). A Gemini CLI run
+  under a contract that restricts its tools, or whose role may not reach the network, gets them as the CLI's own
+  `tools.core` allowlist, with MCP servers shut out, in a system settings file of its own
+  (`src/provider/gemini_cli.rs`). Under a contract every CLI adapter keeps the network the researcher's, as roko's
+  tool loop does (`safety::role_network`): the Claude CLI denies WebFetch and WebSearch, Codex runs with its sandbox
+  network and web search off, and Codex's broker (`src/exec.rs`) stops a web search and every MCP call.
+- An adapter says which of a contract's restrictions (its tool allowlist, its forbidden tools, the network) it holds
+  its agent to (`ProviderAdapter::contract_enforcement`, `src/provider/contract_support.rs`), and a contract with a
+  restriction it cannot enforce is refused before the agent exists, by the agent factory and by the adapter itself:
+  Codex takes no allowlist, and the Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session take no
+  contract that restricts anything. The default is none for an adapter whose agent runs its own tools. A model that
+  searches the web on its provider's side (`searches_the_web`: Perplexity's, Sonar elsewhere, OpenAI's search models,
+  OpenRouter's `:online` ones) is held to no network ban whatever its adapter says, so it runs for the researcher
+  alone, and the Gemini API asks for Google Search grounding only for that role (`src/gemini/native.rs`).
 - Every agent process carries `ROKO_AGENT_ID` and runs in its own process group. `roko safety release` refuses to run
   under that variable.
 - Files, all under the workspace root the caller passes:
@@ -83,7 +101,6 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   - `.roko/runtime/agent-pids/<owner_pid>-<owner_start>.json`: one PID record file per roko process
     (`src/process/registry.rs`). roko-cli keys the registry to the workspace and cleans up orphans at startup.
   - `.roko/state/tool-loop-<task>.json` in the agent's worktree: the tool loop's resumable checkpoint.
-  - `.roko/learn/gateway.jsonl`: gateway events, written through `GatewayEventWriter` by roko-serve.
 
 ## Cargo features
 

@@ -9,17 +9,20 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-agent/claude_cli"]
 created = 2026-10-17
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-28
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v6-dogfood-will#R4-3"
 discovered_from = "agent:dogfood-will (round v6 run 4, 2026-10-17)"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs", "crates/roko-agent/src/claude_cli_agent.rs::ClaudeCliAgent", "crates/roko-core/src/config/provider.rs::ModelProfile"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-agent/src/claude_cli_agent.rs::ClaudeCliAgent", "crates/roko-core/src/config/provider.rs::ModelProfile", "crates/roko-core/src/config/model_registry.rs::EffectiveRates", "crates/roko-serve/src/routes/providers.rs::ModelInfo"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-ceffb3"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn cli_attempt_cost_is_priced_and_sourced' crates/roko-cli/ && cargo test -p roko-cli cli_attempt_cost_is_priced_and_sourced"
+
+[[verify]]
+command = "grep -rqw 'fn list_models_serves_cache_write_rates' crates/roko-serve/src && cargo test -p roko-serve --lib list_models_serves_cache_write_rates"
 +++
 
 ## Problem
@@ -86,3 +89,16 @@ The plugin's Receipt (owned by plugin-runs) should price 1-hour cache writes at 
 Tell its owners when this lands.
 
 Checked 2026-10-27: The item's Current-state section slightly overstates the gap: the raw BUILTIN_PRICING table already has a cache-write price for claude-sonnet-4-6 (since well before this item). The real gap is that EffectiveRates / ModelProfile (what /api/models actually surfaces) don't carry it through, and no 1-hour-vs-5-minute distinction exists anywhere. Worth cross-linking with bug-c67afc, which covers the same price_at_snapshot Unknown-source root cause from a different angle; neither currently lists the other as related.
+
+2026-12-22 sweep at 0fce7fe60: partly fixed. The built-in price snapshot prices-2026-10-27 (1d99577ad) lists claude-sonnet-4-6 with 5-minute and 1-hour cache-write rates, so a Claude CLI attempt on it is priced at the snapshot by the agent and keeps source cli_usage. Still open: GET /api/models (roko-serve routes/providers.rs ModelInfo, built from model_registry::EffectiveRates) publishes no cache-write rate, 5-minute or 1-hour, so a host's estimate of a CLI rung still misses cache writes; a CLI attempt on a model the snapshot does not list still gets source unknown at graph_task_dispatch/attempt.rs:1626 (the same overwrite bug-c67afc tracks); the test cli_attempt_cost_is_priced_and_sourced does not exist.
+
+2026-12-28 (work/r3-cost-accounting): plan step 2's publishing half is done. `GET /api/models` serves
+`cost_cache_write_per_m`, the 5-minute rate dispatch prices every cache write at (a price snapshot row's
+`cache_write_5m`, a profile's `cost_cache_write_per_m` else 1.25 times its input rate, the built-in table's write
+rate), and `cost_cache_write_1h_per_m`, the 1-hour rate Claude Code's print mode writes at, where the rates name one
+(a snapshot row's `cache_write_1h`; absent for profile and built-in rates). Both come from
+`model_registry::EffectiveRates`, so `plan_estimate` can read them too. The second `[[verify]]`
+(`list_models_serves_cache_write_rates`) checks it: claude-sonnet-4-6 from the built-in snapshot at $3.75 and
+$6.00. Still open, for the spend worker who owns how an unpriced call is priced (SL-02): a CLI attempt on a model
+the snapshot does not list still records source unknown (graph_task_dispatch/attempt.rs, bug-c67afc), and
+`cli_attempt_cost_is_priced_and_sourced` does not exist yet.

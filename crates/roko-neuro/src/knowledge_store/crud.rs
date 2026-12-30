@@ -1,8 +1,7 @@
 //! Insert, update, delete, upsert, and reinforcement operations.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
@@ -295,20 +294,15 @@ impl KnowledgeStore {
             self.rewrite_all(&updated_existing)?;
         }
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .with_context(|| format!("open knowledge store at {}", self.path.display()))?;
+        let mut rows = String::new();
         for entry in &entries {
-            let mut line = serde_json::to_string(&entry).context("serialize knowledge entry")?;
-            line.push('\n');
-            // Entries distilled from agent output can quote a secret.
-            file.write_all(roko_core::obs::scrub_secrets_in_jsonl(&line).as_bytes())
-                .context("append knowledge entry")?;
+            rows.push_str(&serde_json::to_string(&entry).context("serialize knowledge entry")?);
+            rows.push('\n');
         }
-        file.flush().context("flush knowledge entry")?;
-        file.sync_all().context("sync knowledge entry")?;
+        // Entries distilled from agent output can quote a secret.
+        let rows = roko_core::obs::scrub_secrets_in_jsonl(&rows);
+        super::append_rows(&self.path, rows.as_bytes())
+            .with_context(|| format!("append to knowledge store at {}", self.path.display()))?;
 
         // Append the records of the confirmations that counted to the sibling
         // JSONL file; a held confirmation's record waits for its run's

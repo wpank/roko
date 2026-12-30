@@ -9,17 +9,17 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-11-13
-updated = 2026-11-13
-last_verified = 2026-11-13
-last_verified_rev = "48fb93ca2"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round v8: the lead's note and hermes-pilot-v8's findings, phase 7.2 rewrite 1 (op ee2a9e7d, plans/p7-2-the-window-as-designed-2, Undertow 1414699)"
 discovered_from = "agent:hermes-pilot-v8 (round v8)"
-anchors = ["crates/roko-cli/src/plan_generate/source_checks.rs::assign_runs", "crates/roko-cli/src/plan_generate/source_checks.rs::is_regression", "crates/roko-cli/src/plan_validate.rs"]
+anchors = ["crates/roko-cli/src/plan_generate/source_checks.rs::assign_runs", "crates/roko-cli/src/plan_generate/source_checks.rs::is_regression", "crates/roko-cli/src/plan_validate.rs", "crates/roko-cli/src/plan_rules.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-59782c", "gap-29c1e8"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn a_regression_check_labelled_fail_on_base_is_warned_about' crates/roko-cli/src/ && cargo test -p roko-cli --lib -- a_kept_step_of_a_regression_check a_regression_check_labelled_fail_on_base"
+command = "grep -rqw 'fn a_regression_check_labelled_fail_on_base_is_warned_about' crates/roko-cli/src/ && grep -rqw 'fn a_kept_step_of_a_regression_check_passes_on_the_base' crates/roko-cli/src/ && cargo test -p roko-cli --lib -- a_kept_step_of_a_regression_check_passes_on_the_base a_regression_check_labelled_fail_on_base_is_warned_about"
 +++
 
 ## Problem
@@ -76,3 +76,5 @@ There are two defects:
 - From the lead's note (round v8), with the pilot's findings ("The spec fix … Rewrite 1"). Evidence is read-only:
   the untracked plan directory in Undertow and the spec at 1414699.
 - Related: bug-59782c (regression checks pass on the base), gap-29c1e8 (a plan-level warning from `[meta] sources`).
+
+2026-12-22 sweep (0fce7fe60): both defects remain. assign_runs (plan_generate/source_checks.rs:1578) still relabels expect only on the steps it extends or adds (1633-1648), and skips checks a planner step already runs (unrun_checks), so a kept step keeps the label it was written with. Plan findings now live in one rule table (plan_rules.rs, ef37dc66e), and none of its rules compares a step's expect with a source check's regression label. The verify's grep guards only a_regression_check_labelled_fail_on_base_is_warned_about, so the cargo filter for the other test, a_kept_step_of_a_regression_check, passes when that test is missing.

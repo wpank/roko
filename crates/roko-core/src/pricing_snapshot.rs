@@ -11,9 +11,14 @@
 //! `config/prices/`, else the copy built into the binary ([`BUILTIN_SNAPSHOT_ID`]) for a
 //! workspace that has none.
 //!
-//! [`PriceSnapshot::price`] returns `None` for a model the snapshot has no row for: its cost is
-//! unknown, never another model's rate. roko-core cannot name roko-learn's `CostSource`, so
-//! callers map a priced usage to it.
+//! [`PriceSnapshot::price`] returns `None` for a model the snapshot has no row for: its
+//! API-equivalent cost is unknown, never another model's rate. roko-core cannot name roko-learn's
+//! `CostSource`, so callers map a priced usage to it.
+//!
+//! Spend is counted apart from that figure. A call on a model roko has no rate for at all is
+//! counted at the rates of the priciest model the snapshot knows ([`PriceSnapshot::fallback_row`],
+//! SL-02), so that a spend cap binds on it: an estimate, which the call's cost row marks, and its
+//! API-equivalent cost stays unknown.
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -354,6 +359,22 @@ impl PriceSnapshot {
     #[must_use]
     pub fn price(&self, slug: &str, tokens: &TokenCounts) -> Option<PricedUsage> {
         self.row(slug).map(|row| row.price(tokens))
+    }
+
+    /// The row a call on a model roko has no rate for is counted at, so that a spend cap binds
+    /// on it (SL-02): the priciest model this snapshot knows, the one with the highest input
+    /// plus output rate, the first of them in file order on a tie. What it prices is an
+    /// estimate, likely above what the call cost, never a price: [`Self::price`] still knows no
+    /// rate for the model. Validation refuses a snapshot without rows, so a loaded one has it.
+    #[must_use]
+    pub fn fallback_row(&self) -> Option<&PriceRow> {
+        self.rows.iter().reduce(|priciest, row| {
+            if row.input + row.output > priciest.input + priciest.output {
+                row
+            } else {
+                priciest
+            }
+        })
     }
 }
 
@@ -885,6 +906,31 @@ mod tests {
         assert_eq!(named.pricing.snapshot_id(), Some("prices-2026-09-28"));
 
         assert!(RokoConfig::from_toml("[pricing]\nsnapshots = \"prices-2026-09-28\"\n").is_err());
+    }
+
+    /// SL-02: a call on a model roko has no rate for is counted at the priciest row, by input
+    /// plus output rate: Fable in both dated snapshots, and the first of two rows that tie.
+    #[test]
+    fn the_fallback_row_is_the_priciest_model() {
+        let builtin = PriceSnapshot::builtin().expect("the built-in snapshot");
+        let fallback = builtin.fallback_row().expect("a loaded snapshot has rows");
+        assert_eq!(fallback.slug, "claude-fable-5-1");
+        for row in builtin.rows() {
+            assert!(row.input + row.output <= fallback.input + fallback.output);
+        }
+        assert_eq!(
+            real_snapshot().fallback_row().map(|row| row.slug.as_str()),
+            Some("claude-fable-5-1")
+        );
+        let tied = snapshot_text(
+            "prices-2030-01-01",
+            &format!("{}{}", row("first", true, URL), row("second", true, URL)),
+        );
+        let tied = PriceSnapshot::from_toml(&tied, "tied").expect("a snapshot of two rows");
+        assert_eq!(
+            tied.fallback_row().map(|row| row.slug.as_str()),
+            Some("first")
+        );
     }
 
     /// The loader strips every key that the serialized default config lacks, so the key has

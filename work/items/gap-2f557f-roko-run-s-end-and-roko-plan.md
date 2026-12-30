@@ -9,11 +9,12 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/run"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-0af587 follow-up, 2026-10-27"
 discovered_from = "gap-0af587"
-anchors = ["crates/roko-cli/src/run.rs::print_workflow_run_report", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan_body"]
+anchors = ["crates/roko-cli/src/run.rs::print_workflow_run_report", "crates/roko-cli/src/graph_execution/run_close.rs::print_summary", "crates/roko-cli/src/graph_execution/plan_runner.rs::run_one_plan", "crates/roko-learn/src/telemetry/records.rs:366"]
 links = { depends_on = [], blocks = [], related = ["gap-0af587", "find-2ba86d"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -80,3 +81,5 @@ steps keeps "no check ran on its work".
 ## Notes
 
 Found while doing gap-0af587, kept out of it to keep that change to the places its item names.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open, anchors moved. The run's end moved out of run_graph_plan_body into crates/roko-cli/src/graph_execution/run_close.rs (0dfc5055e); the undelivered-work line is now in RunClose::print_summary (run_close.rs:647-655). roko run's line is unchanged at run.rs:1128-1131, the log line at plan_runner.rs:3243 (run_one_plan), and the doc comments at roko-learn/src/telemetry/records.rs:320 and :366. The per-plan end line (plan_runner.rs ~3182, unverified_why) already names the gaming reason.

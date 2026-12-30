@@ -5,8 +5,8 @@
 > Status: **Wired** -- `roko-daimon::CognitiveEnergy` provides activity-based depletion
 > with affect coupling, fatigue tracking, behavioral phase constraints, and recovery modes
 > (Gamma/Theta/Delta) wired into dispatch-time modulation via `GraphFeedbackContext`.
-> `roko-runtime/src/energy.rs` provides a standalone USD-denominated energy model for
-> contexts without DaimonState (benchmarks, isolated tool loops).
+> roko-runtime's standalone USD-denominated energy model (`src/energy.rs`) had no caller
+> and was deleted (`56202b327`); section 2.3 describes it.
 
 ---
 
@@ -85,9 +85,10 @@ impl Default for CognitiveEnergy {
 | **Recovery mechanism** | Budget allocation | Delta sleep cycles + idle recovery | Successes, novelty |
 | **Time constant** | Session-scale (hours) | Minutes to hours | Ticks to sessions |
 
-### 2.3 Implementation in roko-runtime
+### 2.3 The Standalone Model (deleted)
 
-The `roko-runtime/src/energy.rs` module provides a standalone USD-denominated energy model:
+roko-runtime's `src/energy.rs`, which nothing called, was a standalone USD-denominated
+energy model for contexts without a `DaimonState`; it was deleted (`56202b327`):
 
 ```rust
 /// The type of cognitive operation consuming energy.

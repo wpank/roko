@@ -33,8 +33,18 @@
 //! many are in flight, so parallel tasks queue for the provider instead of
 //! all calling it and being refused again (bug-4b6844). The limit holds for
 //! [`LEARNED_LIMIT_HOLDS_FOR`] after the last refusal.
+//!
+//! Held calls wait in one queue per endpoint, first come first (ASYNC-12):
+//! each slot a call frees, or a lapsing limit opens, goes to the call that
+//! has waited longest, and a call that comes while others wait joins the end.
+//! A held call that gives up leaves the queue.
+//!
+//! An OpenAI-compatible call takes its requests a minute from its run's
+//! limiter, but learns and is held on one limiter only, the process-wide
+//! `openai_compat_backend::shared_rate_limiter`: every run's calls to a
+//! provider share one count of the calls in flight.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -504,6 +514,15 @@ impl ProviderRateLimiter {
         current_tpm
     }
 
+    /// Count `usage`, the tokens a call to `provider_id` reported, toward the
+    /// provider's tokens a minute: its input and output tokens
+    /// ([`Self::record_tokens`]). Every tool-loop backend that takes a run's
+    /// limiter counts each call's usage this way, answered whole or streamed.
+    pub async fn record_usage(&self, provider_id: &str, usage: &roko_core::Usage) -> u64 {
+        let tokens = u64::from(usage.input_tokens) + u64::from(usage.output_tokens);
+        self.record_tokens(provider_id, tokens).await
+    }
+
     /// Return the approximate current rolling TPM for a provider.
     #[must_use]
     pub fn current_tpm(&self, provider_id: &str) -> u64 {
@@ -542,34 +561,41 @@ impl ProviderRateLimiter {
 
     /// Admit one call to the provider at `endpoint`, or hold it back while
     /// the provider is at the calls at once it showed it takes
-    /// ([`Self::note_rate_limited`]). The call counts as in flight until the
-    /// returned [`AdmittedCall`] drops.
+    /// ([`Self::note_rate_limited`]), or while other calls held back before
+    /// it still wait. The call counts as in flight until the returned
+    /// [`AdmittedCall`] drops.
     ///
     /// # Errors
     ///
-    /// Returns [`HeldCall`] when the endpoint is at its learned limit.
+    /// Returns [`HeldCall`], the call's place at the end of the endpoint's
+    /// queue of held calls, when it cannot go out now.
     pub fn admit(&self, endpoint: &str) -> Result<AdmittedCall, HeldCall> {
         self.admit_at(endpoint, std::time::Instant::now())
     }
 
     fn admit_at(&self, endpoint: &str, now: std::time::Instant) -> Result<AdmittedCall, HeldCall> {
+        // A limit that lapsed opens slots for the calls that wait first.
+        hand_off(&self.learned, endpoint, now);
         let mut learned = lock_learned(&self.learned);
         let state = learned.entry(endpoint.to_string()).or_default();
-        if let Some((limit, at)) = state.limit {
-            if now.saturating_duration_since(at) >= LEARNED_LIMIT_HOLDS_FOR {
-                state.limit = None;
-            } else if state.in_flight >= limit {
-                return Err(HeldCall {
-                    endpoint: endpoint.to_string(),
-                    in_flight: state.in_flight,
-                    limit,
-                });
-            }
+        if state.waiting.is_empty() && state.has_slot(now) {
+            state.in_flight += 1;
+            return Ok(AdmittedCall {
+                learned: Arc::clone(&self.learned),
+                endpoint: endpoint.to_string(),
+            });
         }
-        state.in_flight += 1;
-        Ok(AdmittedCall {
-            learned: Arc::clone(&self.learned),
+        let (admit, admitted) = tokio::sync::oneshot::channel();
+        let turn = state.next_turn;
+        state.next_turn += 1;
+        state.waiting.push_back(Waiting { turn, admit });
+        Err(HeldCall {
             endpoint: endpoint.to_string(),
+            in_flight: state.in_flight,
+            limit: state.limit.map_or(state.in_flight, |(limit, _)| limit),
+            turn,
+            admitted,
+            learned: Arc::clone(&self.learned),
         })
     }
 
@@ -635,6 +661,9 @@ impl ProviderRateLimiter {
 /// unlimited again, and the next refusal teaches the limit afresh.
 pub const LEARNED_LIMIT_HOLDS_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The limiter's learned calls at once, by endpoint.
+type Learned = Arc<Mutex<HashMap<String, LearnedConcurrency>>>;
+
 /// What one endpoint's rate limits taught about the calls it takes at once.
 #[derive(Debug, Default)]
 struct LearnedConcurrency {
@@ -642,6 +671,39 @@ struct LearnedConcurrency {
     in_flight: usize,
     /// The calls at once it takes, and when a refusal last showed it.
     limit: Option<(usize, std::time::Instant)>,
+    /// The calls held back, the one that came first at the front: each slot
+    /// that opens goes to it ([`hand_off`]).
+    waiting: VecDeque<Waiting>,
+    /// The turn the next held call gets.
+    next_turn: u64,
+}
+
+impl LearnedConcurrency {
+    /// Whether one more call may go out at `now`: no limit holds, or fewer
+    /// calls than it are in flight. A limit that has lapsed goes.
+    fn has_slot(&mut self, now: std::time::Instant) -> bool {
+        match self.limit {
+            Some((_, at)) if now.saturating_duration_since(at) >= LEARNED_LIMIT_HOLDS_FOR => {
+                self.limit = None;
+                true
+            }
+            Some((limit, _)) => self.in_flight < limit,
+            None => true,
+        }
+    }
+
+    /// When the limit that holds lapses, unless another refusal renews it.
+    fn lapses_at(&self) -> Option<std::time::Instant> {
+        self.limit.map(|(_, at)| at + LEARNED_LIMIT_HOLDS_FOR)
+    }
+}
+
+/// A held call's place in its endpoint's queue: its turn, and where its
+/// slot goes once it has one.
+#[derive(Debug)]
+struct Waiting {
+    turn: u64,
+    admit: tokio::sync::oneshot::Sender<AdmittedCall>,
 }
 
 fn lock_learned(
@@ -653,11 +715,40 @@ fn lock_learned(
     })
 }
 
+/// Give each slot open at `endpoint` at `now` to the held call that has
+/// waited longest, in turn, until no slot or no held call is left. The calls
+/// are sent once the lock is released: a call whose holder has gone drops
+/// there, which opens its slot for the next ([`AdmittedCall`]'s drop).
+fn hand_off(learned: &Learned, endpoint: &str, now: std::time::Instant) {
+    let turns: Vec<_> = {
+        let mut map = lock_learned(learned);
+        let Some(state) = map.get_mut(endpoint) else {
+            return;
+        };
+        let mut turns = Vec::new();
+        while !state.waiting.is_empty() && state.has_slot(now) {
+            let Some(waiting) = state.waiting.pop_front() else {
+                break;
+            };
+            state.in_flight += 1;
+            let call = AdmittedCall {
+                learned: Arc::clone(learned),
+                endpoint: endpoint.to_string(),
+            };
+            turns.push((waiting.admit, call));
+        }
+        turns
+    };
+    for (admit, call) in turns {
+        let _ = admit.send(call);
+    }
+}
+
 /// A call [`ProviderRateLimiter::admit`] let through: in flight until it
-/// drops.
+/// drops, when its slot goes to the call that has waited longest.
 #[derive(Debug)]
 pub struct AdmittedCall {
-    learned: Arc<Mutex<HashMap<String, LearnedConcurrency>>>,
+    learned: Learned,
     endpoint: String,
 }
 
@@ -666,12 +757,16 @@ impl Drop for AdmittedCall {
         if let Some(state) = lock_learned(&self.learned).get_mut(&self.endpoint) {
             state.in_flight = state.in_flight.saturating_sub(1);
         }
+        hand_off(&self.learned, &self.endpoint, std::time::Instant::now());
     }
 }
 
-/// A call [`ProviderRateLimiter::admit`] held back: its provider is at the
-/// calls at once it showed it takes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A call [`ProviderRateLimiter::admit`] held back, and its place in the queue.
+///
+/// Its provider is at the calls at once it showed it takes, or other calls
+/// wait before it. [`Self::admitted`] waits for its turn; dropping it leaves
+/// the queue.
+#[derive(Debug)]
 pub struct HeldCall {
     /// The provider's endpoint.
     pub endpoint: String,
@@ -679,6 +774,71 @@ pub struct HeldCall {
     pub in_flight: usize,
     /// The calls at once it takes.
     pub limit: usize,
+    turn: u64,
+    admitted: tokio::sync::oneshot::Receiver<AdmittedCall>,
+    learned: Learned,
+}
+
+impl HeldCall {
+    /// Wait for the call's turn.
+    ///
+    /// The turn is a slot that a call in flight frees, or that the learned
+    /// limit opens as it lapses. Cancel-safe: a call that stops waiting keeps
+    /// its place until it drops. A call has one turn, so this is awaited until
+    /// it returns, and not again.
+    pub async fn admitted(&mut self) -> AdmittedCall {
+        enum Woke {
+            Admitted(AdmittedCall),
+            Unanswered,
+            Lapsed,
+        }
+        loop {
+            let lapses_at = lock_learned(&self.learned)
+                .get(&self.endpoint)
+                .and_then(LearnedConcurrency::lapses_at);
+            let lapse = async move {
+                match lapses_at {
+                    Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let woke = tokio::select! {
+                admitted = &mut self.admitted => admitted.map_or(Woke::Unanswered, Woke::Admitted),
+                () = lapse => Woke::Lapsed,
+            };
+            match woke {
+                Woke::Admitted(call) => return call,
+                // Its place was dropped unanswered, which only a limiter that
+                // lost the endpoint's state does: queue again.
+                Woke::Unanswered => self.queue_again(),
+                Woke::Lapsed => hand_off(&self.learned, &self.endpoint, std::time::Instant::now()),
+            }
+        }
+    }
+
+    /// Take a new place at the end of the queue.
+    fn queue_again(&mut self) {
+        let (admit, admitted) = tokio::sync::oneshot::channel();
+        let mut map = lock_learned(&self.learned);
+        let state = map.entry(self.endpoint.clone()).or_default();
+        self.turn = state.next_turn;
+        state.next_turn += 1;
+        state.waiting.push_back(Waiting {
+            turn: self.turn,
+            admit,
+        });
+        self.admitted = admitted;
+    }
+}
+
+impl Drop for HeldCall {
+    /// Leave the queue. A slot already handed to the call is in its channel,
+    /// which drops with it and so frees the slot for the next call.
+    fn drop(&mut self) {
+        if let Some(state) = lock_learned(&self.learned).get_mut(&self.endpoint) {
+            state.waiting.retain(|waiting| waiting.turn != self.turn);
+        }
+    }
 }
 
 /// The run's own calls in flight to a provider whose rate limit says how
@@ -761,6 +921,8 @@ mod tests {
             .admit_at(endpoint, t0 + std::time::Duration::from_secs(1))
             .expect_err("two in flight is the limit");
         assert_eq!((held.in_flight, held.limit), (2, 2));
+        // It gives up, leaving the queue, so the next slot is not its.
+        drop(held);
         // Another endpoint is not held.
         let other = limiter
             .admit_at("https://api.openai.com/v1/chat/completions", t0)
@@ -786,6 +948,72 @@ mod tests {
         assert!(limiter.admit_at(endpoint, later).is_err());
         drop(only);
     }
+    /// ASYNC-12: held calls take their turns in the order they came. With a
+    /// provider that takes one call at once, five calls are held behind the
+    /// one in flight; each time a call ends, the next held call goes out, and
+    /// a call that comes meanwhile waits behind them all instead of taking
+    /// the slot.
+    #[tokio::test]
+    async fn held_calls_are_admitted_in_the_order_they_came() {
+        let limiter = ProviderRateLimiter::new(60);
+        let endpoint = "https://held-calls-in-order.invalid/v1/chat/completions";
+        let first = limiter.admit(endpoint).expect("no limit yet");
+        let refused = limiter.admit(endpoint).expect("no limit yet");
+        limiter.note_rate_limited(endpoint);
+        drop(refused);
+
+        let mut held: Vec<_> = (0..5)
+            .map(|_| limiter.admit(endpoint).expect_err("one call is in flight"))
+            .collect();
+        drop(first);
+        assert!(
+            limiter.admit(endpoint).is_err(),
+            "a call that comes now waits behind the held calls"
+        );
+
+        // Each call that ends hands its slot to the next held call, in order.
+        let now = std::time::Duration::ZERO;
+        for turn in 0..held.len() {
+            for later in &mut held[turn + 1..] {
+                assert!(
+                    tokio::time::timeout(now, later.admitted()).await.is_err(),
+                    "a later call went before call {turn}"
+                );
+            }
+            let call =
+                tokio::time::timeout(std::time::Duration::from_secs(30), held[turn].admitted())
+                    .await
+                    .expect("its turn came");
+            drop(call);
+        }
+        assert!(limiter.admit(endpoint).is_ok(), "no call waits any more");
+    }
+
+    /// ASYNC-12: a held call that gives up leaves the queue, and the slot
+    /// goes to the next one.
+    #[tokio::test]
+    async fn a_held_call_that_gives_up_leaves_the_queue() {
+        let limiter = ProviderRateLimiter::new(60);
+        let endpoint = "https://held-call-gives-up.invalid/v1/chat/completions";
+        let first = limiter.admit(endpoint).expect("no limit yet");
+        let refused = limiter.admit(endpoint).expect("no limit yet");
+        limiter.note_rate_limited(endpoint);
+        drop(refused);
+        let gives_up = limiter.admit(endpoint).expect_err("one call is in flight");
+        let mut waits = limiter.admit(endpoint).expect_err("one call is in flight");
+
+        drop(gives_up);
+        drop(first);
+        let call = tokio::time::timeout(std::time::Duration::from_secs(30), waits.admitted())
+            .await
+            .expect("the slot went to the call still waiting");
+        assert_eq!(
+            limiter.own_calls(endpoint).map(|own| own.in_flight),
+            Some(1)
+        );
+        drop(call);
+    }
+
     use tokio::join;
 
     #[tokio::test]

@@ -10,11 +10,11 @@ size = "S"
 hold = "waits on real run data: at least 20 verified first tries per tier and size bucket (decision 3203)"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-10-03
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/2026-10-02-complete-and-wire 3227 (blocked in wave 5, PK19)"
-anchors = ["crates/roko-cli/src/plan_policy.rs"]
+anchors = ["crates/roko-cli/src/plan_policy.rs::TierSizeLimits", "crates/roko-cli/src/commands/learn_sizing.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
@@ -60,3 +60,5 @@ attempts are recorded.
 - Full spec: `tmp/backlog/2026-10-02-complete-and-wire/3227-*.md`.
 
 Checked 2026-10-27: 2026-10-26: still waiting on real run volume; no sizing report has been produced or applied since 2026-10-03.
+
+2026-12-22 sweep (0fce7fe60): still waiting on its hold. The limits in TierSizeLimits::for_tier (plan_policy.rs:225-239) are unchanged (mechanical 3 files/300 words/3 steps, focused 5/350/4, integrative 10/500/6, architectural the normal policy's bounds), and no commit since 15335e2f9 records a sizing report or applies one. `roko learn sizing` is still at commands/learn_sizing.rs.

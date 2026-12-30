@@ -9,12 +9,12 @@ goal = "features"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-runtime/platforms"]
 created = 2026-09-07
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/224-platforms-and-transports.md#224 — Platforms & Output Transports"
 discovered_from = "audit:tmp/backlog/archive/224-platforms-and-transports.md#224 — Platforms & Output Transports"
-anchors = ["crates/roko-runtime/src/platforms.rs::ChatBridge", "crates/roko-runtime/src/adapters/telegram.rs", "crates/roko-runtime/src/adapters/slack.rs", "crates/roko-runtime/src/adapters/discord.rs", "crates/roko-core/src/config/platforms.rs"]
+anchors = ["crates/roko-runtime/src/platforms.rs::ChatBridge", "crates/roko-runtime/src/platforms.rs::PlatformRegistry", "crates/roko-runtime/src/adapters/telegram.rs", "crates/roko-runtime/src/adapters/slack.rs", "crates/roko-runtime/src/adapters/discord.rs", "crates/roko-core/src/config/platforms.rs"]
 links = { depends_on = [], blocks = [], related = ["spec-b3ab28"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -38,3 +38,5 @@ Re-verified 2026-09-29: still open, and the scaffolding recorded on 2026-09-28 i
 2026-10-17 (gap-7ebc4f): parked, still not wired. `crates/roko-runtime/src/lib.rs` now declares `platforms`, `adapters` and `channel_binding` behind roko-runtime's `channels` feature. The feature is off by default and also turns on roko-core's `channels`, which declares `config::platforms` and `config::channels`. Apart from rustfmt and two clippy fixes (each adapter's `platform_id` returns `&'static str`, and `PlatformCapabilities` derives `Default`), the files compiled as they were. Their tests pass with `cargo test -p roko-runtime --features channels --lib` (platforms 18, adapters 45, channel_binding 4) and `cargo test -p roko-core --features channels --lib -- config::channels config::platforms` (14). A default build still leaves them out, and nothing in serve or the CLI uses them. gap-092d24 tracks the seven other channel-layer orphans in roko-runtime (`delivery.rs`, `message_formatter.rs`, …) and roko-serve's `routes/platforms.rs`; bug-2d3249 tracks the adapters' byte-120 preview slice, which panics on multibyte text.
 
 Checked 2026-10-27: 2026-10-26 re-verify at 15335e2f9: unchanged since the 2026-10-17 note; still no PlatformRegistry caller in roko-serve or roko-cli, stub adapters unchanged.
+
+2026-12-22 sweep at 0fce7fe60: unchanged. Still stubs behind roko-runtime's and roko-core's channels feature (config::platforms at roko-core/src/config/mod.rs:33); no PlatformRegistry or ChatBridge use in roko-serve or roko-cli. c99e07aa4 (2026-12-16) deleted roko-serve's routes/platforms.rs with the other unused route groups.

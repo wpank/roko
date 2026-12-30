@@ -25,6 +25,26 @@ let server = RokoServer::new(ServerConfig {
 server.serve().await?;
 ```
 
+## Stop it
+
+A signal (SIGINT, SIGTERM, SIGHUP), `roko serve stop` or `restart`, and `--idle-exit` all stop serve
+through `AppState::shutdown` (`src/state.rs`), in one order:
+
+1. It cancels the server's token. Every plan run and gated prompt run serve holds takes a child of that
+   token (`src/routes/plans/run_control.rs`, `src/routes/run.rs`), so the cancel reaches each of them:
+   the run stops as `interrupted`, with `interrupted_runs::SERVE_STOPPED_REASON` as its reason, and its
+   checkpoint can be resumed. A run that was cancelled itself (`run_cancel`) ends `cancelled`.
+2. It waits up to `RUN_SETTLE_GRACE` (10 s) for those runs to settle: their work runs on a blocking
+   thread, which the process cannot end while it goes on. A run asked for meanwhile is refused (409).
+3. It stops the agent sidecars it supervises, and the HTTP listener drains.
+
+serve keeps its workspace lock until then. When a run has not settled within the grace, or a second
+signal comes, `roko serve` kills every process it started, marks the running plans' checkpoints
+`interrupted` and exits still holding the lock, so `roko serve stop` and `restart` (roko-cli's
+`serve_lifecycle`) see it go only once nothing of it runs. `stop` waits `--timeout` seconds (20) for the
+process to exit before it sends SIGKILL and says so (`killed`); `restart` starts the new serve only once
+the old process is gone.
+
 ## Embedded UIs
 
 roko-serve embeds two front ends at compile time, and its build script never runs npm for either:
@@ -87,6 +107,11 @@ across server restarts; stale or conflicting sequences fail before emission. The
 is persisted before best-effort Lens fanout. Modern Agent tokens require `bus_publish`, and
 all Agent credentials are bound to the `{id}` in the request path.
 
+An agent sidecar started through `POST /api/agents/{id}/start` keeps its stdout and stderr in
+`.roko/runtime/agents/<id>/` (`stdout.log`, `stderr.log`: the newest MiB of each, and the MiB
+before in `<log>.1`), where `roko agent start` keeps those of the sidecars it starts. They are
+never left in a pipe nobody reads, where the sidecar would block once it was full.
+
 ### Agents — aggregator (discovery + fan-out)
 
 | Method | Path | What |
@@ -126,7 +151,7 @@ reason and, when applicable, the endpoint that owns the data.
 | Area | Paths |
 |------|-------|
 | Subscriptions | `GET /api/subscriptions/relay/status` (subscriptions themselves are config: `[[subscriptions]]` and `.roko/subscriptions/`, loaded at start) |
-| Deployments | `GET/POST /api/deployments`, `GET/DELETE /api/deployments/{id}`, `GET /api/deployments/{id}/logs`, `POST /api/deployments/{id}/task`, `POST /api/deployments/callback` |
+| Deployments | `GET/POST /api/deployments`, `GET/DELETE /api/deployments/{id}`, `GET /api/deployments/{id}/logs`, `POST /api/deployments/{id}/task` (proxied to the worker with its task token, which serve mints at deploy and holds in memory only), `POST /api/deployments/{id}/callback` (the worker's callback token) |
 | Config | `GET/PUT /api/config`, `POST /api/config/reload` |
 | Providers | `GET /api/providers/`, `GET /api/providers/{id}/health`, `POST /api/providers/{id}/test`, `GET /api/models/`, `GET /api/models/routing/explain` |
 
@@ -242,6 +267,15 @@ curl -X POST http://localhost:6677/api/run \
        └──► aggregator ──► roko-agent-server (per agent)
                            /message, /stream, /predictions, ...
 ```
+
+Handlers run on tokio's worker threads, which serve every request, stream and MCP call, so they must not wait on
+the disk. A handler that reads or writes files does it in `routes::blocking::blocking_io` (`src/routes/blocking.rs`),
+on tokio's blocking pool; the runs, MCP (`confirm_pending`, `recall`, `run_status`), status, knowledge and plan diff
+routes do, and roko-cli's runtime runs its plan, checkpoint and effect reads on the blocking pool too. The StateHub
+writes `.roko/events.jsonl` on a thread of its own, so a publish never waits for the file or its lock either.
+
+`/ws` and `/api/events` hand a new client the retained backlog and then live events from one point of their bus, so
+an event published while the backlog is being sent arrives once, after it.
 
 ## Tests
 

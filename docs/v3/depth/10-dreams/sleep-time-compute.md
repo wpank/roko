@@ -3,9 +3,11 @@
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/sleep-time-compute.md`
 > Canonical source: v1 `docs/archive/v1/10-dreams/12-sleep-time-compute.md`
 > Implementation: `crates/roko-dreams/src/runner.rs`, `crates/roko-learn/src/cascade_router.rs`
-> Status: **Wired** -- DreamRunner budget fraction, CascadeRouter model selection per
-> phase, and Sleepwalker interrupt detection are live; pre-computed summaries
-> remain target design
+> Status: **Partial** -- the DreamRunner budget is live. The per-phase split of section 2
+> has no code: its tracker (`phase2/sleep_time.rs`) charged each phase a made-up cost per
+> entry, no cycle was ever given one, and it was deleted (gap-fadf83). Sleepwalker mode and
+> pre-computed summaries remain target design (their type shells had no caller and were
+> deleted, ORPH-02)
 
 ---
 

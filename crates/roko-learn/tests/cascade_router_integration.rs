@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use rand::RngCore;
@@ -27,20 +27,11 @@ use roko_core::tool::{
 use roko_learn::cascade_router::{CascadeRouter, CascadeStage};
 use roko_learn::model_router::RoutingContext;
 use tempfile::TempDir;
-use tokio::time::sleep;
 
 const SEED: u64 = 34_034;
 const CHEAP_SLUG: &str = "claude-haiku-4-5";
 const EXPENSIVE_SLUG: &str = "claude-opus-4-6";
 const TURN_COUNT: usize = 60;
-
-fn scaled_test_timeout_ms(ms: u64) -> u64 {
-    if std::env::var("CI").is_ok_and(|value| value == "true") {
-        ms.saturating_mul(10)
-    } else {
-        ms
-    }
-}
 
 #[derive(Clone, Copy)]
 struct MockBackendProfile {
@@ -253,11 +244,17 @@ async fn cascade_prefers_the_cheap_backend_after_confidence_learning() {
     let path = tmp.path().join("cascade-router.json");
     std::fs::write(&path, "{\"stale\":true}")
         .unwrap_or_else(|err| panic!("seed stale cascade file: {err}"));
+    // Dated an hour back, the seed is older than the router's rewrite on any
+    // file system, however coarse its timestamps, with no wait for the clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3600)))
+        .unwrap_or_else(|err| panic!("date the seed file: {err}"));
     let modified_before = std::fs::metadata(&path)
         .unwrap_or_else(|err| panic!("seed file metadata: {err}"))
         .modified()
         .unwrap_or_else(|err| panic!("seed file modified time: {err}"));
-    sleep(Duration::from_millis(scaled_test_timeout_ms(20))).await;
 
     let harness = DispatchHarness::new([
         MockBackendProfile {
@@ -323,7 +320,12 @@ async fn cascade_prefers_the_cheap_backend_after_confidence_learning() {
         .modified()
         .unwrap_or_else(|err| panic!("saved file modified time: {err}"));
     assert!(modified_after > modified_before);
-    assert!(!path.with_extension("json.tmp").exists());
+    let staging: Vec<String> = std::fs::read_dir(path.parent().expect("the state's directory"))
+        .unwrap_or_else(|err| panic!("read the state's directory: {err}"))
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    assert!(staging.is_empty(), "staging files left: {staging:?}");
 
     let persisted: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&path).unwrap_or_else(|err| panic!("read cascade state: {err}")),

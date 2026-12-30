@@ -1256,7 +1256,7 @@ pub fn resolve_plugin_tool_catalog(
             registry_sandbox.allowed_paths = effective_sandbox.allowed_paths;
         }
         registry_sandbox.network_access = effective_sandbox.network;
-        registry.register_plugin(plugin_name, definitions, registry_sandbox);
+        registry.register_plugin(plugin_name, definitions, registry_sandbox)?;
     }
 
     let plugin_tools = registry

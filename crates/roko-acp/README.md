@@ -37,7 +37,12 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 - `run_workflow_pipeline` (`src/runner.rs`) drives `PipelineState` (`src/pipeline.rs`), a state machine with no side
   effects. `WorkflowTemplate` picks the phases: `Express`, `Standard` or `Full`. The check phase runs the
   workspace's required `[[gates.rungs]]`, the checks `roko run` makes its task's verify steps; a Cargo workspace that
-  declares none gets roko-gate's compile, test and clippy gates, and any other workspace no check.
+  declares none gets roko-gate's compile, test and clippy gates, and any other workspace no check. Each agent phase
+  runs the Claude CLI under its role's contract, built by roko-agent's `ClaudeCliAdapter` as every Claude CLI agent
+  is, so the role's tool denials and the MCP hook reach it (bug-1295b1): the session model's Claude CLI when its
+  provider names a command, else `claude` from `PATH`. What each phase's CLI reports spending counts on the
+  prompt's spend guard as the phase ends, so the prompt's cost row and the session's spend hold the pipeline's
+  total; `/express` and `/full` write their pipeline's cost row too (gap-9580c8).
 - `acp_builtin_tools` (`src/builtin_tools.rs`): the session's tools: roko-std's `read_file`, `write_file`,
   `edit_file`, `glob`, `grep`, `bash`, `ls` and `web_fetch`, run by roko-std's handlers, and ACP's own `retrieve`.
   `AcpBuiltinToolHandler` (`src/bridge_events/tools.rs`) adds what an editor needs: its approval before a tool that

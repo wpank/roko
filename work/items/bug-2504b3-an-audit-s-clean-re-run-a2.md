@@ -9,11 +9,12 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/audit"]
 created = 2026-10-19
-updated = 2026-10-19
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-f30b8e golden-path rerun, live runs 1-2 (2026-10-19)"
 discovered_from = "gap-f30b8e"
-anchors = ["crates/roko-cli/src/audit/rerun.rs::rerun", "crates/roko-gate/src/production_service.rs::run_canonical_pipeline", "crates/roko-cli/src/audit/worker.rs"]
+anchors = ["crates/roko-cli/src/audit/rerun.rs::rerun", "crates/roko-cli/src/audit/rerun.rs::service_run", "crates/roko-gate/src/production_service.rs::run_canonical_pipeline", "crates/roko-gate/src/production_service.rs::build_signal", "crates/roko-cli/src/audit/worker.rs"]
 links = { depends_on = [], blocks = [], related = ["gap-f30b8e", "find-fc5cdd", "gap-618548"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -77,3 +78,5 @@ draws. It also opens a fix proposal (`inc-….task.toml`) for a task that has no
 - The same runs show the audit's B1 author and B3 judge on `claude-haiku-4-5` through the Claude CLI, which the
   golden-path harness fences; both ended in errors (`b1.error`, `b3.reason = judge error`). That is the harness's
   fence, not this bug.
+
+2026-12-22 sweep: still true at 0fce7fe60. Neither fix in the Plan exists: A2's canonical rungs are not scoped to the changed crates, and a failure is not compared against the attempt's base. changed_files reaches ProductionGateService only as a complexity proxy (production_service.rs:180-182). The drift commits on audit/worker.rs (8215076a9 layout paths, ca111eb0c dispatch moves) are unrelated.

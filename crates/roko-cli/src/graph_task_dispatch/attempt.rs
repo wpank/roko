@@ -1603,8 +1603,10 @@ fn attempt_cost(dispatch: Option<&crate::dispatch::AgentResultDispatch>) -> Atte
 /// §4.4, backlog 2115). A CLI agent that priced each model of its session at
 /// that snapshot itself (backlog 6105) knows better than one rate for all of
 /// its tokens: its figures stand, and a model the snapshot does not list
-/// leaves the attempt's cost unknown (S04 §4.8). Otherwise the attempt's
-/// tokens are priced at the served model's row ([`snapshot_price`]).
+/// leaves the attempt's API-equivalent figures unknown (S04 §4.8). Where its
+/// usage came from stays what it was, the CLI's own report: only the
+/// snapshot's price is missing (bug-c67afc). Otherwise the attempt's tokens
+/// are priced at the served model's row ([`snapshot_price`]).
 fn price_at_snapshot(
     verdict: &mut AttemptVerdictRecord,
     dispatch: Option<&crate::dispatch::AgentResultDispatch>,
@@ -1617,16 +1619,10 @@ fn price_at_snapshot(
         .and_then(|dispatch| dispatch.result.usage_obs.as_ref())
         .filter(|observation| observation.price_snapshot_id.as_deref() == Some(snapshot.id()));
     let priced = match agent_priced {
-        Some(observation) => match observation.api_equiv_usd {
-            Some(api_equiv_usd) => Some(PricedUsage {
-                api_equiv_usd,
-                without_cache_usd: observation.without_cache_usd.unwrap_or(api_equiv_usd),
-            }),
-            None => {
-                verdict.cost.source = CostSource::Unknown;
-                None
-            }
-        },
+        Some(observation) => observation.api_equiv_usd.map(|api_equiv_usd| PricedUsage {
+            api_equiv_usd,
+            without_cache_usd: observation.without_cache_usd.unwrap_or(api_equiv_usd),
+        }),
         None => snapshot_price(snapshot, &verdict.usage, &verdict.executed),
     };
     if let Some(priced) = priced {
@@ -2687,7 +2683,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-v1","model":"claude-sonnet-4-
         let temp = tempdir().expect("tempdir");
         // A provider that starts its answer and then never sends a byte.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the provider");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("its address"));
+        let base_url = crate::graph_task_dispatch::tests::stand_in_base_url(&listener);
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for _ in 0..4 {
@@ -3301,7 +3297,8 @@ printf '%s\n' '{{"type":"result","session_id":"sess-m","model":"{main}","total_c
     /// backlog 6105: a Claude CLI session's models are priced one by one at
     /// the run's snapshot, so a background model's tokens are not priced at
     /// the main model's rate. A model the snapshot does not list leaves the
-    /// attempt's cost unknown, while the CLI's own figure stays the vendor's.
+    /// attempt's API-equivalent cost unknown, while the CLI's own figure
+    /// stays the vendor's, and its usage the CLI's (bug-c67afc).
     #[tokio::test]
     async fn a_cli_session_is_priced_model_by_model() {
         // claude-sonnet-5 at the named snapshot's rates, cache writes at the
@@ -3351,18 +3348,79 @@ printf '%s\n' '{{"type":"result","session_id":"sess-m","model":"{main}","total_c
                 }
                 None => {
                     assert!(cost["api_equiv_usd"].is_null(), "{main}: {cost}");
-                    assert_eq!(cost["source"], "unknown", "{main}: {cost}");
+                    assert_eq!(cost["source"], "cli_usage", "{main}: {cost}");
                 }
             }
         }
     }
 
-    /// backlog 2109: a cost row says whether roko could price the call. A
-    /// model with no price writes `priced: false`, its $0 an unknown cost;
-    /// one priced at 0/0 is free, and writes `priced: true`.
+    /// bug-c67afc: a Claude CLI session on a model the run's price snapshot
+    /// does not list keeps the source of its usage, the CLI's own report:
+    /// only its API-equivalent figures are unknown. Its cost row says
+    /// `cli_usage` and is priced, at the CLI's own figure.
     #[tokio::test]
-    async fn cost_rows_mark_unpriced_calls() {
-        for (prices, priced) in [(None, false), (Some(0.0), true)] {
+    async fn cli_attempt_on_an_unlisted_model_keeps_its_cost_source() {
+        let temp = tempdir().expect("tempdir");
+        let prices = temp.path().join("config/prices");
+        std::fs::create_dir_all(&prices).expect("prices dir");
+        // This snapshot has no row for claude-sonnet-4-6.
+        std::fs::write(
+            prices.join("2026-09-28.toml"),
+            include_str!("../../../../config/prices/2026-09-28.toml"),
+        )
+        .expect("write the snapshot");
+        let roko = temp.path().join(".roko");
+        let feedback = GraphFeedbackContext {
+            runs_dir: Some(roko.join("runs")),
+            costs_path: Some(roko.join("learn/costs.jsonl")),
+            ..GraphFeedbackContext::default()
+        };
+        let configure = |config: &mut RokoConfig| {
+            no_auto_fix(config);
+            config.pricing.snapshot = "prices-2026-09-28".to_string();
+        };
+        let script = session_provider("claude-sonnet-4-6");
+        let (dispatcher, mut task) =
+            make_test_dispatcher(&temp, &script, configure, feedback).await;
+        task.verify = vec![verify_step("structural", "true")];
+        let ctx = CellContext::new().with_run_id(RUN.to_string());
+        dispatcher
+            .dispatch(&make_spec(&task), Vec::new(), &ctx)
+            .await
+            .expect("the verified attempt passes");
+        drop(dispatcher);
+
+        let attempts = jsonl_rows(&roko.join("runs").join(RUN).join("attempts.jsonl"), 2).await;
+        let cost = &attempts[1]["cost"];
+        assert_eq!(cost["source"], "cli_usage", "{cost}");
+        assert_eq!(cost["vendor_usd"], 0.16, "{cost}");
+        assert!(cost["api_equiv_usd"].is_null(), "{cost}");
+        let costs = jsonl_rows(&roko.join("learn/costs.jsonl"), 1).await;
+        let row = &costs[0];
+        assert_eq!(row["cost_source"], "cli_usage", "{row}");
+        assert_eq!(row["priced"], true, "{row}");
+        let cost_usd = row["cost_usd"].as_f64().expect("cost_usd");
+        assert!((cost_usd - 0.16).abs() < 1e-6, "{row}");
+        assert!(row.get("priced_as").is_none(), "{row}");
+    }
+
+    /// SL-02: a call on a model with no price is counted at the rates of the
+    /// priciest model the price snapshot knows, Fable's, and its cost row says
+    /// so (`priced_as`): an estimate, which counts, so every cap binds on it.
+    /// A model priced at 0/0 is free, and its row says nothing more.
+    #[tokio::test]
+    async fn cost_rows_count_a_model_with_no_price_at_the_fallback_rate() {
+        let fable = roko_core::pricing_snapshot::PriceSnapshot::builtin()
+            .expect("the built-in snapshot")
+            .row("claude-fable-5-1")
+            .map(|row| (row.input, row.output))
+            .expect("Fable's row");
+        // Each `final_turn` reports 12 input and 3 output tokens.
+        let estimate = (12.0 * fable.0 + 3.0 * fable.1) / 1e6;
+        for (prices, cost_usd, priced_as) in [
+            (None, estimate, Some("claude-fable-5-1")),
+            (Some(0.0), 0.0, None),
+        ] {
             let temp = tempdir().expect("tempdir");
             let roko = temp.path().join(".roko");
             let answers = vec![final_turn("done"), final_turn("done")];
@@ -3384,15 +3442,25 @@ printf '%s\n' '{{"type":"result","session_id":"sess-m","model":"{main}","total_c
                 verify: vec![verify_step("structural", "true")],
                 ..make_task_def("focused")
             };
+            let spec = make_spec(&task);
             dispatcher
-                .dispatch(&make_spec(&task), Vec::new(), &CellContext::new())
+                .dispatch(&spec, Vec::new(), &CellContext::new())
                 .await
                 .expect("the verified attempt passes");
+            let spent = dispatcher.plan_budget_snapshot(&spec.plan_id).spent_usd;
             drop(dispatcher);
 
             let costs = jsonl_rows(&roko.join("learn/costs.jsonl"), 1).await;
-            assert_eq!(costs[0]["priced"], priced, "{prices:?}: {}", costs[0]);
-            assert_eq!(costs[0]["cost_usd"], 0.0, "{prices:?}: {}", costs[0]);
+            let row = &costs[0];
+            assert_eq!(row["priced"], true, "{prices:?}: {row}");
+            let counted = row["cost_usd"].as_f64().expect("cost_usd");
+            assert!((counted - cost_usd).abs() < 1e-7, "{prices:?}: {row}");
+            assert!(
+                (spent - counted).abs() < 1e-7,
+                "the plan counts it: {spent}"
+            );
+            assert_eq!(row["priced_as"].as_str(), priced_as, "{prices:?}: {row}");
+            assert!(row["api_equiv_usd"].is_null(), "{prices:?}: {row}");
         }
     }
 

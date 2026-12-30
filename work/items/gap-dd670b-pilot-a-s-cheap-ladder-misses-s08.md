@@ -9,9 +9,9 @@ goal = "proof"
 size = "M"
 subsystem = ["benchmarks/viabilitybench/families"]
 created = 2026-10-19
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-c33709 worker (claude-agent), 2026-10-19: Pilot A's G0 page, benchmarks/viabilitybench/reports/pilot_a/go-no-go.md"
 discovered_from = "gap-c33709"
 anchors = ["benchmarks/viabilitybench/families/f1_pyconv/ladder.toml", "benchmarks/viabilitybench/families/f4_kvtool/ladder.toml", "benchmarks/viabilitybench/reports/pilot_a/go-no-go.md"]
@@ -188,3 +188,5 @@ still a fail at 0.50.** The item stays open. Its next step is gap-0ff34c.
   passing: not yet.
 
 Checked 2026-10-27: 2026-10-26 sweep: no change since the 2026-10-19 Progress note. Still blocked on gap-0ff34c (open).
+
+2026-12-22 sweep at 0fce7fe60: no change since the 2026-10-19 re-run. Both G0 pages (pilot_a_recal, pilot_b) still fail ladder_cheap_l1 at 0.50, and gap-0ff34c is still open.

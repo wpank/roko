@@ -9,12 +9,12 @@ goal = "cybernetic"
 size = "M"
 subsystem = ["roko-learn/loop_audit"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-6f31c3"
 discovered_from = "gap-6f31c3 (worker, 2026-10-16): L-sec reads empty state on a fresh workspace's first run"
-anchors = ["crates/roko-learn/src/loop_audit/mod.rs::loop_evidence", "crates/roko-learn/src/loop_audit/state.rs::Auditor::rule", "crates/roko-learn/src/loop_audit/census.rs::Tally"]
+anchors = ["crates/roko-learn/src/loop_audit/mod.rs::loop_evidence", "crates/roko-learn/src/loop_audit/state.rs::Auditor::rule", "crates/roko-learn/src/loop_audit/state.rs::LoopEvidence", "crates/roko-learn/src/loop_audit/census.rs::Tally"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["gap-6f31c3", "spec-7a71d6", "spec-c6e21b"], supersedes = [], duplicate_of = "" }
 

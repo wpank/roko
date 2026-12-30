@@ -39,6 +39,28 @@ use super::routing::AcpCascadeSelection;
 /// Maximum assistant response bytes stored in one history turn.
 pub(crate) const MAX_HISTORY_ASSISTANT_BYTES: usize = 10_240;
 
+/// When a dispatch started, on both clocks its learning records need: the
+/// wall clock its episode starts at, and the monotonic one its duration is
+/// measured on (bug-232a67). An episode built at its end with
+/// `Episode::new` would start and complete at one instant.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DispatchStart {
+    /// The wall clock as the dispatch started.
+    pub(crate) at: chrono::DateTime<chrono::Utc>,
+    /// The monotonic clock as the dispatch started.
+    pub(crate) clock: Instant,
+}
+
+impl DispatchStart {
+    /// Both clocks, read now.
+    pub(crate) fn now() -> Self {
+        Self {
+            at: chrono::Utc::now(),
+            clock: Instant::now(),
+        }
+    }
+}
+
 pub(crate) fn pricing_table() -> &'static CostTable {
     static TABLE: OnceLock<CostTable> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -90,7 +112,7 @@ pub(crate) async fn append_acp_episode(
     prompt_text: &str,
     workflow_config: &str,
     is_pipeline_dispatch: bool,
-    dispatch_started: Instant,
+    dispatch_started: DispatchStart,
     stream_result: Option<&StreamResult>,
     task_error: Option<&str>,
     stream_error: Option<&str>,
@@ -102,7 +124,8 @@ pub(crate) async fn append_acp_episode(
     cascade_selection: Option<&AcpCascadeSelection>,
 ) {
     let resolved = resolve_model(roko_config, model_key);
-    let elapsed = dispatch_started.elapsed();
+    let elapsed = dispatch_started.clock.elapsed();
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let input_hash = ContentHash::of(prompt_text.as_bytes()).to_hex();
     let output_source = stream_result
         .map(|sr| sr.assistant_text.as_str())
@@ -131,10 +154,11 @@ pub(crate) async fn append_acp_episode(
     episode.input_signal_hash = input_hash;
     episode.output_signal_hash = output_hash;
     episode.episode_id = episode.id.clone();
-    episode.duration_secs = elapsed.as_secs_f64();
+    // The episode starts as the dispatch did and lasts what it lasted.
+    episode.set_timing(dispatch_started.at, elapsed_ms);
     let stream_usage = stream_result.and_then(|sr| sr.usage.as_ref());
     let mut usage = EpUsage {
-        wall_ms: elapsed.as_millis() as u64,
+        wall_ms: elapsed_ms,
         ..EpUsage::default()
     };
     if let Some(provider_usage) = stream_usage {
@@ -403,8 +427,15 @@ pub(crate) fn maybe_spawn_dream_consolidation(
     // and carry no reactor context to yield from.
     let handle = tokio::spawn(async move {
         let mut runner = roko_dreams::DreamRunner::new(workdir, dream_config);
-        if let Err(err) = runner.consolidate_async().await {
-            warn!(?err, "background dream consolidation failed");
+        // The session's episodes since the last dream started it.
+        let trigger = roko_dreams::DreamTrigger::EpisodeCount;
+        match runner.consolidate_async(trigger).await {
+            Ok(_) => {}
+            // The day's spend ceiling skipped it, quietly (gap-48fca4).
+            Err(err) if err.is::<roko_dreams::DreamSkipped>() => {
+                tracing::debug!(%err, "background dream consolidation skipped");
+            }
+            Err(err) => warn!(?err, "background dream consolidation failed"),
         }
         // The dream is over, failed or not: free its slot.
         drop(slot);
@@ -462,6 +493,62 @@ pub(crate) fn acp_efficiency_event(
         outcome,
         timestamp: chrono::Utc::now().to_rfc3339(),
         ..AgentEfficiencyEvent::default()
+    }
+}
+
+/// Whether `event`'s cost is known: its call used no tokens, or ACP's
+/// pricing table has a row for its model. Otherwise its $0 is an unknown
+/// cost (bug-6e4288).
+pub(crate) fn acp_cost_is_priced(event: &AgentEfficiencyEvent) -> bool {
+    let (input, output, cached) = (
+        event.input_tokens,
+        event.output_tokens,
+        event.cache_read_tokens,
+    );
+    input + output + cached == 0
+        || calculate_cost_for_model_slug(&event.model, input, output, cached).is_some()
+}
+
+/// Append a prompt's cost row, from its efficiency event, to
+/// `.roko/learn/costs.jsonl`, where the daily ceiling and `roko status`
+/// read spend (bug-219ca7), and wait for the write. A failure is logged and
+/// swallowed.
+pub(crate) async fn append_acp_cost_row(
+    workdir: &Path,
+    session_id: &str,
+    event: &AgentEfficiencyEvent,
+    priced: bool,
+) {
+    let record = roko_learn::costs_db::CostRecord {
+        timestamp: event.timestamp.clone(),
+        model: event.model.clone(),
+        provider: event.backend.clone(),
+        role: "acp".to_string(),
+        plan_id: String::new(),
+        task_id: String::new(),
+        complexity_band: "standard".to_string(),
+        input_tokens: event.input_tokens,
+        output_tokens: event.output_tokens,
+        cached_tokens: event.cache_read_tokens,
+        cost_usd: event.cost_usd,
+        duration_ms: event.duration_ms,
+        success: event.outcome == "success",
+        session_id: session_id.to_string(),
+        cost_source: roko_learn::telemetry::CostSource::Unknown,
+        priced: Some(priced),
+        api_equiv_usd: None,
+        price_snapshot_id: None,
+        priced_as: None,
+    };
+    let costs = roko_learn::costs_log::CostsLog::at(
+        roko_core::layout::RokoLayout::for_project(workdir).costs_path(),
+    );
+    if let Err(error) = costs.append(&record).await {
+        tracing::warn!(
+            path = %costs.path().display(),
+            %error,
+            "an ACP prompt's cost row was not written"
+        );
     }
 }
 
@@ -643,12 +730,7 @@ pub(crate) fn truncate_assistant_history(text: &str) -> String {
 
 /// Maps a knowledge tier to its human-readable label.
 pub(crate) fn knowledge_tier_label(tier: KnowledgeTier) -> &'static str {
-    match tier {
-        KnowledgeTier::Transient => "transient",
-        KnowledgeTier::Working => "working",
-        KnowledgeTier::Consolidated => "consolidated",
-        KnowledgeTier::Persistent => "persistent",
-    }
+    tier.as_str()
 }
 
 pub(crate) fn score_to_confidence(score: f64) -> f64 {

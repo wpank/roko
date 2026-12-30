@@ -239,6 +239,9 @@ pub enum SidecarDispatchError {
     NotConfigured,
     /// Dispatch failed after reaching a configured backend.
     DispatchFailed(String),
+    /// The workspace's daily spend ceiling admits no further turn
+    /// ([`crate::spend::SidecarSpend`]): the reason, before any model call.
+    SpendCeiling(String),
 }
 
 impl std::fmt::Display for SidecarDispatchError {
@@ -246,6 +249,7 @@ impl std::fmt::Display for SidecarDispatchError {
         match self {
             Self::NotConfigured => f.write_str("no configured dispatcher"),
             Self::DispatchFailed(reason) => write!(f, "dispatch failed: {reason}"),
+            Self::SpendCeiling(reason) => f.write_str(reason),
         }
     }
 }
@@ -766,6 +770,10 @@ pub struct AgentSidecarState {
     #[allow(dead_code)]
     llm_backend: Option<Arc<dyn LlmBackend>>,
     message_dispatcher: Option<Arc<dyn DispatchLike>>,
+    /// What holds the dispatcher's turns to the workspace's daily spend
+    /// ceiling and counts them ([`Self::with_spend`]); `None` holds and
+    /// counts nothing.
+    spend: Option<crate::spend::SidecarSpend>,
     knowledge_store: Option<Arc<KnowledgeStore>>,
     dispatch_profile: DispatchProfile,
     predictions: Mutex<Vec<AgentPrediction>>,
@@ -809,6 +817,7 @@ impl AgentSidecarState {
             chain_client,
             llm_backend,
             message_dispatcher,
+            spend: None,
             knowledge_store,
             dispatch_profile: DispatchProfile::default(),
             predictions: Mutex::new(Vec::new()),
@@ -868,10 +877,20 @@ impl AgentSidecarState {
         self.llm_backend.as_ref()
     }
 
-    /// Borrow the configured message dispatcher, if one is attached.
+    /// The configured message dispatcher, if one is attached, held to the
+    /// sidecar's spend ceiling when it has one ([`Self::with_spend`]): every
+    /// message path dispatches through this.
     #[must_use]
     pub fn message_dispatcher(&self) -> Option<Arc<dyn DispatchLike>> {
-        self.message_dispatcher.as_ref().map(Arc::clone)
+        let dispatcher = self.message_dispatcher.as_ref().map(Arc::clone)?;
+        Some(match &self.spend {
+            Some(spend) => Arc::new(crate::spend::SpendHeldDispatcher {
+                inner: dispatcher,
+                spend: spend.clone(),
+                agent_id: self.agent_id.clone(),
+            }),
+            None => dispatcher,
+        })
     }
 
     /// Dispatch one non-streaming prompt through the configured message seam.
@@ -899,6 +918,14 @@ impl AgentSidecarState {
     #[must_use]
     pub fn with_message_dispatcher(mut self, dispatcher: Arc<dyn DispatchLike>) -> Self {
         self.message_dispatcher = Some(dispatcher);
+        self
+    }
+
+    /// Hold every turn the dispatcher serves to `spend`'s daily ceiling, and
+    /// write each turn's cost row (gap-48fca4).
+    #[must_use]
+    pub fn with_spend(mut self, spend: crate::spend::SidecarSpend) -> Self {
+        self.spend = Some(spend);
         self
     }
 

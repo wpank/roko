@@ -30,8 +30,10 @@ feature.
   emotional congruence) for memory retrieval.
 - `TierThresholds` (`src/phase2_stubs.rs`): the routing tier thresholds an affect state adjusts.
 - `policy::DaimonPolicy` (`src/policy.rs`): the affect policy adapter roko-serve's service factory builds.
-- `goals`, `life_review` and `somatic_ta` (`src/goals.rs`, `src/life_review.rs`, `src/somatic_ta.rs`): emergent goal
-  structures, narrative-arc classification of an affect history, and a somatic bias for oracle predictions.
+- `goals` and `life_review` (`src/goals.rs`, `src/life_review.rs`): emergent goal structures and narrative-arc
+  classification of an affect history.
+- `somatic_ta` (`src/somatic_ta.rs`, behind the `cross-cut-functors` feature): somatic retrieval, a somatic bias for
+  oracle predictions, IIT Phi and synergy detection, for roko-compose's daimon functor.
 
 ## Invariants and files
 
@@ -47,12 +49,14 @@ Files: `.roko/daimon/affect.json`, read and written by a plan run with `[daimon]
 
 ## Cargo features
 
-None.
+- `cross-cut-functors` (off by default; parked, decision 9201): compiles `somatic_ta`. Only roko-compose's daimon
+  functor uses it, so roko-compose's own `cross-cut-functors` feature turns this one on (9223).
 
 ## Testing
 
 ```bash
 cargo test -p roko-daimon
+cargo test -p roko-daimon --features cross-cut-functors   # somatic_ta's tests too
 cargo test -p roko-daimon --test pe09_regression
 cargo test -p roko-cli --lib default_config_builds_no_daimon_state   # affect stays off on a default plan run
 ```

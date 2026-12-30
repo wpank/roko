@@ -9,11 +9,12 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/review"]
 created = 2026-10-20
-updated = 2026-10-20
-last_verified = 2026-10-20
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "round-v7-roko-ladder#binary-outputs"
 discovered_from = "agent:roko-ladder (round v7 binary-outputs test, roko c25301eef; split from gap-0a126f)"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt_workspace.rs::await_review"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt_workspace.rs::await_review", "crates/roko-cli/src/orchestrator/worktree/acceptance.rs::attempt_review_diff"]
 links = { depends_on = ["bug-ba0c40"], blocks = [], related = ["gap-0a126f"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -56,3 +57,5 @@ in `[[verify]]`.
 
 - Waits for bug-ba0c40 (claimed by work-batch 1602), which is changing `attempt_workspace.rs` and `acceptance.rs`.
 - Split from gap-0a126f, which covers the run diff route.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. await_review (crates/roko-cli/src/graph_task_dispatch/attempt_workspace.rs:746) writes a hold JSON with base, numstat and patch only (lines 765-779). Its dependency bug-ba0c40 is done, so nothing blocks it. The run diff route's size logic to reuse is in crates/roko-serve/src/routes/run_result.rs around line 391-439.

@@ -10,8 +10,6 @@ use globset::Glob;
 use roko_core::project::Language;
 use roko_primitives::hdc::HdcVector;
 
-use crate::episode_logger::Episode;
-
 /// Stable identifier for a heuristic record.
 pub type HeuristicId = String;
 
@@ -335,32 +333,6 @@ impl Claim {
             calibration: Calibration::default(),
         }
     }
-}
-
-/// Calibrator that scores a heuristic against a completed episode.
-///
-/// The return value is intentionally rich enough to preserve refinement and
-/// generalization as new heuristic records rather than in-place mutation.
-pub trait Calibrator {
-    /// Score a heuristic using an episode as evidence.
-    fn score(&self, heuristic: &Heuristic, episode: &Episode) -> Verdict;
-}
-
-/// Outcome of calibrating a heuristic against an episode.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub enum Verdict {
-    /// The heuristic's prediction held.
-    Confirmed,
-    /// The heuristic's prediction failed.
-    Violated,
-    /// The episode did not exercise the heuristic.
-    Irrelevant,
-    /// Replace the heuristic with a narrower variant.
-    Refined(Heuristic),
-    /// Replace the heuristic with a broader variant.
-    Generalized(Heuristic),
-    /// Retire the heuristic from the hot path.
-    Refuted,
 }
 
 /// A cluster of heuristics that tends to co-occur in successful episodes.

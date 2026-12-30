@@ -9,8 +9,9 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-agent/safety"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-78cf31 fix (98fb1ac61, 2026-10-27): an edit of an existing file now needs a read of that same file"
 discovered_from = "gap-78cf31"
 anchors = ["crates/roko-agent/src/safety/contract.rs::check_read_before_edit"]
@@ -57,3 +58,5 @@ audit for `RequireToolBeforeEdit` refusals of files the same run wrote first).
 ## Notes
 
 - Raised while fixing gap-78cf31 (branch `work/gap-78cf31`). Related: q-2f780c, gap-2e455d.
+
+2026-12-22 sweep: still undecided at 0fce7fe60, and the rule is still strict. The contract.rs changes since 98fb1ac61 (f5ef05b24, 68a058f16, 534e76fd8) concern role tool policy, not read-before-edit.

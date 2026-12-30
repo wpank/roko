@@ -24,7 +24,7 @@ pub const DESCRIPTION: &str = "Replace an exact string in a file with a new stri
 /// Build the [`ToolDef`] for `edit_file`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Write,

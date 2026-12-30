@@ -9,11 +9,12 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-10-08
-updated = 2026-10-26
-last_verified = 2026-10-08
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "stash-triage-2026-10-08 (roko-worktree-archive/2026-10-08-stash-triage/TRIAGE.md)"
 discovered_from = "stash triage side finding"
-anchors = ["crates/roko-core/src/config/schema.rs::ResourcesConfig"]
+anchors = ["crates/roko-core/src/config/schema.rs::ResourcesConfig", "roko.toml:561"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -60,3 +61,5 @@ and its documentation. Wiring it is preferable; removal needs a config migration
   - Nothing removes them. The kill matrix (`tmp/hermes-roko-v7/roko-recovery/`) leaves one per start-over.
   - Wiring `worktree_max_age_secs` would clear them, once gap-36f3fb saves their edits as a patch.
   - bug-f6d1a3 (p3) tracks the other crash leftovers.
+
+2026-12-22 sweep: still true at 0fce7fe60. f745cea90 (2026-12-10) removed the other unread [resources] cleanup keys and kept worktree_max_age_secs for this item. Its REMOVED_CONFIG_KEYS list (crates/roko-core/src/config/loader.rs:1504) now makes the removal option safe without a migration: an old roko.toml that sets a listed key still loads, with a "was removed" warning.

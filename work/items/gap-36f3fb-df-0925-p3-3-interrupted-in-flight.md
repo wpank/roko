@@ -8,16 +8,16 @@ severity = "p2"
 goal = "core"
 subsystem = ["roko-graph/checkpoint"]
 created = 2026-09-25
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/dogfood/2026-09-25-portal-programme-run.md#P3-3. In-flight work is orphaned"
 discovered_from = "audit:tmp/dogfood/2026-09-25-portal-programme-run.md#P3-3. In-flight work is orphaned"
-anchors = ["crates/roko-graph/src/replay.rs::ActivityRecorder::record", "crates/roko-graph/src/engine.rs::reconcile_running_status", "crates/roko-cli/src/graph_checkpoint.rs::WORKSPACE_ATTEMPT_EXTENSION", "crates/roko-cli/src/graph_execution/workspaces.rs::reconcile", "crates/roko-cli/src/graph_execution/plan_runner.rs::terminate_in_flight_agents"]
+anchors = ["crates/roko-graph/src/replay.rs::ActivityRecorder::record", "crates/roko-graph/src/engine.rs::reconcile_running_status", "crates/roko-cli/src/graph_checkpoint.rs::WORKSPACE_ATTEMPT_EXTENSION", "crates/roko-cli/src/graph_checkpoint/prepared.rs", "crates/roko-cli/src/graph_checkpoint/abandoned.rs", "crates/roko-cli/src/graph_execution/workspaces.rs::reconcile", "crates/roko-cli/src/graph_execution/plan_runner.rs::terminate_in_flight_agents"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rq 'WORKSPACE_ATTEMPT_EXTENSION' crates/roko-cli/src/graph_execution/ && cargo test -p roko-cli --lib interrupted_attempt_is_recorded_and_reconciled_on_resume"
+command = "grep -rqw 'fn interrupted_attempt_is_recorded_and_reconciled_on_resume' crates/roko-cli/src && grep -rq 'WORKSPACE_ATTEMPT_EXTENSION' crates/roko-cli/src/graph_execution/ crates/roko-cli/src/graph_task_dispatch/ && cargo test -p roko-cli --lib interrupted_attempt_is_recorded_and_reconciled_on_resume"
 +++
 A task that wrote files but had not reached the Ok arm leaves on-disk changes with no activity record, so workspace and checkpoint diverge on interrupt.
 
@@ -65,3 +65,5 @@ Checked statically on 2026-09-29 at d9e79e9d8: still true. Activity records are 
   - When a kill in flight makes the run unresumable at all, that's bug-b7f6a8 (p1).
 
 Checked 2026-10-27: 2026-10-26: unchanged since the item's 2026-10-01/10-15 notes - recording exists and is committed, reconciliation (patch + reset to base) does not exist yet.
+
+2026-12-22 sweep: unchanged in substance at 0fce7fe60. 1c6d50f1e split graph_checkpoint.rs into child modules: the extension constants stay in graph_checkpoint.rs (WORKSPACE_ATTEMPT_EXTENSION :135, INTERRUPTED_ATTEMPT_EXTENSION :171), the interrupted-attempt recording is in graph_checkpoint/prepared.rs and the abandoned-attempt settlement in graph_checkpoint/abandoned.rs. Patch-then-reset on resume still does not exist, and the workspace provider's reconcile has no production caller.

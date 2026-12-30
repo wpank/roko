@@ -1,35 +1,22 @@
 //! Trigger protocol types — protocol-level definitions for the Roko trigger system.
 //!
 //! These types are distinct from `roko-plugin`'s manifest-level `TriggerDef` stubs.
-//! This module provides full protocol fidelity: the 7-source state machine, handle
-//! lifecycle, event struct, and binding configuration.
+//! This module provides the binding configuration (7 source kinds), the event struct,
+//! lifecycle topics and TOML persistence.
 //!
 //! # Architecture
 //!
-//! A trigger is an armed condition that fires when criteria are met, publishing a
-//! `TriggerEvent` pulse. Implementors of [`TriggerProtocol`] handle a specific source
-//! kind (Cron, Webhook, FileWatch, etc.).
-//!
-//! ```text
-//! TriggerBinding ──arm()──► TriggerHandle (Armed)
-//!                               │
-//!                    condition  ▼
-//!                           TriggerEvent published as Pulse
-//!                               │
-//!                    disarm()   ▼
-//!                           TriggerHandle (Disarmed)
-//! ```
+//! A trigger is a binding that fires when its criteria are met, publishing a
+//! `TriggerEvent` pulse. roko-serve's trigger coordinator arms the bindings in
+//! `.roko/triggers/` and runs each source kind (Cron, Webhook, FileWatch, etc.).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use crate::error::Result;
 
 // ── Trigger event topic constants ─────────────────────────────────────────────
 // Bus/signal kind strings published when trigger lifecycle events occur.
@@ -337,100 +324,6 @@ pub type Expr = String;
 /// Signal reference (placeholder).
 pub type SignalRef = String;
 
-// ── TriggerProtocol ───────────────────────────────────────────────────────────
-
-/// Protocol for trigger implementations.
-///
-/// Each trigger kind (Cron, Webhook, FileWatch, Bus, ChainEvent, Manual,
-/// SignalPattern) implements this trait. When armed, the implementation sets up
-/// the event subscription (timer, Axum route, notify watcher, etc.) and returns a
-/// [`TriggerHandle`]. When the condition fires, the implementation publishes a
-/// `TriggerEvent` pulse on `trigger:{name}:fired`.
-///
-/// # Anti-patterns
-///
-/// Do NOT add runtime/bus dependencies to this trait's method signatures in
-/// roko-core — the Bus type parameter would create a dependency cycle. Implementors
-/// live in crates that depend on roko-core, not the other way around.
-#[async_trait]
-pub trait TriggerProtocol: Send + Sync {
-    /// Arm the trigger. Sets up event subscription and returns a handle.
-    ///
-    /// The implementation must:
-    /// 1. Validate the binding's kind-specific config.
-    /// 2. Set up the subscription/watcher/route/timer.
-    /// 3. Return a `TriggerHandle` in the `Armed` state.
-    async fn arm(&self, binding: TriggerBinding) -> Result<TriggerHandle>;
-
-    /// Disarm the trigger. Tears down subscriptions and cleans up resources.
-    ///
-    /// After disarming, the handle's state transitions to `Disarmed`.
-    async fn disarm(&self, handle: TriggerHandle) -> Result<()>;
-}
-
-// ── TriggerHandle ─────────────────────────────────────────────────────────────
-
-/// A live handle to an armed trigger.
-///
-/// Returned by [`TriggerProtocol::arm`]. The handle carries the binding
-/// configuration and current state. Pass this to [`TriggerProtocol::disarm`]
-/// to clean up.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct TriggerHandle {
-    /// Unique identifier for this armed instance.
-    pub id: TriggerId,
-    /// The binding that was armed.
-    pub binding: TriggerBinding,
-    /// When the trigger was armed (millis since UNIX epoch).
-    pub armed_at_ms: u64,
-    /// Current lifecycle state.
-    pub state: TriggerState,
-}
-
-impl TriggerHandle {
-    /// Create a new handle in the `Armed` state.
-    #[must_use]
-    pub fn new_armed(id: TriggerId, binding: TriggerBinding) -> Self {
-        let armed_at_ms = unix_time_ms();
-        Self {
-            id,
-            binding,
-            armed_at_ms,
-            state: TriggerState::Armed,
-        }
-    }
-
-    /// Returns true if the trigger is currently capable of firing.
-    #[must_use]
-    pub fn is_active(&self) -> bool {
-        matches!(self.state, TriggerState::Armed | TriggerState::Firing)
-    }
-}
-
-// ── TriggerState ─────────────────────────────────────────────────────────────
-
-/// Lifecycle state of an armed trigger.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum TriggerState {
-    /// Watching for conditions; ready to fire.
-    Armed,
-    /// Currently executing a fire (condition met, Flow being spawned).
-    Firing,
-    /// Temporarily suppressed until the given epoch (millis since UNIX epoch).
-    Cooldown {
-        /// Epoch ms at which the cooldown expires and the trigger returns to `Armed`.
-        until_ms: u64,
-    },
-    /// Explicitly disarmed; no longer watching.
-    Disarmed,
-    /// Encountered an unrecoverable error; requires manual intervention.
-    Failed {
-        /// Human-readable error description.
-        error: String,
-    },
-}
-
 // ── TriggerEvent ─────────────────────────────────────────────────────────────
 
 /// An event fired by a trigger.
@@ -556,7 +449,7 @@ pub enum FileWatchEvent {
 /// Persistent, TOML-defined configuration connecting an event source to a Graph.
 ///
 /// Bindings survive process restarts — they are stored in `.roko/triggers/`
-/// and re-armed on startup. See `TriggerProtocol::arm` for the arming contract.
+/// and re-armed on startup by roko-serve's trigger coordinator.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TriggerBinding {
     /// Unique name for this binding (used as the file stem in `.roko/triggers/`).
@@ -717,7 +610,8 @@ impl TriggerBinding {
 
     // ── TOML persistence ─────────────────────────────────────────────────
 
-    /// Serialize this binding to TOML and write it to `path`.
+    /// Serialize this binding to TOML and replace the file at `path` with
+    /// it, atomically ([`crate::io::atomic_write_bytes`]).
     ///
     /// Creates parent directories if they do not exist.
     ///
@@ -726,15 +620,10 @@ impl TriggerBinding {
     /// Returns an I/O error if serialization or writing fails.
     pub fn save_to_file(&self, path: &Path) -> io::Result<()> {
         self.validate()?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let toml_str = toml::to_string_pretty(self).map_err(|e| {
             io::Error::new(io::ErrorKind::InvalidData, format!("TOML serialize: {e}"))
         })?;
-        let temporary = path.with_extension("toml.tmp");
-        fs::write(&temporary, toml_str)?;
-        fs::rename(temporary, path)
+        crate::io::atomic_write_bytes(path, toml_str.as_bytes())
     }
 
     /// Deserialize a `TriggerBinding` from a TOML file at `path`.
@@ -1066,43 +955,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trigger_handle_new_armed() {
-        let binding = TriggerBinding::new("test-trigger", TriggerKind::Manual, "plans/test.toml");
-        let handle = TriggerHandle::new_armed("handle-1".to_string(), binding);
-        assert_eq!(handle.id, "handle-1");
-        assert!(matches!(handle.state, TriggerState::Armed));
-        assert!(handle.is_active());
-        assert!(handle.armed_at_ms > 0);
-    }
-
-    #[test]
-    fn trigger_state_is_active() {
-        let firing_handle = TriggerHandle {
-            id: "x".to_string(),
-            binding: TriggerBinding::new("x", TriggerKind::Manual, "g"),
-            armed_at_ms: 0,
-            state: TriggerState::Firing,
-        };
-        assert!(firing_handle.is_active());
-
-        let disarmed_handle = TriggerHandle {
-            id: "x".to_string(),
-            binding: TriggerBinding::new("x", TriggerKind::Manual, "g"),
-            armed_at_ms: 0,
-            state: TriggerState::Disarmed,
-        };
-        assert!(!disarmed_handle.is_active());
-
-        let armed_handle = TriggerHandle {
-            id: "x".to_string(),
-            binding: TriggerBinding::new("x", TriggerKind::Manual, "g"),
-            armed_at_ms: 0,
-            state: TriggerState::Armed,
-        };
-        assert!(armed_handle.is_active());
-    }
-
-    #[test]
     fn trigger_event_new() {
         let event = TriggerEvent::new(
             "my-trigger".to_string(),
@@ -1187,6 +1039,31 @@ mod tests {
         assert_eq!(loaded.name, "my-trigger");
         assert_eq!(loaded.graph, "plans/cron-job.toml");
         assert!(loaded.enabled);
+    }
+
+    /// bug-c5c5c5: a binding is replaced through `roko_core::io`'s atomic
+    /// write, which stages each write in a file of its own: a staging file
+    /// that another writer of the same binding is still writing is neither
+    /// overwritten nor renamed into place.
+    #[test]
+    fn saving_a_binding_leaves_another_writers_staging_file_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("deploy.toml");
+        let theirs = dir.path().join("deploy.toml.tmp");
+        std::fs::write(&theirs, "name = \"half a bind").expect("another writer's staging file");
+
+        TriggerBinding::new("deploy", TriggerKind::Manual, "g")
+            .save_to_file(&path)
+            .expect("save");
+
+        assert_eq!(
+            std::fs::read_to_string(&theirs).expect("their staging file is still there"),
+            "name = \"half a bind"
+        );
+        assert_eq!(
+            TriggerBinding::load_from_file(&path).expect("load").name,
+            "deploy"
+        );
     }
 
     #[test]

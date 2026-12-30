@@ -7,7 +7,9 @@
 //! - **[`cancel`]**: cooperative cancellation tokens and shutdown
 //!   coordination.
 //! - **[`state_hub`]**: the push dashboard state (`DashboardEvent` in, a
-//!   `watch` snapshot out) the TUI, SSE and WebSocket read.
+//!   `watch` snapshot out) the TUI, SSE and WebSocket read. Its JSONL logs
+//!   (`.roko/events.jsonl`) are written off the publish path, by a thread
+//!   per log (the private `event_log` module).
 //! - **[`run_report`]**: the report of a one-task `roko run`.
 //! - **[`jsonl_logger`]**: serve's runtime-event log
 //!   (`.roko/runtime-events.jsonl`); [`http_event_sink`] forwards events.
@@ -17,9 +19,10 @@
 //!
 //! Parked behind cargo features (decision 9201, decision 12): the cognitive
 //! clock (`cognitive-clock`: `heartbeat`, `heartbeat_attention`,
-//! `heartbeat_probes`, `theta_consumer`, `delta_consumer`) and the channel
+//! `heartbeat_probes`, `theta_consumer`, `delta_consumer`), the channel
 //! layer (`channels`: `platforms`, `adapters`, `channel_binding` and the
-//! `reactive_agent` supervisor it runs on).
+//! `reactive_agent` supervisor it runs on) and serve's knowledge demurrage
+//! (`knowledge-decay`: `demurrage_consumer`).
 //!
 //! # Design principles
 //!
@@ -40,8 +43,10 @@ pub mod channel_binding;
 pub mod connector_runtime;
 #[cfg(feature = "cognitive-clock")]
 pub mod delta_consumer;
+#[cfg(feature = "knowledge-decay")]
 pub mod demurrage_consumer;
 pub mod event_bus;
+mod event_log;
 #[cfg(feature = "cognitive-clock")]
 pub mod heartbeat;
 #[cfg(feature = "cognitive-clock")]
@@ -63,7 +68,6 @@ pub mod pulse_bus;
 #[cfg(feature = "channels")]
 pub mod reactive_agent;
 pub mod run_report;
-pub mod runtime_event_dashboard;
 pub mod state_hub;
 pub mod telemetry_projection_aggregator;
 #[cfg(feature = "cognitive-clock")]
@@ -96,11 +100,10 @@ pub use lens_executor::{
     LensRuntimeStatus, QueuedLensExecutor,
 };
 pub use lifecycle::{
-    Agent, AgentLifecycleState, AgentProvisioningState, AgentState, ConfigDrift, DegradationStage,
-    GitOpsConfig, GitOpsRetryPolicy, HealthProbeConfig, HookSpec, LifecycleHooks,
-    LifecycleTransition, LifecycleTransitionReason, MachineLifecycleState, MeshRegistered,
-    NeuroInitialized, ProbeHandler, ProbeSpec, Ready, ResourcesAllocated, RestartBackoff,
-    RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
+    Agent, AgentLifecycleState, AgentProvisioningState, AgentState, DegradationStage,
+    HealthProbeConfig, HookSpec, LifecycleHooks, LifecycleTransition, LifecycleTransitionReason,
+    MachineLifecycleState, MeshRegistered, NeuroInitialized, ProbeHandler, ProbeSpec, Ready,
+    ResourcesAllocated, RestartBackoff, RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
 };
 pub use projection::{RunSummary, RuntimeProjection};
 pub use pulse_bus::{PulseBus, PulseBusReceiver};
@@ -116,7 +119,6 @@ pub use roko_core::foundation::{
     MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ShellGateCommand, TokenUsage,
 };
 pub use run_report::{GateOutcome, WorkflowOutcome, WorkflowRunReport};
-pub use runtime_event_dashboard::{ProjectionResult, RuntimeEventDashboardProjector};
 pub use state_hub::{
     DEFAULT_PROJECTION_HISTORY_CAPACITY, DEFAULT_PROJECTION_HISTORY_RETENTION, LensOperatorStatus,
     LensQueueSnapshot, LensRuntimeControl, LensRuntimeSnapshot, ProjectionState, SharedStateHub,

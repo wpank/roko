@@ -8,16 +8,16 @@ severity = "p3"
 goal = "core"
 subsystem = ["roko-cli/graph_execution/plan_set"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "dogfood:tmp/dogfood/2026-09-28-portal-programme-continuation.md"
 discovered_from = "agent:d1-parallel-plans"
-anchors = ["crates/roko-cli/src/graph_execution/plan_set.rs::built_by"]
+anchors = ["crates/roko-cli/src/graph_execution/plan_set.rs::built_by", "crates/roko-cli/src/graph_execution/plan_set.rs::cargo_areas"]
 links = { depends_on = [], blocks = [], related = ["gap-0001a1"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -n 'changed_files' crates/roko-cli/src/graph_execution/plan_set.rs (only if the decision is to compare actual changed files; otherwise close as a decision with a recorded rationale)"
+command = "grep -rqw 'fn a_verify_program_built_by_cannot_read_builds_every_package' crates/roko-cli/src/graph_execution/plan_set.rs && cargo test -p roko-cli --lib a_verify_program_built_by_cannot_read_builds_every_package"
 +++
 
 The plan-set scheduler decides which plans may run together from each plan's footprint: the files its tasks declare, plus the areas its verify commands build. `AreaResolver::built_by` splits each command with `split_whitespace` and matches words such as `-p <crate>`. A task that edits files it did not declare, or a verify command that builds more than its words show (a script, or an alias for `cargo test --workspace`), can let two conflicting plans run side by side. Undeclared files and workspace manifests already make a plan run alone (test `undeclared_files_and_workspace_manifests_run_alone`).
@@ -38,3 +38,5 @@ Next step: Will picks an option. This item's `[[verify]]` is prose, not a comman
 Checked 2026-10-27: 2026-10-26 sweep: Will's 2026-10-15 decision 3 (conservative footprints (b) now, per-plan worktrees (d) later) is recorded but not implemented in built_by.
 
 The [[verify]] command is unsound. Proposed replacement, not yet validated: `Once (b) is implemented: grep -rqw 'fn <test_name>' crates/roko-cli/src/graph_execution/plan_set.rs && cargo test -p roko-cli --lib <test_name>, for a test that a verify command built_by cannot parse (a script path or alias) widens the footprint to every package rather than none. The current verify is prose ending in an English parenthetical and is a bash syntax error (rc 2), as the item's own 2026-10-15 note already says.`.
+
+2026-12-22 sweep at 0fce7fe60: still open; option (b) from decision 3 is not in built_by (plan_set.rs:614). The [[verify]] remains prose with an English parenthetical (a bash syntax error); replace it with the guarded named test for (b) when implementing.

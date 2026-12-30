@@ -34,7 +34,7 @@ that names the watcher. `[conductor] supervise = false` turns supervision off.
 - `ThresholdLearner` (`src/threshold_learner.rs`): moves a watcher's thresholds by whether its interventions
   helped. `PatternDetector` (`src/pattern_detector.rs`): compound patterns across watcher families, with hysteresis.
 - Exported, but nothing outside the crate calls them: `diagnosis` (`DiagnosisEngine`), `health` (`HealthMonitor`),
-  `self_healing`, `state_machine`, `stuck_detection` (`StuckDetector`) and `yerkes_dodson`.
+  `state_machine` and `stuck_detection` (`StuckDetector`).
 
 ## Invariants and files
 
@@ -47,8 +47,7 @@ that names the watcher. `[conductor] supervise = false` turns supervision off.
 - `Nudge` and `ForceAdvance` are not carried out on a Graph run.
 - With a metric registry attached (`attach_metrics`), each evaluation is counted on `/metrics` as well as in
   tracing.
-- It reads and writes no `.roko/` file. The threshold learner lives as long as its conductor:
-  `ThresholdLearner::load_or_new` and `save` exist, but nothing calls them.
+- It reads and writes no `.roko/` file. The threshold learner lives as long as its conductor.
 
 ## Cargo features
 
@@ -72,7 +71,8 @@ cargo test -p roko-conductor --test property_tests
   the provider call ends (gap-1a7f9c).
 - Seven watchers whose signal no Graph run produces were removed: review-loop, disk-pressure, retrieval-precision,
   spec-drift, time-overrun, context-window-pressure and stuck-pattern (find-06bbc6). Their `[conductor.watchers.*]`
-  keys and `context_window_*` settings still parse, and `plan run` and `roko config doctor` report them as inert.
+  sections and the `[conductor]` context-window settings were removed from the config schema: an old roko.toml that
+  sets one loads with a warning that says so.
   `iteration-loop` counts a task's failed verify runs and fires at `warning`, so it never masks the cause a
   specific watcher names for the same runs.
 - `Nudge`, `ForceAdvance` and a reaction to failing gates wait on gap-ebd656, which Will put on hold rather than

@@ -9,9 +9,9 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/runner", "roko-gate/production-service"]
 created = 2026-10-03
-updated = 2026-12-10
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "wave-7 follow-up reports 2026-10-03 (PK59 gap-147c4d)"
 discovered_from = "gap-147c4d; run_gate_once's own doc comment at gate_dispatch.rs:911-920"
 anchors = ["crates/roko-cli/src/runner/gate_dispatch.rs::run_gate_once", "crates/roko-gate/src/production_service.rs::ProductionGateService"]
@@ -19,7 +19,7 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn production_gate_service_publishes_verdicts' crates/roko-gate/ && cargo test -p roko-gate production_gate_service_publishes_verdicts"
+command = "! grep -rqw 'fn run_gate_once' crates/roko-cli/src/ && grep -rqw 'fn production_gate_service_publishes_verdicts' crates/roko-gate/ && cargo test -p roko-gate production_gate_service_publishes_verdicts"
 +++
 
 ## Problem
@@ -110,3 +110,5 @@ Will keeps the rich topology as a path (engine audit ENG-04 part 3, `tmp/refacto
 If he retires it, `run_gate_once` and its tests (gate_dispatch.rs lines ~880-3700, with `run_focused_baseline_verify`,
 `build_rung_execution_*` and `verify_step_gate` once nothing else uses them) can be deleted without any port. The
 roko-gate crate doc now maps which gates run where (find-c9245c).
+
+2026-12-22 sweep (HEAD 0fce7fe60): still open. run_gate_once moved to crates/roko-cli/src/runner/gate_dispatch.rs:681 (file now 3,457 lines; tests from :1842); ProductionGateService is untouched since 15335e2f9. The 2026-12-10 note's open question stands: if the rich topology is retired, the item becomes delete-without-port.

@@ -298,8 +298,8 @@ pub struct GraphTaskDispatcher {
     reflex_store: Option<ReflexStore>,
     /// Per-task spend across attempts, enforcing `budget.max_task_usd` and
     /// `budget.max_task_retry_usd`.
-    task_spend: GraphTaskSpendLedger,
-    /// Today's spend before this process, for `budget.max_daily_usd`.
+    task_spend: Arc<GraphTaskSpendLedger>,
+    /// The day's ceiling over the costs log, for `budget.max_daily_usd`.
     daily_budget: GraphDailyBudget,
     /// Cancelled once the plan run began to stop ([`Self::begin_stop`]), so
     /// waits can end on it (bug-3a3968).
@@ -407,7 +407,7 @@ impl GraphTaskDispatcher {
             static_prompt_cache: std::sync::OnceLock::new(),
             learned_tier_limits: std::sync::OnceLock::new(),
             reflex_store: None,
-            task_spend: GraphTaskSpendLedger::default(),
+            task_spend: Arc::default(),
             daily_budget: GraphDailyBudget::default(),
             stopping: tokio_util::sync::CancellationToken::new(),
             plan_runs: PlanRuns::default(),
@@ -1081,23 +1081,29 @@ impl GraphTaskDispatcher {
     /// `--no-budget` disables the check. S5's in-run budget cut lowers the
     /// ceiling from the task's position on (8135), and M1's B8 knob scales it
     /// down for the attempt `ctx` is about to open (8125); no ceiling stays
-    /// none.
+    /// none. An admitted attempt is held to the ceiling inside it too
+    /// (SL-02): the ceiling it returns, which its allowance carries, `None`
+    /// without one.
     fn admit_task_budget(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         task_spend_key: &str,
         ctx: &CellContext,
-    ) -> Result<()> {
+    ) -> Result<Option<budget::TaskCeiling>> {
         let policy = self.budget_policy;
         if policy.continue_on_exhaustion && policy.ceiling_micro_usd.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let scale = self.task_budget_scale(spec, task, ctx);
         let cut = self.budget_cut(task_spend_key, ctx);
         let ceiling_usd = task_budget_ceiling_usd(&self.config.budget, task) * cut * scale;
         let Err(error) = self.task_spend.admit(task_spend_key, ceiling_usd) else {
-            return Ok(());
+            if policy.continue_on_exhaustion {
+                return Ok(None);
+            }
+            let earlier = self.task_spend.task_total(task_spend_key);
+            return Ok(budget::TaskCeiling::of(ceiling_usd, earlier));
         };
         if policy.continue_on_exhaustion {
             tracing::warn!(
@@ -1107,7 +1113,7 @@ impl GraphTaskDispatcher {
                 %error,
                 "per-task budget exhausted; continuing, as the plan's budget policy allows"
             );
-            return Ok(());
+            return Ok(None);
         }
         tracing::warn!(
             plan_id = %spec.plan_id,
@@ -2281,6 +2287,21 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         panic!("{expected} rows were not written to {}", path.display());
     }
 
+    /// The base URL of an OpenAI-compatible stand-in that `listener` serves,
+    /// with a path no other stand-in in the process has (gap-fbb0bc). The
+    /// process-wide limiter keeps what a provider's rate limits taught about
+    /// its calls at once by endpoint, for a minute, and the OS can give a
+    /// stand-in the port an earlier one had: with a path of its own, no
+    /// test's stand-in starts with another's limit.
+    pub(super) fn stand_in_base_url(listener: &std::net::TcpListener) -> String {
+        static STAND_INS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let stand_in = STAND_INS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!(
+            "http://{}/stand-in-{stand_in}/v1",
+            listener.local_addr().expect("stand-in address")
+        )
+    }
+
     /// Serve canned OpenAI-compatible chat responses, one per connection,
     /// capturing each request body.
     pub(super) fn spawn_openai_mock(
@@ -2289,7 +2310,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         use std::io::Write;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = stand_in_base_url(&listener);
         let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let requests = Arc::clone(&captured);
         std::thread::spawn(move || {
@@ -2423,7 +2444,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         use std::io::Write;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let base_url = format!("http://{}/v1", listener.local_addr().expect("mock addr"));
+        let base_url = stand_in_base_url(&listener);
         let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let requests = Arc::clone(&captured);
         std::thread::spawn(move || {

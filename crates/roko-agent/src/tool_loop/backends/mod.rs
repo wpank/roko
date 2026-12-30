@@ -4,9 +4,11 @@
 //! OpenAI-compatible client, from a provider's config and a model's profile,
 //! the same way for every OpenAI-wire kind (OpenAI-compatible, Hermes and
 //! OpenClaw over HTTP, Perplexity, Cerebras). The three entry points differ only
-//! in what they add: the agent's live output and concurrency permits
-//! ([`create_observed_openai_compat_backend`]), or a runtime-scoped rate
-//! limiter ([`create_openai_compat_backend_with_limiter`]).
+//! in what they add: what an agent's options carry ([`observed_client`]: its
+//! live output, the run's concurrency permits and the run's limiter of each
+//! provider's requests and tokens a minute,
+//! [`create_observed_openai_compat_backend`]), or a limiter alone
+//! ([`create_openai_compat_backend_with_limiter`]).
 
 use std::sync::Arc;
 
@@ -26,13 +28,10 @@ use crate::provider::{AgentCreationError, AgentOptions, current_safety_layer};
 use crate::rate_limit::ProviderRateLimiter;
 use crate::tool_loop::LlmBackend;
 
-/// Tail-latency hedging for latency-sensitive requests.
 pub mod gemini_native;
-pub mod hedged;
 pub mod openai_compat;
 
 pub use gemini_native::GeminiNativeBackend;
-pub use hedged::HedgedBackend;
 pub use openai_compat::OpenAiCompatBackend;
 
 struct SharedHttpPoster {
@@ -103,6 +102,26 @@ pub(crate) fn openai_compat_client(
     Ok(Some(backend))
 }
 
+/// `client` as an agent built from `options` calls through it. Each call says
+/// on the agent's live output, as queued, while it waits for a slot at its
+/// provider (bug-33a61f), so the stall watchdog and the try's time bound skip
+/// the wait; holds one of the run's `max_concurrent` permits for its provider;
+/// and takes its requests and tokens a minute from the run's limiter of each
+/// provider's `[providers.<id>.limits]`, when the options carry one
+/// (`AgentOptions::rate_limiter`), else from the process-wide default.
+pub(crate) fn observed_client(
+    client: OpenAiCompatBackend,
+    options: &AgentOptions,
+) -> OpenAiCompatBackend {
+    let client = client
+        .with_live_output(options.live_output.clone())
+        .with_provider_semaphores(options.provider_semaphores.clone());
+    match &options.rate_limiter {
+        Some(rate_limiter) => client.with_rate_limiter(Arc::clone(rate_limiter)),
+        None => client,
+    }
+}
+
 /// Create the tool-loop backend for a resolved provider + model pair:
 /// [`create_observed_openai_compat_backend`] for an agent built with default
 /// options.
@@ -116,11 +135,8 @@ pub fn create_openai_compat_backend(
 
 /// The tool-loop backend of an agent built from `options`: the
 /// OpenAI-compatible client ([`openai_compat_client`]) for an OpenAI-wire
-/// kind, the Anthropic Messages backend for the Anthropic API. Its calls say
-/// on the agent's live output, as queued, while they wait for a slot at their
-/// provider (bug-33a61f), so the stall watchdog and the try's time bound skip
-/// the wait, and each holds one of the run's `max_concurrent` permits for its
-/// provider.
+/// kind, calling as [`observed_client`] says, and the Anthropic Messages
+/// backend for the Anthropic API.
 pub fn create_observed_openai_compat_backend(
     provider: &ProviderConfig,
     model: &ModelProfile,
@@ -128,11 +144,7 @@ pub fn create_observed_openai_compat_backend(
     options: &AgentOptions,
 ) -> Result<Arc<dyn LlmBackend>, AgentCreationError> {
     if let Some(backend) = openai_compat_client(provider, model, Arc::clone(&poster))? {
-        return Ok(Arc::new(
-            backend
-                .with_live_output(options.live_output.clone())
-                .with_provider_semaphores(options.provider_semaphores.clone()),
-        ));
+        return Ok(Arc::new(observed_client(backend, options)));
     }
     match provider.kind {
         ProviderKind::AnthropicApi => {
@@ -154,12 +166,12 @@ pub fn create_observed_openai_compat_backend(
     }
 }
 
-/// Like [`create_openai_compat_backend`] but attaches a runtime-scoped
-/// `ProviderRateLimiter` so concurrent dispatches share one RPM/TPM budget.
-///
-/// This variant is called from provider adapters when `AgentOptions` carries
-/// a rate limiter built from the runner's `[providers.<name>].limits` config.
-/// Providers that don't need a limiter call the plain `create_openai_compat_backend`.
+/// Like [`create_openai_compat_backend`], but its calls take their requests
+/// and tokens a minute from `rate_limiter`, a limiter of each provider's
+/// `[providers.<id>.limits]` its caller shares between its calls (roko-acp's
+/// session limiter). What rate limits taught about the calls at once each
+/// provider takes stays process-wide
+/// ([`OpenAiCompatBackend::with_rate_limiter`]).
 pub fn create_openai_compat_backend_with_limiter(
     provider: &ProviderConfig,
     model: &ModelProfile,
@@ -645,5 +657,277 @@ mod tests {
         );
 
         handle.join().expect("server thread");
+    }
+
+    // ─── A provider's requests and tokens a minute (gap-fd15bb) ───────────
+
+    /// [`zai_provider`] at an endpoint of its own, `endpoint`, with `limits`.
+    /// What a rate limit teaches about an endpoint's calls at once is
+    /// process-wide, so no other test's refusals hold these calls.
+    fn provider_at(
+        endpoint: &str,
+        limits: Option<roko_core::config::provider::ProviderLimits>,
+    ) -> ProviderConfig {
+        ProviderConfig {
+            base_url: Some(format!("http://{endpoint}.invalid/v1")),
+            extra_headers: None,
+            limits,
+            ..zai_provider()
+        }
+    }
+
+    /// [`glm_5_1_profile`] on the provider `id`.
+    fn profile_on(id: &str) -> ModelProfile {
+        ModelProfile {
+            provider: id.to_string(),
+            ..glm_5_1_profile()
+        }
+    }
+
+    /// The limiter of `provider`'s limits a run builds for its agents, as
+    /// `SharedAgentFactory` does, with `provider` configured as `id`.
+    fn run_limiter(id: &str, provider: &ProviderConfig) -> Arc<ProviderRateLimiter> {
+        let configs = HashMap::from([(id.to_string(), provider.clone())]);
+        Arc::new(ProviderRateLimiter::from_provider_configs(
+            roko_core::defaults::DEFAULT_PROVIDER_RPM,
+            configs.iter(),
+        ))
+    }
+
+    /// Options of an agent whose live output goes to the returned receiver,
+    /// with the run's `rate_limiter`, if any.
+    fn observed_options(
+        rate_limiter: Option<Arc<ProviderRateLimiter>>,
+    ) -> (
+        AgentOptions,
+        tokio::sync::mpsc::Receiver<crate::live_output::LiveAgentEvent>,
+    ) {
+        let (sink, said) = tokio::sync::mpsc::channel(64);
+        let options = AgentOptions {
+            rate_limiter,
+            live_output: Some(crate::live_output::LiveOutput {
+                sink,
+                trusted: true,
+            }),
+            ..AgentOptions::default()
+        };
+        (options, said)
+    }
+
+    fn answer() -> String {
+        json!({
+            "choices": [{
+                "message": { "role": "assistant", "content": "done" }
+            }],
+            "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+        })
+        .to_string()
+    }
+
+    async fn send(backend: &dyn LlmBackend) {
+        backend
+            .send_turn(
+                &[json!({ "role": "user", "content": "hi" })],
+                &RenderedTools::JsonArray(json!([])),
+                &SessionState::default(),
+            )
+            .await
+            .expect("send turn");
+    }
+
+    /// Send `calls` calls through `backend`, which all go out at once: none
+    /// waits for a slot, so none says so on the agent's live output (`said`).
+    async fn calls_go_out_at_once(
+        backend: &dyn LlmBackend,
+        said: &mut tokio::sync::mpsc::Receiver<crate::live_output::LiveAgentEvent>,
+        calls: u32,
+    ) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..calls {
+                send(backend).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{calls} calls go out at once"));
+        assert!(said.try_recv().is_err(), "no call waited for a slot");
+    }
+
+    /// Send `rpm` calls through `backend`, which go out at once, and one
+    /// more, which waits for its slot, said on the agent's live output
+    /// (`said`) as queued, then goes out when its slot comes, `60 / rpm`
+    /// seconds after the first. The `rpm` calls take a few milliseconds.
+    async fn the_call_past_rpm_waits_queued(
+        backend: Arc<dyn LlmBackend>,
+        poster: &MockPoster,
+        said: &mut tokio::sync::mpsc::Receiver<crate::live_output::LiveAgentEvent>,
+        rpm: u32,
+    ) {
+        use crate::live_output::LiveAgentEvent;
+
+        calls_go_out_at_once(backend.as_ref(), said, rpm).await;
+        let past_rpm = tokio::spawn(async move { send(backend.as_ref()).await });
+        let first = tokio::time::timeout(Duration::from_secs(5), said.recv())
+            .await
+            .expect("the call past them says it waits")
+            .expect("the live output is open");
+        assert!(
+            matches!(first, LiveAgentEvent::Queued { waiting: true }),
+            "{first:?}"
+        );
+        let sent = || poster.requests.lock().expect("requests lock").len();
+        assert_eq!(sent(), rpm as usize, "the call past them waits unsent");
+        tokio::time::timeout(Duration::from_secs(5), past_rpm)
+            .await
+            .expect("its slot comes")
+            .expect("the call's task");
+        assert_eq!(sent(), rpm as usize + 1);
+        let mut last = first;
+        while let Ok(event) = said.try_recv() {
+            last = event;
+        }
+        assert!(
+            matches!(last, LiveAgentEvent::Queued { waiting: false }),
+            "the wait ends on the live output: {last:?}"
+        );
+    }
+
+    /// gap-fd15bb: an OpenAI-compatible call takes its requests a minute from
+    /// its run's limiter of the provider's `[providers.<id>.limits]`, not
+    /// from the process-wide default of 60. A provider configured with
+    /// `rpm = 30`, as a free tier is, takes 30 calls at once and holds the
+    /// 31st, said on the agent's live output as queued, until its slot comes
+    /// two seconds after the first; one configured with `rpm = 600` takes 100
+    /// at once.
+    #[tokio::test]
+    async fn an_openai_compatible_call_takes_its_providers_configured_rpm() {
+        for (id, endpoint, rpm) in [
+            ("free_tier_api", "free-tier", 30),
+            ("big_account_api", "big-account", 600),
+        ] {
+            let provider = provider_at(
+                endpoint,
+                Some(roko_core::config::provider::ProviderLimits {
+                    rpm,
+                    ..Default::default()
+                }),
+            );
+            let (options, mut said) = observed_options(Some(run_limiter(id, &provider)));
+            let poster = Arc::new(MockPoster::new(answer()));
+            let backend = create_observed_openai_compat_backend(
+                &provider,
+                &profile_on(id),
+                poster.clone(),
+                &options,
+            )
+            .expect("create backend");
+
+            if rpm < roko_core::defaults::DEFAULT_PROVIDER_RPM {
+                the_call_past_rpm_waits_queued(backend, &poster, &mut said, rpm).await;
+            } else {
+                calls_go_out_at_once(backend.as_ref(), &mut said, 100).await;
+            }
+        }
+    }
+
+    /// gap-fd15bb: a provider without `limits` takes the default 60 requests a
+    /// minute, from its run's limiter, and from the process-wide default when
+    /// its agent was built outside a run: the 61st call waits for its slot,
+    /// said on the agent's live output as queued, and goes out a second
+    /// later.
+    #[tokio::test]
+    async fn an_openai_compatible_provider_without_limits_takes_the_default_rpm() {
+        for (id, endpoint, in_a_run) in [
+            ("default_rpm_in_a_run_api", "default-rpm-in-a-run", true),
+            (
+                "default_rpm_outside_a_run_api",
+                "default-rpm-outside",
+                false,
+            ),
+        ] {
+            let provider = provider_at(endpoint, None);
+            let (options, mut said) =
+                observed_options(in_a_run.then(|| run_limiter(id, &provider)));
+            let poster = Arc::new(MockPoster::new(answer()));
+            let backend = create_observed_openai_compat_backend(
+                &provider,
+                &profile_on(id),
+                poster.clone(),
+                &options,
+            )
+            .expect("create backend");
+
+            the_call_past_rpm_waits_queued(
+                backend,
+                &poster,
+                &mut said,
+                roko_core::defaults::DEFAULT_PROVIDER_RPM,
+            )
+            .await;
+        }
+    }
+
+    /// gap-fd15bb: the tokens an OpenAI-compatible call reports, answered
+    /// whole or streamed, count toward its provider's tokens a minute on its
+    /// run's limiter.
+    #[tokio::test]
+    async fn an_openai_compatible_call_counts_its_tokens_on_its_run_limiter() {
+        use futures::StreamExt as _;
+
+        let id = "counted_tokens_api";
+        let provider = provider_at(
+            "counted-tokens",
+            Some(roko_core::config::provider::ProviderLimits {
+                rpm: 600,
+                tpm: 100_000,
+                ..Default::default()
+            }),
+        );
+        let limiter = run_limiter(id, &provider);
+        let (options, _said) = observed_options(Some(Arc::clone(&limiter)));
+        let answered = create_observed_openai_compat_backend(
+            &provider,
+            &profile_on(id),
+            Arc::new(MockPoster::new(answer())),
+            &options,
+        )
+        .expect("create backend");
+        send(answered.as_ref()).await;
+        assert_eq!(limiter.current_tpm(id), 120, "100 in, 20 out");
+
+        let chunks = [
+            json!({ "choices": [{ "delta": { "content": "done" }, "finish_reason": "stop" }] }),
+            json!({ "choices": [], "usage": { "prompt_tokens": 30, "completion_tokens": 5 } }),
+        ];
+        let sse: String = chunks
+            .iter()
+            .map(|chunk| format!("data: {chunk}\n\n"))
+            .chain(std::iter::once("data: [DONE]\n\n".to_string()))
+            .collect();
+        let (base_url, _request, handle) = spawn_chat_server(sse);
+        let streaming = ProviderConfig {
+            base_url: Some(format!("{base_url}/counted-tokens/v1")),
+            ..provider
+        };
+        let streamed = create_observed_openai_compat_backend(
+            &streaming,
+            &profile_on(id),
+            Arc::new(MockPoster::new(String::new())),
+            &options,
+        )
+        .expect("create backend");
+        let events: Vec<_> = streamed
+            .stream_turn(
+                &[json!({ "role": "user", "content": "hi" })],
+                &RenderedTools::JsonArray(json!([])),
+                &SessionState::default(),
+                &crate::tool_loop::TurnConfig::default(),
+            )
+            .await
+            .expect("stream turn")
+            .collect()
+            .await;
+        handle.join().expect("server thread");
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+        assert_eq!(limiter.current_tpm(id), 155, "and 30 in, 5 out");
     }
 }

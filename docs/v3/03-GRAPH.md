@@ -763,7 +763,8 @@ stateDiagram-v2
     NearExhaustion --> Available : Node is essential (always runs)
     SkipExpensive --> Available : Continue with remaining nodes
 
-    Exceeded --> [*] : GraphError::BudgetExceeded\nskip remaining nodes
+    %% #58; draws a colon: a transition's label cannot hold "::"
+    Exceeded --> [*] : GraphError#58;#58;BudgetExceeded\nskip remaining nodes
 
     note right of NearExhaustion
         Hot Graph graceful degradation:
@@ -850,7 +851,6 @@ let engine = GraphEngine::new(graph, registry)
     .with_recorder(recorder)        // Activity recording
     .with_replayer(replayer)        // Activity replay on resume
     .with_telemetry(telemetry)      // Passive lifecycle sink
-    .with_event_sink(sink)          // Rich graph execution events
     .with_allow_test_stubs(false);  // Reject stub descriptors in production
 ```
 
@@ -1028,7 +1028,6 @@ Each fixture contains `tasks.toml`, `graph.toml`, `expected.json`, and
 | `depth/03-graph/fingerprint.md` | BLAKE3 graph fingerprinting algorithm |
 | `depth/03-graph/edge-conditions.md` | EdgeCondition evaluation, type-schema validation |
 | `depth/03-graph/plan-conversion.md` | plan_to_graph, plan_to_graph_with_endpoints |
-| `depth/03-graph/events.md` | GraphExecutionEvent, EventSeqCounter, sinks |
 | `depth/03-graph/delivery.md` | CompletionDeliveryService, merge queue |
 | `depth/03-graph/control.md` | ExecutionControlService, approval, pause/resume |
 | `depth/03-graph/plan-mutation.md` | Runtime replan: merge, split, rewiring |

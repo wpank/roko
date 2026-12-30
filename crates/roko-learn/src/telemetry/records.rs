@@ -657,7 +657,8 @@ pub struct ToolPolicyRecord {
     /// the provider reports them under.
     pub denied_operations: Vec<String>,
     /// Effective: the provider's web search and sandbox network were
-    /// switched off because the contract keeps the role off the network.
+    /// switched off because the role may not reach the network (only the
+    /// researcher may, unless its contract keeps it off).
     pub network_off: bool,
     /// The operation the broker stopped the attempt at, if it did.
     pub denial: Option<String>,
@@ -675,9 +676,10 @@ pub struct FailoverRefusal {
     /// Why, as a class: `provider_exhausted` (out of usage), `billing`,
     /// `circuit_open`, `disabled`, `no_credentials`, `not_configured`,
     /// `not_dispatchable`, `contract_unsupported` (the provider cannot
-    /// enforce the task's agent contract) or `unguarded_in_checkout` (a
-    /// Codex, Cursor or Gemini CLI agent, which roko cannot guard, for an
-    /// attempt in the operator's shared checkout).
+    /// enforce the task's agent contract, or its model searches the web for
+    /// a role kept off the network) or `unguarded_in_checkout` (a Codex,
+    /// Cursor or Gemini CLI agent, Hermes or an OpenClaw ACP session, which
+    /// roko cannot guard, for an attempt in the operator's shared checkout).
     pub class: String,
     /// The provider's own words, or why it could not be called.
     pub reason: String,
@@ -707,8 +709,9 @@ pub struct HelperCallsUsage {
     pub tokens_cache_read: u64,
     /// Priced cost of the calls, in USD.
     pub cost_usd: f64,
-    /// Calls that used tokens but have no price, so `cost_usd` leaves them
-    /// out.
+    /// Calls whose cost is unknown, which `cost_usd` leaves out: they ran and
+    /// reported no usage (bug-c67afc). A call on a model with no price is
+    /// counted at the fallback rate instead (SL-02).
     pub unpriced_calls: u32,
 }
 
@@ -1331,7 +1334,9 @@ pub enum ExcludedReason {
     HarnessPolicy,
     /// A bandit left it out.
     BanditExcluded,
-    /// A screen removed it.
+    /// A screen removed it before its loop chose. The knowledge reader
+    /// screens out a dream's entry that no run has confirmed, as L-dream's
+    /// default policy withholds dream-sourced artifacts (bug-7e0556).
     Screened,
     /// The role's prompt has no place for it.
     RoleFilter,
@@ -2747,6 +2752,7 @@ mod tests {
             priced: None,
             api_equiv_usd: None,
             price_snapshot_id: None,
+            priced_as: None,
         };
         let keyed = AttemptKeyed {
             attempt_key: AttemptKey::new(RUN, PLAN, "T2", 2).attempt_key(),

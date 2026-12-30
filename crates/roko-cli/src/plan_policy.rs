@@ -344,6 +344,9 @@ pub struct PlanPolicyViolation {
     pub task_id: Option<String>,
     pub rule: &'static PlanRule,
     pub message: String,
+    /// The declared read a missing read prerequisite (`PLAN_CONTEXT_MISSING`)
+    /// is about, which the lint's form of the finding names too.
+    pub file: Option<String>,
 }
 
 impl PlanPolicyViolation {
@@ -352,6 +355,7 @@ impl PlanPolicyViolation {
             task_id: None,
             rule,
             message: message.into(),
+            file: None,
         }
     }
 
@@ -360,6 +364,7 @@ impl PlanPolicyViolation {
             task_id: Some(task.id.clone()),
             rule,
             message: message.into(),
+            file: None,
         }
     }
 }
@@ -810,14 +815,73 @@ fn include_beside_src(source_dir: &Path, header_dir: &Path) -> bool {
     false
 }
 
+/// The plan among `depends_on_plan` that writes `path`, by `beside`: what
+/// the plans beside the checked one in its set write that the check leaves
+/// out, such as plan `a` beside `plans/b` when `plan run plans/b` checks `b`
+/// alone. A read such a plan writes is refused all the same, since the run
+/// does not run that plan first, but the refusal names it (gap-d3a273).
+#[must_use]
+pub fn plan_beside_that_writes<'a>(
+    depends_on_plan: &'a [String],
+    path: &str,
+    beside: &PlanOutputs,
+) -> Option<&'a str> {
+    depends_on_plan
+        .iter()
+        .find(|plan| {
+            beside
+                .get(plan.as_str())
+                .is_some_and(|outputs| outputs.contains(path))
+        })
+        .map(String::as_str)
+}
+
+/// The command that runs the set the plan in `plan_dir` is one of, its
+/// parent directory, named as the workspace at `workspace_root` names it:
+/// `roko plan run plans`.
+#[must_use]
+pub fn run_the_set(workspace_root: &Path, plan_dir: &Path) -> String {
+    let set = plan_dir.parent().unwrap_or(plan_dir);
+    let relative = |root: &Path, path: &Path| path.strip_prefix(root).ok().map(Path::to_path_buf);
+    let shown = relative(workspace_root, set)
+        .or_else(|| {
+            relative(
+                &workspace_root.canonicalize().ok()?,
+                &set.canonicalize().ok()?,
+            )
+        })
+        .unwrap_or_else(|| set.to_path_buf());
+    format!("roko plan run {}", shown.display())
+}
+
+/// The files each plan of a set writes (its tasks' `files`), by plan id
+/// (`[meta] plan`): what a task of another plan of the set that depends on
+/// it (`depends_on_plan`) may read before the file exists, since a set runs
+/// a plan only once the plans it depends on have succeeded. A plan checked
+/// on its own has none.
+pub type PlanOutputs = HashMap<String, BTreeSet<String>>;
+
 /// Validate paths, regular-file identity, and explicit symbol anchors before
 /// the plan enters the runner.
+///
+/// A declared read that does not exist yet is no missing prerequisite when
+/// something the task waits for writes it: a task it depends on, or a plan
+/// of `plan_outputs` it depends on. The lint's file-reference pass
+/// (`plan_validate`, PLAN_030/PLAN_031) answers the same question the same
+/// way, so the finding it shows is the one that refuses a run.
+///
+/// `beside` holds what the plans beside this one in its set write that the
+/// check leaves out (see [`plan_beside_that_writes`]): a read one of them
+/// writes is refused all the same, and the refusal names the plan and how to
+/// run the set (gap-d3a273).
 #[must_use]
 pub fn validate_plan_context(
     tasks: &TasksFile,
     workspace_root: &Path,
     plan_dir: &Path,
     policy: PlanExecutionPolicy,
+    plan_outputs: &PlanOutputs,
+    beside: &PlanOutputs,
 ) -> Vec<PlanPolicyViolation> {
     let mut issues = validate_plan_budgets(tasks, policy);
     let canonical_root = match workspace_root.canonicalize() {
@@ -843,7 +907,14 @@ pub fn validate_plan_context(
         let Some(context) = &task.context else {
             continue;
         };
-        let dependency_outputs = transitive_dependency_outputs(task, &task_by_id);
+        let mut dependency_outputs = transitive_dependency_outputs(task, &task_by_id);
+        dependency_outputs.extend(
+            task.depends_on_plan
+                .iter()
+                .filter_map(|plan_id| plan_outputs.get(plan_id))
+                .flatten()
+                .cloned(),
+        );
         let mut readable_contents = Vec::new();
         for read_file in &context.read_files {
             let relative = match validate_repo_relative_path(&read_file.path) {
@@ -860,14 +931,26 @@ pub fn validate_plan_context(
             let full_path = workspace_root.join(&relative);
             if !full_path.exists() {
                 if !dependency_outputs.contains(&read_file.path) {
-                    issues.push(PlanPolicyViolation::task(
-                        task,
-                        &rules::PLAN_CONTEXT_MISSING,
-                        format!(
-                            "declared context file `{}` does not exist and no dependency produces it",
+                    let writer =
+                        plan_beside_that_writes(&task.depends_on_plan, &read_file.path, beside);
+                    let message = match writer {
+                        Some(writer) => format!(
+                            "declared context file `{}` does not exist yet: plan `{writer}`, \
+                             which this task depends on, writes it, and this run does not \
+                             include `{writer}`; run `{writer}` first, or run the set: `{}`",
+                            read_file.path,
+                            run_the_set(workspace_root, plan_dir)
+                        ),
+                        None => format!(
+                            "declared context file `{}` does not exist and no dependency \
+                             produces it",
                             read_file.path
                         ),
-                    ));
+                    };
+                    issues.push(PlanPolicyViolation {
+                        file: Some(read_file.path.clone()),
+                        ..PlanPolicyViolation::task(task, &rules::PLAN_CONTEXT_MISSING, message)
+                    });
                 }
                 continue;
             }
@@ -1911,6 +1994,8 @@ mod tests {
             root.path(),
             &plan_dir,
             PlanExecutionPolicy::normal(),
+            &PlanOutputs::new(),
+            &PlanOutputs::new(),
         );
         assert!(
             issues
@@ -1944,7 +2029,14 @@ mod tests {
         let with = TasksFile::parse_str(&toml("source_prd = \"missing-prd\"")).expect("old plan");
         let without = TasksFile::parse_str(&toml("")).expect("plan");
         let validate = |plan: &TasksFile| {
-            validate_plan_context(plan, root.path(), &plan_dir, PlanExecutionPolicy::normal())
+            validate_plan_context(
+                plan,
+                root.path(),
+                &plan_dir,
+                PlanExecutionPolicy::normal(),
+                &PlanOutputs::new(),
+                &PlanOutputs::new(),
+            )
         };
         assert_eq!(validate(&with), validate(&without));
     }
@@ -2116,11 +2208,18 @@ mod tests {
         let mut plan = tasks(writer);
         plan.tasks.push(reader);
         let range_issues = |plan: &TasksFile| {
-            validate_plan_context(plan, root.path(), &plan_dir, PlanExecutionPolicy::normal())
-                .into_iter()
-                .filter(|issue| issue.rule == &rules::PLAN_CONTEXT_RANGE)
-                .map(|issue| issue.message)
-                .collect::<Vec<_>>()
+            validate_plan_context(
+                plan,
+                root.path(),
+                &plan_dir,
+                PlanExecutionPolicy::normal(),
+                &PlanOutputs::new(),
+                &PlanOutputs::new(),
+            )
+            .into_iter()
+            .filter(|issue| issue.rule == &rules::PLAN_CONTEXT_RANGE)
+            .map(|issue| issue.message)
+            .collect::<Vec<_>>()
         };
         assert!(range_issues(&plan).is_empty(), "{:?}", range_issues(&plan));
 

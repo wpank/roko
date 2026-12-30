@@ -327,7 +327,9 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 tier, and `check_tool_tier()` (`roko-agent/src/mcp/handler.rs`) checks each capability an MCP
 tool needs. What a tool needs comes from its server's annotations, never its name: reading
 always, writing unless `readOnlyHint` is true (or whenever `destructiveHint` is), the network
-unless `openWorldHint` is false, the MCP spec's defaults filling what a server leaves out
+unless `openWorldHint` is false, the dangerous reading winning when a hint's two spellings
+disagree (`readOnly: true` with `readOnlyHint: false` may write), and the MCP spec's defaults
+filling what a server leaves out
 (`EffectiveHints::permission`, the same bits the tool's `ToolPermission` carries). A tool with
 no annotations may therefore write and reach the network, and only `standard` or higher serves
 it; a `sandboxed` server serves only tools that say they are read-only and closed-world
@@ -338,9 +340,15 @@ resolver (`roko-agent/src/mcp/handler.rs`) applies it to every tool of the MCP s
 config file (`.mcp.json` or `[agent] mcp_config`) that roko's own tool loops call: each server at
 its configured `tier`, `Sandboxed` when it sets none, so a call its tier does not permit is
 refused with the tier in the reason (`McpRuntime::resolver`, gap-20e58c). A Claude CLI run gets
-the same servers through `--mcp-config`, but for `untrusted` ones, and calls them itself; the
-other tiers do not reach those calls. Only Trusted and Kernel plugins may read secrets
-(`PluginTier::allows_secrets`).
+the same servers through `--mcp-config`, but for `untrusted` ones, and calls them itself. Under a
+contract roko lists those servers' tools when it spawns the run, once per MCP config in a
+process, and writes what each tool needs by its annotations and each server's tier into a file
+of the run's own that the run's MCP hook reads, its SHA-256 on the hook's command line; the hook
+holds each call to the role's tool policy and then to its server's tier, as roko's loop does, a
+tool nobody listed taking the MCP spec's defaults on a `sandboxed` server unless the file knows
+the server (`claude_cli_agent/mcp_grants.rs`, SR2-06). A server name may not hold `__`, which
+separates server from tool in the CLI's `mcp__<server>__<tool>`: loading a config refuses one.
+Only Trusted and Kernel plugins may read secrets (`PluginTier::allows_secrets`).
 
 ### 3.3 Relation to Recent Research
 
@@ -403,12 +411,29 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
 
 - **Codex** runs its own shell. Its stream broker applies roko's shell policy (Section 17.3) to
   each command, but only once the command has started, so it stops the run and keeps a key
-  file's contents from the model without undoing a command that already ran (1215).
-- **Cursor and Gemini CLI agents** run their own tools with no roko command guard. They run
-  only in per-task worktrees, where a destructive git command cannot reach the operator's
-  checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216). A
-  Gemini CLI run under a contract that restricts its tools gets only the built-in tools the
-  contract permits (the CLI's `tools.core`) and no MCP server (gap-499894).
+  file's contents from the model without undoing a command that already ran (1215). Under a
+  contract the broker also stops a web search by any role but the researcher, and every MCP
+  call: Codex calls the servers of the user's own Codex configuration, which roko never ranks,
+  so a call is held to the MCP spec's defaults, which no role's grant covers (bug-1c8d6f).
+- **Cursor and Gemini CLI agents, Hermes and an OpenClaw ACP session** run their own tools
+  with no roko command guard. They run only in per-task worktrees, where a destructive git
+  command cannot reach the operator's checkout, unless `[runner]
+  allow_unguarded_agents_in_checkout` is set (1214, 1216, bug-cc24e9); a Hermes one-shot run
+  starts in its attempt's directory. A Gemini CLI run under a contract that restricts its
+  tools, or whose role may not reach the network, gets only the built-in tools the contract
+  permits (the CLI's `tools.core`), the web tools for the researcher alone, and no MCP server
+  (gap-499894, bug-1c8d6f).
+- **The Cursor CLI, Cursor's ACP fallback, Hermes and an OpenClaw ACP session** run their own
+  tools and take nothing from roko that holds them to a contract, so a task whose contract
+  forbids tools, names the only ones a role may call or keeps its role off the network is
+  refused for them before any call, naming the restriction, and failover moves it on. An
+  OpenClaw `infer` run calls no tool and takes any contract (`provider/contract_support.rs`).
+- **A model that searches the web on its provider's side** (every Perplexity model, Sonar on
+  another provider, OpenAI's search models, an OpenRouter `:online` model) reaches the network
+  whatever roko tells it, so a task whose role may not reach the network, every role's but the
+  researcher's, is refused for it before any call, naming the role, the provider and the
+  model, and failover moves it on. The Gemini API asks for Google Search grounding only for a
+  role that may reach the network (bug-cf376b).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 
@@ -860,12 +885,21 @@ refuses a tool when:
    `allowed_tools`, the task's `allowed_tools`, or the role's
    `[agent.roles.<role>] tools` globs;
 3. it needs a capability that is not granted. The tool loop's capabilities
-   apply to every tool (they give the network to the researcher alone). A tool
-   that is not one of roko-std's sixteen, such as an MCP server's or a
-   plugin's, also needs the role's own grant, unless a list in 2 names it. The
-   role grants a capability when it may run every roko-std tool that needs it,
-   so a researcher, which may not edit files, may not call an MCP server's
-   `write_file` either.
+   apply to every tool (they give the network to the researcher alone, and
+   the CLI providers, which run their own tools, read the same answer,
+   `role_network`, to switch their own web tools off). A tool
+   that is not one of roko-std's fifteen, such as an MCP server's or a
+   plugin's, also needs the role's own grant, unless the contract's own
+   `allowed_tools` or the role's `[agent.roles.<role>] tools` names it
+   exactly. A glob never lifts the grant, and neither does the task's
+   `allowed_tools`, which the plan generator, a model, writes: both only
+   narrow (SR2-05). The role grants a capability when it may run every
+   roko-std tool that needs it, so a researcher, which may not edit files, may
+   not call an MCP server's `write_file` either, nor merge a pull request
+   because its task lists `github.*`. roko-std's own tools are the
+   definitions roko-std marks as its own (`ToolSource::Std`), not any tool
+   that takes one of their names; roko-std's registry refuses such a tool
+   (SR2-10).
 
 A role roko ships no contract for gets the restricted contract, whose empty
 `allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names
@@ -885,6 +919,7 @@ pub struct AgentContract {
     pub governance: Vec<GovernanceRule>,
     pub recovery: Vec<RecoveryAction>,
     pub allowed_tools: Option<Vec<String>>,
+    pub allowed_tools_from_task: bool,
     pub max_taint_level: CamelTaintLevel,
 }
 ```
@@ -965,7 +1000,11 @@ before keyword matching in corrigibility and taint classification.
 ### 10.3 Secret Scrubbing
 
 `ScrubPolicy` (`roko-agent/src/safety/scrub.rs`) applies regex-based secret detection to
-tool outputs. Default patterns match API keys, tokens, and common credential formats.
+tool outputs. Its default patterns are roko's one table of credential formats,
+`roko_core::obs::scrub::secret_shapes` (vendor key prefixes such as `sk-`, `ghp_`,
+`github_pat_`, `AKIA`, `AIza`, `xoxb-`; JWTs; PEM private keys), which the log scrubber
+(`LogScrubber`) redacts too, plus a `NAME = value` rule for assignments to secret-named keys.
+An attempt whose output holds one of the shapes is rejected (`high_confidence_secret`).
 Outputs are scrubbed before persistence, broadcast, or return to the model context.
 
 ### 10.4 Result Filtering

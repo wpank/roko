@@ -9,11 +9,15 @@ goal = "hermes"
 size = "L"
 subsystem = ["roko-serve/lifecycle", "nous/plugin"]
 created = 2026-10-19
-updated = 2026-10-19
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "Will, 2026-10-19: Hermes roko page unreachable; make roko start with Hermes and just work (roko-autostart round)"
-anchors = []
+anchors = ["crates/roko-cli/src/serve_lifecycle.rs", "crates/roko-cli/src/commands/server.rs", "crates/roko-cli/src/serve_runtime.rs::build_server", "dev.sh"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "for id in gap-8636f8 bug-6d651d bug-d63b33; do ls work/done/$id-*.md >/dev/null 2>&1 || exit 1; done"
 +++
 
 ## Problem
@@ -86,3 +90,5 @@ The interface contract between the three parts is in `tmp/roko-autostart/BRIEF.m
   hub files).
 - 2026-10-19, later: bug-10d745 (restart moved a legacy serve to a new port; round-v7 report) is fixed on main `a80add56c`. Its verify passes on the merged tree.
 - 2026-10-19, later: plugin 0.7.2 on plugin main `b4c68b9`. The desktop prompt section's limit is 2,800; at 2,500 every desktop chat lost the per-project guidance (round-v7 trial-merge report).
+
+2026-12-22 sweep at 0fce7fe60: Phase 1 (serve --detach, status/stop/restart, serves registry, ./dev.sh install) is still in place after the refactor rounds (crates/roko-cli/src/serve_lifecycle.rs, commands/server.rs, dev.sh:2269). What remains: Phase 3, gap-8636f8 (prebuilt release binaries, held: publishing needs Will's go) and the plugin's local gap-bd95e7 (download step); bug-6d651d (roko daemon install is not per project); bug-d63b33 (a crashed serve leaves hub files); and the plugin's local gap-ef0922 (the live relay follows only the default project's hub).

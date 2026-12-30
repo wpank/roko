@@ -9,12 +9,16 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/daemon"]
 created = 2026-10-19
-updated = 2026-10-19
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "roko-autostart round research, 2026-10-19 (roko 3b34aed92)"
 anchors = ["crates/roko-cli/src/daemon.rs::daemon_install", "crates/roko-cli/src/daemon/launchd.rs::generate_plist", "crates/roko-cli/src/daemon/systemd.rs"]
 parent = "spec-13c7ba"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "{ ! grep -q '^WatchdogSec=' crates/roko-cli/src/daemon/systemd.rs || grep -rqE 'sd_notify|NOTIFY_SOCKET' crates/roko-cli/src; } && grep -rqw 'fn generated_plist_serves_the_project_workdir' crates/roko-cli/src/daemon && cargo test -p roko-cli generated_plist_serves_the_project_workdir"
 +++
 
 ## Problem
@@ -62,3 +66,5 @@ server through `serve_runtime::build_server`, so it writes `serve.json` (and the
 `roko serve status` and plan runs find it; its health probe asks the public `/health`, which answers without the
 token. Still open: the per-user install in `$HOME` on 6677 (plan step 1), the systemd watchdog nothing feeds, and the
 plugin's second login item.
+
+2026-12-22 sweep (main 0fce7fe60): as the 2026-12-16 note says, serve.json and the health probe are fixed (2f549b6b1). Still open: daemon_install (daemon.rs:597) writes one per-user item, label dev.nunchi.roko (launchd.rs:5), WorkingDirectory = home, generate_plist takes only a port (launchd.rs:57); systemd.rs:64 still sets WatchdogSec=60 and nothing sends sd_notify; the plugin's own --launchd item (hermes-plugin-roko) is unchanged as far as this repo shows.

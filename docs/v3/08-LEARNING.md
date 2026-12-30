@@ -1119,7 +1119,8 @@ can reduce prompt size by 30-50% while improving pass rates.
 
 **Status:** Not wired on Graph runs. Runner-v2's plan revision was deleted
 with it on 2026-09-06 (`6b5da8616`), and `ReplanController`
-(`crates/roko-execution/src/replan_controller.rs`) has no caller. A failed task is
+(`crates/roko-execution/src/replan_controller.rs`), which nothing called, was deleted
+(`192d14d20`). A failed task is
 retried with its gate feedback up to `max_retries`. No LLM reflection is
 generated after a failure (decision 4108), and `learning.replan_on_gate_failure`,
 which turned one on, was removed (backlog 4110).
@@ -1142,16 +1143,17 @@ skills, so plan-run prompts carry none (checked at `7c556bc0a`).
 
 ```
 +-----------------------+     +-------------------------+     +------------------+
-|  CostsLog (running    |---->|  BudgetGuardrail         |---->|  CascadeRouter   |
-|  cost accumulator)    |     |  check() -> action       |     |  cost_weight or  |
+|  CostsLog (running    |---->|  Plan budget ledger      |---->|  CascadeRouter   |
+|  cost accumulator)    |     |  (reserve per dispatch)  |     |  cost_weight or  |
 |                       |     |                          |     |  candidate filter |
 +-----------------------+     +-------------------------+     +------------------+
 ```
 
-**Status:** Wired on Graph runs, through the per-plan budget reservation rather
-than `BudgetGuardrail`: each dispatch reserves budget (`GraphPlanBudgetPolicy` in
+**Status:** Wired on Graph runs, through the per-plan budget reservation: each
+dispatch reserves budget (`GraphPlanBudgetPolicy` in
 `crates/roko-cli/src/graph_task_dispatch.rs`), a plan at its ceiling stops
-dispatching, and routing receives the remaining budget.
+dispatching, and routing receives the remaining budget. The daily and session
+ceilings (`roko_learn::spend_ceilings`) refuse calls; they do not steer routing.
 
 ### Loop 7: Latency -> Reward
 

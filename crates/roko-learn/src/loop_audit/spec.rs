@@ -1144,7 +1144,7 @@ receipt = "artifact_hash_in_request"
             ("L-prompt-exp", "prompt_experiment.rs::context"),
             ("L-prompt-exp", "::RETRIEVAL_STRATEGY_EXPERIMENT_ID"),
             ("L-gate-thr", "retry_budget.rs::AdaptiveThresholds"),
-            ("L-rag11", "retrieval_outcome.rs::STRATEGY_KEYWORD"),
+            ("L-rag11", "census.rs::RETRIEVAL_OUTCOMES"),
             ("L-holdout", "census.rs::HOLDOUT_STATE"),
             ("L-bid", "census.rs::ATTENTION_BIDDERS"),
             ("L-err", "::ErrorPatternSink"),

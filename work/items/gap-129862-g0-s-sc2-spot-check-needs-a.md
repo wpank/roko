@@ -9,8 +9,9 @@ goal = "proof"
 size = "S"
 subsystem = ["benchmarks/viabilitybench/experiments"]
 created = 2026-10-19
-updated = 2026-10-19
-last_verified = 2026-10-19
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-c33709 worker (claude-agent), 2026-10-19: Pilot A's G0 page, benchmarks/viabilitybench/reports/pilot_a/go-no-go.md"
 discovered_from = "gap-c33709"
 anchors = ["benchmarks/viabilitybench/reports/pilot_a/sc2.toml", "benchmarks/viabilitybench/analysis/gates.py::_sc2"]
@@ -72,3 +73,5 @@ The worksheet holds 18 items with no labels yet. Two more VS = 1 outputs are nee
 
 - **The labels must be a person's.** An agent may prepare the sheet but must not fill `human_label`.
 - **The census label is not on the sheet,** so keep the reading blind: look at the records only afterwards.
+
+2026-12-22 sweep: the two missing VS = 1 outputs now exist: Pilot B's fd_claude arm ran 60 of 60 with VS 60/60 (4c0a712da, 2026-10-21). The worksheet was not extended or labelled, and its dependency gap-327242 is still open because Pilot B's roko_fixed arm was blocked by Cerebras 402s.

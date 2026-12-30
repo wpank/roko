@@ -98,31 +98,29 @@ pub const STRATEGY_FRAGMENT_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
 pub const ANTI_KNOWLEDGE_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
 
 /// Semantic category for a knowledge item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+///
+/// It reads and writes as its snake_case name ([`Self::as_str`]). A kind
+/// this binary does not know, such as one a newer binary added, reads as
+/// [`Self::Unknown`] holding its name and is written back under that name,
+/// so a rewrite of the store keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KnowledgeKind {
     /// A compact causal observation distilled from multiple raw episodes.
-    #[serde(alias = "fact", alias = "Fact")]
+    #[default]
     Insight,
     /// A lightweight rule of thumb or learned tendency.
-    #[serde(alias = "procedure", alias = "Procedure")]
     Heuristic,
     /// Negative knowledge describing what to avoid or what has failed.
     AntiKnowledge,
     /// A cautionary warning about a recurring failure mode or risk.
-    #[serde(alias = "constraint", alias = "Constraint")]
     Warning,
     /// A causal relationship between two observations.
     CausalLink,
     /// A reusable approach fragment that can be composed into a larger plan.
-    #[serde(alias = "playbook", alias = "Playbook")]
     StrategyFragment,
-}
-
-impl Default for KnowledgeKind {
-    fn default() -> Self {
-        Self::Insight
-    }
+    /// A kind this binary does not know, by the name it was written under
+    /// (`unknown_name`). This binary makes no entry of it.
+    Unknown(&'static str),
 }
 
 impl KnowledgeKind {
@@ -132,14 +130,15 @@ impl KnowledgeKind {
         match self {
             Self::Insight => INSIGHT_HALF_LIFE_DAYS,
             Self::Heuristic => HEURISTIC_HALF_LIFE_DAYS,
-            Self::AntiKnowledge => default_half_life_days(),
+            Self::AntiKnowledge | Self::Unknown(_) => default_half_life_days(),
             Self::Warning => WARNING_HALF_LIFE_DAYS,
             Self::CausalLink => CAUSAL_LINK_HALF_LIFE_DAYS,
             Self::StrategyFragment => STRATEGY_FRAGMENT_HALF_LIFE_DAYS,
         }
     }
 
-    /// Stable string label for this knowledge kind.
+    /// Stable string label for this knowledge kind: the name it is stored
+    /// under.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -149,13 +148,50 @@ impl KnowledgeKind {
             Self::Warning => "warning",
             Self::CausalLink => "causal_link",
             Self::StrategyFragment => "strategy_fragment",
+            Self::Unknown(name) => name,
+        }
+    }
+
+    /// The kind stored as `name`, which may be an older name of it
+    /// (`fact`, `procedure`, `constraint`, `playbook`); `None` for a name
+    /// this binary does not know.
+    fn known(name: &str) -> Option<Self> {
+        Some(match name {
+            "insight" | "fact" | "Fact" => Self::Insight,
+            "heuristic" | "procedure" | "Procedure" => Self::Heuristic,
+            "anti_knowledge" => Self::AntiKnowledge,
+            "warning" | "constraint" | "Constraint" => Self::Warning,
+            "causal_link" => Self::CausalLink,
+            "strategy_fragment" | "playbook" | "Playbook" => Self::StrategyFragment,
+            _ => return None,
+        })
+    }
+}
+
+impl Serialize for KnowledgeKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KnowledgeKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        match Self::known(&name) {
+            Some(kind) => Ok(kind),
+            None => unknown_name(&name)
+                .map(Self::Unknown)
+                .map_err(serde::de::Error::custom),
         }
     }
 }
 
 /// Retention tier for a knowledge entry.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+///
+/// It reads and writes as its snake_case name ([`Self::as_str`]); a tier
+/// this binary does not know reads as [`Self::Unknown`] and is written back
+/// under its name, as [`KnowledgeKind`]'s unknown kinds are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KnowledgeTier {
     /// Short-lived entry that should decay aggressively.
     #[default]
@@ -166,6 +202,10 @@ pub enum KnowledgeTier {
     Consolidated,
     /// Highly durable knowledge that should decay much more slowly.
     Persistent,
+    /// A tier this binary does not know, by the name it was written under
+    /// (`unknown_name`). It decays at the base rate, and this binary
+    /// neither promotes nor demotes it.
+    Unknown(&'static str),
 }
 
 impl KnowledgeTier {
@@ -175,10 +215,77 @@ impl KnowledgeTier {
         match self {
             Self::Transient => 0.1,
             Self::Working => 0.5,
-            Self::Consolidated => 1.0,
+            Self::Consolidated | Self::Unknown(_) => 1.0,
             Self::Persistent => 5.0,
         }
     }
+
+    /// The name the tier is stored under.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transient => "transient",
+            Self::Working => "working",
+            Self::Consolidated => "consolidated",
+            Self::Persistent => "persistent",
+            Self::Unknown(name) => name,
+        }
+    }
+}
+
+impl Serialize for KnowledgeTier {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KnowledgeTier {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(match name.as_str() {
+            "transient" => Self::Transient,
+            "working" => Self::Working,
+            "consolidated" => Self::Consolidated,
+            "persistent" => Self::Persistent,
+            other => Self::Unknown(unknown_name(other).map_err(serde::de::Error::custom)?),
+        })
+    }
+}
+
+/// The most names of unknown kinds and tiers one process keeps.
+const MAX_UNKNOWN_NAMES: usize = 64;
+
+/// The longest name of an unknown kind or tier, in bytes.
+const MAX_UNKNOWN_NAME_LEN: usize = 64;
+
+/// `name`, the name of a kind or tier this binary does not know, kept for
+/// the rest of the process: each distinct name is leaked once, so that
+/// [`KnowledgeKind`] and [`KnowledgeTier`] stay `Copy`. At most
+/// [`MAX_UNKNOWN_NAMES`] non-empty names of at most [`MAX_UNKNOWN_NAME_LEN`]
+/// bytes are kept; any other name is an error, so the entry that carries it
+/// does not parse, and the store keeps its line as it is
+/// (`KnowledgeStore::rewrite_all`): nothing is lost either way.
+fn unknown_name(name: &str) -> std::result::Result<&'static str, String> {
+    static NAMES: parking_lot::Mutex<std::collections::BTreeSet<&'static str>> =
+        parking_lot::Mutex::new(std::collections::BTreeSet::new());
+    if name.is_empty() || name.len() > MAX_UNKNOWN_NAME_LEN {
+        return Err(format!(
+            "unknown knowledge kind or tier name of {} bytes (1 to {MAX_UNKNOWN_NAME_LEN} are read)",
+            name.len()
+        ));
+    }
+    let mut names = NAMES.lock();
+    if let Some(kept) = names.get(name) {
+        return Ok(kept);
+    }
+    if names.len() >= MAX_UNKNOWN_NAMES {
+        return Err(format!(
+            "unknown knowledge kind or tier `{name}`: this process reads {MAX_UNKNOWN_NAMES} unknown names at most"
+        ));
+    }
+    let kept: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.insert(kept);
+    Ok(kept)
 }
 
 /// Narrative shape of how emotionally tagged evidence evolved over time.
@@ -557,6 +664,20 @@ impl Default for KnowledgeEntry {
 }
 
 impl KnowledgeEntry {
+    /// Whether a dream wrote this entry: its source is the dream channel
+    /// ([`SourceChannel::DreamConsolidation`]), a dream's own claim
+    /// (`dream`) or its merge of entries (`dream-consolidation`).
+    ///
+    /// A dream's content is speculative (the channel's trust is half a
+    /// user's), so it counts as no confirmation of another entry, and
+    /// prompts keep such an entry out until a run's repeat of it confirms
+    /// it, as L-dream's default policy says (`loops.toml`; bug-7e0556).
+    #[must_use]
+    pub fn is_dream_sourced(&self) -> bool {
+        self.source.as_deref().map(SourceChannel::from_source_label)
+            == Some(SourceChannel::DreamConsolidation)
+    }
+
     /// Return the warning text for an AntiKnowledge entry, if available.
     #[must_use]
     pub fn refutation_warning(&self) -> Option<String> {

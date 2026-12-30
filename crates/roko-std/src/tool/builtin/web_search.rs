@@ -81,7 +81,7 @@ impl std::fmt::Debug for SearchBackend {
 /// Build the [`ToolDef`] for `web_search`.
 #[must_use]
 pub fn tool_def() -> ToolDef {
-    ToolDef::new(
+    super::std_tool_def(
         NAME,
         DESCRIPTION,
         ToolCategory::Network,

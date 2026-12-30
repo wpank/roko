@@ -1,13 +1,13 @@
 # roko-std
 
-roko's built-in agent tools, the path sandbox that guards them and the per-role tool profiles, plus the in-memory
-and no-op implementations of the kernel traits.
+roko's built-in agent tools, the path sandbox that guards them and the per-role tool profiles, plus an in-memory
+store.
 
 ## What it is
 
 roko-std is layer 2 (`[package.metadata.roko] layer = 2`). It depends on roko-core and roko-fs, and on roko-chain
-only with its parked `chain` feature. roko-agent, roko-cli, roko-serve and roko-acp depend on it; roko-compose,
-roko-gate and roko-tests use it in tests. Agents reach its tools through roko-agent's tool dispatcher, which looks a
+only with its parked `chain` feature. roko-agent, roko-cli, roko-serve and roko-acp depend on it; roko-gate and
+roko-tests use it in tests. Agents reach its tools through roko-agent's tool dispatcher, which looks a
 handler up with `handler_for`, and through the tool menus that roko-agent, roko-cli and roko-serve build from its
 registry.
 
@@ -30,10 +30,6 @@ registry.
   parser's role defaults, the Claude CLI tool menu and Graph dispatch.
 - `SandboxConfig` (`src/tool/sandbox_config.rs`): declarative limits for plugin-declared tools, by plugin tier.
 - `MemorySubstrate` (`src/memory.rs`): an in-memory `Store` for tests and ephemeral state.
-- `NoOpScorer`, `NoOpGate`, `NoOpComposer` and `NoOpPolicy` (`src/noop.rs`): do-nothing implementations of the
-  kernel's `Score`, `Verify`, `Compose` and `React`. `SumScorer`, `MulScorer` and `ConstScorer` (`src/scorer.rs`)
-  combine scorers.
-- `MockToolDispatcher` (`src/tool/mock_dispatcher.rs`): records tool calls and returns canned results.
 
 ```rust
 use roko_core::{Context, Query, Store};

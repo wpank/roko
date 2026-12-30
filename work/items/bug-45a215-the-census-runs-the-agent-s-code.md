@@ -9,8 +9,9 @@ goal = "proof"
 size = "M"
 subsystem = ["benchmarks/viabilitybench/driver"]
 created = 2026-10-17
-updated = 2026-10-17
-last_verified = 2026-10-17
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "bug-42b214 worker (claude-agent), 2026-10-17 (on macOS 26.4, common.sandbox.command(['sh', '-c', 'echo ... > <dir>/notes'], deny=sandbox.denied(secret, task, [results root])) run from a census scratch writes the file, rc 0; sandbox.command(['cat', '<dir>/notes'], deny=[secret, results root], network='none'), an agent's deny list, prints it)"
 discovered_from = "bug-42b214"
 anchors = ["benchmarks/viabilitybench/families/common/sandbox.py::profile", "benchmarks/viabilitybench/driver/census.py::run_census"]

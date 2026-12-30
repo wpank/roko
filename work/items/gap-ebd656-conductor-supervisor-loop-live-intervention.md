@@ -10,9 +10,9 @@ goal = "features"
 hold = "Set aside per tldr/05 §3; Will chose hold over park on 2026-09-29 (dec-e70592). Remove this line to revive."
 subsystem = ["roko-cli/runner"]
 created = 2026-09-07
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/archive/178-conductor-supervisor-loop.md#178 — Conductor Supervisor Loop (Live Intervention)"
 discovered_from = "audit:tmp/backlog/archive/178-conductor-supervisor-loop.md#178 — Conductor Supervisor Loop (Live Intervention)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/supervision.rs::publish_advice", "crates/roko-cli/src/graph_task_dispatch/supervision.rs::GraphConductor::tick", "crates/roko-core/src/conductor.rs::ConductorDecision", "crates/roko-conductor/src/interventions.rs::WorstSeverityPolicy", "crates/roko-conductor/src/conductor.rs::Conductor::record_intervention_outcome", "crates/roko-cli/src/graph_execution/control_adapter.rs", "crates/roko-cli/src/tui/widgets/conductor_panel.rs::build_conductor_snapshot", "crates/roko-core/src/config/schema.rs::ConductorConfig"]
@@ -203,3 +203,5 @@ Verified 2026-09-28: still true, worse than recorded - the Runner-v2 supervision
 2026-10-15 (status-quo finding 21, tmp/status-quo/2026-10-15/NEW-FINDINGS.md): re-checked at b42578bab — the supervisor's Nudge and ForceAdvance are still not carried out (crates/roko-cli/src/graph_task_dispatch/supervision.rs:21, :553), and the 'two plan failures call a person' breaker is unfed (crates/roko-conductor/src/circuit_breaker.rs:214, test callers only). Split/replan (ReplanController has no caller) is filed separately as gap-de1e18, p3; the breaker is in gap-de1e18's plan. This item stays held (decision 12 keeps the conductor tick held).
 
 Checked 2026-10-27: 2026-10-26 sweep: anchor crates/roko-cli/src/graph_execution/feedback.rs::ConductorSink is gone (file moved/removed under spec-a0403b); the equivalent live code is crates/roko-cli/src/graph_task_dispatch/supervision.rs (GraphConductor::tick, publish_advice). Problem unchanged: Nudge/ForceAdvance remain advisory-only. Item stays on hold per decision 12.
+
+2026-12-22 sweep (HEAD 0fce7fe60): still true. Nudge and ForceAdvance are only published as advisory diagnoses (crates/roko-cli/src/graph_task_dispatch/supervision.rs:21, publish_advice :544); no roko-conductor policy emits them. Since the item was written: tick carries out Restart and Fail, restart outcomes reach Conductor::record_intervention_outcome (supervision.rs:361, d5546dfc7), and the refactor rounds cut the watchers to four (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat; 612e0eaf0, 70f6313e4), so the plan's silence and stall triggers need a watcher that still exists. The unmerged step-1 branch work/gap-ebd656 predates those cuts. No Graph-path code outside the TUI emits conductor:alert signals.

@@ -309,9 +309,9 @@ failures never climb: failover handles them. A pinned model never moves. When a 
 logs it, and nothing splits the task automatically.
 
 **Failover** (`failover.rs`). Within one try, a refused provider hands the call to the next candidate. A 429 with
-nowhere to go waits and calls again, so a rate limit never costs a try (bug-4b6844). The Codex, Cursor and Gemini CLIs
-never run in the person's shared checkout, because roko cannot check their commands before they run. Failover passes
-them over there (decision 1214, `[runner] allow_unguarded_agents_in_checkout`).
+nowhere to go waits and calls again, so a rate limit never costs a try (bug-4b6844). The Codex, Cursor and Gemini CLIs,
+Hermes and an OpenClaw ACP session never run in the person's shared checkout, because roko cannot check their commands
+before they run. Failover passes them over there (decision 1214, `[runner] allow_unguarded_agents_in_checkout`).
 
 ### 2.4 Agent dispatch and providers
 
@@ -550,7 +550,8 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Off or held:**
   - affect (`[daimon] enabled`), held by Will under dec-e70592;
   - dreams (offline consolidation), which run only when asked (`roko knowledge dream run`); nothing starts one when a
-    plan completes;
+    plan completes. A dream writes only what its review model distilled, and prompts keep a dream's knowledge out
+    until a run's lesson confirms it (L-dream's default policy, bug-7e0556);
   - the conductor's `Nudge` and `ForceAdvance` interventions (gap-ebd656, held).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
@@ -621,6 +622,11 @@ before it, a Python hook and a substring denylist each refused what the other le
 - An MCP or plugin tool on a known role runs only with the capabilities the role's profile grants, so a role that
   may not edit files may not edit them through an MCP server either (`EffectiveToolPolicy`; the table test
   `effective_tool_policy_table` pins what each role may run).
+- The network is the researcher's alone on every provider (`role_network`): roko's tool loop grants it to no other
+  role, the CLI adapters switch their CLI's web tools off for the rest, a model that searches the web on its
+  provider's side (Perplexity's, Sonar elsewhere, OpenAI's search models) is refused for them, and the Gemini API
+  grounds in Google Search for the researcher alone (`crates/roko-agent/src/provider/contract_support.rs`,
+  bug-1c8d6f, bug-cf376b).
 - An MCP tool that does not describe itself counts as an outbound effect (`safety/effects.rs`).
 - In the engine and checkpoints: a graph registry without a dispatcher refuses to report work. A checkpoint whose
   committed bytes changed refuses to resume. An unknown checkpoint schema fails closed. A task with verify steps is
@@ -630,10 +636,17 @@ before it, a Python hook and a substring denylist each refused what the other le
 children.
 
 - *Check commands* (verify steps, rungs, whole-plan and audit checks; `apply_check_env`) start from an empty
-  environment with an allowlist, and drop credential-looking names and names loaded from a `.env` file. They also get
-  an empty `GH_CONFIG_DIR`, so `gh` cannot act as the person (bug-3c4600). They never inherit a `CARGO_TARGET_DIR`
-  outside their own checkout (bug-be2a53). They drop cargo-llvm-cov's rustc wrapper (bug-62b77a).
+  environment with an allowlist, and drop credential-looking names, URLs with credentials and names loaded from a
+  `.env` file. They also get an empty `GH_CONFIG_DIR`, so `gh` cannot act as the person (bug-3c4600). They never
+  inherit a `CARGO_TARGET_DIR` outside their own checkout (bug-be2a53). They drop cargo-llvm-cov's rustc wrapper
+  (bug-62b77a).
 - *Provider CLIs and MCP servers* keep their environment, minus every credential they do not own (`CredentialScrub`).
+  git's environment config (`GIT_CONFIG_COUNT` and its `GIT_CONFIG_KEY_<i>`/`GIT_CONFIG_VALUE_<i>` entries) reaches
+  them whole, less the entries that carry a credential, because git refuses to run on a count whose entries are not
+  all there (bug-adf799).
+- What looks like a credential is one rule (`is_secret_env_name`, `is_secret_env_value`, `is_secret_config_key`),
+  which the log scrubber and the config loader apply too (bug-751680). A proxy variable keeps its URL: a child needs
+  it to reach the network.
 - *Key files* are refused by the built-in file tools (`crates/roko-std/src/tool/builtin/sandbox.rs`), the shell
   policy, and the Claude CLI hook's file check, all with the same Rust rules. The key files are `.roko/.env`,
   `~/.roko/.env`, and a config file that holds secrets. Their test corpus is
@@ -756,9 +769,12 @@ it starts (`crates/roko-serve/src/state.rs`).
 - **Events.** A plan run publishes `DashboardEvent`s on its StateHub (`crates/roko-runtime/src/state_hub.rs`). The hub
   keeps a watch channel of the folded `DashboardSnapshot` and a broadcast channel of events with a replay ring.
   `GET /api/events` streams those events as SSE (`routes/sse.rs`). serve's REST handlers publish `ServerEvent`s, and
-  the two event kinds are bridged both ways.
+  the two event kinds are bridged both ways. serve's hub also keeps `.roko/events.jsonl`, written by a thread of its
+  own (`event_log.rs`), so a publish never waits for the disk. `/api/events` and `/ws` hand a new client the replay
+  and the live stream from one point of their bus, so nothing published meanwhile is lost.
 - **Run observability.** `routes/runs.rs` reads the per-run indexes in `.roko/events-by-run/`, never the global logs on
-  a request path, and within explicit size bounds.
+  a request path, and within explicit size bounds. Handlers that read or write files do it on tokio's blocking pool
+  (`routes/blocking.rs`), not on the workers that serve every request.
 - **Portal.** The portal (`apps/portal/`) is a static Next.js export that serve embeds
   (`crates/roko-serve/src/embedded.rs`). On load, `lib/bootstrap.ts` trades a `#token=` fragment for a session cookie,
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript
@@ -861,10 +877,10 @@ feature to bring it back. Each feature's comment in its crate's `Cargo.toml` say
 | `groups` | roko-cli, roko-serve | Agent groups and their routes (9219) |
 | `relay` | roko-cli, roko-serve | The relay client and bridge (9220) |
 | `cognitive-clock` | roko-cli, roko-runtime | The heartbeat clock, the theta and delta consumers, the attention auction (9221, 9222) |
-| `cross-cut-functors` | roko-compose | The cross-cut functors and `CrossCutArbitrator` (9223) |
+| `cross-cut-functors` | roko-compose (and forwarded to roko-daimon) | The cross-cut functors, `CrossCutArbitrator` with its arbitration (`auction.rs`), `ComposeError`, and roko-daimon's somatic TA (9223) |
 | `spc` | roko-gate | CUSUM, EWMA and BOCPD detectors, PELT, Hotelling's T-squared (9224) |
 | `active-inference` | roko-learn | The expected-free-energy tier selector (9225) |
-| `knowledge-decay` | roko-cli, roko-serve | serve's knowledge-demurrage timer (9231, gap-8752ce; Will's decision 12) |
+| `knowledge-decay` | roko-cli, roko-serve (and forwarded to roko-runtime) | serve's knowledge-demurrage timer and roko-runtime's `DemurrageConsumer` that drives it (9231, gap-8752ce; Will's decision 12) |
 | `channels` | roko-core, roko-runtime | The `ChatBridge` contract, the platform registry and stub adapters, and their config types (decision 12, gap-7ebc4f) |
 
 Parked code still has to compile. CI's "Lean CLI + Alloy opt-in" job (`.github/workflows/ci.yml`) checks that the

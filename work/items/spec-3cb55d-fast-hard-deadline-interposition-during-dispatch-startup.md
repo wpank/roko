@@ -8,11 +8,11 @@ severity = "p2"
 size = "M"
 subsystem = ["roko-cli/fast"]
 created = 2026-09-29
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/backlog/286-fast-hard-deadline-interposition.md"
-anchors = ["crates/roko-cli/src/graph_execution/fast_lane.rs::arm_plan_deadline", "crates/roko-cli/src/graph_execution/plan_runner.rs::terminate_in_flight_agents", "crates/roko-cli/src/graph_execution/plan_runner.rs::kill_in_flight_agents", "crates/roko-graph/src/engine.rs::FlowHandle::cancel", "crates/roko-cli/src/graph_task_dispatch.rs::GraphTaskDispatcher", "crates/roko-cli/src/runner/agent_stream.rs::AgentStartupControl", "crates/roko-cli/src/dispatch/mod.rs::spawn_streaming_cli_agent_controlled"]
+anchors = ["crates/roko-cli/src/graph_execution/time_limit.rs::arm", "crates/roko-cli/src/graph_execution/plan_runner.rs::terminate_in_flight_agents", "crates/roko-cli/src/graph_execution/plan_runner.rs::kill_in_flight_agents", "crates/roko-graph/src/engine.rs::FlowHandle::cancel", "crates/roko-cli/src/graph_task_dispatch.rs::GraphTaskDispatcher", "crates/roko-cli/src/graph_task_dispatch/try_run.rs"]
 goal = "core"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
@@ -334,3 +334,5 @@ the checklist below keeps the final kill-point evidence separate.
 | `crates/roko-cli/src/dispatch/factory.rs` / `dispatch_v2.rs` | Bound shared-agent bridge startup |
 
 Checked 2026-10-27: 2026-10-26 sweep: confirmed still open. Some cancellation plumbing now exists in GraphTaskDispatcher (stopping: CancellationToken, graph_task_dispatch.rs:293/808) and attempt_workspace.rs:765 (ctx.is_cancelled()), but the specific guarantee this item describes (no new paid provider launch once a stop/deadline fires, during worktree/routing/prompt/retrieval prep) is unproven; its named verify test still does not exist.
+
+Checked 2026-12-22 at 0fce7fe60: partly done. 3d2f215ea deleted runner/agent_stream.rs (AgentStartupControl, spawn_agent_controlled, interrupt_startup_child) and dispatch/mod.rs::spawn_streaming_cli_agent_controlled, so plan step 4 is done. e993e6abe made graph_execution/time_limit.rs::arm the one run timer (fast_lane.rs::arm_plan_deadline is gone; fast_lane keeps plan_deadline_from_env) and gave a deadline stop the forced-exit backstop a signal stop has. What remains: no stop check at the entry of GraphTaskDispatcher::dispatch or immediately before the AgentDispatchRequest is sent (try_run.rs builds it at :1067), so a try still preparing when the run stops can launch a paid provider; the watch loop in plan_runner.rs sends SIGTERM once (:2323, after begin_stop at :2322) and SIGKILL once (:2422) with no re-sweep; the unit test dispatch_after_cancel_launches_no_provider, the hung-startup integration test and the resume-after-interrupt test do not exist.

@@ -15,7 +15,7 @@ members = [
     "crates/roko-fs",
     # Composer impls (PromptComposer, SectionScorer)
     "crates/roko-compose",
-    # Plugin SDK (EventSource, FeedbackCollector)
+    # Plugin SDK (manifests, signed packages, EventSource)
     "crates/roko-plugin",
     # Agent backends: provider adapters, dispatcher, tool loop, MCP client, safety layer.
     "crates/roko-agent",

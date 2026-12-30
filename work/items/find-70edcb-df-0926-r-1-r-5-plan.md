@@ -8,14 +8,17 @@ severity = "p2"
 goal = "core"
 subsystem = ["roko-cli/plan_policy"]
 created = 2026-09-26
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "tmp/dogfood/2026-09-25-portal-programme-run.md#R-1. Plan 01 shipped a regression its own gate could not see"
 discovered_from = "audit:tmp/dogfood/2026-09-25-portal-programme-run.md#R-1. Plan 01 shipped a regression its own gate could not see"
-anchors = ["crates/roko-cli/src/plan_policy.rs::validate_plan_budgets", "crates/roko-cli/src/plan_validate.rs", "crates/roko-cli/src/plan_generate.rs:353"]
+anchors = ["crates/roko-cli/src/plan_policy.rs::validate_plan_budgets", "crates/roko-cli/src/plan_validate.rs", "crates/roko-cli/src/plan_rules.rs", "crates/roko-cli/src/plan_generate.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 hold = "until the plan-validate CI job runs --strict (dec-50192e, decided 2026-10-15); then add only the cannot-fail case as a default warning"
+
+[[verify]]
+command = "grep -q 'roko plan validate --strict' .github/workflows/plan-validate.yml && grep -rqw 'fn a_verify_step_that_cannot_fail_is_a_warning' crates/roko-cli/ && cargo test -p roko-cli a_verify_step_that_cannot_fail_is_a_warning"
 +++
 A verify scoped to the file the task wrote let a crate regression through; negative greps punished correct code; vacuous verifies passed on an untouched repo. Validator/generator should warn on these patterns and prefer whole-crate gates.
 
@@ -52,3 +55,5 @@ workspace-doctor-improvements; checked with the plan-validate CI job's discovery
 file-scoped cases this item holds are unchanged.
 
 Checked 2026-10-27: 2026-10-26 sweep: plan-validate CI still does not run --strict, so the hold's precondition is still unmet; the cannot-fail default warning from the 2026-10-15 decision has not been added (PLAN_052 is an unrelated, already-existing rule).
+
+2026-12-22 sweep (0fce7fe60): still held as decided on 2026-10-15. The plan-validate CI job (.github/workflows/plan-validate.yml:62) still validates without --strict, and no default warning for a cannot-fail step has been added. Plan findings now live in one rule table (plan_rules.rs, ef37dc66e); validate_plan_budgets is at plan_policy.rs:379 and the generator prompt's verify guidance is in plan_generate.rs (:254, :530), not at plan_generate.rs:353. The item has no [[verify]]; one matching the held scope is suggested.

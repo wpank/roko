@@ -22,7 +22,6 @@ use crate::runtime::{PlanExecutionResult, PlanRunOptions, RunResult};
 use crate::state::{AppState, OperationHandle, PlanHandle, RunStatus};
 use roko_core::agent::resolve_model;
 use roko_learn::cost_projection::{CompletedTask, CostProjector, RemainingTask};
-use roko_runtime::cancel::CancelToken;
 
 mod authoring;
 mod merge;
@@ -38,12 +37,12 @@ use self::run_control::*;
 // cancel (`super::cancel`) stops plan writes and plan runs through these, and
 // `confirm_answer` (9137) records a decision as the review route does.
 pub(super) use self::authoring::{
-    GenerationCap, cancel_plan_write, plan_request_text, start_plan_generation,
+    GenerationCap, cancel_plan_write, plan_request, start_plan_generation,
 };
 pub(super) use self::merge::record_review;
 pub(super) use self::run_control::{
-    PlanStart, cancel_plan_run, start_next_queued_run, start_plan_run_with, start_queued_run,
-    workspace_busy,
+    PlanStart, cancel_plan_run, refuse_while_shutting_down, start_next_queued_run,
+    start_plan_run_with, start_queued_run, workspace_busy,
 };
 
 pub fn routes() -> Router<Arc<AppState>> {

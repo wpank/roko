@@ -1,16 +1,15 @@
-//! STATUS: WIRED -- called from `roko-serve::start_demurrage_timer()`.
+//! Demurrage heartbeat consumer (LIFE-10): the tick loop of roko serve's
+//! knowledge-demurrage timer (`start_demurrage_timer`).
 //!
-//! Demurrage heartbeat consumer (LIFE-10).
+//! Each tick increments an iteration counter; when `validation_interval`
+//! iterations elapse, the consumer applies confidence decay to the knowledge
+//! entries it is given and returns a demurrage event for observability. The
+//! timer hands it the knowledge store's entries on every tick.
 //!
-//! Runs periodic knowledge demurrage at configurable intervals within the
-//! Theta/Delta heartbeat loop. Each tick increments an iteration counter;
-//! when `validation_interval` iterations elapse, the consumer applies
-//! confidence decay to all supplied knowledge entries and emits a
-//! demurrage event for observability.
-//!
-//! This module is self-contained within `roko-runtime` (no dependency on
-//! `roko-agent`). The orchestrator wires the consumer by feeding it
-//! knowledge entries from the Neuro store on each tick.
+//! The timer is the module's one caller, and only roko-serve's parked
+//! `knowledge-decay` feature starts it, so the module is parked behind
+//! roko-runtime's own `knowledge-decay` feature, which roko-serve's turns on
+//! (9231, gap-8752ce). It depends on nothing above roko-runtime.
 
 #![allow(
     clippy::cast_possible_truncation,

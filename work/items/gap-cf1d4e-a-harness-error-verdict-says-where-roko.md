@@ -9,8 +9,9 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/graph-task-dispatch", "roko-learn/telemetry"]
 created = 2026-10-15
-updated = 2026-10-15
-last_verified = 2026-10-15
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "status-quo-2026-10-15#finding-8"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::failure_class", "crates/roko-cli/src/graph_task_dispatch/attempt.rs::harness_failure", "crates/roko-learn/src/telemetry/records.rs::AttemptFailureClass", "crates/roko-cli/src/commands/diagnose.rs"]
 lane = "rust-hot"
@@ -73,3 +74,5 @@ harness-error attempt prints its class.
 Evidence: `tmp/status-quo/2026-10-15/programme/E2a-matrix-retag-AU-EX-IS-QA-RC.md:160-170` (live tally evidence) and
 `backlog/A05-41-42-loops-and-prompts.md:137`. Don't put free failure text in the verdict ledger: it is the record
 the papers' numbers and any shared bundle come from. `attempt.rs` is a hot file (one agent at a time).
+
+Checked 2026-12-22 at 0fce7fe60: still open. Lines moved: harness_failure is at attempt.rs:1086 and failure_class at :1417; a try that every rung refused now settles all_rungs_skipped instead of harness_error (harness_failure, via ladder::refused_for_no_rung).

@@ -9,12 +9,12 @@ goal = "hermes"
 size = "M"
 subsystem = ["roko-serve/plans", "roko-cli/plan_generate"]
 created = 2026-10-16
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-22
+last_verified = 2026-12-22
+last_verified_rev = "0fce7fe60"
 source = "gap-11d870's steps 4 and 5 and leftovers (roko-planner, 2026-10-16)"
 discovered_from = "gap-11d870"
-anchors = ["crates/roko-serve/src/routes/plans/authoring.rs::start_plan_generation", "crates/roko-cli/src/plan_generate/pipeline.rs::generate_plan", "crates/roko-cli/src/agent_exec.rs::persist_capture_episode_distilled_by"]
+anchors = ["crates/roko-serve/src/routes/plans/authoring.rs::start_plan_generation", "crates/roko-serve/src/routes/plans/authoring.rs::derive_unique_slug", "crates/roko-cli/src/plan_generate/pipeline.rs::generate_plan", "crates/roko-cli/src/plan_generate/planner_call.rs:241", "crates/roko-cli/src/agent_exec.rs::persist_capture_episode_distilled_by"]
 links = { depends_on = [], blocks = [], related = ["gap-11d870", "gap-1f08f4", "gap-c2efe7"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -72,3 +72,5 @@ plan writing take minutes; and an uncounted call understates what a request cost
 that name.
 
 Checked 2026-10-27: 2026-10-26 sweep: checked only the slug sub-problem (the one the [[verify]]/Done-when covers); the volume, distillation-cost and tool-loop-timeout sub-problems in the Problem section were not independently re-verified this sweep.
+
+2026-12-22 sweep at 0fce7fe60: unchanged. fa8eb8bb0 (2026-12-16) split generate_plan into five phase modules beside pipeline.rs; the planner call and its capture episode, which starts the background distillation, are now in crates/roko-cli/src/plan_generate/planner_call.rs (:241). The slug is still the request's first words (derive_unique_slug, roko-serve routes/plans/authoring.rs:1325), handed to the planner as meta.plan (pipeline.rs:1216).

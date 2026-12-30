@@ -184,8 +184,8 @@ Each part has a reason:
 | `tests/` | The `roko-tests` crate: end-to-end tests across the workspace |
 | `demo/` | `demo/demo-app` (the dashboard `roko serve` embeds at `/demo`), `demo/speed-test` (a workspace member), and what demo plans write |
 | `plans/` | Plans, each a `tasks.toml` and a `plan.md`: roko's own work, `plans/demos/` (examples) and `plans/archive/` (finished plans, which broad runs don't load) |
-| `work/` | The work tracker ([`work/README.md`](work/README.md)) |
-| `tools/` | Python tooling (`work.py`, `http_route_inventory.py`, `docs_integrity/`, `paperlint.py`) and its tests (`test_*.py`) |
+| `work/` | The work tracker ([`work/README.md`](work/README.md)), and the CI failure ledger `work/ci-failures.jsonl` (see [CI](#ci)) |
+| `tools/` | Python tooling (`work.py`, `http_route_inventory.py`, `docs_integrity/`, `paperlint.py`, `ci_failures.py`) and its tests (`test_*.py`) |
 | `scripts/` | Helper scripts |
 | `docs/` | Design documents and the whitepaper; [`docs/README.md`](docs/README.md) describes each one |
 | `examples/` | Sample provider configs (`roko-*.toml`), graph definitions (`examples/graphs/`) and walkthroughs |
@@ -319,6 +319,41 @@ these stand-ins:
   is given no workspace, such as an agent's immune root, a tool loop's worktree or the sidecar's log, gets a temp
   directory from the test. CI's Test job fails when the suite leaves anything in a `.roko` of the checkout that
   git does not track (bug-5971dc).
+
+### The environment, waits and the clock
+
+libtest runs a crate's tests on several threads of one process, and CI runs at any hour on a loaded runner.
+
+- **Don't change the process environment.** `set_var` reaches every test running beside yours: a `PATH` that is
+  empty for a moment fails whatever test spawns `sh` or `cargo` then. Give the code under test its environment
+  instead: a command's own variables (`GatePayload::with_env`), or a function that takes the variables
+  (`global_config_path_with` in roko-core's config loader). A test that must set one holds its module's lock
+  (`TEST_ENV_LOCK`), and so does every test that reads it: a lock orders only the tests that take it. roko-core's
+  config tests load with `isolated_load_options()`, without `~/.roko/config.toml` and the `ROKO_*` variables.
+- **Waits.** A wait for something that must happen polls under a long deadline (30 s): it ends as soon as the
+  thing happens, so the deadline costs nothing on an idle machine and holds on a loaded one. A wait that must run
+  out (a timeout under test, a check that something did not happen) stays short, and what it races runs far
+  longer (`sleep 10` against a 100 ms timeout). Nothing scales with `CI`: a busy developer machine needs the
+  margin as much as a runner. Don't sleep and then assert that background work happened: wait for a sign of it,
+  such as a file it writes. To hold work at a point while the test checks something, have it report that it got
+  there and wait to be let go (mirage-rs's `UpstreamRpc::hold_mock_reads`), rather than sleeping and hoping.
+- **Ports.** Never probe for a free port, release it and pass the number on: any socket can take it in between.
+  Bind `127.0.0.1:0` and hand the listener to the server (`roko_serve::run_server_with_state` takes one), or
+  start the server on port 0 and read the port it reports: `roko serve --port 0` records it in `serve.json`,
+  `roko agent serve --bind 127.0.0.1:0` in `agents.json` (`spawn_roko_serve_on_random_port` in roko-cli's test
+  helpers). A URL that must not answer names port 0, where nothing can listen.
+- **Git.** On unix, cargo starts every test binary through `tools/cargo_runner.sh` (the runner in
+  `.cargo/config.toml`). It runs the tests with no global or system git config and none of the repository
+  variables a git hook exports, as on CI, so a person's `core.hooksPath` or `commit.gpgsign` never reaches the
+  tests' commits; `cargo run` is left as it is. A test that needs a global git config names it on its command
+  (`GIT_CONFIG_GLOBAL=<file>`). A test binary started by hand, not through cargo, gets none of this.
+- **The clock.** A test that stamps records with the time and code that asks the clock for "today" read two days
+  when the test runs across midnight UTC. Stamp a fixed date and pass the day in (`CostsLog::spend_on`,
+  `DailyCeiling::with_today`). Where the path under test reads the clock itself (a chat turn, an ACP prompt), stamp
+  each cost row for today and for tomorrow, so the day it reads holds the spend whichever day that is. For a file
+  older than its rewrite, date it an hour back with `File::set_modified`
+  (`crates/roko-gate/tests/compile_real_project.rs`) rather than sleeping: some file systems keep coarse
+  timestamps.
 
 ### Running a plan with no API key
 
@@ -522,11 +557,21 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
 | cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`, for the default workspace and for the chain workspace: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
 | coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
-| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
+| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data and the architecture explorer page's crate section match the manifests (`crate_graph.py --check`); every Mermaid diagram in those Markdown files parses, with the Mermaid `docs/v3`'s lock file installs (`check_mermaid.py`, after `npm ci` in `docs/v3`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
 | Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |
 | Docker Publish, Deploy to Fly.io | | pushes to `main` (plus tags or manual runs) | 90 min, 60 min | Skipped unless the repository variable `ALLOW_PUBLIC_DEPLOY` is `true`. It stays unset until the maintainer approves publishing (gap-8636f8). |
+
+**After a red run.** Run `python3 tools/ci_failures.py` (it reads the runs through a signed-in `gh`). It appends
+each failing test of the test workflows to `work/ci-failures.jsonl`, with its run id, commit, date and panic
+location, so the record outlives GitHub's logs (about 90 days). It then prints the last two weeks' failures and the
+flake candidates: tests that failed and then passed in a later run of the same job, with the file they failed in
+unchanged. A test that fails in CI and then passes with no change to it gets a `bug-` item the same day, naming the
+test and citing the run id, even when the next run is green. bug-118d35 first failed CI on 2026-11-19 (run
+44574043691), passed on the following runs, and was diagnosed from nothing a month later. Commit the ledger's new
+lines; on a merge conflict in it, keep both sides' lines. In a job cancelled at its time limit, the last "has been
+running for over 60 seconds" line names whatever test was running when the clock ran out, not a hang.
 
 **Required checks.** `main` has no branch protection and no required checks yet. find-8cc7ac recommends
 requiring the jobs that always run, and never the path-filtered ones: a required check that never starts would

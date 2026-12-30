@@ -7,11 +7,13 @@
 //! (`~/.roko/runtime/serves/<key>.json`, [`registry_dir`]) so that
 //! `roko serve status --all` finds every serve.
 //!
-//! The files are written atomically (temp-file + rename) to avoid partial
-//! reads. They are removed when the server exits, and only removed if the PID
-//! in the file matches the current process — so a stale file from a previous
-//! crashed server is overwritten on the next start but never removed by a
-//! sibling process.
+//! The files are written atomically through `roko_core::io` (a unique staging
+//! file, synced, renamed, then the directory synced) to avoid partial reads,
+//! and the launch token before the records that point clients at it
+//! ([`advertise`]). They are removed when the server exits, and only removed
+//! if the PID in the file matches the current process — so a stale file from
+//! a previous crashed server is overwritten on the next start but never
+//! removed by a sibling process.
 
 use std::path::{Path, PathBuf};
 
@@ -107,19 +109,10 @@ pub fn write_endpoint(workdir: &Path, endpoint: &ServeEndpoint) -> anyhow::Resul
     write_record(&endpoint_path(workdir), endpoint)
 }
 
-/// Atomically write `endpoint` to `dest`, creating its directory.
+/// Atomically write `endpoint` to `dest`, creating its directory
+/// ([`roko_core::io::atomic_write_json`]).
 fn write_record(dest: &Path, endpoint: &ServeEndpoint) -> anyhow::Result<()> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let json = serde_json::to_string_pretty(endpoint)?;
-
-    // Write to a sibling temp file first, then rename for atomicity.
-    let tmp = dest.with_extension("json.tmp");
-    std::fs::write(&tmp, &json)?;
-    std::fs::rename(&tmp, dest)?;
-
+    roko_core::io::atomic_write_json(dest, endpoint)?;
     Ok(())
 }
 
@@ -240,9 +233,10 @@ pub fn token_path(workdir: &Path) -> PathBuf {
 
 /// Write the launch token to `.roko/runtime/serve.token` with mode 0600.
 ///
-/// The token is written atomically to a sibling temp file that is created
-/// with mode 0600, so neither file is ever readable by other users, not even
-/// between creation and rename. The temp file is synced before the rename.
+/// The token is written atomically through a unique staging file created
+/// with mode 0600 ([`roko_core::io::atomic_write_owner_only`]), so neither
+/// file is ever readable by other users, not even between creation and
+/// rename, and two writers never share a staging file.
 ///
 /// The token **never** goes into `serve.json`; it is a separate file so
 /// endpoint payloads remain free of secrets.
@@ -252,39 +246,8 @@ pub fn token_path(workdir: &Path) -> PathBuf {
 /// Returns an error if the directory cannot be created, the file cannot be
 /// created or written, or the rename fails.
 pub fn write_token(workdir: &Path, token: &str) -> anyhow::Result<()> {
-    use std::io::Write as _;
-
-    let dest = token_path(workdir);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let tmp = dest.with_extension("token.tmp");
-    // A leftover from a crashed start, possibly with wider permissions:
-    // `create_owner_only` refuses to reuse it, so remove it first.
-    let _ = std::fs::remove_file(&tmp);
-    let mut file = create_owner_only(&tmp)?;
-    file.write_all(token.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, &dest)?;
+    roko_core::io::atomic_write_owner_only(&token_path(workdir), token.as_bytes())?;
     Ok(())
-}
-
-/// Create `path` for writing, readable and writable only by its owner from
-/// the moment it exists (mode 0600 on Unix, narrowed further by the umask).
-///
-/// Fails if `path` already exists, so it never reuses a file, or follows a
-/// link, that someone else put there.
-fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
 }
 
 /// Remove the workspace token file when the current process owns the endpoint.
@@ -295,6 +258,38 @@ fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
 pub fn remove_token_if_owned(workdir: &Path, pid: u32) {
     if read_endpoint(workdir).is_some_and(|endpoint| endpoint.pid == pid) {
         let _ = std::fs::remove_file(token_path(workdir));
+    }
+}
+
+/// Advertise the server `endpoint` describes in `workdir`: its launch
+/// `token` in `serve.token` first, then `serve.json`, then its entry in the
+/// registry at `registry`.
+///
+/// `serve.json` and the registry entry are what a client follows, so they
+/// are written last: whenever one names this server, the token beside it is
+/// this server's. A token that cannot be written advertises nothing, with a
+/// warning, since a client would pair the new address with whatever token
+/// the file held, such as the previous serve's, and get 401s. Otherwise a
+/// file that cannot be written is logged and skipped.
+pub fn advertise(
+    workdir: &Path,
+    endpoint: &ServeEndpoint,
+    token: Option<&str>,
+    registry: Option<&Path>,
+) {
+    if let Some(token) = token
+        && let Err(err) = write_token(workdir, token)
+    {
+        tracing::warn!(%err, "failed to write serve token file; the server is not advertised");
+        return;
+    }
+    if let Err(err) = write_endpoint(workdir, endpoint) {
+        tracing::warn!(%err, "failed to write serve endpoint file");
+    }
+    if let Some(dir) = registry
+        && let Err(err) = write_registry_entry(dir, endpoint)
+    {
+        tracing::warn!(%err, "failed to write the serve registry entry");
     }
 }
 
@@ -428,38 +423,22 @@ mod tests {
         }
     }
 
-    /// The token's temp file is owner-only from creation, and a readable
-    /// leftover temp file is replaced rather than reused (bug-af3cf4).
+    /// The token replaces a token file others could read with one only its
+    /// owner can, through an owner-only staging file that it leaves nowhere
+    /// (bug-af3cf4).
     #[cfg(unix)]
     #[test]
-    fn write_token_never_leaves_a_readable_temp_file() {
+    fn write_token_never_leaves_a_readable_file() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = temp_workdir();
-        let runtime = dir.path().join(".roko").join("runtime");
-        std::fs::create_dir_all(&runtime).expect("create runtime dir");
-
-        // Owner-only from the moment the file exists, before any chmod.
-        let probe = runtime.join("probe.tmp");
-        drop(create_owner_only(&probe).expect("create probe"));
-        let mode = std::fs::metadata(&probe)
-            .expect("probe metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "group and other bits set: {mode:o}");
-        assert!(
-            create_owner_only(&probe).is_err(),
-            "an existing file must never be reused"
-        );
-
-        // A world-readable leftover from a crashed start.
-        let tmp = token_path(dir.path()).with_extension("token.tmp");
-        std::fs::write(&tmp, "stale").expect("write stale temp file");
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))
-            .expect("widen stale temp file");
+        let path = token_path(dir.path());
+        std::fs::create_dir_all(path.parent().expect("runtime dir")).expect("create runtime dir");
+        std::fs::write(&path, "stale").expect("a stale token");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("widen the stale token");
 
         write_token(dir.path(), "tok-secret").expect("write token");
-        let path = token_path(dir.path());
         assert_eq!(
             std::fs::read_to_string(&path).expect("read token"),
             "tok-secret"
@@ -469,7 +448,12 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o077, 0, "group and other bits set: {mode:o}");
-        assert!(!tmp.exists(), "the temp file must be renamed into place");
+        let staging: Vec<String> = std::fs::read_dir(path.parent().expect("runtime dir"))
+            .expect("read the runtime dir")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(staging.is_empty(), "staging files left: {staging:?}");
     }
 
     #[test]
@@ -606,6 +590,52 @@ mod tests {
         remove_registry_entry_if_owned(registry.path(), &workdir, 4242);
         assert!(!path.exists());
         assert!(read_registry(registry.path()).is_empty());
+    }
+
+    /// DUR-09: `serve.json` and the registry entry are what a client
+    /// follows, so they are written last: a launch token that cannot be
+    /// written advertises nothing, since a client would pair the new address
+    /// with whatever token the file held, such as the previous serve's.
+    #[test]
+    fn a_token_that_cannot_be_written_advertises_nothing() {
+        let dir = temp_workdir();
+        let registry = temp_workdir();
+        let token = token_path(dir.path());
+        std::fs::create_dir_all(&token).expect("a directory where the token goes");
+        std::fs::write(token.join("keep"), b"").expect("keep it non-empty");
+        let endpoint = ServeEndpoint {
+            pid: 4321,
+            url: "http://127.0.0.1:6804".to_string(),
+            workdir: dir.path().to_path_buf(),
+            started_at: "2026-12-28T00:00:00Z".to_string(),
+            ..Default::default()
+        };
+
+        advertise(
+            dir.path(),
+            &endpoint,
+            Some("new-token"),
+            Some(registry.path()),
+        );
+        assert!(
+            read_endpoint(dir.path()).is_none(),
+            "serve.json names a server whose token is not there"
+        );
+        assert!(read_registry(registry.path()).is_empty());
+
+        std::fs::remove_dir_all(&token).expect("clear the way");
+        advertise(
+            dir.path(),
+            &endpoint,
+            Some("new-token"),
+            Some(registry.path()),
+        );
+        assert_eq!(read_endpoint(dir.path()), Some(endpoint.clone()));
+        assert_eq!(
+            std::fs::read_to_string(&token).expect("the token"),
+            "new-token"
+        );
+        assert_eq!(read_registry(registry.path()).len(), 1);
     }
 
     /// gap-fb1594: a server's exit removes its token, `serve.json` and

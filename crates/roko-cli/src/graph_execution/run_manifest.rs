@@ -6,7 +6,9 @@
 //! which invocations produced the run's records. [`RunManifests::open`]
 //! records an invocation, with the build and config it runs under, when a
 //! plan's run starts or resumes; a resume under another build or config
-//! marks the run's provenance mixed.
+//! marks the run's provenance mixed, and a resume of a run whose process died
+//! first records that invocation's interruption, as `roko serve` records one
+//! when it settles the run (bug-df0e79).
 //! [`RunManifests::close`] records how the run ended and how many attempts it
 //! opened, settled and abandoned, and [`RunManifests::record_budget_raise`]
 //! who raised a plan's budget ceiling, and to what.
@@ -52,6 +54,8 @@ pub const HOLDOUT_OFF_FLAG: &str = "holdout_off";
 /// it reopened.
 #[derive(Debug)]
 pub struct RunManifests {
+    /// The workspace.
+    workdir: PathBuf,
     /// `.roko/runs`.
     runs_dir: PathBuf,
     harness: HarnessProvenance,
@@ -114,6 +118,7 @@ impl RunManifests {
             ablation_flags.push(HOLDOUT_OFF_FLAG.to_string());
         }
         Self {
+            workdir: workdir.to_path_buf(),
             runs_dir: RokoLayout::for_project(workdir).runs_dir(),
             harness: harness_provenance(),
             config,
@@ -143,8 +148,12 @@ impl RunManifests {
 
     /// Record that run `run_id` of plan `plan_id` starts in this process: a
     /// new manifest for a new run, one more invocation (a resume) for a run
-    /// that has one. Returns the invocation's ordinal, or `None` when the
-    /// manifest could not be read or written.
+    /// that has one. A resume of a run whose last invocation's process is
+    /// gone records that invocation's interruption first, in the words
+    /// `roko serve` records one in when it settles a run
+    /// ([`roko_serve::interrupted_runs::dead_invocation`]), so the run's
+    /// records say how its earlier process ended. Returns the invocation's
+    /// ordinal, or `None` when the manifest could not be read or written.
     pub fn open(&self, run_id: &str, plan_id: &str) -> Option<u32> {
         let run_dir = self.runs_dir.join(run_id);
         let mut manifest = match RunProvenanceManifest::load(&run_dir) {
@@ -175,6 +184,18 @@ impl RunManifests {
             self.carried_drops
                 .lock()
                 .insert(run_id.to_string(), closed.telemetry_dropped);
+        }
+        if let Some(interruption) =
+            roko_serve::interrupted_runs::dead_invocation(&self.workdir, &manifest)
+        {
+            tracing::warn!(
+                run_id,
+                inv = interruption.inv,
+                pid = interruption.pid,
+                "the roko process of this run's last invocation is gone; the resume records \
+                 its interruption"
+            );
+            manifest.interruptions.push(interruption);
         }
         // The invocation records the build and config it runs under; a
         // resume under others marks the run's provenance mixed.
@@ -425,6 +446,80 @@ mod tests {
             price_row("manifest-test-model")
         );
         std::fs::write(dir.join(format!("{date}.toml")), text).expect("write a snapshot");
+    }
+
+    /// bug-df0e79: a resume of a run whose roko process died records that
+    /// invocation's interruption in the run's manifest, as `roko serve`
+    /// records one it settles, before it opens its own. A run serve settled
+    /// already, and a resume while the run's process lives, record nothing
+    /// more.
+    #[test]
+    fn a_resume_records_the_dead_invocations_interruption() {
+        use roko_learn::telemetry::records::RunInvocation;
+
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let runs = RokoLayout::for_project(workdir.path()).runs_dir();
+        let load = |run_id: &str| {
+            RunProvenanceManifest::load(&runs.join(run_id))
+                .expect("read the manifest")
+                .expect("the manifest exists")
+        };
+        let mut gone = Command::new("true").spawn().expect("spawn true");
+        let dead_pid = gone.id();
+        gone.wait().expect("reap true");
+        let killed_run = |run_id: &str| {
+            let mut manifest = RunProvenanceManifest::new(run_id, PLAN_RUN_KIND);
+            manifest.plan_ids.push("plan-1".to_string());
+            manifest.begin_invocation(RunInvocation {
+                started_at: (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
+                pid: dead_pid,
+                host: "local".to_string(),
+                ..RunInvocation::default()
+            });
+            manifest
+                .store(&runs.join(run_id))
+                .expect("store the manifest");
+        };
+        let manifests = RunManifests::capture(workdir.path(), &RokoConfig::default());
+
+        killed_run("run-killed");
+        assert_eq!(manifests.open("run-killed", "plan-1"), Some(2));
+        let resumed = load("run-killed");
+        let recorded: Vec<(u32, u32, &str)> = resumed
+            .interruptions
+            .iter()
+            .map(|interruption| {
+                (
+                    interruption.inv,
+                    interruption.pid,
+                    interruption.reason.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            recorded,
+            [(
+                1,
+                dead_pid,
+                roko_serve::interrupted_runs::INTERRUPTED_REASON
+            )]
+        );
+        assert!(resumed.closed.is_none(), "the resumed run is open");
+        assert_eq!(resumed.invocations.len(), 2);
+
+        // This process's invocation is alive: opening the run again records
+        // no interruption.
+        assert_eq!(manifests.open("run-killed", "plan-1"), Some(3));
+        assert_eq!(load("run-killed").interruptions.len(), 1);
+
+        // Serve settled this one before the resume.
+        killed_run("run-settled");
+        assert!(
+            roko_serve::interrupted_runs::settle(workdir.path(), "run-settled").is_some(),
+            "serve settles the run"
+        );
+        assert_eq!(manifests.open("run-settled", "plan-1"), Some(2));
+        assert_eq!(load("run-settled").interruptions.len(), 1);
     }
 
     /// gap-76ea03 (decision 2113): the manifest records the price snapshot id a run costs at,

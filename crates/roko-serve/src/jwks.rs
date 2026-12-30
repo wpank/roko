@@ -154,22 +154,6 @@ impl Drop for RefreshGuard<'_> {
 }
 
 impl JwksCache {
-    /// Create a cache for the Privy app `privy_app_id`.
-    pub fn new(http: reqwest::Client, privy_app_id: &str) -> Self {
-        Self::with_timeout(http, privy_app_id, DEFAULT_JWKS_FETCH_TIMEOUT)
-    }
-
-    /// Create a cache for the Privy app `privy_app_id` with a configurable
-    /// fetch timeout.
-    pub fn with_timeout(
-        http: reqwest::Client,
-        privy_app_id: &str,
-        fetch_timeout: Duration,
-    ) -> Self {
-        let providers = vec![privy_jwks_provider(privy_app_id)];
-        Self::with_providers_and_timeout(http, providers, fetch_timeout)
-    }
-
     /// Create a cache for one or more issuer-bound JWKS providers.
     pub fn with_providers(http: reqwest::Client, providers: Vec<JwksProvider>) -> Self {
         Self::with_providers_and_timeout(http, providers, DEFAULT_JWKS_FETCH_TIMEOUT)
@@ -497,21 +481,6 @@ fn ec_decoding_key(jwk: &Jwk) -> Option<DecodingKey> {
         return None;
     }
     DecodingKey::from_ec_components(jwk.x.as_deref()?, jwk.y.as_deref()?).ok()
-}
-
-/// Create a cache for the Privy app `privy_app_id`, wrapped in [`Arc`].
-pub fn new_jwks_cache(http: reqwest::Client, privy_app_id: &str) -> Arc<JwksCache> {
-    Arc::new(JwksCache::new(http, privy_app_id))
-}
-
-/// Create a cache for the Privy app `privy_app_id` with a configurable fetch
-/// timeout.
-pub fn new_jwks_cache_with_timeout(
-    http: reqwest::Client,
-    privy_app_id: &str,
-    fetch_timeout: Duration,
-) -> Arc<JwksCache> {
-    Arc::new(JwksCache::with_timeout(http, privy_app_id, fetch_timeout))
 }
 
 /// Create a multi-provider cache with a configurable fetch timeout.

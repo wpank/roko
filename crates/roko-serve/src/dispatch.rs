@@ -46,7 +46,6 @@ use roko_std::tool::StaticToolRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
-use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -456,20 +455,6 @@ impl TemplateAgentDispatcher {
             repo_listing: Vec::new(),
         }
     }
-}
-
-/// Start the subscription dispatch loop in the background.
-#[must_use]
-pub fn start_dispatch_loop(state: Arc<AppState>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let roko_config = state.load_roko_config().as_ref().clone();
-        let dispatcher = Arc::new(TemplateAgentDispatcher::new(
-            state.workdir.clone(),
-            None,
-            roko_config,
-        ));
-        dispatch_loop(state, dispatcher).await;
-    })
 }
 
 #[async_trait]
@@ -897,20 +882,6 @@ impl SubscriptionRegistry {
         let subscription_id = existing.subscription_id();
         *existing = subscription.with_subscription_id(subscription_id);
         Some(existing.clone())
-    }
-
-    /// Remove a subscription by public ID.
-    pub fn remove_by_id(&self, id: &str) -> Option<Subscription> {
-        let mut subscriptions = self.subscriptions.write();
-        let index = subscriptions
-            .iter()
-            .position(|subscription| subscription.id == id)?;
-        let removed = subscriptions.remove(index);
-        self.active_counts.lock().remove(&removed.subscription_id());
-        self.last_dispatches
-            .lock()
-            .remove(&removed.subscription_id());
-        Some(removed)
     }
 
     /// Return subscriptions whose trigger and filters match `signal`.

@@ -1,8 +1,8 @@
 //! HTTP server for the roko API.
 //!
-//! The [`ServerBuilder`] type is the main entrypoint for embedding the HTTP
-//! server. [`run_server`] remains as a convenience wrapper for the current
-//! CLI flow.
+//! The [`ServerBuilder`] type is the entry point for embedding the HTTP
+//! server: [`ServerBuilder::start_background`] binds it and returns the live
+//! [`AppState`](state::AppState) with the server's task.
 // Per-item #[allow] is preferred over blanket suppression.
 // These lints are suppressed crate-wide because they are pervasive and stylistic
 // across ~100 route modules and ~40K lines of HTTP handler code.
@@ -392,14 +392,6 @@ impl ServerBuilder {
         }
     }
 
-    /// Enable API-key authentication with the provided key.
-    #[must_use]
-    pub fn with_auth(mut self, key: impl Into<String>) -> Self {
-        self.config.roko_config.serve.auth.enabled = true;
-        self.config.roko_config.serve.auth.api_key = key.into();
-        self
-    }
-
     /// Start the server in the background and return the live state handle.
     ///
     /// The returned [`Arc<AppState>`] carries the [`SharedStateHub`] that the
@@ -763,66 +755,6 @@ impl ServerBuilder {
 
         Ok((state, handle))
     }
-
-    /// Bind and run the HTTP server until shutdown.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the `PORT` environment variable is not a valid
-    /// `u16`, the listener cannot bind, or the Axum server exits with an
-    /// error.
-    pub async fn run(self) -> Result<()> {
-        let (state, handle) = self.start_background().await?;
-        // Block on Ctrl-C to shut down.
-        let _ = tokio::signal::ctrl_c().await;
-        info!("received ctrl-c, shutting down");
-        state.shutdown().await;
-        // Wait for the server task to finish.
-        match handle.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(e),
-            Err(e) => return Err(anyhow::anyhow!("server task panicked: {e}")),
-        }
-        Ok(())
-    }
-}
-
-/// Start the HTTP server.
-///
-/// # Errors
-///
-/// Returns an error if config cannot be read or parsed, if the resolved
-/// listener cannot bind, or if serving the Axum router fails.
-pub async fn run_server(
-    workdir: PathBuf,
-    runtime: Arc<dyn CliRuntime>,
-    bind: Option<String>,
-    port: Option<u16>,
-) -> Result<()> {
-    let roko_config = roko_core::config::loader::load_config_unified(&workdir)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let config = ServerBuildConfig::new(workdir, runtime, roko_config, bind, port);
-    ServerBuilder::new(config).run().await
-}
-
-/// Start the HTTP server in the background and return the live app state.
-///
-/// The returned [`Arc<AppState>`] carries the [`SharedStateHub`] that an
-/// in-process TUI or other consumer can subscribe to.  The
-/// [`JoinHandle`] resolves when the server shuts down.
-///
-/// Call `state.cancel.cancel()` or `state.shutdown().await` to stop the
-/// server.
-pub async fn start_server_background(
-    workdir: PathBuf,
-    runtime: Arc<dyn CliRuntime>,
-    bind: Option<String>,
-    port: Option<u16>,
-) -> Result<(Arc<AppState>, JoinHandle<Result<()>>)> {
-    let roko_config = roko_core::config::loader::load_config_unified(&workdir)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let config = ServerBuildConfig::new(workdir, runtime, roko_config, bind, port);
-    ServerBuilder::new(config).start_background().await
 }
 
 /// Bridges WorkflowEngine RuntimeEvents to SharedStateHub as DashboardEvents.

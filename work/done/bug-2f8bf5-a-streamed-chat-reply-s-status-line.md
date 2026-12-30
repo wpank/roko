@@ -2,7 +2,7 @@
 id = "bug-2f8bf5"
 kind = "bug"
 title = "A streamed chat reply's status line reads $0.0000 and 0 in / 0 out until the reply ends: nothing calls StreamingState::update_usage"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/chat_inline"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "2585e9ae0"
 source = "found while doing find-57a76c (refactor round 4, 2026-12-30)"
 discovered_from = "item:find-57a76c"
 anchors = ["crates/roko-cli/src/inline/primitives/streaming.rs::StreamingState::update_usage", "crates/roko-cli/src/chat_inline/event_loop.rs", "crates/roko-cli/src/chat_inline/dispatch.rs"]
@@ -22,6 +23,15 @@ command = "grep -rq 'update_usage(' crates/roko-cli/src/chat_inline/"
 
 [[verify]]
 command = "grep -rqw 'fn a_streamed_reply_shows_the_usage_it_has_reported' crates/roko-cli/src && cargo test -p roko-cli --lib a_streamed_reply_shows_the_usage_it_has_reported"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:43:16Z"
+commit = "2585e9ae0"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "2585e9ae0: the chat loop takes each live event through take_stream_event (chat_inline/event_loop.rs), which prices a TokenUsage event with usage_cost, the cost function a finished turn's usage line uses too, at the model the turn answers with, and calls StreamingState::update_usage; StreamingState keeps the latest tokens in and out and their cost, and shows no spend and no token counts until a report comes; StreamingState::new gets the answering model (answering_model) instead of \"resolving...\". streaming_status_shows_no_usage_before_any_is_reported was red on main (zero spend, 0 in / 0 out); it, streaming_status_shows_the_usage_reported and a_streamed_reply_shows_the_usage_it_has_reported (added as the item's second verify) pass, and so does the full roko-cli suite."
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "bug-57c627"
 kind = "bug"
 title = "After the portal signs in again (a pasted link, or another tab), the 'Not signed in' alert its plan list raised while signed out stays until closed"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "visibility"
 size = "S"
 subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "3bfbf8e56"
 source = "r4-portal-guard browser proof of PORTAL-02 (refactor round 4, 2026-12-30)"
 discovered_from = "bug-9f2ef7"
 anchors = ["apps/portal/src/components/shell/Workspace.tsx::Workspace", "apps/portal/src/lib/alerts.ts::pickAlert"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-9f2ef7"], supersedes = [
 
 [[verify]]
 command = "grep -rq 'clears the sign-in notice once signed in' apps/portal/src && cd apps/portal && npx vitest run -t 'clears the sign-in notice once signed in'"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T21:33:32Z"
+commit = "3bfbf8e56"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "3bfbf8e56: Workspace no longer copies the plan list error into requestError; the alert is the list query current error (listError, pickAlert rank 1a after requestError, own key), so it goes once the list reads again, and Workspace reads a failed list again when the stream connects (a sign-in by pasted link or another tab). Red first: bootstrap.signIn.test.tsx clears the sign-in notice once signed in failed on main (rail read No plans yet and the band still said Not signed in); green with the fix, plus an alerts.test.ts order case. vitest -t clears the sign-in notice once signed in: 1 passed; vitest bootstrap.signIn, alerts and components/shell: 12 files 65 tests passed; tsc clean; eslint clean on the changed files."
 +++
 
 ## Problem

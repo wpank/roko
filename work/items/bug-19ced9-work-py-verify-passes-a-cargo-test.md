@@ -18,7 +18,7 @@ lane = "tracker"
 links = { depends_on = [], blocks = [], related = ["gap-de8fdc", "bug-0b7201"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -qw 'def test_a_cargo_test_step_that_runs_no_test_fails_the_verify' tools/test_work.py && grep -qw 'def test_close_and_check_refuse_a_verify_whose_test_is_gone' tools/test_work.py && python3 tools/test_work.py -k test_a_cargo_test_step_that_runs_no_test_fails_the_verify -k test_close_and_check_refuse_a_verify_whose_test_is_gone -k test_each_cargo_test_step_counts_the_tests_its_own_output_reports"
+command = "grep -qw 'def test_a_cargo_test_step_that_runs_no_test_fails_the_verify' tools/test_work.py && grep -qw 'def test_close_and_check_refuse_a_verify_whose_test_is_gone' tools/test_work.py && grep -qw 'def test_sync_refuses_a_verify_that_names_no_test' tools/test_work.py && python3 tools/test_work.py -k test_a_cargo_test_step_that_runs_no_test_fails_the_verify -k test_close_and_check_refuse_a_verify_whose_test_is_gone -k test_sync_refuses_a_verify_that_names_no_test -k test_each_cargo_test_step_counts_the_tests_its_own_output_reports"
 +++
 
 ## Problem
@@ -59,14 +59,16 @@ done item's verify. The lint (`lint_verify`) checks open items' commands; its ga
    fails the verify. `--no-run` (a compile check) and `--doc` (doc tests) steps are exempt.
 2. Check statically. A cargo test step that names a test, `--test` target or package the source no longer has fails
    `verify` without running cargo. It also settles `retire-verify` (so `--static-only` can retire it), makes `close`
-   refuse, and makes `check` report a done item's live verify, naming `retire-verify` as the fix.
+   refuse and `sync` report a conflict (bug-0b7201 was closed by its commit trailer), and makes `check` report a done
+   item's live verify, naming `retire-verify` as the fix.
 3. Retire the stale entries with `--by <the commit that removed the test>`. Where the behaviour still exists under a
    renamed test, add a `[[verify]]` that names it (bug-0b7201 → `a_contract_allowlist_refuses_a_tool_it_does_not_name`).
 
 ## Done when
 
 - `work.py verify` fails a cargo test step that ran no test, and a step that names a test that does not exist.
-- `close` refuses an item whose verify names a test that does not exist, and `check` reports a done item's.
+- `close` and `sync` refuse to close an item whose verify names a test that does not exist, and `check` reports a
+  done item's.
 - Every stale entry is retired or re-pointed, so `python3 tools/work.py check` passes.
 - The `[[verify]]` command passes.
 

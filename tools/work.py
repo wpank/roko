@@ -826,11 +826,10 @@ def lint_paths(words: list[str], negated: bool) -> list[str]:
                              f"success, so it checks nothing in {p}")
     elif prog in ("test", "["):
         args = [w for w in words[1:] if w != "]"]
-        if args[:1] == ["!"]:
-            negated, args = not negated, args[1:]
-        if negated and len(args) == 2 and args[0] in ("-e", "-f", "-d", "-s", "-L") and judged(args[1]) \
-                and missing(args[1]):
-            warns.append(f"`! test {args[0]} {args[1]}` passes already: {args[1]} does not exist")
+        inner = args[:1] == ["!"]
+        op, path = args[inner:] if len(args) == 2 + inner else ("", "")
+        if negated != inner and op in ("-e", "-f", "-d", "-s", "-L") and judged(path) and missing(path):
+            warns.append(f"`{'! ' if negated else ''}{' '.join(words)}` passes already: {path} does not exist")
     return warns
 
 
@@ -2296,6 +2295,10 @@ def cmd_sync(a, quiet=False):
         where = f"commit {det[0]} ({det[1][:70]})" if kind == "commit" else f"plan task {det[0]}#{det[1]} (run {det[2]})"
         if state == "red":
             conflicts.append(f"{it['id']}: {where} says it closes it, but the static part of its [[verify]] fails")
+            continue
+        stale = [p for v in it.get("verify") or [] for p in stale_cargo_steps(v.get("command", ""))]
+        if stale:  # bug-0b7201 closed this way on a filter its own closing commit had renamed
+            conflicts.append(f"{it['id']}: {where} says it closes it, but its [[verify]] checks nothing: {stale[0]}")
             continue
         if not a.dry_run:
             if kind == "commit":

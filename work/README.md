@@ -229,8 +229,9 @@ A cargo test step that runs no test passes, so `work.py verify` counts them. A w
 `cargo nextest run`) step whose test binaries report that no test ran, whatever cargo's exit code, and any run fails a
 step that names a test, `--test` target or package that the source no longer has (read statically, without building).
 A `--no-run` step (a compile check) and a `--doc` step (doc tests, which a crate may have none of) are exempt, and a
-step whose output is piped or redirected away cannot be counted. `close` refuses an item whose verify names a test that
-does not exist, and `check` reports a done item's live verify that does, with `retire-verify` as the fix.
+step whose output is piped or redirected away cannot be counted. `close` and `sync` refuse to close an item whose verify
+names a test that does not exist, and `check` reports a done item's live verify that does, with `retire-verify` as the
+fix.
 
 A verify's static part is everything before its first heavy step: `cargo`, `npm`/`npx`/`pnpm`/`node`, `roko` or
 `target/…`, `curl`/`gh`, `docker`/`podman`/`make`, a `deploy/*.sh` script, or a command run with the built binary

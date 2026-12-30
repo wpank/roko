@@ -282,6 +282,21 @@ class TestDriftAndSync(RepoTest):
         self.assertEqual(closed, [])
         self.assertEqual(len(conflicts), 1)
 
+    def test_sync_refuses_a_verify_that_names_no_test(self):
+        # bug-0b7201 closed from its trailer on a filter that its own closing commit had renamed.
+        (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/c"]\n')
+        (self.root / "crates" / "c" / "src").mkdir(parents=True)
+        (self.root / "crates" / "c" / "Cargo.toml").write_text('[package]\nname = "c"\nversion = "0.1.0"\n')
+        (self.root / "crates" / "c" / "src" / "lib.rs").write_text("#[test]\nfn the_new_name() {}\n")
+        self.write("gap-cccccc", item("gap-cccccc", "C", severity="p3", anchors=["src/c.rs"],
+                                      verify=["cargo test -p c --lib the_old_name"]))
+        self.commit("rename the test\n\nCloses: gap-cccccc")
+        closed, conflicts = work.cmd_sync(type("A", (), {"dry_run": False})(), quiet=True)
+        self.assertEqual(closed, [])
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("its [[verify]] checks nothing: `cargo test -p c --lib the_old_name` names `the_old_name`, which "
+                      "matches no test", conflicts[0])
+
     def test_closing_in_the_main_checkout_prunes_the_claim(self):
         d = work.claims_dir()
         d.mkdir(parents=True)

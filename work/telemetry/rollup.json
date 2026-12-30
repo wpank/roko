@@ -1,7 +1,7 @@
 {
  "schema": "roko.work_rollup/1",
- "date": "2026-12-29",
- "head": "5dd2c8248",
+ "date": "2026-12-30",
+ "head": "c66360c9f",
  "definitions_sha256": "ee0525db5ff09afe9f0b1509cb0d22162b795f2beae153cf859a98b999f86720",
  "price_snapshot": "prices-2026-09-28",
  "labels": [
@@ -9,7 +9,7 @@
   "API-equivalent (subscription)"
  ],
  "inputs": {
-  "live_events": 2641,
+  "live_events": 2643,
   "backfill_events": 705,
   "invalid_events": 0,
   "harvest_calls_rows": 0
@@ -15103,6 +15103,7 @@
   "gap-c08623",
   "gap-c09fc7",
   "gap-c0d709",
+  "gap-c1027d",
   "gap-c1045f",
   "gap-c19902",
   "gap-c1d920",
@@ -15247,6 +15248,7 @@
   "q-85053f",
   "q-85792e",
   "q-89756f",
+  "q-8d9d27",
   "q-9852b5",
   "q-bc6cc5",
   "q-c02c36",

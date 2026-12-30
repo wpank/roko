@@ -60,7 +60,7 @@ _22 more open · on hold: gap-799698, gap-8a26fc, gap-93c748 · `goal = "cyberne
 - **P1** [gap-d58ae8](items/gap-d58ae8-tp2-36-p0-0-37-mori-shaped.md) Mori-shaped workflow contract unproven end-to-end · size L · verified 2026-12-22
 - **P2** [gap-5420f3](items/gap-5420f3-a-check-that-hides-its-test-runner.md) A check that hides its test runner's output fails silently; re-run the runner on its own to recover the failure text for the retry and the person · size M · verified 2026-12-22
 
-_35 more open · on hold: find-70edcb · 1 unchecked (`TRIAGE.md`) · `goal = "core"`_
+_34 more open · on hold: find-70edcb · 1 unchecked (`TRIAGE.md`) · `goal = "core"`_
 
 ## 8. Live visibility: serve, dashboard, portal
 
@@ -84,7 +84,7 @@ _10 more open · on hold: bug-429315, bug-8c5d32, bug-dd5dca, bug-dee062, find-3
 - **P2** [bug-4b17d9](items/bug-4b17d9-a-cargo-config-build-target-dir-outside.md) A cargo config build.target-dir outside the checkout still makes every checkout's checks share one target dir, so a gate can pass another checkout's build [bug] · size M · verified 2026-12-22
 - **P2** [bug-df2b12](items/bug-df2b12-agents-own-cargo-runs-still-build-in.md) Agents' own cargo runs still build in an exported CARGO_TARGET_DIR that every attempt worktree shares, so an agent can see a sibling attempt's build of a crate [bug] · size M · verified 2026-12-22
 
-_34 more open · on hold: gap-f36019 · 2 unchecked (`TRIAGE.md`) · `goal = "tooling"`_
+_33 more open · on hold: gap-f36019 · 2 unchecked (`TRIAGE.md`) · `goal = "tooling"`_
 
 ## 11. Feature ideas
 

@@ -76,3 +76,5 @@ runs.
 ## Notes
 
 Touches roko-acp and roko-agent's model call service; the contract-less question (plan step 3) is Will's.
+
+Decided (Will, 2026-12-29, "Hold role paths, leave role-less"): ACP sessions, which run under a role, refuse a model that searches the web on the provider's side and Gemini grounding unless the session's role is the researcher, as contract-built agents already do (bug-cf376b). Paths that run with no role (serve's template dispatch, the helper calls, ModelCallService callers) keep today's behaviour. What remains to build is the ACP half: its own tool loops and its ModelCallService fallback.

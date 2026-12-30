@@ -2,15 +2,16 @@
 id = "gap-c1027d"
 kind = "gap"
 title = "A local docs-site build leaves docs/v3/.vitepress/dist/ (and dev's cache/) untracked but not ignored, so git status lists the build and an add -A would commit it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-28
-updated = 2026-12-28
-last_verified = 2026-12-28
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "c66360c9f"
 source = "refactor round 3 worker r3-docs-followups, building the docs site for bug-6a1f05, 2026-12-28"
 discovered_from = "bug-6a1f05"
 anchors = [".gitignore"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-acba66"], supersedes = [
 
 [[verify]]
 command = "git check-ignore -q docs/v3/.vitepress/dist/index.html && git check-ignore -q docs/v3/.vitepress/cache/deps/_metadata.json"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T10:28:27Z"
+commit = "c66360c9f"
+forced = false
+evidence = "c66360c9f: .gitignore ignores docs/v3/.vitepress/dist/ and docs/v3/.vitepress/cache/ (Will approved 2026-12-29); git check-ignore reports both paths as ignored"
 +++
 
 ## Problem

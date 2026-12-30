@@ -13,7 +13,6 @@ import { queryKeys } from '@/api/queries';
 import { PlanList } from '@/components/plans/PlanList';
 import { PromptPanel } from '@/components/stage/PromptPanel';
 import { Stage } from '@/components/stage/Stage';
-import { NO_STOP } from '@/components/stage/Writing';
 import { WriteStopped, waitForOperation } from '@/lib/operation';
 import { buildPlanRows } from '@/lib/planRows';
 import { initialRunState } from '@/lib/runState';
@@ -122,7 +121,7 @@ describe('writing a plan', () => {
     expect(document.querySelector('[data-error]')).toBeNull();
   });
 
-  it('an older roko serve that can’t stop a write says so, with no stop key', async () => {
+  it('a stop roko serve cannot place says roko serve’s reason, and keeps the stop key', async () => {
     stubFetch([
       { method: 'POST', path: '/api/plans/generate', status: 202, body: ACCEPTED },
       { path: '/api/operations/op-1', body: RUNNING },
@@ -136,8 +135,12 @@ describe('writing a plan', () => {
     renderBox();
     ask();
     fireEvent.click(await stopKey());
-    await waitFor(() => expect(textOf(document.querySelector('[data-region="writing"] [data-notice]'))).toContain(NO_STOP));
-    expect(document.querySelector('[data-action="stop-write"]')).toBeNull();
+    await waitFor(() =>
+      expect(textOf(document.querySelector('[data-region="writing"] [data-notice]'))).toContain(
+        'no active execution for this plan',
+      ),
+    );
+    expect(document.querySelector('[data-action="stop-write"]')).not.toBeNull();
     expect(document.querySelector('[data-region="writing"]')).not.toBeNull();
   });
 

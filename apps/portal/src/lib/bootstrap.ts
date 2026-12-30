@@ -49,7 +49,7 @@ export type PortalStreamEvent =
 // Session result
 // ---------------------------------------------------------------------------
 
-export type SessionResult = 'none' | 'signed-in' | 'rejected' | 'unavailable';
+export type SessionResult = 'none' | 'signed-in' | 'rejected';
 
 /**
  * Shown in the UI when the user needs to sign in by opening the portal link
@@ -222,14 +222,7 @@ export function startLiveState(deps: LiveDeps): LiveHandle {
 
     let result: SessionResult;
     try {
-      const status = await deps.postSession(token);
-      if (status === 204) {
-        result = 'signed-in';
-      } else if (status === 404 || status === 405) {
-        result = 'unavailable';
-      } else {
-        result = 'rejected';
-      }
+      result = (await deps.postSession(token)) === 204 ? 'signed-in' : 'rejected';
     } catch {
       result = 'rejected';
     }

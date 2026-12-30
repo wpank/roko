@@ -249,34 +249,16 @@ describe('startLiveState: session outcomes', () => {
     expect(deps.calls.setSession).toContain('signed-in');
   });
 
-  it('404 → unavailable', async () => {
-    const deps = makeDeps({
-      hash: '#token=tok1',
-      postSessionFn: async (token) => { deps.calls.postSession.push(token); return 404; },
-    });
-    startLiveState(deps);
-    await flush();
-    expect(deps.calls.setSession).toContain('unavailable');
-  });
-
-  it('405 → unavailable', async () => {
-    const deps = makeDeps({
-      hash: '#token=tok1',
-      postSessionFn: async (token) => { deps.calls.postSession.push(token); return 405; },
-    });
-    startLiveState(deps);
-    await flush();
-    expect(deps.calls.setSession).toContain('unavailable');
-  });
-
-  it('401 → rejected', async () => {
-    const deps = makeDeps({
-      hash: '#token=tok1',
-      postSessionFn: async (token) => { deps.calls.postSession.push(token); return 401; },
-    });
-    startLiveState(deps);
-    await flush();
-    expect(deps.calls.setSession).toContain('rejected');
+  it('any other answer → rejected', async () => {
+    for (const status of [401, 404, 405, 500]) {
+      const deps = makeDeps({
+        hash: '#token=tok1',
+        postSessionFn: async (token) => { deps.calls.postSession.push(token); return status; },
+      });
+      startLiveState(deps);
+      await flush();
+      expect(deps.calls.setSession, String(status)).toEqual(['rejected']);
+    }
   });
 
   it('thrown error → rejected', async () => {

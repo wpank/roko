@@ -21,7 +21,7 @@ use ratatui::{
 
 use super::commands::handle_slash_command;
 use super::dispatch::{
-    CANCELLED, cost_from_result, dispatch_prompt_decomposed, naive_opus_cost, send_turn,
+    CANCELLED, cost_from_result, dispatch_prompt_decomposed, naive_opus_cost, send_turn, usage_cost,
 };
 use super::input::InputState;
 use super::output::{
@@ -493,29 +493,13 @@ async fn run_main_loop(
             }
         }
 
-        // Forward live streaming events from the Session dispatch path.
-        if let Some(ref mut event_rx) = session.streaming_event_rx {
-            loop {
-                match event_rx.try_recv() {
-                    Ok(event) => match &event {
-                        roko_agent::AgentRuntimeEvent::MessageDelta { text } => {
-                            if session.phase == Phase::Thinking {
-                                session.phase = Phase::Streaming;
-                            }
-                            session.streaming.append(text);
-                        }
-                        roko_agent::AgentRuntimeEvent::ToolCall { name, .. } => {
-                            session.streaming.set_phase(format!("tool:{name}"));
-                        }
-                        roko_agent::AgentRuntimeEvent::ToolOutput { .. } => {
-                            session.streaming.set_phase("Streaming");
-                        }
-                        _ => {}
-                    },
-                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
-                }
-            }
+        // Take in the live events of an in-process turn that have come.
+        while let Some(event) = session
+            .streaming_event_rx
+            .as_mut()
+            .and_then(|event_rx| event_rx.try_recv().ok())
+        {
+            take_stream_event(session, &event);
         }
 
         // Check for async response from background dispatch
@@ -623,6 +607,42 @@ async fn run_main_loop(
     save_session(session);
     save_chat_summary(session);
     Ok(())
+}
+
+/// Take in one live event of an in-process turn: its text into the reply
+/// as it streams, a tool call into the phase label, and the usage the turn
+/// has reported so far into the reply's status line, priced as the turn's
+/// usage line will price it (bug-2f8bf5).
+pub(super) fn take_stream_event(session: &mut ChatSession, event: &roko_agent::AgentRuntimeEvent) {
+    use roko_agent::AgentRuntimeEvent;
+    match event {
+        AgentRuntimeEvent::MessageDelta { text } => {
+            if session.phase == Phase::Thinking {
+                session.phase = Phase::Streaming;
+            }
+            session.streaming.append(text);
+        }
+        AgentRuntimeEvent::ToolCall { name, .. } => {
+            session.streaming.set_phase(format!("tool:{name}"));
+        }
+        AgentRuntimeEvent::ToolOutput { .. } => session.streaming.set_phase("Streaming"),
+        AgentRuntimeEvent::TokenUsage {
+            input_tokens,
+            output_tokens,
+            ..
+        } => {
+            let cost = usage_cost(
+                &session.cost_table,
+                session.streaming.model(),
+                *input_tokens,
+                *output_tokens,
+            );
+            session
+                .streaming
+                .update_usage(*input_tokens, *output_tokens, cost);
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------

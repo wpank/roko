@@ -26,7 +26,7 @@ pub(crate) const CANCELLED: &str = "__cancelled__";
 /// Spawn async dispatch for a prompt, setting up the response channel.
 pub(crate) fn dispatch_prompt(session: &mut ChatSession, prompt: &str) {
     use crate::inline::primitives::StreamingState;
-    session.streaming = StreamingState::new("resolving...");
+    session.streaming = StreamingState::new(answering_model(session));
     let (tx, rx) = mpsc::channel(1);
     session.response_rx = Some(rx);
     // An in-process turn streams its text deltas and tool events into the
@@ -74,6 +74,18 @@ pub(crate) async fn send_turn(
     }
 }
 
+/// The model a turn on the chat's backend answers with, as the turn's result
+/// will name it, for the live reply's status line and its price: in process
+/// the agent session's backend slug (what a Claude CLI turn's result names,
+/// and an API turn's unless its provider names another); over HTTP the
+/// agent, whose model is set where it runs ([`reply_to_dispatch_result`]).
+pub(crate) fn answering_model(session: &ChatSession) -> String {
+    match &session.backend {
+        ChatBackend::Session(agent_session) => agent_session.model_selection.backend_slug.clone(),
+        ChatBackend::Http(http) => http.agent_id().to_string(),
+    }
+}
+
 /// An HTTP reply as a turn's result. The agent's model is set where it runs,
 /// so a reply that names none is labelled with the agent.
 fn reply_to_dispatch_result(agent_id: &str, reply: ChatReply) -> DispatchResult {
@@ -108,7 +120,7 @@ pub(crate) fn dispatch_prompt_decomposed(session: &mut ChatSession, msg: &str) {
         None => dispatch_prompt(session, msg),
         Some(tasks) => {
             use crate::inline::primitives::StreamingState;
-            session.streaming = StreamingState::new("decomposing tasks...");
+            session.streaming = StreamingState::new(answering_model(session));
             let (tx, rx) = mpsc::channel(1);
             session.response_rx = Some(rx);
             let backend = session.backend.clone();
@@ -147,19 +159,28 @@ pub(crate) fn naive_opus_cost(input_tokens: u64, output_tokens: u64) -> f64 {
 /// Calculate cost from a dispatch result using the cost table. Usage the
 /// backend did not report costs nothing here: the chat shows it as unknown.
 pub(crate) fn cost_from_result(table: &CostTable, result: &DispatchResult) -> f64 {
-    table.calculate(
+    usage_cost(
+        table,
         &result.model,
+        result.input_tokens.unwrap_or(0),
+        result.output_tokens.unwrap_or(0),
+    )
+}
+
+/// What `input_tokens` in and `output_tokens` out cost on `model` by the
+/// chat's cost table: a finished turn's price ([`cost_from_result`]), and a
+/// streaming one's so far, so the live line and the turn's usage line agree.
+pub(crate) fn usage_cost(
+    table: &CostTable,
+    model: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> f64 {
+    table.calculate(
+        model,
         &roko_agent::Usage {
-            input_tokens: result
-                .input_tokens
-                .unwrap_or(0)
-                .try_into()
-                .unwrap_or(u32::MAX),
-            output_tokens: result
-                .output_tokens
-                .unwrap_or(0)
-                .try_into()
-                .unwrap_or(u32::MAX),
+            input_tokens: input_tokens.try_into().unwrap_or(u32::MAX),
+            output_tokens: output_tokens.try_into().unwrap_or(u32::MAX),
             ..Default::default()
         },
     )

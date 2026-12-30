@@ -19,6 +19,9 @@ links = { depends_on = [], blocks = [], related = ["find-57a76c", "find-7c5e23"]
 
 [[verify]]
 command = "grep -rq 'update_usage(' crates/roko-cli/src/chat_inline/"
+
+[[verify]]
+command = "grep -rqw 'fn a_streamed_reply_shows_the_usage_it_has_reported' crates/roko-cli/src && cargo test -p roko-cli --lib a_streamed_reply_shows_the_usage_it_has_reported"
 +++
 
 ## Problem

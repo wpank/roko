@@ -292,8 +292,15 @@ async fn cmd_setup_interactive(cli: &Cli, workdir: &std::path::Path, yes: bool) 
     let auth = match &auth {
         AuthMethod::NeedsSetup => {
             if yes {
-                tracing::error!("no provider found; set an API key env var and re-run");
-                return Ok(1);
+                return Err(roko_cli::cli_output::CommandFailure::new(
+                    "no model provider found: no API key is set and no agent CLI is installed",
+                )
+                .with_hint(
+                    "set one, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY (in ~/.roko/.env), \
+                     then run `roko setup --yes` again",
+                )
+                .with_code("no_provider")
+                .into());
             }
             // Interactive: prompt for API key
             prompt_for_api_key()?

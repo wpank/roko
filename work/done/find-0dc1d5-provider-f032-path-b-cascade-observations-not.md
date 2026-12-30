@@ -8,7 +8,7 @@ severity = "p2"
 goal = "learning"
 subsystem = ["roko-learn/cascade_router"]
 created = 2026-09-01
-updated = 2026-09-29
+updated = 2026-12-30
 last_verified = 2026-09-29
 last_verified_rev = "c651ddc57"
 source = "tmp/archive/provider-audit/29-FINDINGS-REGISTER.md#F032"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = ["bug-012303"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn model_call_observation_replayed_from_wal' crates/roko-learn/src/ && grep -qw 'ModelCallJournal' crates/roko-learn/src/model_call_feedback.rs && cargo test -p roko-learn --lib model_call_observation_replayed_from_wal"
+superseded = "2026-12-30: d50c25c82: no bare model call trains the cascade router, so path B has no observation to journal; the WAL replays routing outcomes (routing_outcome_replayed_from_wal)"
+superseded_by = "d50c25c82"
 
 [closed]
 at = 2026-09-29

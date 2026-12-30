@@ -9,7 +9,7 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-learn/prompt-experiment"]
 created = 2026-10-05
-updated = 2026-10-05
+updated = 2026-12-30
 last_verified = 2026-10-05
 last_verified_rev = "55267cfd0"
 source = "wave-19 follow-up reports 2026-10-05 (bug-e3bbee, work/gap-d10a97)"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn dispatch_failure_after_mark_settles_the_receipt_as_abandoned' crates/roko-acp/ && cargo test -p roko-acp dispatch_failure_after_mark_settles_the_receipt_as_abandoned"
+superseded = "2026-12-30: 4a1d48fd3: no model call outside a Graph run settles a prompt-experiment trial, so ACP settles no receipt; the test went with that path"
+superseded_by = "4a1d48fd3"
 
 [closed]
 at = 2026-10-05

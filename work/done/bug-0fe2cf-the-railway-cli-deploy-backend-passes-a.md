@@ -8,7 +8,7 @@ severity = "p2"
 size = "S"
 subsystem = ["roko-serve/deploy"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-30
 last_verified = 2026-12-28
 last_verified_rev = "0b9a34565"
 source = "follow-up of SR2-01 (bug-343df3), refactor round 3, 2026-12-28"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = ["bug-343df3"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn deploy_variables_reach_railway_on_stdin_not_in_its_arguments' crates/roko-serve/src/deploy/railway_cli.rs && cargo test -p roko-serve --lib deploy_variables_reach_railway_on_stdin_not_in_its_arguments"
+superseded = "2026-12-30: c4d6b431b deleted the railway-cli backend and railway_cli.rs with this test; the railway-api backend makes the same deploys"
+superseded_by = "c4d6b431b"
 
 [closed]
 at = 2026-12-28

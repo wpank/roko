@@ -285,8 +285,8 @@ pub(crate) const fn edit_target(global: bool, project: bool) -> EditTarget {
 }
 
 /// `roko config`: every subcommand, each to its handler. The ones that
-/// answer with their own exit code (plugins, presets) return it; the rest
-/// exit 0 once they succeed.
+/// answer with their own exit code (plugins, presets, `validate` and its
+/// aliases) return it; the rest exit 0 once they succeed.
 pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
     let done: Result<()> = match cmd {
         ConfigCmd::Plugins { cmd } => return cmd_plugin(cli, cmd).await,
@@ -337,7 +337,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             Ok(())
         }
         ConfigCmd::Validate { quick } => {
-            config_cmd::cmd_validate(&resolve_workdir(cli), quick).await
+            return config_cmd::cmd_validate(&resolve_workdir(cli), quick, cli.json).await;
         }
         ConfigCmd::Migrate { dry_run, yes } => {
             let wd = resolve_workdir(cli);

@@ -512,6 +512,46 @@ fn status_json_reports_unpriced_call_count() {
     );
 }
 
+/// CLI-05: `roko status --quick --json` is JSON with the values its three
+/// lines give, and its exit code says whether the setup is healthy;
+/// `--quick` refuses `--details`, which it would drop.
+#[test]
+fn status_quick_json_is_the_quick_report() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    let quick = |args: &[&str]| {
+        Command::cargo_bin("roko")
+            .expect("roko binary")
+            .isolated()
+            .with_mock_agents()
+            .current_dir(tmp.path())
+            .args(args)
+            .arg("--workdir")
+            .arg(tmp.path())
+            .output()
+            .expect("run roko status --quick")
+    };
+
+    let output = quick(&["--json", "status", "--quick"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("status --quick --json is not JSON: {err}\n{stdout}"));
+    assert_eq!(parsed["roko_toml"], true, "{parsed}");
+    assert!(parsed["learning"].is_boolean(), "{parsed}");
+    let healthy = parsed["healthy"].as_bool().expect("healthy");
+    assert_eq!(healthy, !parsed["provider"].is_null(), "{parsed}");
+    assert_eq!(output.status.code(), Some(if healthy { 0 } else { 1 }));
+    let text = quick(&["status", "--quick"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(text.starts_with("provider:   "), "{text}");
+
+    let refused = quick(&["status", "--quick", "--details"]);
+    assert_eq!(refused.status.code(), Some(2), "a usage error");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
+
 #[test]
 fn plan_list_works_offline() {
     let tmp = TempDir::new().expect("tempdir");
@@ -570,6 +610,44 @@ max_retries = 0
         stdout.contains("test-plan-alpha"),
         "plan list did not show the test plan\n{stdout}"
     );
+}
+
+/// CLI-02: `roko plan status` in a workspace where no plan has run says so,
+/// and how to start one, on the terminal, as `roko status` says it of an
+/// empty workspace: a view with nothing to show, exit 0. `--json` says the
+/// latest run is none.
+#[test]
+fn plan_status_with_no_run_says_so() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    let plan_status = |json: bool| {
+        let mut command = Command::cargo_bin("roko").expect("roko binary");
+        command.isolated().current_dir(tmp.path());
+        if json {
+            command.arg("--json");
+        }
+        command
+            .args(["plan", "status", "--workdir"])
+            .arg(tmp.path())
+            .output()
+            .expect("run roko plan status")
+    };
+
+    let output = plan_status(false);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("plan status"), "{stdout}");
+    assert!(
+        stdout.contains("No plan has run here yet. Run one with `roko run plans/<plan>`."),
+        "{stdout}"
+    );
+
+    let output = plan_status(true);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("plan status --json is not JSON: {err}\n{stdout}"));
+    assert_eq!(parsed, serde_json::json!({ "run_id": null }));
 }
 
 /// `roko prd` and `roko do` (folded into `roko run` on 2026-10-02) and the

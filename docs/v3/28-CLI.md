@@ -210,9 +210,27 @@ So a pipe, a file or CI gets plain text unless `--color always` or `CLICOLOR_FOR
 
 | Code | Constant | Meaning |
 |---|---|---|
-| `0` | `EXIT_SUCCESS` | Successful execution. |
-| `1` | `EXIT_AGENT_FAILURE` | Agent or gate failure (logical error in the build). |
-| `2` | `EXIT_SYSTEM_ERROR` | System error (I/O, config, infrastructure). |
+| `0` | `EXIT_SUCCESS` | The command did what it was asked, or a view showed what there is, nothing included. |
+| `1` | `EXIT_FAILURE` | The command ran and its answer is a failure: a run, gate, check or validation failed, what it was asked about is not there, or it refused the request. |
+| `2` | `EXIT_SYSTEM_ERROR` | Something outside the request stopped the command: I/O, config or infrastructure, such as a roko serve that is not running. An error a command does not classify exits 2, as clap does on a command line it cannot parse. |
+
+A failure always says so on stderr: `error: <what failed>`, then `hint: <what to do>` when there is one. Under
+`--json` the same failure is also one line on stdout, the error document
+(`crates/roko-cli/src/cli_output.rs`):
+
+```json
+{"error": "trigger 'nightly' not found", "hint": "run `roko trigger list` to see the triggers", "code": "not_found"}
+```
+
+`error` is always there; `hint`, `code` (a stable name a script can match, such as `not_found`, `disabled`,
+`lease_held` or `serve_not_running`) and `details` (structured context, such as a job's id) appear when the failure
+has them. `roko serve --detach|status|stop|restart --json` keep their own document, `{"ok": false, "error": {"code":
+…, "message": …}}`, which the Hermes plugin reads.
+
+The `validate` commands (`config`, `plan`, `plan queue`, `recipe` and `graph`) answer "is this valid?" alike: they
+print their report, and exit 0 when the input is valid and 1 when it is not, a file that does not parse included.
+Under `--json` the report has `valid` and the findings, as `errors` and `warnings` (`plan validate` lists them per plan
+under `plans`). An input they cannot find or read is an error (exit 2).
 
 ---
 
@@ -283,7 +301,7 @@ The one entry point for work. `roko run` takes a prompt or an existing plan dire
 | Form | What it does |
 |---|---|
 | `roko run "<prompt>"` | Size the prompt. A small change runs as one checked task; a larger one gets a plan written first (`plans/<slug>/tasks.toml`), which then runs. |
-| `roko run --plan "<prompt>"` | Always write a plan first. Roko shows the plan being written, then its tasks, and on a terminal asks before running it; `--yes` skips the question. |
+| `roko run --plan "<prompt>"` | Always write a plan first. Roko shows the plan being written, then its tasks, and on a terminal asks before running it; `--yes` skips the question. With no terminal to ask on, only `--yes` runs it: without it roko keeps the plan, prints the command that runs it and exits 2. |
 | `roko run --plan --dry-run "<prompt>"` | Write the plan and stop. Review or edit `plans/<slug>/`, then run it with `roko run plans/<slug>`. |
 | `roko run --dry-run "<prompt>"` | Show how the prompt would run (size, route, gates). Runs nothing. |
 | `roko run plans/<slug>` | Run an existing plan directory; the same run as `roko plan run plans/<slug>`. |
@@ -304,13 +322,13 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 | `<prompt...>` or `<plan-dir>` | required | A natural-language request (quote it), or a plan directory such as `plans/<slug>` or `plans/`. |
 | `--plan` | false | Always write a plan first, whatever the size of the prompt. |
 | `--dry-run` | false | With `--plan`: write the plan and stop. Without it: show the size, route and gates the prompt would get, and run nothing. With a plan directory: preview the plan, as `roko plan run --dry-run` does. |
-| `--yes`, `-y` | false | Run a written plan without asking first. |
+| `--yes`, `-y` | false | With `--plan`: run the plan it writes without asking first. Nothing else agrees for you (`--json` does not). |
 | `--complexity <level>` | auto | Force the size: `trivial` and `simple` run one task; `medium` and `complex` write a plan. `standard` is accepted for `medium`. |
 | `--context <path>` | -- | Extra context for the planner: files, directories or globs (repeatable). |
 | `--no-cascade` | false | Disable cascade routing for this run. |
-| `--provider <name>` | config | Override the provider for this run. |
+| `--provider <name>` | config | One-task runs only: the provider of the task's agent. |
 | `--role <role>` | `implementer` | One-task runs only: the task's role, one a plan task can take; any other stops the run with the list. `ROKO_ROLE` stands in for it. |
-| `--effort <level>` | config | Reasoning effort (`low`, `medium`, `high`, `max`) of the run's agent calls, over `[agent] default_effort`: the one task's, or, when `roko run` writes a plan, the planner's (default `high`) and the plan's tasks'. A plan directory's tasks take their effort from the plan and `[agent]`. `ROKO_EFFORT` stands in for it. |
+| `--effort <level>` | config | Reasoning effort (`low`, `medium`, `high`, `max`) of the run's agent calls, over `[agent] default_effort`: the one task's, or, when `roko run` writes a plan, the planner's (default `high`) and the plan's tasks'. A plan directory's tasks take their effort from the plan and `[agent]`, so a plan directory refuses it. `ROKO_EFFORT` stands in for it. |
 | `--workdir <path>` | cwd | Override the working directory. |
 | `--max-retries <n>` | config | Maximum retry attempts per task. A task that fails its gates is retried with the gate's feedback. |
 | `--domain <label>` | `[project] default_domain` | One-task runs only: the task's work domain (`code`, `research`, `docs`, `chain` or a custom label), which picks its tool policy and its verifier pack (`[gates.packs.<label>]`; a domain other than `code` without a pack gets no workspace rungs). |
@@ -325,6 +343,24 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 `--no-holdout` and `--no-audit` apply however the prompt runs: as one task, or as a plan written
 first. With a plan directory they apply as on `roko plan run`, which refuses them while a server
 owns the workspace.
+
+An option that the run doesn't use is refused by name, with exit 1, before anything runs:
+
+| Option | Used by |
+|---|---|
+| `--max-retries`, `--no-holdout`, `--no-audit` | every run |
+| `--fresh`, `--resume-plan`, `--tui` | a plan directory |
+| `--dry-run` | a plan directory, or a prompt without `--serve` or `--share` |
+| `--effort`, `--no-cascade` | a prompt |
+| `--role`, `--domain`, `--provider` | a prompt that runs as one task (`--serve` and `--share` run one) |
+| `--context` | a prompt that gets a plan, sized for one or with `--plan` |
+| `--complexity` | a prompt that is sized: not with `--plan`, `--serve` or `--share` |
+| `--plan`, `--serve`, `--share` | a prompt; `--plan` not with `--serve` or `--share` |
+| `--yes` | `--plan` |
+
+A dry run takes the options of the same run without `--dry-run`. An `--effort` or `--role` that only
+repeats `ROKO_EFFORT` or `ROKO_ROLE` is not refused: a variable set for every command asks nothing of
+one run.
 
 The [global flags](#global-flags) (`--model`, `--json`, `--quiet` and the rest) apply as usual. For
 the full set of plan-run options (budgets, worktrees, topology, the dashboard), use
@@ -343,8 +379,10 @@ view shows a run:
   what roko notices about it, in plain words.
 
 On a terminal it then asks `Run it now? [Y/n]`, and the run follows with its own view. `--dry-run` ends with
-`Next  roko run plans/<slug>`, and so does a plan you keep. A write that fails says why in one sentence, with a
-command to paste. `--quiet` and `--json` show none of it.
+`Next  roko run plans/<slug>`, and so does a plan you keep. With no terminal to ask on and no `--yes`, roko keeps
+the plan the same way and exits 2 without running it. A write that fails says why in one sentence, with a
+command to paste. `--quiet` shows none of it, and `--json` shows it only when roko asks, on stderr, so stdout
+stays JSON.
 
 ```text
 ◆ roko  run “Add a farewell command”
@@ -419,8 +457,14 @@ roko status [--workdir <path>] [--details] [--quick] [--cfactor]
 |---|---|---|
 | `--workdir <path>` | cwd | Directory containing `.roko/`. |
 | `--details` | false | Also print roko's internals: signal counts, efficiency events, experiments, gate thresholds, cost by model and plan. |
-| `--quick` | false | Print a compact 3-line health summary (provider, learning state, workspace). |
-| `--cfactor` | false | Compute and persist the latest C-Factor snapshot, and print it with the internals. |
+| `--quick` | false | Print a compact 3-line health summary (provider, learning state, workspace); exit 1 when no provider is set up or there is no `roko.toml`. With `--json`, the same values: `provider` (null when none), `learning`, `workspace`, `roko_toml`, `healthy`. Not with `--details` or `--cfactor`. |
+| `--cfactor` | false | Compute the C-Factor now and print it, with its last week's trend, below the internals. Nothing is recorded: `roko status` only reads. |
+
+`--json` prints the same report: `project`, `plans`, `today_usd`, `month_usd`, `unpriced_calls`, `next` (the Next
+command), and `runs`, every run on record, newest first, each with `plan_id`, `name`, `state` (`running`, `passed`,
+`not_checked`, `failed`, `stopped` or `interrupted`), `at_ms`, `tasks` (`{"passed": .., "total": ..}`), `spent_usd`,
+`priced_as` (when its spend holds estimates), `dir` and `merge_command`. `roko plan status --json` and `roko diagnose
+--json` give a run's state, tasks and spend in the same words and under the same keys.
 
 ```bash
 roko status
@@ -529,8 +573,9 @@ roko diagnose <plan-id> [--verbose] [--workdir <path>] [--json]
 The report is built from the plan's Graph checkpoint under `.roko/state/graph/<plan-id>/`
 (status, completed tasks, spend), the plan's `tasks.toml`, the run's verdicts in `.roko/runs/<run>/attempts.jsonl`
 (one per try), and the run's rows in `.roko/learn/costs.jsonl` (provider calls),
-`.roko/learn/gate-failures.jsonl` (failed verify steps) and `.roko/episodes.jsonl` (failure reasons). Its JSON lists
-every task as `completed`, `failed`,
+`.roko/learn/gate-failures.jsonl` (failed verify steps) and `.roko/episodes.jsonl` (failure reasons). Its JSON gives
+the run as `run`, with its `state`, `tasks` and `spent_usd` in the words and under the keys `roko status --json`
+uses, lists every task as `completed`, `failed`,
 `incomplete` or `never_ran` (with the failed dependencies that blocked it), and previews what
 `roko plan run <plan dir>` would resume. A plan without a Graph checkpoint has no run to report.
 
@@ -1108,7 +1153,8 @@ roko plan budget raise <plan-id> --to <usd> [--workdir <path>]
 Show a plan's last run in the run view's style, from the run's records, from any terminal while the run goes or
 after it ended. Without a plan directory, it prints the latest run's progress from `.roko/state/status.json`: its
 id, phase, plans done, agents running, time and last event; when the roko process that wrote the file is gone, the
-phase reads `interrupted`, with that process and the phase it stopped in, and no agent runs. With one, it shows:
+phase reads `interrupted`, with that process and the phase it stopped in, and no agent runs. When no plan has run
+in the workspace, it says so and how to start one, and exits 0 (`--json`: `{"run_id": null}`). With one, it shows:
 - how its last run ended and when;
 - the run's four readings, by the rule every surface shares (the round's design system, §4.8):
   - its tasks, `3/3 tasks`;
@@ -1126,7 +1172,16 @@ phase reads `interrupted`, with that process and the phase it stopped in, and no
 - **Next**: `roko diagnose <plan>` after a failure, `roko run <plan-dir> --resume-plan` after a stop, the merge
   command for delivered work, or `roko run <plan-dir>` for a plan that never ran.
 
-`--json` prints the plan's status, its delivery and its tasks as before.
+`--json` prints the same values:
+- `plan_id` and `dir`;
+- `run`, its last run (null when it never ran), as `roko status --json` gives a run: `run_id`, `state`, `at_ms`,
+  `tasks` (`{"passed": .., "total": ..}`) and `spent_usd`, with `time_ms` (TIME), `cap_usd`, `checks` (CHECKS,
+  `{"passed": .., "total": ..}`) and `priced_as` when its spend holds estimates;
+- `tasks`, each as the run left it: `id`, `title`, `state` (`waiting`, `running`, `passed`, `not_checked`,
+  `failed`, `skipped` or `stopped`), `authored_status` (what `tasks.toml` says, which a run never changes),
+  `tries`, `time_ms`, `spent_usd`, and the `failed_check` and `failure` of one that failed or did not run;
+- `plan_check` (`command`, `state`, `reason`), `delivery` (`branch`, `merge_commit`, `partial`, `merge_command`,
+  `checks`, `check_log`, `build_trees`) and `next`.
 
 It lists the plan's tasks and nothing else. The records roko keeps of writing the plan (the planner call's spend and
 episode) are not tasks. While the run goes, a task whose try has started reads running, with how long the try has
@@ -1990,7 +2045,8 @@ roko config set serve.auth.api_key <key>   # stored in .roko/.env
 roko's one config health check: `roko.toml`'s syntax, schema and the loader's invariants,
 provider and model references, unset API key variables, the settings `plan run` ignores, and
 whether each provider's base URL answers. `--quick` leaves out that network probe; every other
-check is offline. It exits non-zero on an error.
+check is offline. It exits 1 when the file is not valid, and `--json` prints its report as
+`{"valid", "path", "errors", "warnings"}` (see [Exit codes](#exit-codes)).
 
 ```
 roko config validate [--quick] [--workdir <path>]

@@ -212,12 +212,26 @@ make it pass while the bug is still there:
 
 - a pipeline ending in `| head`, which exits 0 whatever grep found;
 - `cargo test -p <crate>` with no filter, which passes while the bug is present;
-- a cargo test filter naming a test that does not exist yet: cargo exits 0 when nothing matches. Guard it:
-  `grep -rqw 'fn <test_name>' crates/<crate>/ && cargo test -p <crate> <test_name>`;
+- a cargo test filter naming a test that does not exist yet: cargo exits 0 when nothing matches. Guard it with a grep
+  for that test's own name: `grep -rqw 'fn <test_name>' crates/<crate>/ && cargo test -p <crate> <test_name>`;
+- a filter for a test that the selected target does not compile (`--bin roko` for a test in roko-cli's lib), `--exact`
+  with a bare name (it matches a test's whole path, `module::tests::name`), or a test built only on another OS;
+- `! grep` over a file that does not exist: grep exits 2, and `!` turns that into success;
 - grepping for the problem pattern instead of for the fix.
 
+Mistakes that make it fail whatever is fixed: a command that `bash -n` refuses, a grep over a directory without `-r`,
+a `--test` target that does not exist and that no `test -f` guard says the fix adds.
+
 Prefer a named test that the fix adds, guarded as above, plus a static check where one is distinctive.
-`python3 tools/work.py check --lint` flags the first three.
+`python3 tools/work.py check --lint` flags all of these but the last of the first list, and `new` refuses them.
+
+A cargo test step that runs no test passes, so `work.py verify` counts them. A whole run fails a `cargo test` (or
+`cargo nextest run`) step whose test binaries report that no test ran, whatever cargo's exit code, and any run fails a
+step that names a test, `--test` target or package that the source no longer has (read statically, without building).
+A `--no-run` step (a compile check) and a `--doc` step (doc tests, which a crate may have none of) are exempt, and a
+step whose output is piped or redirected away cannot be counted. `close` and `sync` refuse to close an item whose verify
+names a test that does not exist, and `check` reports a done item's live verify that does, with `retire-verify` as the
+fix.
 
 A verify's static part is everything before its first heavy step: `cargo`, `npm`/`npx`/`pnpm`/`node`, `roko` or
 `target/…`, `curl`/`gh`, `docker`/`podman`/`make`, a `deploy/*.sh` script, or a command run with the built binary
@@ -236,9 +250,10 @@ python3 tools/work.py retire-verify <id> --index N --reason "why it can no longe
 ```
 
 - `--index` counts the item's `[[verify]]` tables from 1, in file order (`show <id>` numbers them).
-- It refuses unless the item is `done` and that verify fails now. A failing static part settles it; otherwise the
-  whole command runs (`--static-only` refuses instead of running a cargo, npm or network step). A verify that reads
-  untracked files (`tmp/`) gives its real answer only in the main checkout.
+- It refuses unless the item is `done` and that verify fails now. A failing static part settles it, and so does a
+  cargo test step that names a test, `--test` target or package that no longer exists; otherwise the whole command
+  runs, and a cargo test step in it that runs no test fails it (`--static-only` refuses instead of running a cargo, npm
+  or network step). A verify that reads untracked files (`tmp/`) gives its real answer only in the main checkout.
 - It adds two keys to that table and changes nothing else but `updated`: `superseded = "<date>: <reason>"` (the day it
   was retired) and `superseded_by`, the commit (default: HEAD) or the item whose work made the check obsolete.
 - `verify` prints `RETIRED <id>` for that entry instead of running it and does not count it as a failure. It lists

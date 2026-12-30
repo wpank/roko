@@ -18,7 +18,16 @@ anchors = ["crates/roko-std/src/tool/builtin/bash.rs", "crates/roko-std/src/tool
 links = { depends_on = [], blocks = [], related = ["bug-3c4600"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw \"fn apply_tool_env\" crates/roko-core/src/child_env.rs && cargo test -p roko-core apply_tool_env_strips_github_env"
+command = "grep -rqw 'fn apply_tool_env_strips_github_env' crates/roko-core/src/ && cargo test -p roko-core --lib apply_tool_env_strips_github_env"
+
+[[verify]]
+command = "grep -qw 'apply_tool_env' crates/roko-std/src/tool/builtin/bash.rs && grep -qw 'apply_tool_env' crates/roko-std/src/tool/builtin/run_tests.rs && grep -rqw 'fn bash_tool_command_gets_no_github_login' crates/roko-std/src/ && grep -rqw 'fn run_tests_command_gets_no_github_login' crates/roko-std/src/ && cargo test -p roko-std --lib -- bash_tool_command_gets_no_github_login run_tests_command_gets_no_github_login"
+
+[[verify]]
+command = "grep -qw 'apply_tool_env' crates/roko-cli/src/effects_apply.rs && grep -rqw 'fn an_approved_staged_call_gets_no_github_login' crates/roko-cli/src/ && cargo test -p roko-cli --lib an_approved_staged_call_gets_no_github_login"
+
+[[verify]]
+command = "grep -qw 'apply_tool_env' crates/roko-graph/src/cells/shell_exec.rs && grep -rqw 'fn a_shell_exec_cell_command_gets_no_github_login' crates/roko-graph/src/ && cargo test -p roko-graph --lib a_shell_exec_cell_command_gets_no_github_login"
 +++
 
 ## Problem
@@ -74,3 +83,5 @@ Filed by roko-credfix while fixing bug-3c4600 (hermes-roko-v5 round, 2026-10-16)
 2026-12-16 (R2-6, find-b0ab90, 5169bccfb): an ACP session runs roko-std's `bash` now, so the ACP leg of this item is the roko-std leg. `roko_gate::gate_env::inherit_tool_env_from`, which only ACP's `bash` called, has no caller left but its own test; the fix can delete it.
 
 2026-12-22 sweep: still open at 0fce7fe60. Four call sites remain, since ACP's bash is roko-std's bash since 5169bccfb: crates/roko-std/src/tool/builtin/bash.rs:119, run_tests.rs:323, crates/roko-cli/src/effects_apply.rs:474 and crates/roko-graph/src/cells/shell_exec.rs:381 all call child_env::apply_gate_env; no apply_tool_env exists. roko_gate::gate_env::inherit_tool_env_from (crates/roko-gate/src/gate_env.rs:88) still exists with only its own test calling it.
+
+2026-12-30 (bug-51ed38, round 4's test-quality finding TQ-11): the verify guarded its cargo step with a grep for the helper, `fn apply_tool_env`, so it passed once the helper existed, with no test of it and no call site changed. It now has one entry per part of Done when: the helper's own test (verify 1), roko-std's `bash` and `run_tests` (2), an approved staged call (3) and a `ShellExec` cell (4). Each of 2-4 checks that its call site uses `apply_tool_env` and runs a test named for that path, which the fix adds: it asserts that the command's environment has no GitHub token and an empty `GH_CONFIG_DIR`, as the `check_env_probe` tests do. ACP's `bash` is roko-std's since 5169bccfb, so verify 2 covers it.

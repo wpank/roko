@@ -8,7 +8,7 @@ severity = "p3"
 goal = "tooling"
 subsystem = ["roko-cli/main"]
 created = 2026-09-29
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "dogfood:tmp/dogfood/2026-09-28-portal-programme-continuation.md"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn crash_report_dir_uses_subcommand_workdir' crates/roko-cli/ && cargo test -p roko-cli --bin roko crash_report_dir_uses_subcommand_workdir"
+superseded = "2026-12-30: e0fcbb3fb made --workdir a global flag no subcommand redeclares and renamed the test to crash_report_dir_uses_the_workdir; verify 2 names it"
+superseded_by = "e0fcbb3fb"
+
+[[verify]]
+command = "grep -qw 'fn crash_report_dir_uses_the_workdir' crates/roko-cli/src/main_tests.rs && cargo test -p roko-cli --bin roko tests::crash_report_dir_uses_the_workdir"
 
 [closed]
 at = 2026-10-01

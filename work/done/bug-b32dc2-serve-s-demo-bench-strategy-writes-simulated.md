@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-serve/bench"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "2ae9d2a7f"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,8 @@ links = { depends_on = ["bug-28becc"], blocks = [], related = ["bug-28becc", "bu
 
 [[verify]]
 command = "grep -rqw 'fn demo_bench_runs_stay_out_of_the_index' crates/roko-serve/src/ && cargo test -p roko-serve --lib demo_bench_runs_stay_out_of_the_index"
+superseded = "2026-12-30: 9608e617b deleted the bench routes and what only they used, with this test"
+superseded_by = "9608e617b"
 
 [closed]
 at = 2026-09-30

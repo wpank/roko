@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/gate_dispatch", "roko-acp"]
 created = 2026-09-29
-updated = 2026-10-02
+updated = 2026-12-30
 last_verified = 2026-10-02
 last_verified_rev = "f88210c84"
 source = "session:roko-b6 2026-09-29 direct-implementation batch"
@@ -19,6 +19,8 @@ links = { depends_on = [], blocks = [], related = ["bug-7d7200"], supersedes = [
 
 [[verify]]
 command = "{ ! grep -q 'fn gate_signal(' crates/roko-cli/src/runner/gate_dispatch.rs || grep -q '\\.with_env_passthrough(' crates/roko-cli/src/runner/gate_dispatch.rs; } && { ! grep -q 'fn build_gate_signal(' crates/roko-acp/src/runner.rs || grep -q '\\.with_env_passthrough(' crates/roko-acp/src/runner.rs; } && ! grep -rq 'struct DefaultGateService' crates/roko-gate/src && grep -q 'with_env_passthrough(gate_env_passthrough)' crates/roko-serve/src/service_factory.rs && cargo test -p roko-gate --lib gate_payload_carries_env_passthrough"
+superseded = "2026-12-30: 8064a9d10 deleted the two gate runners nothing ran, with this test"
+superseded_by = "8064a9d10"
 
 [closed]
 at = 2026-10-02

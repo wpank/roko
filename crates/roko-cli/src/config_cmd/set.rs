@@ -205,7 +205,7 @@ fn v2_config_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config_cmd::{check_config_text, cmd_validate};
+    use crate::config_cmd::{check_config_text, validate_config};
 
     /// Helper: create an empty TOML doc to test set_toml_dotted_key.
     fn empty_doc() -> toml::Value {
@@ -311,9 +311,13 @@ mod tests {
         assert!(agent.get("model").is_none(), "legacy key written");
         assert!(agent.get("effort").is_none(), "legacy key written");
         assert_eq!(doc["budget"]["max_plan_usd"].as_float(), Some(10.0));
-        cmd_validate(dir.path(), false)
+        let validation = validate_config(dir.path(), false, false)
             .await
-            .expect("config validate accepts the edited file");
+            .expect("config validate reads the edited file");
+        assert!(
+            validation.valid,
+            "config validate accepts the edited file: {validation:?}"
+        );
 
         // An edit that validation would reject is refused, and the file is
         // left as it was: a $20 turn cap cannot sit beneath a $10 plan cap.

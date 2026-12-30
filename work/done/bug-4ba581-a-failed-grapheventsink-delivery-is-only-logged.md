@@ -9,7 +9,7 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-graph"]
 created = 2026-10-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = ["reg-cbfff6"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_failed_sink_delivery_is_reported_and_followed_by_a_gap' crates/roko-graph/src/ && cargo test -p roko-graph --lib a_failed_sink_delivery_is_reported_and_followed_by_a_gap"
+superseded = "2026-12-30: 1a43d1ee6 deleted the engine's event sink, which no production run attached, with its emit path and this test"
+superseded_by = "1a43d1ee6"
 
 [closed]
 at = 2026-10-01

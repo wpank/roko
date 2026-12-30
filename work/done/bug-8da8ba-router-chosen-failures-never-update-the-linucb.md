@@ -8,7 +8,7 @@ severity = "p2"
 goal = "learning"
 subsystem = ["roko-cli/runtime-feedback", "roko-learn/cascade-router"]
 created = 2026-09-28
-updated = 2026-09-29
+updated = 2026-12-30
 last_verified = 2026-09-29
 last_verified_rev = "c651ddc57"
 source = "local-audit-2026-09-26"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn routing_sink_updates_linucb_on_failure' crates/roko-cli/src/ && grep -rqw 'fn gateway_failed_attempt_updates_linucb_like_a_success' crates/roko-gateway/src/ && cargo test -p roko-cli --lib routing_sink_updates_linucb_on_failure && cargo test -p roko-gateway --lib gateway_failed_attempt_updates_linucb_like_a_success"
+superseded = "2026-12-30: 7923929a9 deleted the roko-gateway crate, which this verify greps and tests"
+superseded_by = "7923929a9"
 
 [closed]
 at = 2026-09-29

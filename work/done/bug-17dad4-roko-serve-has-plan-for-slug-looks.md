@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "d1e3c5681"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = ["bug-e3df7d"], supersedes = [
 
 [[verify]]
 command = "cargo test -p roko-serve --lib has_plan_for_slug"
+superseded = "2026-12-30: d3f73bb45 removed the PRD routes, with has_plan_for_slug"
+superseded_by = "d3f73bb45"
 
 [closed]
 at = 2026-10-01

@@ -10,7 +10,7 @@ rank = 8
 size = "L"
 subsystem = ["roko-cli/graph-dispatch"]
 created = 2026-10-02
-updated = 2026-10-03
+updated = 2026-12-30
 last_verified = 2026-10-03
 last_verified_rev = "059450273"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK08"
@@ -39,12 +39,16 @@ command = "! grep -q 'gate-verdicts' crates/roko-serve/src/routes/status/gates.r
 
 [[verify]]
 command = "grep -rqw 'fn gate_history_reads_graph_gate_results' crates/roko-serve/src/ && cargo test -p roko-serve gate_history_reads_graph_gate_results"
+superseded = "2026-12-30: 009304de3 deleted the routes only the demo app's lab called, with this test; the gate history route reads the signal log's projection"
+superseded_by = "009304de3"
 
 [[verify]]
 command = "grep -rln 'run-metrics' crates/roko-cli/src/commands crates/roko-cli/src/tui | grep -q ."
 
 [[verify]]
 command = "grep -rqw 'fn show_costs_lists_recent_runs' crates/roko-cli/src/ && cargo test -p roko-cli show_costs_lists_recent_runs"
+superseded = "2026-12-30: ba2c47c10 made roko show read spend where roko status does, and deleted this test"
+superseded_by = "ba2c47c10"
 
 [[verify]]
 command = "! grep -rq 'tool_metrics.jsonl' crates/roko-fs/src/observability.rs crates/roko-cli/src/graph_execution/plan_runner.rs"

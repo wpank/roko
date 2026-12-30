@@ -835,6 +835,66 @@ pub async fn merge_command(repo: &Path, branch: &str) -> Option<String> {
     })
 }
 
+/// What [`merge_command`] answers for every branch of the checkout at a
+/// repository, read with three git calls whatever their number. `roko
+/// status` asks it of every delivered run on record (PERF-06), where a call
+/// per run grew with every run that ever delivered.
+#[derive(Debug, Default)]
+pub struct MergeCommands {
+    /// Every branch, as `refs/heads/<branch>`.
+    branches: std::collections::HashSet<String>,
+    /// The branches whose tip `HEAD` already has.
+    merged: std::collections::HashSet<String>,
+    /// The branches whose tip has `HEAD`: a fast-forward takes them.
+    ahead: std::collections::HashSet<String>,
+}
+
+impl MergeCommands {
+    /// Read the branches of the checkout at `repo`. When git can't tell (no
+    /// checkout, or no commit at `HEAD`), no branch has anything to take, as
+    /// [`merge_command`] says then. It only reads (bug-62760a).
+    pub async fn read(repo: &Path) -> Self {
+        let refs = |filter: Option<&'static str>| async move {
+            let mut args = vec!["--no-optional-locks", "for-each-ref", "--format=%(refname)"];
+            args.extend(filter);
+            args.push("refs/heads/");
+            git_output(repo, &args).await.ok().map(|listed| {
+                listed
+                    .lines()
+                    .map(str::to_string)
+                    .collect::<std::collections::HashSet<_>>()
+            })
+        };
+        let (Some(branches), Some(merged), Some(ahead)) = (
+            refs(None).await,
+            refs(Some("--merged=HEAD")).await,
+            refs(Some("--contains=HEAD")).await,
+        ) else {
+            return Self::default();
+        };
+        Self {
+            branches,
+            merged,
+            ahead,
+        }
+    }
+
+    /// The command that takes batch branch `branch` into the checkout:
+    /// [`merge_command`]'s answer.
+    #[must_use]
+    pub fn of(&self, branch: &str) -> Option<String> {
+        let tip = format!("refs/heads/{branch}");
+        if !self.branches.contains(&tip) || self.merged.contains(&tip) {
+            return None;
+        }
+        Some(if self.ahead.contains(&tip) {
+            format!("git merge --ff-only {branch}")
+        } else {
+            format!("git merge {branch}")
+        })
+    }
+}
+
 /// A new run id for a batch: when it started, and a random suffix.
 #[must_use]
 pub fn new_batch_run_id() -> String {
@@ -1428,6 +1488,62 @@ mod tests {
         git(path, &["merge", "--quiet", "--no-edit", "roko/batch/run-m"]);
         assert_eq!(batch.merge_command().await, None, "already taken");
         assert_eq!(merge_command(path, "roko/batch/gone").await, None);
+    }
+
+    /// PERF-06: the merge commands read for every branch at once are
+    /// [`merge_command`]'s, branch by branch: nothing for a branch the
+    /// checkout has or that is gone, a fast-forward for one ahead of it, a
+    /// merge for one that went its own way; and nothing anywhere outside a
+    /// checkout.
+    #[tokio::test]
+    async fn merge_commands_read_at_once_are_merge_commands() {
+        let repo = repo_with_plan_branches();
+        let path = repo.path();
+        let branches = [
+            "main",
+            "roko/plan/plan-a",
+            "roko/plan/plan-b",
+            "roko/batch/gone",
+        ];
+        let answers = || async {
+            let read = MergeCommands::read(path).await;
+            let mut answers = Vec::new();
+            for branch in branches {
+                let one = merge_command(path, branch).await;
+                assert_eq!(read.of(branch), one, "{branch}");
+                answers.push(one);
+            }
+            answers
+        };
+        let ff = |branch: &str| Some(format!("git merge --ff-only {branch}"));
+        let merge = |branch: &str| Some(format!("git merge {branch}"));
+
+        assert_eq!(
+            answers().await,
+            [None, ff("roko/plan/plan-a"), ff("roko/plan/plan-b"), None]
+        );
+        // The operator committed, then took plan-a's work.
+        std::fs::write(path.join("operator.txt"), "operator\n").expect("write");
+        git(path, &["add", "operator.txt"]);
+        git(path, &["commit", "--quiet", "-m", "operator"]);
+        assert_eq!(
+            answers().await,
+            [
+                None,
+                merge("roko/plan/plan-a"),
+                merge("roko/plan/plan-b"),
+                None
+            ]
+        );
+        git(path, &["merge", "--quiet", "--no-edit", "roko/plan/plan-a"]);
+        assert_eq!(
+            answers().await,
+            [None, None, merge("roko/plan/plan-b"), None]
+        );
+
+        let elsewhere = tempfile::tempdir().expect("not a checkout");
+        let read = MergeCommands::read(elsewhere.path()).await;
+        assert_eq!(read.of("roko/plan/plan-a"), None);
     }
 
     /// Counts the merges, regression checks and target moves it is asked

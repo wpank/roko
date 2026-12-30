@@ -8,7 +8,7 @@ severity = "p2"
 goal = "learning"
 subsystem = ["roko-serve/dispatch", "roko-learn/cascade-router"]
 created = 2026-09-28
-updated = 2026-09-29
+updated = 2026-12-30
 last_verified = 2026-09-29
 last_verified_rev = "b11ca807d"
 source = "local-audit-2026-09-26"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -n 'CascadeRouter::new(gateway_models)' crates/roko-serve/src/state.rs && cargo test -p roko-serve shared_cascade_router_persists_gateway_and_feedback_observations"
+superseded = "2026-12-30: c99e07aa4 renamed the test with the inference gateway's removal, and 4a1d48fd3 deleted its successor: no serve model call trains a cascade router now"
+superseded_by = "4a1d48fd3"
 
 [closed]
 at = 2026-09-29

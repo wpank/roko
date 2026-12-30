@@ -9,7 +9,7 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-12-09
-updated = 2026-12-15
+updated = 2026-12-30
 last_verified = 2026-12-15
 last_verified_rev = "78d6a68f5"
 source = "found doing RUN-11 (refactor round 2026-12-09)"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = ["find-4cc978"], supersedes = 
 
 [[verify]]
 command = "! grep -rqE 'fn build_invocation|struct CliInvocation|struct CliDispatchRequest' crates/ && cargo test -p roko-cli --lib -- dispatch_v2::tests dispatch::provider::tests chat_session::tests::claude_spawns_carry_the_isolation_flags"
+superseded = "2026-12-30: ca111eb0c moved dispatch_v2's tests into dispatch::provider and dispatch::pricing, and 1137b4847 replaced claude_spawns_carry_the_isolation_flags with a_chat_turn_runs_as_every_claude_cli_run when chat turns began to run through ClaudeCliAgent; verify 2 names where they are"
+superseded_by = "1137b4847"
+
+[[verify]]
+command = "! grep -rqE 'fn build_invocation|struct CliInvocation|struct CliDispatchRequest' crates/ && cargo test -p roko-cli --lib -- dispatch::provider::tests dispatch::pricing::tests chat_session::tests::a_chat_turn_runs_as_every_claude_cli_run"
 
 [closed]
 at = 2026-12-15

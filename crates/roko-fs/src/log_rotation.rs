@@ -195,39 +195,6 @@ pub fn compact_jsonl_to_latest_sync(path: &Path, max_lines: usize) -> std::io::R
     Ok(removed)
 }
 
-/// Replace the live JSONL file with `contents` and remove its timestamped
-/// archive generations under the canonical lock.
-///
-/// This is used after a reader compacts across all generations: leaving the
-/// prior archives in place would make those records reappear on the next
-/// archive-aware read.
-pub fn replace_jsonl_generations_sync(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        roko_core::roko_dir::create_dir_all(parent)?;
-    }
-    let _lock = lock_jsonl(path)?;
-    let tmp = path.with_extension("jsonl.compacting");
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&tmp)?;
-        file.write_all(contents)?;
-        file.flush()?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)?;
-    for archive in discover_archives_sync(path)? {
-        match std::fs::remove_file(archive) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
 /// [`rotate_if_needed`], on the calling thread: under the log's lock, rotate
 /// it if it holds `max_mb` MiB or more. Returns `Ok(None)` when it is smaller
 /// or missing.
@@ -860,20 +827,6 @@ mod tests {
             std::fs::read_to_string(path).unwrap(),
             "{\"id\":2}\n{\"id\":3}\n"
         );
-    }
-
-    #[tokio::test]
-    async fn replace_generations_removes_archives_after_consolidation() {
-        let tmp = TempDir::new().expect("tempdir");
-        let live = tmp.path().join("episodes.jsonl");
-        let archive = tmp.path().join("episodes.20260101T000000Z.jsonl");
-        std::fs::write(&live, "live\n").unwrap();
-        std::fs::write(&archive, "old\n").unwrap();
-
-        replace_jsonl_generations_sync(&live, b"consolidated\n").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&live).unwrap(), "consolidated\n");
-        assert!(discover_archives(&live).await.unwrap().is_empty());
     }
 
     /// A retention lets go of the archives last written at least its age ago,

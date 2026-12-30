@@ -46,7 +46,7 @@ re-exported by `src/atomic.rs`) are roko-core's.
 ## Invariants and files
 
 - A crash leaves at most a partial last line in a JSONL log, and readers skip it. Committed lines are never rewritten
-  in place: `compact`, rotation and generation replacement swap in a whole new file.
+  in place: `compact` and rotation swap in a whole new file.
 - A JSON state file that several processes update goes through `with_locked_json_transaction`. A plain load and save
   would lose the other process's update, since roko serve and a plan run can share a workspace.
 - A run id never appears in a path: a run index is named by its digest and opened without following a link, inside

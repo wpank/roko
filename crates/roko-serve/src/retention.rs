@@ -50,33 +50,6 @@ pub struct ArtifactRetentionPolicy {
     pub strategy: CompactionStrategy,
 }
 
-impl ArtifactRetentionPolicy {
-    /// Create an artifact policy whose age and size limits are derived from the
-    /// shared [`roko_core::retention::RetentionPolicy`].
-    ///
-    /// The caller supplies the artifact-specific fields (`artifact`, `path`,
-    /// `strategy`) while the numerical thresholds are projected from the core
-    /// policy:
-    ///
-    /// * `max_age_hours` -- `core.max_age_days * 24`
-    /// * `max_size_bytes` -- `core.size_threshold_mb * 1_048_576`
-    #[must_use]
-    pub fn from_core_policy(
-        core: &roko_core::retention::RetentionPolicy,
-        artifact: impl Into<String>,
-        path: impl Into<String>,
-        strategy: CompactionStrategy,
-    ) -> Self {
-        Self {
-            artifact: artifact.into(),
-            path: path.into(),
-            max_age_hours: u64::from(core.max_age_days) * 24,
-            max_size_bytes: core.size_threshold_mb * 1_048_576,
-            strategy,
-        }
-    }
-}
-
 /// What retention does with an artifact over its limits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -370,9 +343,18 @@ pub fn apply_retention(workdir: &Path, dry_run: bool) -> Vec<RetentionAction> {
     let roko_dir = roko_fs::RokoLayout::for_project(workdir)
         .root()
         .to_path_buf();
+    apply_policies(&roko_dir, &default_retention_policies(), dry_run)
+}
+
+/// [`apply_retention`] of `policies` to the artifacts under `roko_dir`.
+fn apply_policies(
+    roko_dir: &Path,
+    policies: &[ArtifactRetentionPolicy],
+    dry_run: bool,
+) -> Vec<RetentionAction> {
     let mut actions = Vec::new();
 
-    for policy in &default_retention_policies() {
+    for policy in policies {
         let path = roko_dir.join(&policy.path);
         let found = violations(policy, &path);
         let action = |action| RetentionAction {
@@ -848,6 +830,63 @@ mod tests {
         assert!(check_retention(dir.path()).is_empty());
     }
 
+    /// find-ef7325: the episode log's one growth control is the rotation its
+    /// appenders apply; retention rotates it the same way, and the episode
+    /// readers read every generation, so no episode a rotation moved is
+    /// hidden from them.
+    #[tokio::test]
+    async fn a_rotated_episode_log_still_reads_every_episode() {
+        use roko_learn::episode_logger::{Episode, EpisodeLogger};
+        let dir = tempdir().unwrap();
+        let roko_dir = dir.path().join(".roko");
+        fs::create_dir_all(&roko_dir).unwrap();
+        let log = roko_dir.join("episodes.jsonl");
+        let mut seed = String::new();
+        let mut seeded = 0;
+        while (seed.len() as u64) < MIB {
+            let episode = Episode::new("agent", format!("task-{seeded}"));
+            seed.push_str(&serde_json::to_string(&episode).unwrap());
+            seed.push('\n');
+            seeded += 1;
+        }
+        fs::write(&log, seed).unwrap();
+        let policy = ArtifactRetentionPolicy {
+            max_size_bytes: MIB,
+            ..default_retention_policies()
+                .into_iter()
+                .find(|policy| policy.artifact == "episodes.jsonl")
+                .unwrap()
+        };
+
+        let actions = apply_policies(&roko_dir, &[policy], false);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [RetentionAction {
+                    action: ActionKind::Rotated,
+                    ..
+                }]
+            ),
+            "{actions:?}"
+        );
+        let logger = EpisodeLogger::new(&log);
+        logger
+            .append(&Episode::new("agent", "after"))
+            .await
+            .unwrap();
+
+        let episodes = EpisodeLogger::read_all(&log).await.unwrap();
+        let tasks: Vec<&str> = episodes
+            .iter()
+            .map(|episode| episode.task_id.as_str())
+            .collect();
+        assert_eq!(tasks.len(), seeded + 1);
+        assert_eq!(tasks.first(), Some(&"task-0"));
+        assert_eq!(tasks.last(), Some(&"after"));
+        let archives = roko_fs::log_rotation::discover_archives_sync(&log).unwrap();
+        assert_eq!(archives.len(), 1);
+    }
+
     #[test]
     fn export_postmortem_creates_output_file() {
         let dir = tempdir().unwrap();
@@ -1000,43 +1039,5 @@ mod tests {
             !state_dir.join("executor.json.bak.0").exists(),
             "the oldest went"
         );
-    }
-
-    #[test]
-    fn from_core_policy_projects_thresholds() {
-        let core = roko_core::retention::RetentionPolicy {
-            max_entries: 200,
-            max_age_days: 7,
-            max_run_age_days: 14,
-            size_threshold_mb: 50,
-            max_cache_entries: 2000,
-        };
-        let artifact = ArtifactRetentionPolicy::from_core_policy(
-            &core,
-            "episodes.jsonl",
-            "episodes.jsonl",
-            CompactionStrategy::Rotate,
-        );
-        assert_eq!(artifact.artifact, "episodes.jsonl");
-        assert_eq!(artifact.path, "episodes.jsonl");
-        // 7 days * 24 hours = 168 hours
-        assert_eq!(artifact.max_age_hours, 168);
-        // 50 MB * 1_048_576 bytes/MB
-        assert_eq!(artifact.max_size_bytes, 50 * 1_048_576);
-        assert!(matches!(artifact.strategy, CompactionStrategy::Rotate));
-    }
-
-    #[test]
-    fn from_core_policy_default_matches_core_defaults() {
-        let core = roko_core::retention::RetentionPolicy::default();
-        let artifact = ArtifactRetentionPolicy::from_core_policy(
-            &core,
-            "test.jsonl",
-            "test.jsonl",
-            CompactionStrategy::Rotate,
-        );
-        // Default core: max_age_days=90, size_threshold_mb=500
-        assert_eq!(artifact.max_age_hours, 90 * 24);
-        assert_eq!(artifact.max_size_bytes, 500 * 1_048_576);
     }
 }

@@ -1267,6 +1267,76 @@ fn plan_run_does_not_rebuild_indexes() {
     ));
 }
 
+/// CLI-08: `roko research list` reads: it rebuilds no generated index and
+/// creates no research directory (before, every research command rebuilt
+/// `plans/INDEX.md`, the research index and the master index).
+#[tokio::test]
+async fn research_list_writes_no_index() {
+    let tmp = tempdir().unwrap();
+    let workdir = tmp.path();
+    std::fs::create_dir_all(workdir.join("plans")).unwrap();
+    std::fs::create_dir_all(workdir.join(".roko")).unwrap();
+    let workdir_arg = workdir.to_str().unwrap();
+    let mut cli =
+        Cli::try_parse_from(["roko", "--workdir", workdir_arg, "research", "list"]).unwrap();
+    let command = cli.command.take().expect("research list");
+
+    let exit = dispatch_subcommand(command, &cli)
+        .await
+        .expect("research list");
+
+    assert_eq!(exit, EXIT_SUCCESS);
+    for written in ["plans/INDEX.md", ".roko/INDEX.md", ".roko/research"] {
+        assert!(
+            !workdir.join(written).exists(),
+            "research list wrote {written}"
+        );
+    }
+}
+
+/// CLI-08: each research command rebuilds only the indexes what it wrote
+/// left stale: none after a read, the research and master indexes after a
+/// research artifact, and the plans index too after it rewrote a plan.
+#[test]
+fn research_rebuilds_only_the_indexes_it_changed() {
+    use commands::research::ResearchWrites;
+
+    for (args, writes) in [
+        (&["list"][..], ResearchWrites::Nothing),
+        (&["search", "q", "--no-save"], ResearchWrites::Nothing),
+        (&["search", "q"], ResearchWrites::Artifact),
+        (&["topic", "t"], ResearchWrites::Artifact),
+        (&["analyze"], ResearchWrites::Artifact),
+        (&["enhance-plan", "p"], ResearchWrites::Plan),
+        (&["enhance-tasks", "p"], ResearchWrites::Plan),
+    ] {
+        let cli = Cli::try_parse_from(["roko", "research"].iter().chain(args)).unwrap();
+        let Some(Command::Research { cmd, .. }) = cli.command else {
+            panic!("not research: {args:?}");
+        };
+        assert_eq!(cmd.writes(), writes, "{args:?}");
+    }
+
+    let rebuilt = |writes: ResearchWrites| {
+        let tmp = tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("plans")).unwrap();
+        std::fs::create_dir_all(tmp.path().join(".roko/research")).unwrap();
+        let exit = writes
+            .rebuild_stale_indexes(Ok(EXIT_SUCCESS), tmp.path())
+            .unwrap();
+        assert_eq!(exit, EXIT_SUCCESS);
+        [
+            "plans/INDEX.md",
+            ".roko/research/INDEX.md",
+            ".roko/INDEX.md",
+        ]
+        .map(|index| tmp.path().join(index).exists())
+    };
+    assert_eq!(rebuilt(ResearchWrites::Nothing), [false, false, false]);
+    assert_eq!(rebuilt(ResearchWrites::Artifact), [false, true, true]);
+    assert_eq!(rebuilt(ResearchWrites::Plan), [true, true, true]);
+}
+
 #[test]
 fn successful_command_propagates_index_rebuild_failure() {
     let tmp = tempfile::tempdir().unwrap();

@@ -1592,9 +1592,10 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
         Command::Research { cmd, agent, resume } => {
             let workdir = resolve_workdir(cli);
+            let writes = cmd.writes();
             let result =
                 commands::research::cmd_research(cli, &agent, resume.as_deref(), cmd).await;
-            finish_with_index_rebuild(result, &workdir, true)
+            writes.rebuild_stale_indexes(result, &workdir)
         }
         Command::Think { question } => commands::think::cmd_think(cli, question).await,
         Command::Note { tags, text } => {

@@ -2624,22 +2624,84 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn build_tool_dispatcher_attaches_scoped_safety_layer() {
-        fn no_handler(_: &str) -> Option<Arc<dyn roko_core::tool::ToolHandler>> {
-            None
+    /// The layer `with_safety_layer` scopes is the one the built dispatcher
+    /// enforces: a scope that allows a tool lets the call reach its handler,
+    /// a scope that forbids it refuses the call under the scope's rule, and
+    /// with no scope the default layer's restricted contract refuses it under
+    /// its own.
+    #[tokio::test]
+    async fn build_tool_dispatcher_attaches_scoped_safety_layer() {
+        use crate::safety::contract::GovernanceRule;
+        use roko_core::tool::{
+            ToolCall, ToolCategory, ToolContext, ToolError, ToolHandler, ToolResult,
+            VecToolRegistry,
+        };
+
+        struct Probe;
+        #[async_trait::async_trait]
+        impl ToolHandler for Probe {
+            fn name(&self) -> &str {
+                "probe"
+            }
+            async fn execute(&self, _call: ToolCall, _ctx: &ToolContext) -> ToolResult {
+                ToolResult::text("probe ran")
+            }
         }
 
-        let registry: Arc<dyn roko_core::tool::ToolRegistry> =
-            Arc::new(roko_core::tool::VecToolRegistry::from_tools(Vec::new()));
-        let resolver: Arc<dyn HandlerResolver> = Arc::new(no_handler);
+        let build = |layer: Option<SafetyLayer>| {
+            let registry: Arc<dyn ToolRegistry> =
+                Arc::new(VecToolRegistry::from_tools(vec![ToolDef::new(
+                    "probe",
+                    "x",
+                    ToolCategory::Meta,
+                    ToolPermission::default(),
+                )]));
+            let handler: Arc<dyn ToolHandler> = Arc::new(Probe);
+            let resolver: Arc<dyn HandlerResolver> =
+                Arc::new(move |_: &str| Some(Arc::clone(&handler)));
+            with_safety_layer(layer, || build_tool_dispatcher(registry, resolver))
+        };
+        let scoped = |contract: AgentContract| {
+            Some(SafetyLayer::with_defaults().with_contract(AgentContract {
+                role: "scoped".into(),
+                ..contract
+            }))
+        };
+        let workdir = tempdir().unwrap();
+        let ctx = ToolContext::testing(workdir.path());
+        let probe = || ToolCall::new("call-1", "probe", serde_json::json!({}));
+        let refusal = |result: ToolResult| match result {
+            ToolResult::Err(ToolError::PermissionDenied(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
 
-        let dispatcher = with_safety_layer(Some(SafetyLayer::with_defaults()), || {
-            build_tool_dispatcher(registry, resolver)
-        });
+        let allows = build(scoped(AgentContract {
+            allowed_tools: Some(vec!["probe".into()]),
+            ..AgentContract::default()
+        }));
+        assert_eq!(allows.safety().role, "scoped");
+        assert_eq!(
+            allows.dispatch(probe(), &ctx).await.text_content(),
+            "probe ran"
+        );
 
-        // Safety is always present; verify it was constructed.
-        let _ = dispatcher.safety();
+        let forbids = build(scoped(AgentContract {
+            governance: vec![GovernanceRule::ForbiddenTools(vec!["probe".into()])],
+            ..AgentContract::default()
+        }));
+        let message = refusal(forbids.dispatch(probe(), &ctx).await);
+        assert!(
+            message.contains("role `scoped` (ForbiddenTools)"),
+            "{message}"
+        );
+
+        let unscoped = build(None);
+        assert_eq!(unscoped.safety().role, "default");
+        let message = refusal(unscoped.dispatch(probe(), &ctx).await);
+        assert!(
+            message.contains("role `default` (AllowedTools)"),
+            "{message}"
+        );
     }
 
     #[test]

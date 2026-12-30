@@ -2,7 +2,7 @@
 id = "bug-c3f07d"
 kind = "bug"
 title = "A task a stop cut off reads failed in the portal, red and counted in its plan's failures, while serve, the TUI and the terminal say cancelled: classifyOutcome had no cancelled class (PORTAL-01)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "6259a4e3a"
 source = "audit portal PORTAL-01 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-01"
 anchors = ["apps/portal/src/lib/runState/tasks.ts::classifyOutcome", "apps/portal/src/lib/runState/tasks.ts::taskCompleted"]
@@ -18,6 +19,14 @@ links = { depends_on = [], blocks = [], related = ["bug-1d09e8"], supersedes = [
 
 [[verify]]
 command = "grep -q 'classifies .cancelled. as its own status' apps/portal/src/lib/runState.test.ts && (cd apps/portal && npx vitest run src/lib/runState.test.ts src/test/wire.test.ts -t 'cancelled|stop cut off|outcome classes')"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:06:09Z"
+commit = "6259a4e3a"
+executor = "claude-agent"
+forced = false
+evidence = "6259a4e3a: apps/portal/src/lib/runState/tasks.ts classifyOutcome classes an outcome naming a cancel as cancelled, after the pass checks and before the failure words, as classify_task_outcome does; taskCompleted counts it neither done nor failed, and taskStarted takes nothing back when it starts again. In src/lib/runState.test.ts, classifies \"cancelled\" as its own status (live) and keeps a task a stop cut off apart from a failed one (reload) failed before the change (both read failed) and pass after. npm test in apps/portal: 86 files all pass; tsc clean. Verify passes."
 +++
 
 ## Problem

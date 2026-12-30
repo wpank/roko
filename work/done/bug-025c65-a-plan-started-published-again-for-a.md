@@ -2,7 +2,7 @@
 id = "bug-025c65"
 kind = "bug"
 title = "A plan_started published again for a running plan resets its start and empties its plan check in the portal, which the hub's fold leaves alone (PORTAL-07)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "6259a4e3a"
 source = "audit portal PORTAL-07 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-07"
 anchors = ["apps/portal/src/lib/runState/run.ts::planStarted"]
@@ -18,6 +19,14 @@ links = { depends_on = [], blocks = [], related = ["gap-c002bb"], supersedes = [
 
 [[verify]]
 command = "grep -q 'leaves a running plan its start, its plan check and its run' apps/portal/src/lib/runState.test.ts && (cd apps/portal && npx vitest run src/lib/runState.test.ts -t 'starts again')"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:06:10Z"
+commit = "6259a4e3a"
+executor = "claude-agent"
+forced = false
+evidence = "6259a4e3a: apps/portal/src/lib/runState/run.ts planStarted returns the state as it is for a plan already running, but for a larger task total, as the hub leaves a running plan alone: its start, its plan check and the run start stay. In src/lib/runState.test.ts, leaves a running plan its start, its plan check and its run when it starts again failed before (startedAtMs 3000 instead of 1000, planChecks emptied) and passes after. npm test all pass; tsc clean. Verify passes."
 +++
 
 ## Problem

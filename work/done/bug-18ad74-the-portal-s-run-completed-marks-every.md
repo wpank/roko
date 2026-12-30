@@ -2,7 +2,7 @@
 id = "bug-18ad74"
 kind = "bug"
 title = "The portal's run_completed marks every agent inactive, ignoring cleanup_degraded and surviving_agent_ids, so an agent whose process outlived the run reads as stopped until a reload (PORTAL-08)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "6259a4e3a"
 source = "audit portal PORTAL-08 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-08"
 anchors = ["apps/portal/src/lib/runState/run.ts::runCompleted"]
@@ -18,6 +19,14 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'keeps active the agents a degraded cleanup left running' apps/portal/src/lib/runState.test.ts && (cd apps/portal && npx vitest run src/lib/runState.test.ts -t 'degraded cleanup')"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:06:11Z"
+commit = "6259a4e3a"
+executor = "claude-agent"
+forced = false
+evidence = "6259a4e3a: apps/portal/src/lib/runState/run.ts runCompleted keeps active exactly the agents a degraded cleanup names as surviving (cleanup_degraded and surviving_agent_ids), the hub rule, and ends every other agent with the run. In src/lib/runState.test.ts, keeps active the agents a degraded cleanup left running failed before and passes after. The run_id and reason card half is filed as gap-77d076. npm test all pass; tsc clean. Verify passes."
 +++
 
 ## Problem

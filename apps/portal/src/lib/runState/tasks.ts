@@ -43,6 +43,7 @@ const TERMINAL: Set<TaskStatus> = new Set([
  * "fail". An interrupted task is a failure with its own status. A task a stop
  * cut off (bug-1d09e8) is 'cancelled', neither done nor failed; the cancel
  * check runs before the failure words, as the server's does.
+ * src/test/wire.test.ts checks this against the server's own table.
  */
 export function classifyOutcome(outcome: string): TaskStatus {
   const lo = outcome.toLowerCase();

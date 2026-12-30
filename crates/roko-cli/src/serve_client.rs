@@ -1004,7 +1004,8 @@ impl WorkspaceServerClient {
 /// When a server is running, it is the exclusive writer and performs all
 /// mutations atomically.  Read-only commands (dashboard, plan list/show/
 /// validate/index --check, plan status) can safely attach without acquiring a
-/// lock — the server guarantees consistency.
+/// lock — the server guarantees consistency. Where the workspace has no lock
+/// file the shared lock creates none and holds nothing (bug-1f4ca6).
 ///
 /// # Return value
 ///

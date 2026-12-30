@@ -245,11 +245,16 @@ pub(crate) async fn cmd_research(
 ) -> Result<i32> {
     let workdir = resolve_workdir(cli);
 
-    // Research subcommands that write artifacts need an exclusive lock;
-    // List and Search are read-only and take a shared lock.
+    // Research subcommands that write artifacts or plans need an exclusive
+    // lock. List only reads, under the shared lock; Search writes its
+    // result, spend and episode beside other readers, under the shared lock
+    // it creates where the workspace has none.
     let _lock = match &cmd {
-        ResearchCmd::List { .. } | ResearchCmd::Search { .. } => {
-            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+        ResearchCmd::List { .. } => roko_cli::workspace_lock::acquire_workspace_lock_shared(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?,
+        ResearchCmd::Search { .. } => {
+            roko_cli::workspace_lock::acquire_workspace_lock_shared_to_write(
                 roko_fs::RokoLayout::for_project(&workdir).root(),
             )?
         }

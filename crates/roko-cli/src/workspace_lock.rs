@@ -37,7 +37,7 @@ pub fn acquire_workspace_lock(roko_dir: &Path) -> Result<WorkspaceLockGuard> {
             f.sync_data()
                 .with_context(|| format!("sync lock file: {}", lock_path.display()))?;
             Ok(WorkspaceLockGuard {
-                file,
+                file: Some(file),
                 is_shared: false,
             })
         }
@@ -100,7 +100,7 @@ pub fn acquire_runner_lock(roko_dir: &Path) -> Result<WorkspaceLockGuard> {
             f.sync_data()
                 .with_context(|| format!("sync runner lock file: {}", lock_path.display()))?;
             Ok(WorkspaceLockGuard {
-                file,
+                file: Some(file),
                 is_shared: false,
             })
         }
@@ -192,14 +192,42 @@ pub fn workspace_lock_owner_pid(roko_dir: &Path) -> Option<u32> {
         .ok()
 }
 
-/// Acquires a shared advisory lock on the workspace.
-/// Returns a guard that releases the lock on drop.
+/// Acquires a shared advisory lock on the workspace, for a command that only
+/// reads it. Returns a guard that releases the lock on drop.
 /// Multiple shared locks can coexist; fails immediately if another process
 /// holds an exclusive lock.
+///
+/// A reader writes nothing (bug-1f4ca6): it opens the lock file without
+/// creating it. A workspace without one, such as a directory with no
+/// `.roko`, has no exclusive holder, since a holder creates the file before
+/// it locks it; the guard then holds no lock, so a holder that starts while
+/// the reader reads is not refused, and the reader may catch a file
+/// mid-write, as it can beside serve ([`acquire_read_lock`]). A command that
+/// writes under the shared lock takes
+/// [`acquire_workspace_lock_shared_to_write`], which creates the file.
 ///
 /// Shared locks do **not** write the PID into the lock file — only exclusive
 /// locks record the owner.
 pub fn acquire_workspace_lock_shared(roko_dir: &Path) -> Result<WorkspaceLockGuard> {
+    let lock_path = roko_dir.join("runtime").join("roko.lock");
+    match OpenOptions::new().read(true).open(&lock_path) {
+        Ok(file) => lock_shared(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WorkspaceLockGuard {
+            file: None,
+            is_shared: true,
+        }),
+        Err(error) => {
+            Err(error).with_context(|| format!("open lock file: {}", lock_path.display()))
+        }
+    }
+}
+
+/// Acquires the shared workspace lock for a command that writes beside
+/// other readers (`roko learn rollback`, `roko research search`): as
+/// [`acquire_workspace_lock_shared`], but it creates the lock file and its
+/// directory when they are missing, so an exclusive holder that starts while
+/// it writes is refused.
+pub fn acquire_workspace_lock_shared_to_write(roko_dir: &Path) -> Result<WorkspaceLockGuard> {
     let lock_dir = roko_dir.join("runtime");
     fs::create_dir_all(&lock_dir)
         .with_context(|| format!("create lock dir: {}", lock_dir.display()))?;
@@ -212,10 +240,14 @@ pub fn acquire_workspace_lock_shared(roko_dir: &Path) -> Result<WorkspaceLockGua
         .write(true)
         .open(&lock_path)
         .with_context(|| format!("open lock file: {}", lock_path.display()))?;
+    lock_shared(file)
+}
 
+/// Take a shared lock on the open lock `file`.
+fn lock_shared(file: File) -> Result<WorkspaceLockGuard> {
     match file.try_lock_shared() {
         Ok(()) => Ok(WorkspaceLockGuard {
-            file,
+            file: Some(file),
             is_shared: true,
         }),
         Err(_) => bail!(
@@ -258,7 +290,9 @@ pub fn acquire_read_lock(workdir: &Path) -> Result<ReadLock> {
 /// RAII guard that releases the file lock on drop.
 #[must_use = "lock is released when the guard is dropped"]
 pub struct WorkspaceLockGuard {
-    file: File,
+    /// The locked lock file; `None` for a reader of a workspace that has no
+    /// lock file, which holds nothing ([`acquire_workspace_lock_shared`]).
+    file: Option<File>,
     /// Whether this guard holds a shared (read) lock rather than an exclusive
     /// (write) lock.  Shared locks skip the PID-clear on drop since they never
     /// wrote the PID in the first place.
@@ -267,14 +301,17 @@ pub struct WorkspaceLockGuard {
 
 impl Drop for WorkspaceLockGuard {
     fn drop(&mut self) {
+        let Some(file) = &self.file else {
+            return;
+        };
         if !self.is_shared {
             // Clear the diagnostic while the advisory lock is still held.
             // A crash can leave a stale PID, but normal shutdown must not.
             // Shared locks never wrote the PID, so they skip this step.
-            let _ = self.file.set_len(0);
-            let _ = self.file.sync_data();
+            let _ = file.set_len(0);
+            let _ = file.sync_data();
         }
-        let _ = self.file.unlock();
+        let _ = file.unlock();
     }
 }
 
@@ -508,9 +545,46 @@ mod tests {
         );
     }
 
+    /// A workspace whose lock file exists, as the first holder of the
+    /// workspace lock leaves it.
+    fn workspace_with_lock_file() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        drop(acquire_workspace_lock(dir.path()).unwrap());
+        dir
+    }
+
+    /// bug-1f4ca6: a reader of a workspace with no lock file creates neither
+    /// the file nor its directory, and holds nothing, so a holder that starts
+    /// meanwhile takes the lock. A writer under the shared lock creates the
+    /// file, and its lock refuses that holder.
+    #[test]
+    fn a_reader_creates_no_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let roko_dir = dir.path().join(".roko");
+
+        let reader = acquire_workspace_lock_shared(&roko_dir).unwrap();
+        assert!(
+            !roko_dir.exists(),
+            "a reader created {}",
+            roko_dir.display()
+        );
+        drop(acquire_workspace_lock(&roko_dir).expect("nothing holds the lock"));
+        drop(reader);
+
+        let dir = tempfile::tempdir().unwrap();
+        let writer = acquire_workspace_lock_shared_to_write(dir.path()).unwrap();
+        assert!(dir.path().join("runtime/roko.lock").is_file());
+        let error = acquire_workspace_lock(dir.path()).err().unwrap();
+        assert!(
+            error.to_string().contains("Another roko process"),
+            "unexpected error: {error}"
+        );
+        drop(writer);
+    }
+
     #[test]
     fn shared_locks_coexist() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = workspace_with_lock_file();
         let guard_a = acquire_workspace_lock_shared(dir.path()).unwrap();
         let guard_b = acquire_workspace_lock_shared(dir.path()).unwrap();
         // Both shared locks are held simultaneously — no contention.
@@ -533,7 +607,7 @@ mod tests {
 
     #[test]
     fn exclusive_lock_blocked_by_shared() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = workspace_with_lock_file();
         let _shared = acquire_workspace_lock_shared(dir.path()).unwrap();
         let error = acquire_workspace_lock(dir.path()).err().unwrap();
         assert!(
@@ -544,7 +618,7 @@ mod tests {
 
     #[test]
     fn shared_lock_does_not_write_pid() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = workspace_with_lock_file();
         let guard = acquire_workspace_lock_shared(dir.path()).unwrap();
         let lock_path = dir.path().join("runtime/roko.lock");
         let content = fs::read_to_string(&lock_path).unwrap();
@@ -595,7 +669,7 @@ mod tests {
         // This is the key ISSUE-16 property: a plan runner (runner lock) and
         // a read-only command (shared workspace lock) must be able to run at
         // the same time.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = workspace_with_lock_file();
         let _runner = acquire_runner_lock(dir.path()).unwrap();
         // Must succeed even though the runner lock is held.
         let _reader = acquire_workspace_lock_shared(dir.path()).unwrap();

@@ -378,7 +378,8 @@ fn learn_workdir(cli: &Cli, cmd: &LearnCmd) -> std::path::PathBuf {
 /// the shared lock that coexists with other readers, or, as doctor does,
 /// beside the roko serve that holds the workspace (bug-808700: Hermes keeps
 /// serve up), saying so unless the output is JSON. A subcommand that writes
-/// keeps the shared lock, and is refused beside serve.
+/// keeps the shared lock, which it creates where the workspace has none, and
+/// is refused beside serve.
 fn learn_lock(
     cmd: &LearnCmd,
     workdir: &std::path::Path,
@@ -386,7 +387,7 @@ fn learn_lock(
 ) -> Result<Option<roko_cli::workspace_lock::WorkspaceLockGuard>> {
     if !learn_only_reads(cmd) {
         return Ok(Some(
-            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+            roko_cli::workspace_lock::acquire_workspace_lock_shared_to_write(
                 roko_fs::RokoLayout::for_project(workdir).root(),
             )?,
         ));

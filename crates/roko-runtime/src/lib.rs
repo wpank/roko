@@ -99,9 +99,8 @@ pub use lens_executor::{
 };
 pub use lifecycle::{
     Agent, AgentLifecycleState, AgentProvisioningState, AgentState, DegradationStage,
-    HealthProbeConfig, LifecycleTransition, LifecycleTransitionReason, MeshRegistered,
-    NeuroInitialized, ProbeHandler, ProbeSpec, Ready, ResourcesAllocated, RestartBackoff,
-    RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
+    LifecycleTransition, LifecycleTransitionReason, MeshRegistered, NeuroInitialized, Ready,
+    ResourcesAllocated, RestartBackoff, RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
 };
 pub use projection::{RunSummary, RuntimeProjection};
 pub use pulse_bus::{PulseBus, PulseBusReceiver};

@@ -1205,16 +1205,6 @@ impl RunnerEvent {
         )
     }
 
-    pub fn resume_marker(run_id: &str, marker: ResumeMarker) -> Self {
-        let stamp = EventStamp::now();
-        Self::ResumeMarker {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            marker,
-        }
-    }
-
     pub fn run_started(
         run_id: &str,
         plan_ids: Vec<String>,
@@ -1311,68 +1301,6 @@ impl RunnerEvent {
         }
     }
 
-    pub fn task_attempt_started(run_id: &str, attempt: TaskAttemptRef, title: &str) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptStarted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            title: title.to_string(),
-            status: TaskAttemptStatus::Started,
-        }
-    }
-
-    pub fn task_attempt_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        outcome: TaskAttemptOutcome,
-        failure_kind: Option<RunnerFailureKind>,
-        duration_ms: u64,
-        model: impl Into<String>,
-        provider: impl Into<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            outcome,
-            failure_kind,
-            duration_ms,
-            phase_durations: TaskPhaseDurations::default(),
-            model: model.into(),
-            provider: provider.into(),
-            prompt_experiment_observation_eligible: true,
-        }
-    }
-
-    pub fn task_attempt_cancellation_requested(run_id: &str, attempt: TaskAttemptRef) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCancellationRequested {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-        }
-    }
-
-    pub fn task_attempt_cancellation_failed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        reason: impl Into<String>,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::TaskAttemptCancellationFailed {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            reason: reason.into(),
-        }
-    }
-
     pub fn timeout_recorded(run_id: &str, timeout: TimeoutEvent) -> Self {
         let stamp = EventStamp::now();
         Self::TimeoutRecorded {
@@ -1442,27 +1370,6 @@ impl RunnerEvent {
             attempt,
             kind,
             rung,
-        }
-    }
-
-    pub fn gate_completed(
-        run_id: &str,
-        attempt: TaskAttemptRef,
-        completion: &GateCompletion,
-    ) -> Self {
-        let stamp = EventStamp::now();
-        Self::GateCompleted {
-            timestamp: stamp.timestamp,
-            timestamp_ms: stamp.timestamp_ms,
-            run_id: run_id.to_string(),
-            attempt,
-            kind: completion.kind,
-            rung: completion.rung,
-            passed: completion.passed,
-            failure_kind: completion.failure_kind,
-            duration_ms: completion.duration_ms,
-            output: completion.output.clone(),
-            verdicts: completion.verdicts.clone(),
         }
     }
 

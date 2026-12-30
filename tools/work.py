@@ -40,7 +40,8 @@ Keeping the graph current (work/README.md, "Keeping the graph current"):
   work.py sync [--dry-run]                   # close items from `Closes: <id>` commit trailers and passed plan tasks with closes=[…]
   work.py drift [--json]                     # open items whose evidence may be out of date
   work.py touched [--rev REV|A..B]           # open items a commit (or range) touched or mentioned
-  work.py verify [<id>…] [--closed-since DATE] [--static-only]   # run [[verify]] commands (a retired one prints RETIRED)
+  work.py verify [<id>…] [--closed-since DATE] [--static-only]   # run [[verify]] commands (a retired one prints RETIRED;
+        # a cargo test step that names no test, or runs none, fails)
   work.py retire-verify <id> --index N --reason "…" [--by REV|ID] [--static-only]   # a done item's verify that a later
         # change made unrunnable stays as the record, marked superseded; refused unless the item is done and it fails now
   work.py apply-verdicts --snapshot drift.json <verdicts.jsonl>… [--dry-run]   # apply a sweep's agent verdicts
@@ -323,6 +324,87 @@ def run_shell(cmd: str, timeout: int = 120) -> int:
         return 124
 
 
+# libtest exits 0 when its filter matches no test, so a `cargo test` step whose test was renamed, deleted, moved to
+# another target, put behind a feature or a platform, or `#[ignore]`d passes without checking anything (bug-19ced9). A
+# whole verify run therefore puts this `cargo` first on PATH. It prints a marker line before each cargo invocation the
+# verify itself makes, on the stdout the test binaries write their summaries to, so a redirection or pipe that hides
+# one hides the other; the cargo it runs marks nothing, and neither does one whose environment was cleared (no
+# WORK_VERIFY_MARK). It is written for each run and deleted after it: CI refuses a tracked file named `cargo`.
+CARGO_SHIM = """#!/bin/sh
+if [ -n "${WORK_VERIFY_MARK:-}" ] && [ -z "${WORK_VERIFY_NESTED:-}" ]; then
+  printf '\\n%s %s\\n' "$WORK_VERIFY_MARK" "$*"
+fi
+WORK_VERIFY_NESTED=1
+export WORK_VERIFY_NESTED
+exec @REAL_CARGO@ "$@"
+"""
+LIBTEST_RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed", re.M)
+NEXTEST_SUMMARY = re.compile(r"\bSummary \[[^\]\n]*\]\s+(\d+) tests? run\b")
+# What a test step is exempt for: `--no-run` builds the tests without running them and `--doc` runs doc tests, which a
+# crate may have none of, both on purpose; `--list` and `--help` run no test either.
+NOT_A_TEST_RUN = {"--no-run", "--doc", "--list", "--help", "-h"}
+
+
+def counted_test_step(args: str) -> bool:
+    """Whether a cargo invocation, given by its arguments, is a test run that must run at least one test: `cargo test`
+    or `cargo nextest run`, without `--no-run`, `--doc`, `--list` or `--help`."""
+    words = args.split()
+    sub, i = [], 0
+    while i < len(words) and len(sub) < 2:
+        w = words[i]
+        if w in ("-Z", "-C", "--config", "--color"):  # cargo's own options that take a value, before the subcommand
+            i += 2
+            continue
+        if not w.startswith(("-", "+")):
+            sub.append(w)
+        i += 1
+    if not sub or not (sub[0] in ("test", "t") or sub[:2] in (["nextest", "run"], ["nextest", "r"])):
+        return False
+    return not NOT_A_TEST_RUN & set(words)
+
+
+def tests_run_by_step(output: str, mark: str) -> list[tuple[str, int | None]]:
+    """(arguments, tests run) for each counted cargo test step whose output reached the verify's, in order. A step
+    runs passed + failed tests by its libtest summaries (or its nextest summary); None when no summary reached the
+    output (a pipe or redirection took it, or the target has its own harness)."""
+    steps = []
+    for seg in output.split(mark)[1:]:
+        args, _, rest = seg.partition("\n")
+        if counted_test_step(args):
+            ran = [int(p) + int(f) for p, f in LIBTEST_RESULT.findall(rest)]
+            ran += [int(n) for n in NEXTEST_SUMMARY.findall(rest)]
+            steps.append((args.strip(), sum(ran) if ran else None))
+    return steps
+
+
+def run_verify(cmd: str, timeout: int = 3600) -> tuple[int, str]:
+    """Run a whole verify command: (its exit code, ""), or (1, why) when it exits 0 although one of its cargo test steps
+    ran no test, which a filter that matches nothing does."""
+    import shlex, shutil, tempfile
+    real = shutil.which("cargo")
+    if not real:
+        return run_shell(cmd, timeout), ""
+    mark = f"@@work-verify-cargo-{os.getpid()}-{time.monotonic_ns()}@@"
+    with tempfile.TemporaryDirectory(prefix="work-verify-") as d:
+        fd = os.open(Path(d) / "cargo", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+        with os.fdopen(fd, "w") as f:
+            f.write(CARGO_SHIM.replace("@REAL_CARGO@", shlex.quote(real)))
+        env = {k: v for k, v in os.environ.items() if k != "WORK_VERIFY_NESTED"}
+        env.update(PATH=f"{d}{os.pathsep}{env.get('PATH', '')}", WORK_VERIFY_MARK=mark)
+        try:
+            p = subprocess.run(cmd, shell=True, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, f"timed out after {timeout}s"
+    if p.returncode != 0:
+        return p.returncode, ""
+    empty = [args for args, ran in tests_run_by_step(p.stdout, mark) if ran == 0]
+    if empty:
+        return 1, "a cargo test step ran no test (its filter matches none, or only ignored ones): " + \
+            "; ".join(f"cargo {args}" for args in empty)
+    return 0, ""
+
+
 def static_verify_state(it) -> str:
     """'green' if every verify command's static prefix passes, 'red' if any fails, 'none' if there is nothing static."""
     prefixes = [static_prefix(v.get("command", "")) for v in it.get("verify") or []]
@@ -375,51 +457,463 @@ def check_retired(it, v, ids) -> list[str]:
 
 def verify_fails_now(cmd: str, static_only: bool = False) -> bool | None:
     """Whether a verify command fails now. A failing static part settles it without running the cargo/npm/network
-    steps after it; otherwise the whole command runs, or with `static_only` the answer is None (cannot tell)."""
+    steps after it, and so does a cargo test step that names no test (`stale_cargo_steps`); otherwise the whole command
+    runs, and a cargo test step in it that runs no test fails it, or with `static_only` the answer is None."""
     static = static_prefix(cmd)
     if static and run_shell(static) != 0:
+        return True
+    if stale_cargo_steps(cmd):
         return True
     if len(split_and(static)) == len(split_and(cmd)):  # nothing but static parts, and they passed
         return False
     if static_only:
         return None
-    return run_shell(cmd, timeout=3600) != 0
+    return run_verify(cmd)[0] != 0
 
 
-def _test_filter_exists(crate: str, filt: str) -> bool:
-    """True if a cargo test filter names an existing test fn or module in the crate."""
-    name = filt.split("::")[-1]
-    where = ["--", f"crates/{crate}/"]
-    return (git_ok("grep", "-q", "-w", f"fn {name}", *where) or git_ok("grep", "-q", "-w", f"mod {name}", *where)
-            or bool(git("ls-files", f"crates/{crate}/**/{name}.rs", f"crates/{crate}/tests/{name}.rs").strip()))
+# ---------------------------------------------------------------- the tests a verify names, read statically
+
+# A verify's cargo test steps are checked against the tests the source declares, without building anything: the
+# packages of the repository's cargo workspaces (Cargo.toml and chain/Cargo.toml) and, in each package's .rs files,
+# the names of the fns with a test attribute (#[test], #[tokio::test], #[rstest], …) and of the modules. The reading is
+# lenient on purpose, because `check` and `close` refuse a step that matches nothing: a filter matches if each of its
+# `::` segments names part of a test or a module of the package, wherever they are. `lint_verify` reads targets too.
+TEST_FN_RE = re.compile(r"#\[\s*(?:\w+::)*(?:test|rstest|test_case)\b(?:[^\[\]]|\[[^\]]*\])*\]"
+                        r"(?:\s*(?://[^\n]*|#\[(?:[^\[\]]|\[[^\]]*\])*\]))*"
+                        r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+(\w+)")
+MOD_RE = re.compile(r"mod\s+(?:r#)?(\w+)")  # no \b: it would cost the scan its literal prefix; rust_files checks it
+CARGO_TEST_RE = re.compile(r"(?<![\w./-])cargo(?:\s+\+\S+)?\s+(?:test|nextest\s+run)(?![\w-])")
+# The options that take a value: cargo's, before `--`, and the test binary's, after it.
+CARGO_TAKES = {"-p", "--package", "--bin", "--test", "--example", "--bench", "-F", "--features", "--manifest-path",
+               "--profile", "-j", "--jobs", "--target-dir", "--target", "--color", "--message-format", "-Z", "--config",
+               "--exclude", "-E"}
+LIBTEST_TAKES = {"--test-threads", "--skip", "--format", "--logfile", "--color", "-Z", "--shuffle-seed"}
+
+
+@functools.lru_cache(maxsize=None)
+def _packages(repo: str) -> dict:
+    out = {}
+    for manifest in ("Cargo.toml", "chain/Cargo.toml"):
+        path = Path(repo) / manifest
+        try:
+            members = tomllib.loads(path.read_text()).get("workspace", {}).get("members", [])
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for member in members:
+            for d in (sorted(path.parent.glob(member)) if any(c in member for c in "*?[") else [path.parent / member]):
+                try:
+                    out.setdefault(tomllib.loads((d / "Cargo.toml").read_text())["package"]["name"], d.resolve())
+                except (OSError, KeyError, tomllib.TOMLDecodeError):
+                    continue
+    return out
+
+
+def packages() -> dict:
+    """{package name: directory} for the members of the repository's cargo workspaces."""
+    return _packages(str(REPO))
+
+
+@functools.lru_cache(maxsize=None)
+def rust_files(pkg_dir: str) -> dict:
+    """{path: (test fn names, module names)} for the .rs files under a package directory."""
+    out = {}
+    for root, dirs, files in os.walk(pkg_dir):
+        dirs[:] = [d for d in dirs if d != "target" and not d.startswith(".")]
+        for f in files:
+            if f.endswith(".rs"):
+                path = os.path.join(root, f)
+                with open(path, errors="replace") as fh:
+                    text = fh.read()
+                mods = (m.group(1) for m in MOD_RE.finditer(text) if not text[m.start() - 1:m.start()].isidentifier())
+                out[path] = (frozenset(TEST_FN_RE.findall(text)), frozenset(mods))
+    return out
+
+
+def names_in(files) -> tuple:
+    """(test fn names, module names, both joined by newlines) of some of a package's `rust_files` entries."""
+    tests = frozenset().union(*(t for t, _ in files))
+    mods = frozenset().union(*(m for _, m in files))
+    return tests, mods, "\n".join(sorted(tests | mods))
+
+
+@functools.lru_cache(maxsize=None)
+def package_names(pkg_dir: str) -> tuple:
+    return names_in(rust_files(pkg_dir).values())
+
+
+def filter_matches(pkg_dir, filt: str, exact: bool = False, names=None) -> bool:
+    """Whether a cargo test filter can match a test of the package in `pkg_dir` (or of `names`, from `names_in`).
+    libtest matches a test's path (`module::…::name`) by substring, or whole with --exact: so the filter's first
+    segment may end a name and its last begin one, and the segments between are whole module names."""
+    tests, mods, joined = names or package_names(str(pkg_dir))
+    segs = filt.split("::")
+    if exact:
+        return segs[-1] in tests and all(s in mods for s in segs[:-1])
+    if len(segs) == 1:
+        return filt in joined
+    return segs[0] in joined and all(s in mods for s in segs[1:-1]) and segs[-1] in joined
+
+
+def parse_cargo_test(words: list[str]) -> dict:
+    """A `cargo test` (or `cargo nextest run`) invocation's words → its packages, targets, filters and flags."""
+    a = {"pkgs": [], "lib": False, "bins": [], "tests": [], "workspace": False, "no_run": False, "doc": False,
+         "manifest": None, "filters": [], "exact": False}
+    i, post = 1, False
+    while i < len(words) and (words[i].startswith("+") or words[i] in ("test", "nextest", "run")):
+        i += 1
+    while i < len(words):
+        w, i = words[i], i + 1
+        if re.match(r"(?:\d|&)?[<>]", w):  # a redirection: the arguments end here
+            break
+        if w == "--" and not post:
+            post = True
+            continue
+        name, eq, value = w.partition("=") if w.startswith("--") else (w, "", "")
+        if not eq and name in (LIBTEST_TAKES if post else CARGO_TAKES):
+            value, i = (words[i] if i < len(words) else ""), i + 1
+        if not name.startswith("-"):
+            a["filters"].append(w)
+        elif post:
+            a["exact"] = a["exact"] or name == "--exact"
+        elif name in ("-p", "--package") or (name.startswith("-p") and not name.startswith("--")):
+            a["pkgs"].append((value or name[2:]).split("@")[0])
+        elif name == "--bin":
+            a["bins"].append(value)
+        elif name == "--test":
+            a["tests"].append(value)
+        elif name == "--manifest-path":
+            a["manifest"] = value
+        elif name in ("--lib", "--workspace", "--no-run", "--doc"):
+            a[name[2:].replace("-", "_")] = True
+        elif name == "--all":
+            a["workspace"] = True
+    return a
+
+
+def cargo_test_steps(cmd: str) -> list[dict]:
+    """The `cargo test` and `cargo nextest run` invocations of a verify command wherever its shell runs them (behind
+    `VAR=value` or `env`, in a subshell or a loop; not inside a quoted string), each parsed by `parse_cargo_test`, with
+    its own text and `before`, the command's text in front of it (where its guards are)."""
+    import shlex
+    masked = QUOTED.sub(lambda m: "Q" * len(m.group(0)), cmd)
+    steps = []
+    for m in CARGO_TEST_RE.finditer(masked):
+        end = re.search(r"&&|\|\||[;|)\n]", masked[m.end():])
+        text = cmd[m.start():m.end() + end.start() if end else len(cmd)].strip()
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = text.split()
+        steps.append({**parse_cargo_test(words), "text": text, "before": cmd[:m.start()]})
+    return steps
+
+
+def test_target_exists(pkg_dir, name: str) -> bool:
+    """Whether a package has the integration test target `name`: tests/<name>.rs, tests/<name>/main.rs, or a [[test]]."""
+    d = Path(pkg_dir)
+    if (d / "tests" / f"{name}.rs").is_file() or (d / "tests" / name / "main.rs").is_file():
+        return True
+    try:
+        return any(t.get("name") == name for t in tomllib.loads((d / "Cargo.toml").read_text()).get("test", []))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+
+
+def stale_cargo_steps(cmd: str) -> list[str]:
+    """Why a verify command's cargo test steps check nothing that they name, read statically: a package or `--test`
+    target that does not exist, or a filter that matches no test of its packages. A step that only builds (`--no-run`)
+    or runs doc tests (`--doc`) names no test, and one whose packages cannot be told (no -p) is not judged."""
+    pkgs, probs = packages(), []
+    for s in cargo_test_steps(cmd):
+        if s["no_run"] or s["doc"] or s["manifest"] not in (None, "Cargo.toml", "chain/Cargo.toml"):
+            continue
+        dirs = list(pkgs.values()) if s["workspace"] and not s["pkgs"] else []
+        for p in s["pkgs"]:
+            if p in pkgs:
+                dirs.append(pkgs[p])
+            else:
+                probs.append(f"`{s['text'][:100]}` names package {p}, which does not exist")
+        for t in s["tests"]:
+            if dirs and not any(test_target_exists(d, t) for d in dirs):
+                probs.append(f"`{s['text'][:100]}` names test target {t}, which does not exist")
+        for f in s["filters"]:
+            if dirs and not any(filter_matches(d, f, s["exact"]) for d in dirs):
+                probs.append(f"`{s['text'][:100]}` names `{f}`, which matches no test")
+    return probs
+
+
+def stale_done_verifies(items) -> list[str]:
+    """`check`: the live [[verify]] entries of done items whose cargo test steps check nothing now, because the test,
+    test target or package they name is gone (bug-19ced9). Retiring the entry, and naming the test that covers the fix
+    now if one does, is the fix: the regression sweep would otherwise pass it, or fail it as if the fix had broken."""
+    probs = []
+    for it in (i for i in items if i.get("status") == "done"):
+        for n, v in enumerate(it.get("verify") or [], 1):
+            if is_retired(it, v):
+                continue
+            probs += [f"{it['_path'].relative_to(REPO)}: [[verify]] {n} checks nothing now: {p}; if the test was renamed "
+                      f"or moved, add a [[verify]] that names it, and retire this one: work.py retire-verify {it['id']} "
+                      f"--index {n} --reason \"…\" --by <the commit that removed it>"
+                      for p in stale_cargo_steps(v.get("command", ""))]
+    return probs
+
+
+MOD_DECL_RE = re.compile(r"mod\s+(?:r#)?(\w+)\s*;")
+INCLUDE_RE = re.compile(r'include!\s*\((?:\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,)?\s*"([^"]+)"')
+OS_CFG_RE = re.compile(r'#!?\[cfg\(\s*target_os\s*=\s*"(\w+)"\s*\)\]')
+THIS_OS = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
+
+
+@functools.lru_cache(maxsize=None)
+def crate_targets(pkg_dir: str) -> dict:
+    """{target ("lib", "bin:<name>", "test:<name>"): {file: the only OS it is built for, or None}}, by walking each
+    target's modules from its root file: `mod x;` (or its `#[path]`, or inside an inline `mod a { … }`) and `include!`,
+    with a plain `#[cfg(target_os = …)]` on a declaration or at the top of a file."""
+    d = Path(pkg_dir)
+    try:
+        manifest = tomllib.loads((d / "Cargo.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    name, roots = manifest.get("package", {}).get("name", d.name), {}
+    if (d / manifest.get("lib", {}).get("path", "src/lib.rs")).is_file():
+        roots["lib"] = d / manifest.get("lib", {}).get("path", "src/lib.rs")
+    for b in manifest.get("bin", []):
+        roots[f"bin:{b['name']}"] = d / b.get("path", "src/main.rs" if b["name"] == name else f"src/bin/{b['name']}.rs")
+    if (d / "src" / "main.rs").is_file() and d / "src" / "main.rs" not in roots.values():
+        roots[f"bin:{name}"] = d / "src" / "main.rs"
+    for p in sorted((d / "src" / "bin").glob("*.rs")):
+        roots.setdefault(f"bin:{p.stem}", p)
+    for t in manifest.get("test", []):
+        roots[f"test:{t['name']}"] = d / t.get("path", f"tests/{t['name']}.rs")
+    for p in sorted((d / "tests").glob("*.rs")) + sorted((d / "tests").glob("*/main.rs")):
+        roots.setdefault(f"test:{p.parent.name if p.name == 'main.rs' else p.stem}", p)
+    out = {}
+    for target, root in roots.items():
+        files, todo = out.setdefault(target, {}), [(os.path.normpath(root), True, None)]
+        while todo:
+            path, is_root, only = todo.pop()
+            if path in files or not os.path.isfile(path):
+                continue
+            file_os, children = module_children(pkg_dir, path, is_root)
+            files[path] = only = only or file_os
+            todo += [(child, child_is_root, only or child_os) for child, child_is_root, child_os in children]
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def module_children(pkg_dir: str, path: str, is_root: bool) -> tuple:
+    """(the OS a file's own `#![cfg(target_os = …)]` limits it to, or None; [(file, whether it is a module root, the OS
+    its declaration limits it to)] for the files it declares with `mod x;` or splices in with `include!`)."""
+    import bisect
+    text = Path(path).read_text(errors="replace")
+    lines, starts, pos = text.split("\n"), [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    here = os.path.dirname(path)
+    base = here if is_root or path.endswith("/mod.rs") else os.path.splitext(path)[0]
+    children = []
+    for m in MOD_DECL_RE.finditer(text):
+        if text[m.start() - 1:m.start()].isidentifier():
+            continue
+        n = bisect.bisect_right(starts, m.start()) - 1
+        own = text[starts[n]:m.start()]  # the declaration's line up to `mod`
+        attrs, indent, inline = [own], len(own) - len(own.lstrip()), []
+        for k in range(n - 1, -1, -1):  # the attribute and comment lines right above it
+            if not lines[k].lstrip().startswith(("#[", "//")):
+                break
+            attrs.append(lines[k])
+        for k in range(n - 1, -1, -1):  # the inline `mod a {` blocks around it, by rustfmt's indentation
+            if indent == 0:
+                break
+            if lines[k].strip() and len(lines[k]) - len(lines[k].lstrip()) < indent:
+                indent = len(lines[k]) - len(lines[k].lstrip())
+                im = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*\{", lines[k])
+                inline = [im.group(1)] + inline if im else inline
+        attrs, mod, where = "\n".join(attrs), m.group(1), os.path.join(base, *inline)
+        at = re.search(r'#\[path\s*=\s*"([^"]+)"\]', attrs)
+        child = os.path.join(here, *inline, at.group(1)) if at else next(
+            (c for c in (os.path.join(where, f"{mod}.rs"), os.path.join(where, mod, "mod.rs")) if os.path.isfile(c)), "")
+        os_cfg = OS_CFG_RE.search(attrs)
+        children.append((os.path.normpath(child), False, os_cfg.group(1) if os_cfg else None))
+    for m in INCLUDE_RE.finditer(text):
+        rel = m.group(1)
+        children.append((os.path.normpath(os.path.join(pkg_dir, rel.lstrip("/")) if "CARGO_MANIFEST_DIR" in m.group(0)
+                                          else os.path.join(here, rel)), True, None))
+    inner = re.search(r'^#!\[cfg\(\s*target_os\s*=\s*"(\w+)"\s*\)\]', text, re.M)
+    return inner.group(1) if inner else None, children
+
+
+def simple_commands(cmd: str) -> list[tuple[list[str], bool]]:
+    """The simple commands of a shell command line, split at `&&`, `||`, `;`, `|`, newlines, parentheses and command
+    substitutions outside quotes, each as (its words after any `VAR=value`, whether `!` negates it). The commands after
+    a `cd` are left out: their paths are relative to another directory."""
+    import shlex
+    masked = QUOTED.sub(lambda m: "Q" * len(m.group(0)), cmd)
+    out, start = [], 0
+    for a, b in [m.span() for m in re.finditer(r"&&|\|\||\$\(|[;|\n()`]", masked)] + [(len(cmd), len(cmd))]:
+        chunk, start = cmd[start:a].strip(), b
+        try:
+            words = shlex.split(chunk.removeprefix("!"))
+        except ValueError:
+            continue
+        while words and (re.match(r"[A-Za-z_]\w*=", words[0]) or words[0] in ("{", "}")):
+            words = words[1:]
+        if words and words[0] == "cd":
+            break
+        if words:
+            out.append((words, chunk.startswith("!")))
+    return out
+
+
+GREP_TAKES = {"--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories",
+              "--devices", "--include", "--exclude", "--exclude-dir", "--label"}
+
+
+def grep_args(words: list[str]) -> tuple[bool, list[str], list[str]]:
+    """A grep command's words → (whether it recurses, its patterns, the paths it reads)."""
+    recursive, patterns, given, positional, i = False, [], False, [], 1
+    while i < len(words):
+        w, i = words[i], i + 1
+        if w == "--":
+            positional += words[i:]
+            break
+        if w.startswith("--"):
+            name, eq, value = w.partition("=")
+            if name in GREP_TAKES and not eq:
+                value, i = (words[i] if i < len(words) else ""), i + 1
+            recursive |= name in ("--recursive", "--dereference-recursive")
+            recursive |= (name, value) == ("--directories", "recurse")
+            if name in ("--regexp", "--file"):
+                given = True
+                patterns.append(value)
+        elif w.startswith("-") and len(w) > 1:
+            for k, c in enumerate(w[1:], 2):
+                recursive |= c in "rR"
+                if c in "efmABCdD":  # takes a value: the rest of the word, or the next one
+                    value, i = (w[k:], i) if w[k:] else ((words[i] if i < len(words) else ""), i + 1)
+                    recursive |= (c, value) == ("d", "recurse")
+                    if c in "ef":
+                        given = True
+                        patterns.append(value)
+                    break
+        else:
+            positional.append(w)
+    if not given and positional:
+        patterns.append(positional.pop(0))
+    return recursive, patterns, positional
+
+
+def lint_paths(words: list[str], negated: bool) -> list[str]:
+    """gap-de8fdc: grep over a directory without -r exits 2, so it can never pass; `! grep` over a missing path exits 2,
+    which `!` turns into success, and `! test -e` of a missing path passes already, so neither can fail."""
+    import glob
+
+    def missing(p):
+        return not (glob.glob(str(REPO / p)) if any(c in p for c in "*?[") else (REPO / p).exists())
+
+    def judged(p):  # a path in the checkout: one with a variable, or outside it, depends on where it runs
+        return "$" not in p and not os.path.isabs(p) and not os.path.normpath(p).startswith("..")
+
+    prog, warns = os.path.basename(words[0]), []
+    if prog in ("grep", "egrep", "fgrep"):
+        recursive, _, paths = grep_args(words)
+        for p in filter(judged, paths):
+            if not recursive and (REPO / p).is_dir():
+                warns.append(f"greps the directory {p} without -r, which exits 2, so it can never pass")
+            elif negated and missing(p):
+                warns.append(f"runs `! grep` over {p}, which does not exist: grep exits 2 on it and `!` turns that into "
+                             f"success, so it checks nothing in {p}")
+    elif prog in ("test", "["):
+        args = [w for w in words[1:] if w != "]"]
+        if args[:1] == ["!"]:
+            negated, args = not negated, args[1:]
+        if negated and len(args) == 2 and args[0] in ("-e", "-f", "-d", "-s", "-L") and judged(args[1]) \
+                and missing(args[1]):
+            warns.append(f"`! test {args[0]} {args[1]}` passes already: {args[1]} does not exist")
+    return warns
+
+
+def lint_cargo_step(s: dict) -> list[str]:
+    """gap-de8fdc: what makes one cargo test step check nothing: no filter; a filter that matches no test, with no guard
+    that names it (a guard whose name starts with a prefix filter counts); --exact with a bare name; a test, or the place
+    its guard greps, that the targets it selects (--lib, --bin, --test) do not compile; a test built only on another OS;
+    and a `--test` target that does not exist, which makes cargo fail whatever is fixed."""
+    if s["no_run"] or s["doc"] or s["manifest"] not in (None, "Cargo.toml", "chain/Cargo.toml"):
+        return []
+    step, pkgs, warns = f"`{s['text'][:90]}`", packages(), []
+    if not s["filters"] and not (s["bins"] or s["tests"]):
+        return [f"{step} runs the whole {', '.join(s['pkgs']) or 'workspace'} test suite, which passes while the bug "
+                "is present"]
+    dirs = [pkgs[p] for p in s["pkgs"] if p in pkgs] or (list(pkgs.values()) if s["workspace"] else [])
+    guards = []  # (the test names a grep before the step waits for, the paths it greps)
+    for words, negated in simple_commands(s["before"]):
+        if not negated and os.path.basename(words[0]) in ("grep", "egrep", "fgrep"):
+            _, patterns, paths = grep_args(words)
+            guards.append(([n for p in patterns for n in re.findall(r"\bfn\s+(\w+)", p)], paths))
+    for t in s["tests"]:
+        guarded = re.search(rf"\btest -f \S*tests/{re.escape(t)}(?:\.rs|/main\.rs)", s["before"])
+        if not guarded and not any(test_target_exists(d, t) for d in dirs):
+            warns.append(f"{step} names test target {t}, which does not exist, so cargo fails; if the fix adds it, "
+                         f"guard it with `test -f <crate>/tests/{t}.rs &&`")
+    targets = (["lib"] if s["lib"] else []) + [f"bin:{b}" for b in s["bins"]] + [f"test:{t}" for t in s["tests"]]
+    root = os.path.realpath(REPO)
+    for f in s["filters"]:
+        name = f.split("::")[-1]
+        mine = [paths for names, paths in guards if any(n == name or n.startswith(name) for n in names)]
+        exists = any(filter_matches(d, f, s["exact"]) for d in dirs)
+        if not exists and not mine:
+            warns.append(f"{step} names test `{f}`, which does not exist yet, and a cargo test filter that matches no "
+                         f"test exits 0; guard it with `grep -rqw 'fn {name}' <crate>/ &&`")
+        if s["exact"] and "::" not in f and not s["tests"]:
+            warns.append(f"{step} runs `--exact {f}`, a bare name: --exact matches a test's whole path "
+                         f"(`module::tests::{name}`), so it matches only a test at the root of an integration test target")
+        for d in dirs:
+            ct, files = crate_targets(str(d)), rust_files(str(d))
+            sel = {fp: only for t in (targets or ct) for fp, only in ct.get(t, {}).items()}
+
+            def matches_in(fs):
+                return filter_matches(d, f, s["exact"], names_in([files[fp] for fp in fs if fp in files]))
+
+            def elsewhere(fps):  # files all built only on another OS
+                return fps and all(sel[fp] not in (None, THIS_OS) for fp in fps)
+
+            for gp in {p for paths in mine for p in paths if "$" not in p}:
+                full = os.path.normpath(os.path.join(root, gp))
+                inside = [fp for fp in sel if fp == full or fp.startswith(full + os.sep)]
+                if os.path.exists(full) and not inside:
+                    warns.append(f"{step}: its guard greps {gp}, which {', '.join(targets) or d.name} does not compile, "
+                                 "so the test it waits for would not run")
+                elif elsewhere(inside):
+                    warns.append(f"{step}: its guard greps {gp}, which is built only on {sel[inside[0]]}, so on "
+                                 f"{THIS_OS} the step runs no test")
+            if exists and targets and not matches_in(sel):
+                where = ", ".join(t for t, fs in ct.items() if matches_in(fs)) or "no target"
+                warns.append(f"{step} names `{f}`, whose test is compiled into {where}, not {', '.join(targets)}, so it "
+                             "runs no test")
+            having = [fp for fp in sel if any(name == t or (not s["exact"] and name in t) for t in files.get(fp, ((), ()))[0])]
+            if elsewhere(having):
+                warns.append(f"{step} names `{f}`, whose test is built only on {sel[having[0]]}, so on {THIS_OS} it "
+                             "runs no test")
+    return warns
 
 
 def lint_verify(cmd: str) -> list[str]:
-    """Patterns that make a verify command pass while the problem still exists."""
+    """Patterns that make a verify command pass while the problem still exists, or never pass at all (work/README.md,
+    "Verify commands"; gap-de8fdc)."""
+    masked = QUOTED.sub(lambda m: "Q" * len(m.group(0)), cmd)
     warns = []
+    if re.search(r"[(){}`<>'\"]|\b(?:if|then|fi|for|do|done|while|until|case|esac)\b", masked) and \
+            subprocess.run(["bash", "-n", "-c", cmd], capture_output=True).returncode != 0:
+        warns.append("is not valid shell (`bash -n` refuses it), so it can never pass")
     for part in split_and(cmd):
         if re.search(r"\|\s*head\b", part) and not re.search(r"\|\s*grep -q", part.split("| head")[-1]):
             warns.append("pipes into `head`, so it exits 0 whatever grep finds")
-        m = re.match(r"^cargo test -p (\S+)(.*)$", part)
-        if m:
-            args = m.group(2).split()
-            target = any(a in ("--test", "--bin", "--example") for a in args)
-            takes_value = {"--test", "--bin", "--example", "--bench", "--features", "--test-threads", "--skip", "-F"}
-            filters, skip = [], False
-            for x in args:
-                if skip:
-                    skip = False
-                    continue
-                if x in takes_value:
-                    skip = True
-                elif not x.startswith("-"):
-                    filters.append(x)
-            guarded = re.search(r"grep\b[^&]*\bfn |test -f ", cmd)
-            if not filters and not target:
-                warns.append(f"runs the whole `{m.group(1)}` test suite, which passes while the bug is present")
-            elif filters and not guarded and not _test_filter_exists(m.group(1), filters[-1]):
-                warns.append(f"names test `{filters[-1]}`, which does not exist yet, and a cargo test filter that matches no test "
-                             "exits 0; guard it with `grep -rqw 'fn <test>' crates/<crate>/ &&`")
+    if re.search(r"paperlint\.py\b[^|&;\n]*\s--report\b(?![^&;\n]*\|)", masked):
+        warns.append("runs paperlint with --report, which exits 0 whatever it finds")
+    warns += [w for words, negated in simple_commands(cmd) for w in lint_paths(words, negated)]
+    for s in cargo_test_steps(cmd):
+        warns += lint_cargo_step(s)
     return warns
 
 
@@ -1743,6 +2237,11 @@ def cmd_close(a):
         state = static_verify_state(it)
         if state == "red":
             sys.exit(f"{a.id}: the static part of its [[verify]] fails; fix it or pass --force with a reason in --evidence")
+        stale = [f"[[verify]] {n}: {p}" for n, v in enumerate(it.get("verify") or [], 1)
+                 for p in stale_cargo_steps(v.get("command", ""))]
+        if stale:
+            sys.exit(f"{a.id}: its [[verify]] checks nothing, because a cargo test filter that matches no test passes:\n  "
+                     + "\n  ".join(stale) + "\nname the test that proves the fix, or pass --force with a reason in --evidence")
     if a.status == "superseded" and not (a.duplicate_of or a.evidence):
         sys.exit("superseded needs --duplicate-of or --evidence")
     claim = item_claim(a.id)
@@ -1892,12 +2391,19 @@ def cmd_verify(a):
                       f" [by {v.get('superseded_by')}]")
                 continue
             live += 1
+            stale = stale_cargo_steps(v["command"])
             cmd = static_prefix(v["command"]) if a.static_only else v["command"]
-            if not cmd:
+            if not cmd and not stale:
                 continue
-            rc = run_shell(cmd, timeout=3600)
+            if stale:  # a cargo test step that names no test fails without being run
+                rc, why = 1, "; ".join(stale)
+            elif a.static_only:
+                rc, why = run_shell(cmd, timeout=3600), ""
+            else:  # and a whole run fails a cargo test step that ran no test
+                rc, why = run_verify(cmd)
             bad += rc != 0
-            print(f"{'PASS' if rc == 0 else 'FAIL'} {it['id']} ({it['status']}): {cmd[:140]}")
+            print(f"{'PASS' if rc == 0 else 'FAIL'} {it['id']} ({it['status']}): {(cmd or v['command'])[:140]}"
+                  + (f"\n    {why}" if why else ""))
         if not it.get("verify"):
             print(f"NONE {it['id']} ({it['status']}): no [[verify]] command")
         elif not live:
@@ -2416,6 +2922,7 @@ def main():
         for key in ROOTS:
             items, errs = load(key)
             errs += validate(items)
+            errs += stale_done_verifies(items) if a.cmd == "check" else []
             all_errs += errs
             total += len(items)
             for it in items if a.cmd == "check" and (getattr(a, "lint", False) or getattr(a, "strict", False)) else []:

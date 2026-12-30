@@ -10,14 +10,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanTasks } from '@/api/contracts';
-import { queryKeys } from '@/api/queries';
 import { Checks } from '@/components/stream/Checks';
 import { renderPlanPage } from '@/test/plan';
 import { Transcript } from '@/components/stream/Transcript';
 import { initialRunState } from '@/lib/runState';
 import type { CheckRun } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
-import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
+import { foldEvents, setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
 afterEach(() => cleanup());

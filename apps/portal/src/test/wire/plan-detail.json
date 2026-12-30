@@ -19,6 +19,7 @@
     "tasks_left": []
   },
   "old_format": false,
+  "plan_cap_usd": null,
   "resumable_run": null,
   "status": "completed",
   "task_count": 2,

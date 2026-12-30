@@ -14,7 +14,7 @@
  *   crates/roko-serve/src/plan_types.rs           — PlanSummaryDto, PlanTaskDto, PlanTasksDto
  *   crates/roko-serve/src/projection_contract.rs  — state_frame (WireStateHubSnapshotResponse)
  *   crates/roko-serve/src/routes/sse.rs           — gap payload (WireGapPayload)
- *   crates/roko-serve/src/routes/plans/merge.rs   — task reviews and diffs (WireReviews, WireTaskDiff)
+ *   crates/roko-serve/src/routes/plans/merge.rs   — task reviews and diffs (WireTaskDiff, WireReviewDecision)
  *
  * Types only — no runtime code except the TASK_OUTCOME_* constants.
  */
@@ -545,10 +545,15 @@ export interface WireCheckpointRun {
 
 /** Response body from GET /api/plans/{id}: the plan's summary, with its last run and the run a resume would continue. */
 export interface WirePlanDetail extends WirePlanSummary {
-  /** The plan's last run when a resume would continue it, else null (gap-b78706); absent on older servers. */
-  resumable_run?: WireCheckpointRun | null;
-  /** The plan's last run, whatever became of it, else null (gap-6d2dd2); absent on older servers. */
-  last_run?: WireCheckpointRun | null;
+  /** The plan's last run when a resume would continue it, else null (gap-b78706). */
+  resumable_run: WireCheckpointRun | null;
+  /** The plan's last run, whatever became of it, else null (gap-6d2dd2). */
+  last_run: WireCheckpointRun | null;
+  /**
+   * What a run of the plan may spend when its request sets no cap: the workspace's `[budget] max_plan_usd`, or null
+   * when it sets none (PORTAL-14).
+   */
+  plan_cap_usd: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -793,22 +798,6 @@ export interface WireStatus {
 // ---------------------------------------------------------------------------
 // Task reviews — a Graph run holds a verified attempt for approval
 // ---------------------------------------------------------------------------
-
-/** One task of GET /api/plans/{id}/reviews; a held Graph attempt has status 'awaiting_approval'. */
-export interface WireReview {
-  task_id: string;
-  description?: string | null;
-  status: string;
-  attempt_key?: string | null;
-  diff_summary: string;
-  files_changed: string[];
-}
-
-/** Response body from GET /api/plans/{id}/reviews. */
-export interface WireReviews {
-  plan_id: string;
-  reviews: WireReview[];
-}
 
 /** One changed file of a task's diff. */
 export interface WireDiffFile {

@@ -57,7 +57,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/plans/{id}/cancel", post(super::cancel::cancel_route))
         .route("/plans/{id}/gates", get(plan_gates))
         .route("/plans/{id}/costs", get(plan_costs))
-        .route("/plans/{id}/reviews", get(list_reviews))
         .route("/plans/{id}/tasks/{task_id}/review", post(submit_review))
         .route("/plans/{id}/tasks/{task_id}/diff", get(task_diff))
         .route("/plans/{id}/chat", post(plan_chat))

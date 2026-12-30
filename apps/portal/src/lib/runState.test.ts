@@ -8,8 +8,6 @@ import {
   MAX_TRANSCRIPT_ENTRIES,
   MAX_ERRORS,
   type RunState,
-  type TaskRun,
-  type PlanRun,
 } from './runState';
 import type { WireDashboardEvent, WireDashboardSnapshot } from '@/api/contracts';
 

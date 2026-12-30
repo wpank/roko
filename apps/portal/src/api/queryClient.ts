@@ -11,9 +11,11 @@ import { shouldRetryQuery } from '@/lib/apiErrors';
 
 /**
  * Returns a new QueryClient with the portal's standard defaults:
- *  - `staleTime: 30_000`   — data stays fresh for 30 s (SSE keeps it current)
+ *  - `staleTime: 30_000`   — data stays fresh for 30 s
  *  - `retry: shouldRetryQuery` — never retries 4xx; retries others up to twice
- *  - `refetchOnWindowFocus: false` — SSE makes polling unnecessary
+ *  - `refetchOnWindowFocus: false` — the event stream carries what runs do. It
+ *    carries no file, so the reads of the plans' files turn focus refetch on
+ *    themselves, and the stream's plan events invalidate them (queries.ts).
  */
 export function createQueryClient(): QueryClient {
   return new QueryClient({

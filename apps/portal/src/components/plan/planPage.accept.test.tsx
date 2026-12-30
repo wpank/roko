@@ -7,6 +7,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import type { WireDashboardEvent } from '@/api/contracts';
+import { queryKeys } from '@/api/queries';
+import { runFactsStamp } from '@/lib/planSet';
 import { initialRunState } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
 import { setStore, textOf } from '@/test/dom';
@@ -77,7 +79,8 @@ const orange = () => [...document.querySelectorAll('[data-region="status-line"] 
 
 describe('before a run', () => {
   it('sits unlit on the glass, draws the plan as steps, and makes run plan the one orange key', () => {
-    renderPlanPage(PLAN, TASKS, [], { startMs: T0 });
+    const facts = queryKeys.runFacts(PLAN.id, runFactsStamp(initialRunState(), PLAN.id));
+    renderPlanPage(PLAN, TASKS, [], { startMs: T0, seed: [[facts, { capUsd: 3, startedAtMs: null }]] });
     expect(textOf(plan().querySelector('.rk-pill'))).toBe('ready');
     expect(readingLabel('tasks')).toBe('tasks: 0 of 3 tasks done');
     // Each task's own check and the project's compile check.

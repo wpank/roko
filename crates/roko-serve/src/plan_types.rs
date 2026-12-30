@@ -185,6 +185,11 @@ pub struct PlanDetailDto {
     pub resumable_run: Option<crate::runtime::CheckpointRun>,
     /// The plan's last run, from its checkpoint (gap-6d2dd2), or null.
     pub last_run: Option<LastRunDto>,
+    /// What a run of the plan may spend when its request sets no cap: the
+    /// workspace's `[budget] max_plan_usd`, or null when it sets none. With
+    /// `last_run.max_usd` it is the cap a host measures SPENT against
+    /// (PORTAL-14).
+    pub plan_cap_usd: Option<f64>,
 }
 
 /// A plan's last run: what its checkpoint records, and what only the run's

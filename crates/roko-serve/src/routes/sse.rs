@@ -88,9 +88,10 @@ async fn sse_handler(
     let live_floor = subscription.cursor.next_seq;
     let scrubber = Arc::clone(&state.scrubber);
 
-    // Never truncate replay silently. If the cursor has fallen out of the ring
-    // or the retained suffix is too large, replace it with one explicit snapshot
-    // gap frame and continue live from that snapshot's atomic cursor.
+    // Never truncate replay silently. If the cursor has fallen out of the ring,
+    // is past its head, or the retained suffix is too large, replace it with
+    // one explicit snapshot gap frame and continue live from that snapshot's
+    // atomic cursor.
     let replay = if needs_snapshot {
         vec![Ok::<_, Infallible>(gap_event(
             gap_payload(requested_seq, subscription.cursor),
@@ -195,23 +196,38 @@ fn gap_event(payload: GapPayload, scrubber: &LogScrubber) -> Event {
 }
 
 fn gap_payload(requested_seq: u64, cursor: StateHubCursorSnapshot) -> GapPayload {
+    // A cursor past the head numbers another ring's events: the client has
+    // none of this one's.
+    let seen = if requested_seq > cursor.next_seq {
+        0
+    } else {
+        requested_seq
+    };
     GapPayload {
-        missed_events: cursor.next_seq.saturating_sub(requested_seq),
+        missed_events: cursor.next_seq - seen,
         last_materialized_seq: cursor.next_seq.saturating_sub(1),
         snapshot: cursor.snapshot,
     }
 }
 
+/// Whether a client asking to replay from `requested_seq` gets one gap
+/// snapshot instead of the retained events.
+///
+/// A cursor at the head (`next_seq`) is a client that has every event. A
+/// cursor past it numbers another ring's events: `roko serve` restarted, and
+/// numbers its events from 0 again, while the client stayed open (PORTAL-05).
+/// Nothing in this ring follows from it, so it gets the snapshot, as a cursor
+/// the ring no longer holds does.
 fn replay_requires_snapshot(
     requested_seq: u64,
     next_seq: u64,
     replay: &[Envelope<roko_core::DashboardEvent>],
     max_replay: usize,
 ) -> bool {
-    if requested_seq >= next_seq {
+    if requested_seq == next_seq {
         return false;
     }
-    if replay.len() > max_replay {
+    if requested_seq > next_seq || replay.len() > max_replay {
         return true;
     }
     if replay.first().map(|event| event.seq) != Some(requested_seq)
@@ -470,6 +486,109 @@ mod tests {
         assert_eq!(payload.missed_events, 3);
         assert_eq!(payload.last_materialized_seq, 2);
         assert!(payload.snapshot.plans.contains_key("plan-2"));
+    }
+
+    /// A client whose cursor is the hub's head has every event: it needs
+    /// neither replay nor a snapshot. A cursor past the head numbers another
+    /// ring's events (PORTAL-05), so it needs the snapshot.
+    #[test]
+    fn a_cursor_past_the_head_requires_a_snapshot() {
+        let hub = StateHub::new(8);
+        hub.publish(roko_core::DashboardEvent::PlanStarted {
+            plan_id: "plan-0".into(),
+            tasks_total: 0,
+        });
+        let head = hub.cursor_snapshot().next_seq;
+
+        let caught_up = hub.subscribe_events_from(head);
+        assert!(!replay_requires_snapshot(
+            head,
+            caught_up.cursor.next_seq,
+            &caught_up.replay,
+            MAX_REPLAY_EVENTS,
+        ));
+
+        let ahead = hub.subscribe_events_from(head + 99);
+        assert!(replay_requires_snapshot(
+            head + 99,
+            ahead.cursor.next_seq,
+            &ahead.replay,
+            MAX_REPLAY_EVENTS,
+        ));
+        let payload = gap_payload(head + 99, ahead.cursor);
+        assert_eq!(
+            payload.missed_events, head,
+            "the client has none of this ring's events"
+        );
+    }
+
+    /// PORTAL-05: a portal tab left open while `roko serve` restarts
+    /// reconnects with the old serve's cursor, past the new hub's head. The
+    /// stream opens with one gap frame holding the new serve's state, at its
+    /// head, instead of streaming on from a state the client never had.
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_from_past_the_head_opens_with_the_current_snapshot() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let (_dir, state) = test_state();
+        state
+            .state_hub
+            .publish(roko_core::DashboardEvent::PlanStarted {
+                plan_id: "plan-after-restart".into(),
+                tasks_total: 1,
+            });
+        let head = state.state_hub.cursor_snapshot().next_seq;
+        let app = crate::routes::build_router(
+            Arc::clone(&state),
+            &[],
+            roko_core::config::ServeAuthConfig {
+                enabled: false,
+                ..roko_core::config::ServeAuthConfig::default()
+            },
+        );
+
+        let response = app
+            .oneshot(
+                Request::get(format!("/api/events?lastEventId={}", head + 40))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let frame = response
+            .into_body()
+            .frame()
+            .await
+            .expect("the stream stays open")
+            .expect("a frame")
+            .into_data()
+            .expect("a data frame");
+        let text = String::from_utf8(frame.to_vec()).expect("a UTF-8 frame");
+
+        assert!(
+            text.starts_with("event: gap\n"),
+            "the stream opens with a gap frame, not: {text:?}"
+        );
+        assert!(
+            text.contains(&format!("\nid: {}\n", head - 1)),
+            "the gap frame is numbered at the hub's head: {text:?}"
+        );
+        let data = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("a data line");
+        let payload: serde_json::Value = serde_json::from_str(data).expect("JSON data");
+        assert!(
+            payload["snapshot"]["plans"]
+                .get("plan-after-restart")
+                .is_some(),
+            "the gap frame holds the current state: {payload}"
+        );
+        assert_eq!(payload["last_materialized_seq"], head - 1);
+        assert_eq!(payload["missed_events"], head);
     }
 
     #[test]

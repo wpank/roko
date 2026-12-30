@@ -149,7 +149,6 @@ All paths below are under `/api` unless they start with another root.
 - `POST /api/plans/{id}/cancel` -- Cancel a run, a queued run or a plan write (the cancel `POST /api/run/{id}/cancel` runs)
 - `GET /api/plans/{id}/gates` -- Gate results by task
 - `GET /api/plans/{id}/costs` -- Spend, ceilings and projections
-- `GET /api/plans/{id}/reviews` -- Human reviews
 - `POST /api/plans/{id}/tasks/{task_id}/review` -- Submit a human review
 - `GET /api/plans/{id}/tasks/{task_id}/diff` -- A task's code diff
 - `POST /api/plans/{id}/chat` -- Chat in the plan's context

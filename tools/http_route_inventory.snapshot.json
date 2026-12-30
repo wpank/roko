@@ -1,6 +1,6 @@
 {
-  "total_registrations": 344,
-  "canonical_registrations": 293,
+  "total_registrations": 343,
+  "canonical_registrations": 292,
   "alias_count": 51,
   "conflict_count": 0,
   "unparsed_count": 0,
@@ -1796,14 +1796,6 @@
       "path": "/plans/{id}/costs",
       "method": "GET",
       "handler": "plan_costs"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 61,
-      "router_fn": "routes",
-      "path": "/plans/{id}/reviews",
-      "method": "GET",
-      "handler": "list_reviews"
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { blockedLabel, buildTaskRows, focusTaskId } from './taskRows';
-import type { TaskRowModel } from './taskRows';
 import { GLYPHS } from './glyphs';
 import { applyEvent, fromSnapshot, initialRunState, taskKey } from './runState';
 import type { RunState, TaskRun, PlanRun } from './runState';

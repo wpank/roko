@@ -8,7 +8,7 @@
  * transcript left with no entries says why it is empty.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanTask, WirePlanTasks } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
 import { PlanPage } from '@/components/plan/PlanPage';
@@ -16,7 +16,6 @@ import { Checks } from '@/components/stream/Checks';
 import { Transcript } from '@/components/stream/Transcript';
 import { initialRunState, taskKey } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX, TRUNCATED_PREFIX } from '@/lib/streamRecord';
-import { buildTaskRows } from '@/lib/taskRows';
 import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
@@ -77,7 +76,6 @@ function pane(selected: string | null) {
       seed: [
         [queryKeys.planTasks('hello'), PLAN_TASKS],
         [queryKeys.validation('hello'), { valid: true, errors: [], warnings: [], diagnostics: [] }],
-        [queryKeys.planCosts('hello'), 3],
       ],
     },
   );

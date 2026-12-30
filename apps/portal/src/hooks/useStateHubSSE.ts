@@ -29,10 +29,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { startLiveState } from '@/lib/bootstrap';
 import { SseClient } from '@/api/sse-client';
 import { api } from '@/api/client';
-import { queryKeys } from '@/api/queries';
+import { invalidatePlanFiles, planFilesChangedBy } from '@/api/queries';
 import type { WireStateHubSnapshotResponse } from '@/api/contracts';
 import { useDashboardStore } from '@/stores/dashboard';
-import { isWriteEvent } from '@/lib/writing';
 
 // ---------------------------------------------------------------------------
 // Hook
@@ -48,6 +47,8 @@ export function useStateHubSSE(): void {
 
   // Start the live-state machine on mount; stop it on unmount.
   useEffect(() => {
+    // The first snapshot is the page's own load; any later one replaces state the stream could not replay.
+    let loaded = false;
     const handle = startLiveState({
       hash: typeof window !== 'undefined' ? window.location.hash : '',
 
@@ -93,11 +94,17 @@ export function useStateHubSSE(): void {
         return { close: () => client.disconnect() };
       },
 
-      replace: replaceFromSnapshot,
+      replace: (snapshot) => {
+        replaceFromSnapshot(snapshot);
+        // A gap, a reset ring or a restarted serve: what the plans' files say may have changed with the state.
+        if (loaded) void invalidatePlanFiles(queryClient);
+        loaded = true;
+      },
       apply: (event) => {
         applyEvent(event);
-        // A plan write that starts or ends adds or takes away its row in the plan list (gap-f8c57a).
-        if (isWriteEvent(event)) void queryClient.invalidateQueries({ queryKey: queryKeys.plans });
+        // The stream carries runs, not files: a plan write, a run loading its plans or a run ending can change what
+        // the plans' files say (gap-f8c57a, PORTAL-06).
+        if (planFilesChangedBy(event)) void invalidatePlanFiles(queryClient);
       },
       setStatus: setConnection,
 

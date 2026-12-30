@@ -336,7 +336,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         plan_gates,
         pause_plan,
         resume_plan,
-        list_reviews,
         plan_tasks,
         task_diff,
         submit_review,
@@ -1372,7 +1371,6 @@ doc_post_value!(plan_estimate, "/plans/{id}/estimate", "plans");
 doc_get_param!(plan_gates, "/plans/{id}/gates", "plans", "id");
 doc_post_value!(pause_plan, "/plans/{id}/pause", "plans");
 doc_post_value!(resume_plan, "/plans/{id}/resume", "plans");
-doc_get_param!(list_reviews, "/plans/{id}/reviews", "plans", "id");
 doc_get_param!(plan_tasks, "/plans/{id}/tasks", "plans", "id");
 #[utoipa::path(
     get,

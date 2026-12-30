@@ -232,7 +232,6 @@ POST    /api/plans/{id}/execute                                  guarded   plan:
 GET     /api/plans/{id}/gates                                    guarded   read               -              -
 POST    /api/plans/{id}/pause                                    guarded   plan:write         plan:create    -
 POST    /api/plans/{id}/resume                                   guarded   plan:write         plan:create    -
-GET     /api/plans/{id}/reviews                                  guarded   read               -              -
 POST    /api/plans/{id}/revise                                   guarded   plan:write         plan:create    -
 GET     /api/plans/{id}/source                                   guarded   read               -              -
 PUT     /api/plans/{id}/source                                   guarded   plan:write         plan:create    -

@@ -10,14 +10,21 @@
  *  - Mutations that change a plan (save, generate, revise) invalidate the
  *    plan list, plan tasks, plan source and validation caches.
  *  - Run / cancel invalidate the plan list only.
- *  - A review decision invalidates the plan's tasks and reviews.
- *  - No polling intervals; no optimistic updates.
+ *  - A review decision invalidates the plan's tasks.
+ *  - What the plans' files say (the plan list, a plan's tasks, source and
+ *    validation) is read again when the window regains focus and when the
+ *    event stream says the files may have changed (`invalidatePlanFiles`,
+ *    called by useStateHubSSE): the stream carries runs, not files.
+ *  - No optimistic updates.
  *  - Errors propagate as `ApiError`; callers read `.body` for detail.
  */
 
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '@/api/client';
+import { isWriteEvent } from '@/lib/writing';
 import type {
+  WireDashboardEvent,
   WirePlanDetail,
   WirePlanSummary,
   WirePlanTasks,
@@ -27,7 +34,6 @@ import type {
   WireSourceSaved,
   WireAccepted,
   WireOperation,
-  WireReviews,
   WireTaskDiff,
   WireReviewDecision,
   WireRunDiff,
@@ -43,14 +49,12 @@ export const queryKeys = {
   planTasks: (id: string) => ['plans', id, 'tasks'] as const,
   planSource: (id: string) => ['plans', id, 'source'] as const,
   validation: (id: string) => ['plans', id, 'validation'] as const,
-  reviews: (id: string) => ['plans', id, 'reviews'] as const,
   taskDiff: (id: string, taskId: string) => ['plans', id, 'diff', taskId] as const,
   /** A plan's detail as it stood when `stamp` (its last run's end) was current. */
   planDetail: (id: string, stamp: string) => ['plans', id, 'detail', stamp] as const,
   /** A run's summary as it stood when `stamp` was current: a run's index is complete only once the run ends. */
   runSummary: (runId: string, stamp: string) => ['runs', runId, 'summary', stamp] as const,
   runDiff: (runId: string) => ['runs', runId, 'diff'] as const,
-  planCosts: (id: string) => ['plans', id, 'costs'] as const,
   runFacts: (id: string, stamp: string) => ['plans', id, 'run-facts', stamp] as const,
   workspace: ['workspace'] as const,
 };
@@ -87,15 +91,40 @@ export function useWorkspace() {
 // Plans
 // ---------------------------------------------------------------------------
 
+/** The reads of one plan's files, by the third part of their keys. */
+const PLAN_FILE_READS: ReadonlySet<string> = new Set(['tasks', 'source', 'validation']);
+
 /**
- * The plan list, with a row for each plan being written (gap-f8c57a; older servers send none). While a write runs,
- * the list is read again every 2 s: its row's spend moves as its calls settle, and its plan replaces it.
+ * Mark every read of the plans' files stale (the plan list, and each plan's tasks, source and validation), so the ones
+ * on screen are read again. A plan written, edited or deleted outside the portal (a terminal, Hermes, an editor, a
+ * `git pull`) reaches the portal only through these reads.
+ */
+export function invalidatePlanFiles(queryClient: QueryClient): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      queryKey[0] === 'plans' && (queryKey.length === 1 || PLAN_FILE_READS.has(String(queryKey[2]))),
+  });
+}
+
+/**
+ * Whether `event` says the plans' files may have changed: a plan write started or ended (its row comes or goes,
+ * gap-f8c57a), a run loaded its plans (one may be new to the portal), or a run ended (its plans' files may say so).
+ */
+export function planFilesChangedBy(event: WireDashboardEvent): boolean {
+  return isWriteEvent(event) || event.type === 'plan_set_loaded' || event.type === 'run_completed';
+}
+
+/**
+ * The plan list, with a row for each plan being written (gap-f8c57a). While a write runs, the list is read again
+ * every 2 s: its row's spend moves as its calls settle, and its plan replaces it. Coming back to the window reads it
+ * again: plans come and go on disk.
  */
 export function usePlans() {
   return useQuery<WirePlanSummary[]>({
     queryKey: queryKeys.plans,
     queryFn: () => api.get<WirePlanSummary[]>('/api/plans?writing=true'),
     refetchInterval: (query) => (query.state.data?.some((row) => row.writing) ? 2_000 : false),
+    refetchOnWindowFocus: 'always',
   });
 }
 
@@ -105,45 +134,40 @@ export function usePlanTasks(id: string | undefined) {
     queryFn: () =>
       api.get<WirePlanTasks>(`/api/plans/${encodeURIComponent(id!)}/tasks`),
     enabled: Boolean(id),
+    refetchOnWindowFocus: 'always',
   });
+}
+
+function getPlanSource(id: string): Promise<WirePlanSource> {
+  return api.get<WirePlanSource>(`/api/plans/${encodeURIComponent(id)}/source`);
 }
 
 export function usePlanSource(id: string | undefined, enabled = true) {
   return useQuery<WirePlanSource>({
     queryKey: queryKeys.planSource(id ?? ''),
-    queryFn: () =>
-      api.get<WirePlanSource>(`/api/plans/${encodeURIComponent(id!)}/source`),
+    queryFn: () => getPlanSource(id!),
     enabled: Boolean(id) && enabled,
+    refetchOnWindowFocus: 'always',
+  });
+}
+
+/** Read plan `id`'s source now, into its cache entry: what a save would replace. */
+export function readPlanSource(queryClient: QueryClient, id: string): Promise<WirePlanSource> {
+  return queryClient.fetchQuery({
+    queryKey: queryKeys.planSource(id),
+    queryFn: () => getPlanSource(id),
+    staleTime: 0,
   });
 }
 
 export function useValidation(id: string | undefined) {
   return useQuery<WireValidation>({
     queryKey: queryKeys.validation(id ?? ''),
-    // No body: validate the saved file (ask P-3). Servers before the fix
-    // answered `{}` with 400, since they required `toml` in any body.
+    // No body: validate the saved file (ask P-3).
     queryFn: () =>
       api.post<WireValidation>(`/api/plans/${encodeURIComponent(id!)}/validate`),
     enabled: Boolean(id),
-  });
-}
-
-/** A plan's spending cap in USD (`[budget] max_plan_usd`), or null when it has none or the server does not say. */
-export function usePlanCap(id: string | undefined) {
-  return useQuery<number | null>({
-    queryKey: queryKeys.planCosts(id ?? ''),
-    queryFn: async () => {
-      try {
-        const costs = await api.get<{ plan_budget?: number; budget?: { enabled?: boolean } }>(
-          `/api/plans/${encodeURIComponent(id!)}/costs`,
-        );
-        return costs.budget?.enabled === false || !costs.plan_budget ? null : costs.plan_budget;
-      } catch {
-        return null;
-      }
-    },
-    enabled: Boolean(id),
-    staleTime: 60_000,
+    refetchOnWindowFocus: 'always',
   });
 }
 
@@ -244,16 +268,6 @@ export function useCancelPlan() {
 // Task reviews — a Graph run holds a verified attempt until someone decides
 // ---------------------------------------------------------------------------
 
-/** The plan's tasks pending review; `enabled` keeps the server's git scan to running plans. */
-export function useReviews(id: string | undefined, enabled = true) {
-  return useQuery<WireReviews>({
-    queryKey: queryKeys.reviews(id ?? ''),
-    queryFn: () =>
-      api.get<WireReviews>(`/api/plans/${encodeURIComponent(id!)}/reviews`),
-    enabled: Boolean(id) && enabled,
-  });
-}
-
 function taskPath(id: string, taskId: string): string {
   return `/api/plans/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`;
 }
@@ -269,7 +283,10 @@ export function useTaskDiff(id: string, taskId: string, enabled = true) {
 
 /** What the plan's detail says of its run that only the run's request and roko serve know. */
 export interface RunFacts {
-  /** What the run may spend: the cap its request set (gap-acfe4b), or null when it named none. */
+  /**
+   * What the run may spend: the cap its request set (gap-acfe4b), else the plan's budget (`[budget] max_plan_usd`,
+   * PORTAL-14), or null when neither is set.
+   */
   capUsd: number | null;
   /** When roko accepted the run, in ms (gap-c1726f), or null when serve doesn't say. */
   startedAtMs: number | null;
@@ -279,14 +296,14 @@ function fetchRunFacts(id: string): Promise<RunFacts> {
   return fetchPlanDetail(id).then((detail) => {
     const started = detail.last_run?.started_at ? Date.parse(detail.last_run.started_at) : Number.NaN;
     return {
-      capUsd: detail.last_run?.max_usd ?? null,
+      capUsd: detail.last_run?.max_usd ?? detail.plan_cap_usd,
       startedAtMs: Number.isFinite(started) ? started : null,
     };
   });
 }
 
 /**
- * What the plan's detail names of its run (`last_run.max_usd` and `last_run.started_at`). `stamp` changes when the
+ * What the plan's detail names of its run (its caps and `last_run.started_at`). `stamp` changes when the
  * run starts and ends, so it is read then; while the run is `live` and the detail doesn't name its start yet (the
  * run's checkpoint comes a moment after it starts), it is read again every 5 s.
  */
@@ -378,7 +395,6 @@ export function useSubmitReview() {
       ),
     onSuccess: (_data, { id }) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.planTasks(id) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.reviews(id) });
     },
   });
 }

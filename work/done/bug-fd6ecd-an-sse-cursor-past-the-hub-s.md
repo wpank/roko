@@ -2,14 +2,16 @@
 id = "bug-fd6ecd"
 kind = "bug"
 title = "An SSE cursor past the hub's head, as an open portal sends after roko serve restarts, got neither replay nor a gap snapshot, so the client kept the old serve's state"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "visibility"
 size = "S"
 subsystem = ["roko-serve/sse"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "15b693de9"
 source = "audit portal PORTAL-05 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-05"
 anchors = ["crates/roko-serve/src/routes/sse.rs::replay_requires_snapshot", "crates/roko-serve/src/routes/sse.rs::gap_payload"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn a_reconnect_from_past_the_head_opens_with_the_current_snapshot' crates/roko-serve/src/routes/sse.rs && grep -qw 'fn a_cursor_past_the_head_requires_a_snapshot' crates/roko-serve/src/routes/sse.rs && cargo test -p roko-serve --lib past_the_head"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:30:39Z"
+commit = "b1fea6542"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "routes/sse.rs: replay_requires_snapshot skips the snapshot only for a cursor at the hub head; a cursor past it numbers another ring (a restarted serve) and gets the gap frame a cursor the ring no longer holds gets, and gap_payload counts every event of the ring as missed. Red first at c95f4bfc7: a_reconnect_from_past_the_head_opens_with_the_current_snapshot (route test through build_router with lastEventId head+40) read event: keepalive as the first frame and a_cursor_past_the_head_requires_a_snapshot failed; both pass at b1fea6542 with the 12 other SSE tests. At the branch tip: roko-serve full suite 1180 passed, 0 failed (17 binaries); clippy -p roko-serve --no-deps -D warnings clean; nightly fmt --check clean."
 +++
 
 ## Problem

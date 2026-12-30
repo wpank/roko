@@ -2,14 +2,16 @@
 id = "find-025763"
 kind = "finding"
 title = "The portal kept a review query nothing called, and roko serve kept GET /api/plans/{id}/reviews, a route that ran git per task and that no client calls"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-serve/plans"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "15b693de9"
 source = "audit portal PORTAL-10 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-10"
 anchors = ["crates/roko-serve/src/routes/plans/merge.rs", "crates/roko-serve/src/routes/plans.rs::routes", "apps/portal/src/api/queries.ts"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqw -e useReviews -e WireReviews apps/portal/src && ! grep -rqw -e list_reviews -e diff_summary crates/roko-serve/src && ! grep -q 'plans/{id}/reviews' tools/http_route_inventory.snapshot.json docs/v3/26-HTTP-API.md && python3 tools/http_route_inventory.py --check-snapshot && cargo test -p roko-serve --lib -- openapi_documents_every_registered_route route_guard_snapshot_lists_every_route"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:30:42Z"
+commit = "9054b65e0"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "Deleted the portal useReviews hook, its cache key, its invalidation and the WireReview and WireReviews types, and in roko-serve list_reviews, diff_summary (only it used it), the GET /api/plans/{id}/reviews route, its OpenAPI entry, its route-guard snapshot line, its inventory entry (343 registrations, 292 canonical) and its docs/v3 rows. No caller: no Rust or portal code, no Hermes plugin branch (git grep over main, release/2026-11-06, origin/release/2026-11-18, work/v9-wow, work/v7-wow), not a brief contract. http_route_inventory --check-snapshot OK; openapi_documents_every_registered_route and route_guard_snapshot_lists_every_route pass; the portal at 9054b65e0 (exported tree) typechecks and passes 86 test files (796 tests); at the tip roko-serve 1180 passed, clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "find-41eb5b"
 kind = "finding"
 title = "The portal's npm run lint linted nothing (no ESLint config: next lint only asked how to set one up) and CI never ran it, and its dev proxy kept a WebSocket rewrite the portal never uses"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["apps/portal"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "15b693de9"
 source = "audit portal PORTAL-11 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-11"
 anchors = ["apps/portal/package.json", "apps/portal/eslint.config.mjs", "apps/portal/next.config.ts", ".github/workflows/ci.yml"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -f apps/portal/eslint.config.mjs && grep -q '\"lint\": \"eslint . --max-warnings 0\"' apps/portal/package.json && grep -q 'npm run lint' .github/workflows/ci.yml && ! grep -q '/ws/' apps/portal/next.config.ts && cd apps/portal && npm run lint"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T18:22:58Z"
+commit = "15b693de9"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "apps/portal/eslint.config.mjs (next/core-web-vitals and next/typescript through FlatCompat, underscore-prefixed args allowed), lint script eslint . --max-warnings 0, a CI step after the type check, and the CONTRIBUTING CI row; the 27 warnings of the first real run cleared (unused imports and helpers in ten test files, one unread counter now asserted, a stale disable directive in useKeyboard.ts); the /ws rewrite and the route-handler comment gone from next.config.ts. scripts/orphans.mjs kept: CI runs it, contrary to the audit. At 15b693de9: npm run lint exit 0 with no warnings, typecheck clean, 87 test files 808 tests, orphans none, npm run build:export (which now lints too) and the export marker pass; the item verify passes in full."
 +++
 
 ## Problem

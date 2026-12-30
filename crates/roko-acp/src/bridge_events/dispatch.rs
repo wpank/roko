@@ -1,4 +1,16 @@
 //! Provider dispatch: Anthropic Messages API and OpenAI-compatible backends.
+//!
+//! A session runs under its mode's role, and the network is the
+//! researcher's alone (gap-1149ce). ACP's own tool loops hold every tool
+//! call to the role's contract, but a model that searches the web on its
+//! provider's side (Perplexity's, Sonar elsewhere, OpenAI's search models,
+//! OpenRouter's `:online` ones) reaches the network whatever its tools are
+//! held to. So a prompt on such a model is refused before any request unless
+//! the role may reach the network ([`refuse_web_search`]), and the model call
+//! service a prompt falls back to is held to the role's network
+//! (`ModelCallService::with_role_network`): it passes over such a model
+//! among its fallbacks and asks Gemini for no Google Search grounding
+//! (gap-0bf6c2, Will's decision of 2026-12-29).
 
 use std::{
     collections::HashMap,
@@ -11,7 +23,9 @@ use std::{
 use roko_agent::ModelCallService;
 use roko_agent::ReqwestPoster;
 use roko_agent::dispatcher::{HandlerResolver, ToolDispatcher};
+use roko_agent::provider::web_search_refusal;
 use roko_agent::rate_limit::ProviderRateLimiter;
+use roko_agent::safety::contract::AgentContract;
 use roko_agent::tool_loop::backends::create_openai_compat_backend_with_limiter;
 use roko_agent::tool_loop::{StopReason as ToolLoopStopReason, ToolLoop};
 use roko_agent::translate::{OpenAiTranslator, StrictOpenAiTranslator, Translator};
@@ -112,6 +126,24 @@ async fn admit_model_call(
     }
 }
 
+/// Refuse a prompt on `resolved` when its model searches the web on its
+/// provider's side and the session's `role` may not reach the network
+/// ([`web_search_refusal`], gap-0bf6c2): the editor hears the agent
+/// factory's refusal, which names the role, the provider and the model,
+/// before any request, so its person can pick another model.
+async fn refuse_web_search(
+    resolved: &ResolvedModel,
+    role: &str,
+    event_sender: &mpsc::Sender<CognitiveEvent>,
+) -> Result<()> {
+    let contract = AgentContract::load_or_restricted(role);
+    let Some(refusal) = web_search_refusal(resolved, &contract) else {
+        return Ok(());
+    };
+    emit_dispatch_failure(event_sender, format!("Error: {refusal}")).await;
+    Err(anyhow::anyhow!("ACP prompt refused: {refusal}").into())
+}
+
 // ── Anthropic Messages API dispatch ──────────────────────────────────
 
 /// Dispatches a prompt via the Anthropic adapter through the shared model stream contract.
@@ -194,7 +226,8 @@ pub(crate) async fn run_anthropic_cognitive_task(
         .with_working_dir(workdir)
         .with_immune_root(workdir)
         .with_provider_outcome_recorder(provider_health)
-        .with_rate_limiter(rate_limiter);
+        .with_rate_limiter(rate_limiter)
+        .with_role_network(AgentContract::load_or_restricted(role));
     let tools = if tools_enabled {
         filter_tools_by_ceiling(acp_builtin_tools(), &tool_capabilities)
     } else {
@@ -734,6 +767,7 @@ pub(crate) async fn run_openai_compat_cognitive_task(
     if cancel_token.is_cancelled() {
         return Ok(());
     }
+    refuse_web_search(&resolved, role, &event_sender).await?;
 
     // Both tool loops check every call against the session role's contract,
     // and send tainted tool output through the data LLM when one is configured.
@@ -805,7 +839,8 @@ pub(crate) async fn run_openai_compat_cognitive_task(
         .with_working_dir(workdir)
         .with_immune_root(workdir)
         .with_provider_outcome_recorder(provider_health)
-        .with_rate_limiter(rate_limiter);
+        .with_rate_limiter(rate_limiter)
+        .with_role_network(AgentContract::load_or_restricted(role));
     let resolved_mcp_path = write_session_mcp_config(mcp_servers, workdir)
         .or_else(|| mcp_config_path.map(PathBuf::from));
     if let Some(mcp_path) = resolved_mcp_path {

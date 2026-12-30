@@ -6,8 +6,13 @@
 use crate::cost_table::CostTable;
 use crate::multimodal::contains_images;
 use crate::observer::InferenceObserver;
-use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model_async};
+use crate::provider::{
+    AgentCreationError, AgentOptions, LocalToolRuntime, create_agent_for_model_async,
+    web_search_refusal,
+};
 use crate::rate_limit::ProviderRateLimiter;
+use crate::safety::contract::AgentContract;
+use crate::safety::role_network;
 use async_trait::async_trait;
 use roko_core::config::schema::RokoConfig;
 use roko_core::foundation::{
@@ -172,6 +177,10 @@ pub struct ModelCallService {
     /// interactive permission prompts.  Mirrors
     /// `runner.dangerously_skip_permissions` in `roko.toml`.
     dangerously_skip_permissions: bool,
+    /// The contract of the role the service's calls run under, for the
+    /// network alone ([`Self::with_role_network`]); `None` for a caller with
+    /// no role.
+    role_contract: Option<AgentContract>,
 }
 
 impl ModelCallService {
@@ -204,7 +213,25 @@ impl ModelCallService {
             request_seq: AtomicU64::new(1),
             rate_limiter: None,
             dangerously_skip_permissions: false,
+            role_contract: None,
         }
+    }
+
+    /// Hold every call the service makes, its fallback models' too, to the
+    /// network of `contract`'s role ([`role_network`]: the researcher's
+    /// alone) for what a model does on its provider's side (gap-0bf6c2): a
+    /// model that searches the web there ([`crate::provider::searches_the_web`])
+    /// is refused before any request, as the agent factory refuses it for a
+    /// contract (a fallback model is passed over), and Gemini is asked for no
+    /// Google Search grounding. Only the network: the service's agents run
+    /// under no contract otherwise. ACP's sessions, which run under a role,
+    /// set it; a caller with no role (chat, serve's prompts, helper calls)
+    /// keeps each model's own search and grounding (Will's decision of
+    /// 2026-12-29).
+    #[must_use]
+    pub fn with_role_network(mut self, contract: AgentContract) -> Self {
+        self.role_contract = Some(contract);
+        self
     }
 
     /// Use an explicit Roko configuration for provider dispatch. Unless the
@@ -493,8 +520,19 @@ impl ModelCallService {
         }
     }
 
+    /// The config a call dispatches under: the service's, and for a role
+    /// kept off the network ([`Self::with_role_network`]) with no model
+    /// grounding in Google Search, which the Gemini adapter asks for by the
+    /// model's `supports_grounding` alone when no contract reaches it.
     fn config_for_model(&self, _model: &str) -> Arc<RokoConfig> {
-        Arc::clone(&self.config)
+        if self.role_contract.as_ref().is_none_or(role_network) {
+            return Arc::clone(&self.config);
+        }
+        let mut config = (*self.config).clone();
+        for profile in config.models.values_mut() {
+            profile.supports_grounding = false;
+        }
+        Arc::new(config)
     }
 
     /// The dated price snapshot the service's calls are priced from: its
@@ -1870,6 +1908,9 @@ fn similarity(a: &str, b: &str) -> f64 {
 /// Encapsulates a single provider execution attempt with fallback support.
 struct ProviderCallCell {
     config: Arc<RokoConfig>,
+    /// The contract of the role the call runs under, for the network alone
+    /// ([`ModelCallService::with_role_network`]).
+    role_contract: Option<AgentContract>,
     cost_table: CostTable,
     /// The price snapshot a call's usage is priced from when the table has
     /// no rate for its model ([`CostTable::price`]).
@@ -1888,6 +1929,7 @@ struct ProviderCallCell {
 impl ProviderCallCell {
     fn new(
         config: Arc<RokoConfig>,
+        role_contract: Option<AgentContract>,
         cost_table: CostTable,
         snapshot: Option<Arc<PriceSnapshot>>,
         rate_limiter: Option<Arc<ProviderRateLimiter>>,
@@ -1895,6 +1937,7 @@ impl ProviderCallCell {
     ) -> Self {
         Self {
             config,
+            role_contract,
             cost_table,
             snapshot,
             rate_limiter,
@@ -1913,6 +1956,15 @@ impl ProviderCallCell {
 
         let message = output_text(&result.output);
         recorder.record_provider_failure(provider_id, provider_error_kind(&message));
+    }
+
+    /// The refusal of `model_key` for the call's role when its model searches
+    /// the web on its provider's side and the role may not reach the network
+    /// ([`web_search_refusal`]); `None` for a call with no role.
+    fn web_search_refusal(&self, model_key: &str) -> Option<AgentCreationError> {
+        let contract = self.role_contract.as_ref()?;
+        let resolved = roko_core::agent::resolve_model(&self.config, model_key);
+        web_search_refusal(&resolved, contract)
     }
 
     /// Resolve the provider ID for a model key using the cell's config.
@@ -1959,6 +2011,24 @@ impl ProviderCallCell {
             .chain(fallback_models.iter().map(String::as_str))
             .enumerate()
         {
+            // A role kept off the network runs no model that searches the
+            // web on its provider's side (gap-0bf6c2): the planned model is
+            // refused, as the agent factory refuses it, and a fallback model
+            // passed over.
+            if let Some(refusal) = self.web_search_refusal(attempt_model) {
+                if attempt_index == 0 {
+                    return Err(CellError::Construction {
+                        message: refusal.to_string(),
+                    });
+                }
+                tracing::debug!(
+                    model = %attempt_model,
+                    %refusal,
+                    "passed over a fallback model that searches the web"
+                );
+                continue;
+            }
+
             // On rate-limit errors, apply exponential backoff before the next
             // attempt so we don't hammer the provider in a tight loop.
             if attempt_index > 0
@@ -2402,6 +2472,7 @@ impl ModelCaller for ModelCallService {
             .collect::<Vec<_>>();
         let cell = ProviderCallCell::new(
             config,
+            self.role_contract.clone(),
             self.cost_table.clone(),
             self.price_snapshot(),
             self.rate_limiter.clone(),
@@ -3944,6 +4015,151 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
         assert_eq!(priced_as.as_deref(), Some(fable.slug.as_str()));
     }
 
+    /// A stand-in for Perplexity's API on a local port that counts the
+    /// connections made to it and answers none.
+    async fn counting_stand_in() -> (String, Arc<AtomicU64>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the stand-in");
+        let base_url = format!("http://{}", listener.local_addr().expect("its address"));
+        let connections = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (base_url, connections)
+    }
+
+    /// gap-0bf6c2: a service held to the network of a role kept off it (a
+    /// strategist ACP session's) runs no model that searches the web on its
+    /// provider's side: the planned one is refused before any request, as
+    /// the agent factory refuses it, naming the role, the provider and the
+    /// model; a fallback one is passed over; and no model grounds in Google
+    /// Search. A researcher's keeps them, and a service with no role (chat,
+    /// serve's prompts) is as it was.
+    #[tokio::test]
+    async fn a_service_held_to_a_role_off_the_network_runs_no_model_that_searches_the_web() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (base_url, connections) = counting_stand_in().await;
+        // A CLI the service plans on, which fails as a provider does when it
+        // is unavailable, so the service tries its fallbacks.
+        let script = tmp.path().join("cli-unavailable.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\necho 'service temporarily unavailable (503)' >&2\nexit 1\n",
+        )
+        .expect("write script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.bare_mode = false;
+        config.agent.fallback_model = None;
+        config.agent.tier_models.clear();
+        config.routing.fallback_models.clear();
+        config.providers.insert(
+            "perplexity".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::PerplexityApi,
+                base_url: Some(base_url),
+                // `PATH` is always set, standing in for the provider's key.
+                api_key_env: Some("PATH".to_string()),
+                timeout_ms: Some(5_000),
+                ..Default::default()
+            },
+        );
+        config.providers.insert(
+            "fake_cli".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::ClaudeCli,
+                command: Some(script.display().to_string()),
+                timeout_ms: Some(10_000),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "sonar-pro".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "perplexity".to_string(),
+                slug: "sonar-pro".to_string(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "house-model".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "house-model".to_string(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "gemini-grounded".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "gemini-2.5-pro".to_string(),
+                supports_grounding: true,
+                ..Default::default()
+            },
+        );
+        let service = |planned: &str, role: Option<&str>| {
+            let svc = ModelCallService::new(planned.to_string())
+                .with_config(config.clone())
+                .with_working_dir(tmp.path());
+            match role {
+                Some(role) => svc.with_role_network(AgentContract::load_or_restricted(role)),
+                None => svc,
+            }
+        };
+
+        // The planned model searches the web: refused before any request.
+        let refused = service("sonar-pro", Some("strategist"))
+            .call(user_request("sonar-pro", "what changed this week?"))
+            .await
+            .expect_err("a strategist's call on sonar-pro is refused");
+        let refusal = refused.to_string();
+        for named in ["strategist", "PerplexityApi", "sonar-pro", "network ban"] {
+            assert!(refusal.contains(named), "{refusal}");
+        }
+        // The planned model is unavailable and sonar-pro is among its
+        // fallbacks: passed over.
+        service("house-model", Some("implementer"))
+            .call(user_request("house-model", "hello"))
+            .await
+            .expect_err("the unavailable model fails, and no fallback runs");
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            0,
+            "a request reached sonar-pro"
+        );
+
+        // No model grounds for a role kept off the network; a researcher's
+        // and a role-less service's keep their grounding.
+        let grounds = |svc: &ModelCallService| {
+            svc.config_for_model("gemini-grounded").models["gemini-grounded"].supports_grounding
+        };
+        assert!(!grounds(&service("house-model", Some("strategist"))));
+        assert!(grounds(&service("house-model", Some("researcher"))));
+        assert!(grounds(&service("house-model", None)));
+
+        // A researcher's call on sonar-pro reaches it.
+        let _ = service("sonar-pro", Some("researcher"))
+            .call(user_request("sonar-pro", "what changed this week?"))
+            .await;
+        assert!(
+            connections.load(Ordering::SeqCst) > 0,
+            "the researcher's call ran"
+        );
+    }
+
     /// bug-dc1273: a service built from a config prices a Cerebras model's
     /// cache reads at its input rate, as Cerebras bills them, where the
     /// profile's own rates would price them at a tenth of it.
@@ -4479,6 +4695,7 @@ printf '%s\n' '{"type":"result","session_id":"s","total_cost_usd":0.0,"usage":{"
 
         let cell = ProviderCallCell {
             config: Arc::new(config),
+            role_contract: None,
             cost_table: CostTable::default(),
             snapshot: None,
             rate_limiter: Some(Arc::new(ProviderRateLimiter::new(60))),

@@ -2096,6 +2096,176 @@ fn resolved_acp_dispatch_rejects_an_unconfigured_cascade_key() {
     assert!(retained.is_none());
 }
 
+/// A stand-in for Perplexity's API on a local port: it answers every chat
+/// completion with one short reply, as an event stream when the request asks
+/// for one, and keeps each request's body.
+async fn sonar_stand_in() -> (String, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the stand-in");
+    let base_url = format!("http://{}", listener.local_addr().expect("its address"));
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let body = loop {
+                let read = stream.read(&mut chunk).await.unwrap_or(0);
+                if read == 0 {
+                    break None;
+                }
+                buf.extend_from_slice(&chunk[..read]);
+                let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + length {
+                    break serde_json::from_slice::<serde_json::Value>(
+                        &buf[end + 4..end + 4 + length],
+                    )
+                    .ok();
+                }
+            };
+            let Some(body) = body else { continue };
+            let streaming = body["stream"] == true;
+            seen.lock().expect("the requests").push(body);
+            let answer = json!({
+                "id": "sonar-1",
+                "model": "sonar-pro",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "searched" },
+                    "delta": { "role": "assistant", "content": "searched" },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12 }
+            });
+            let response = if streaming {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {answer}\n\ndata: [DONE]\n\n"
+                )
+            } else {
+                let answer = answer.to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (base_url, requests)
+}
+
+/// gap-0bf6c2: the network is the researcher's alone (gap-1149ce), and a
+/// model that searches the web on its provider's side reaches it whatever
+/// ACP's tool loops hold its tools to. A strategist session on Perplexity's
+/// `sonar-pro` is refused before any request, on the tool loop's path and on
+/// the model call service's, and the editor hears why: the role, the
+/// provider and the model. A researcher session runs.
+#[tokio::test]
+async fn an_acp_session_off_the_network_never_runs_a_model_that_searches_the_web() {
+    use roko_core::config::schema::ProviderConfig;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (base_url, requests) = sonar_stand_in().await;
+    let mut config = RokoConfig::default();
+    config.providers.clear();
+    config.models.clear();
+    config.routing.fallback_models.clear();
+    config.agent.fallback_model = None;
+    config.agent.default_model = "sonar-pro".to_string();
+    config.providers.insert(
+        "perplexity".to_string(),
+        ProviderConfig {
+            kind: ProviderKind::PerplexityApi,
+            base_url: Some(base_url),
+            // `PATH` is always set, standing in for the provider's key.
+            api_key_env: Some("PATH".to_string()),
+            timeout_ms: Some(10_000),
+            ..ProviderConfig::default()
+        },
+    );
+    config.models.insert(
+        "sonar-pro".to_string(),
+        ModelProfile {
+            provider: "perplexity".to_string(),
+            slug: "sonar-pro".to_string(),
+            supports_tools: true,
+            ..ModelProfile::default()
+        },
+    );
+    let prompt = |role: &'static str, tools_enabled: bool| {
+        let config = config.clone();
+        let workdir = tmp.path().to_path_buf();
+        async move {
+            let (event_sender, mut events) = mpsc::channel(64);
+            let result = run_openai_compat_cognitive_task(
+                "session-0bf6c2",
+                &[json!({ "role": "user", "content": "What changed in Rust this week?" })],
+                "sonar-pro",
+                &config,
+                Arc::new(ProviderHealthRegistry::new()),
+                Arc::new(ProviderRateLimiter::new(60)),
+                &workdir,
+                &[],
+                None,
+                "low",
+                tools_enabled,
+                ToolPermission::default(),
+                role,
+                None,
+                CancelToken::new(),
+                event_sender,
+            )
+            .await;
+            let mut failures = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let CognitiveEvent::Failure { message } = event {
+                    failures.push(message);
+                }
+            }
+            (result, failures)
+        }
+    };
+
+    for tools_enabled in [true, false] {
+        let (result, failures) = prompt("strategist", tools_enabled).await;
+        assert!(result.is_err(), "tools {tools_enabled}: the prompt ran");
+        let failure = failures.join("\n");
+        for named in ["strategist", "PerplexityApi", "sonar-pro", "network"] {
+            assert!(failure.contains(named), "tools {tools_enabled}: {failure}");
+        }
+        assert!(
+            requests.lock().expect("the requests").is_empty(),
+            "tools {tools_enabled}: a request reached the provider"
+        );
+    }
+
+    let (_, failures) = prompt("researcher", false).await;
+    assert!(
+        failures
+            .iter()
+            .all(|failure| !failure.contains("network ban")),
+        "{failures:?}"
+    );
+    let seen = requests.lock().expect("the requests");
+    assert!(
+        !seen.is_empty(),
+        "the researcher's prompt reaches the model"
+    );
+    assert_eq!(seen[0]["model"], "sonar-pro", "{}", seen[0]);
+}
+
 /// gap-b8291a: an ACP prompt on a model roko has no price for counts at
 /// the fallback rate, the price snapshot's priciest model's, as a plan
 /// run's call does: the session's spend binds on it, and its cost row names

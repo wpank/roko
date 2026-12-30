@@ -433,7 +433,13 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
   whatever roko tells it, so a task whose role may not reach the network, every role's but the
   researcher's, is refused for it before any call, naming the role, the provider and the
   model, and failover moves it on. The Gemini API asks for Google Search grounding only for a
-  role that may reach the network (bug-cf376b).
+  role that may reach the network (bug-cf376b). An ACP session runs under its mode's role and
+  is held to the same: a prompt on such a model is refused before any request, naming the
+  role, the provider and the model, and the model call service it falls back to passes such
+  a model over among its fallbacks and asks for no grounding, unless the role is the
+  researcher's. Dispatch that runs under no role (serve's template dispatch, the helper
+  calls) keeps a model's own search and grounding (gap-0bf6c2, Will's decision of
+  2026-12-29).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 

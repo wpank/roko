@@ -1,50 +1,23 @@
 /**
- * Acceptance: request errors — a route this roko serve lacks is named as such,
- * client errors are never retried, and no alert shows a raw HTTP status line.
- * Copied verbatim from plans/portal-programme/08b-portal-polish/accept/.
+ * Acceptance: request errors — client errors are never retried, a route roko serve answers 404 or 405 for is an
+ * error like any other, and no alert shows a raw HTTP status line.
+ * From plans/portal-programme/08b-portal-polish/accept/.
  */
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/api/client';
 import { createQueryClient } from '@/api/queryClient';
 import { SIGN_IN_HINT } from '@/lib/bootstrap';
-import {
-  describeRequestError,
-  isMissingRoute,
-  shouldRetryQuery,
-  unsupportedMessage,
-} from '@/lib/apiErrors';
+import { describeRequestError, shouldRetryQuery } from '@/lib/apiErrors';
 
 const routeMissing = new ApiError(404, 'Not Found', {
   error: 'not_found',
   message: 'No route matches /api/plans/hello/source',
 });
-const emptyNotFound = new ApiError(404, 'Not Found', null);
 const planNotFound = new ApiError(404, 'Not Found', {
   code: 'not_found',
   message: "plan 'ghost' not found",
 });
 const methodNotAllowed = new ApiError(405, 'Method Not Allowed', null);
-
-describe('isMissingRoute', () => {
-  it('treats 405 as a missing route', () => {
-    expect(isMissingRoute(methodNotAllowed)).toBe(true);
-  });
-
-  it('treats a bare 404 and the router fallback as a missing route', () => {
-    expect(isMissingRoute(emptyNotFound)).toBe(true);
-    expect(isMissingRoute(routeMissing)).toBe(true);
-  });
-
-  it('does not treat a resource that was not found as a missing route', () => {
-    expect(isMissingRoute(planNotFound)).toBe(false);
-  });
-
-  it('is false for other statuses and non-API errors', () => {
-    expect(isMissingRoute(new ApiError(500, 'Internal Server Error', null))).toBe(false);
-    expect(isMissingRoute(new TypeError('fetch failed'))).toBe(false);
-    expect(isMissingRoute('404')).toBe(false);
-  });
-});
 
 describe('shouldRetryQuery', () => {
   it('never retries a client error', () => {
@@ -68,22 +41,14 @@ describe('shouldRetryQuery', () => {
 });
 
 describe('describeRequestError', () => {
-  it('names the feature a missing route belongs to', () => {
-    expect(unsupportedMessage('running all plans')).toBe(
-      'This roko serve does not support running all plans yet.',
-    );
-    expect(describeRequestError(methodNotAllowed, 'running all plans')).toBe(
-      'This roko serve does not support running all plans yet.',
-    );
-    expect(describeRequestError(routeMissing, 'editing plans')).toBe(
-      'This roko serve does not support editing plans yet.',
-    );
+  it('reads a missing route as an error like any other, in its own words', () => {
+    // The portal ships inside the serve it calls, so a route it lacks is a fault to show, not a feature to excuse.
+    expect(describeRequestError(routeMissing)).toBe('No route matches /api/plans/hello/source');
+    expect(describeRequestError(methodNotAllowed)).toBe('Request failed with status 405.');
   });
 
   it('sends a 401 to the sign-in hint', () => {
-    expect(describeRequestError(new ApiError(401, 'Unauthorized', null), 'running plans')).toBe(
-      SIGN_IN_HINT,
-    );
+    expect(describeRequestError(new ApiError(401, 'Unauthorized', null))).toBe(SIGN_IN_HINT);
   });
 
   it("uses the server's message when it sent one", () => {
@@ -91,21 +56,19 @@ describe('describeRequestError', () => {
       code: 'conflict',
       message: 'a plan-set run is already active',
     });
-    expect(describeRequestError(conflict, 'running plans')).toBe('a plan-set run is already active');
-    expect(describeRequestError(planNotFound, 'running plans')).toBe("plan 'ghost' not found");
-    expect(describeRequestError(new ApiError(400, 'Bad Request', 'slug is required'), 'x')).toBe(
-      'slug is required',
-    );
+    expect(describeRequestError(conflict)).toBe('a plan-set run is already active');
+    expect(describeRequestError(planNotFound)).toBe("plan 'ghost' not found");
+    expect(describeRequestError(new ApiError(400, 'Bad Request', 'slug is required'))).toBe('slug is required');
   });
 
   it('never shows a raw HTTP status line', () => {
-    const text = describeRequestError(new ApiError(502, 'Bad Gateway', null), 'running plans');
+    const text = describeRequestError(new ApiError(502, 'Bad Gateway', null));
     expect(text).toBe('Request failed with status 502.');
     expect(text).not.toMatch(/HTTP \d{3}/);
   });
 
   it('falls back to the error message for other errors', () => {
-    expect(describeRequestError(new TypeError('fetch failed'), 'running plans')).toBe('fetch failed');
-    expect(describeRequestError('offline', 'running plans')).toBe('offline');
+    expect(describeRequestError(new TypeError('fetch failed'))).toBe('fetch failed');
+    expect(describeRequestError('offline')).toBe('offline');
   });
 });

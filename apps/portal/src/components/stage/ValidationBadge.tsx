@@ -99,7 +99,7 @@ export function ValidationBadge({ planId, onSelectTask }: ValidationBadgeProps) 
         className="text-accent-warn font-mono text-xs select-none cursor-default"
         title={
           error
-            ? describeRequestError(error, 'validating plans')
+            ? describeRequestError(error)
             : 'The server sent no validation report.'
         }
       >

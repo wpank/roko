@@ -32,7 +32,7 @@ import { planWords } from '@/lib/planWords';
 import { runSpentUsd } from '@/lib/runReadings';
 import { splitWrites } from '@/lib/writing';
 import type { SeenFailures } from '@/lib/statusChip';
-import { describeRequestError, isMissingRoute } from '@/lib/apiErrors';
+import { describeRequestError } from '@/lib/apiErrors';
 import type { AlertAction } from '@/lib/alerts';
 
 // ── Workspace ──────────────────────────────────────────────────────────────────
@@ -54,25 +54,13 @@ export function Workspace() {
   const [promptSeed, setPromptSeed] = useState<PromptSeed | null>(null);
   const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
-  const [requestNotice, setRequestNotice] = useState<string | null>(null);
   // Phones: the plan list opens over the page.
   const [plansOpen, setPlansOpen] = useState(false);
   // Failed runs the person has opened since they failed: the status chip stops pointing at them.
   const [seenFailures, setSeenFailures] = useState<SeenFailures>({});
 
-  // Routes the error to the right slot: missing-route → notice (info); anything
-  // else → error.  Both slots are consumed by pickAlert below.
-  const reportRequestError = useCallback(
-    (err: unknown, action: string) => {
-      const msg = describeRequestError(err, action);
-      if (isMissingRoute(err)) {
-        setRequestNotice(msg);
-      } else {
-        setRequestError(msg);
-      }
-    },
-    [],
-  );
+  // A request the person made that failed, in one sentence, for pickAlert below.
+  const reportRequestError = useCallback((err: unknown) => setRequestError(describeRequestError(err)), []);
 
   // Filter input ref — keyboard '/' handler focuses it.
   const filterInputRef = useRef<HTMLInputElement | null>(null);
@@ -144,7 +132,7 @@ export function Workspace() {
   // While GET /api/plans fails (signed out, or two plan folders share one id, which discovery refuses to guess
   // between), the alert says why, for as long as it fails: it is the list's current error, not a copy of it. A list
   // that failed is read again when the stream connects, as it does once the tab signs in (bug-57c627).
-  const listError = plansError ? describeRequestError(plansError, 'listing plans') : null;
+  const listError = plansError ? describeRequestError(plansError) : null;
   useEffect(() => {
     if (connection === 'connected' && plansError) void refetchPlans();
     // On connecting alone: a list that fails while connected is not read again in a loop.
@@ -173,7 +161,6 @@ export function Workspace() {
     selectedPlanId: resolved.plan,
     requestError,
     listError,
-    requestNotice,
     planTitles,
     dismissedKey: dismissedAlertKey,
   });
@@ -214,10 +201,7 @@ export function Workspace() {
       if (action.kind === 'select-task') {
         select({ plan: action.planId, task: action.taskId });
       } else if (action.kind === 'retry') {
-        runPlanMutation.mutate(
-          { id: action.planId, resume: true },
-          { onError: (err) => reportRequestError(err, 'running plans') },
-        );
+        runPlanMutation.mutate({ id: action.planId, resume: true }, { onError: reportRequestError });
       } else if (action.kind === 'reconnect') {
         window.location.reload();
       }
@@ -230,10 +214,7 @@ export function Workspace() {
     (ids: string[] | null, label: string) => {
       if (!window.confirm(`Run ${label} in dependency order?`)) return;
       const opts = ids !== null ? { plans: ids } : {};
-      const action = ids === null ? 'running all plans' : 'running plan groups';
-      runPlansMutation.mutate(opts, {
-        onError: (err) => reportRequestError(err, action),
-      });
+      runPlansMutation.mutate(opts, { onError: reportRequestError });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [runPlansMutation],

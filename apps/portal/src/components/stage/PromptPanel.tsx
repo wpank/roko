@@ -10,7 +10,6 @@
  * gap-f8c57a: Writing). A stopped write brings the box back with the request in it, and says what it spent.
  *
  * Error handling:
- *   404/405 → feature not supported by this roko-serve build
  *   409 on revise → plan is running or already being revised
  *   A failed write → one sentence for what failed (writeFailure), roko serve's message folded under it
  *   Everything else → message shown inline; the typed sentence is preserved.
@@ -30,7 +29,7 @@ import { Fold } from '@/components/kit/Fold';
 import { Key } from '@/components/kit/Key';
 import { Notice } from '@/components/primitives/Notice';
 import { Writing } from '@/components/stage/Writing';
-import { isMissingRoute, unsupportedMessage, describeRequestError } from '@/lib/apiErrors';
+import { describeRequestError } from '@/lib/apiErrors';
 import { stoppedSentence } from '@/lib/writing';
 import { writeFailure } from '@/lib/writeFailure';
 
@@ -73,7 +72,7 @@ const GENERATE_EXAMPLES = [
 /**
  * Maps a 409 revise error to a human-readable sentence, by what the server said: the plan is in a run that hasn't
  * ended ("part of an active run … before revising"), or another revision of it is in progress ("already in
- * progress"). All other errors are handled via isMissingRoute / describeRequestError.
+ * progress"). Every other error reads as describeRequestError says it.
  */
 export function toRevise409Error(err: ApiError): string {
   const body = err.body;
@@ -116,7 +115,6 @@ export function PromptPanel({
   // What roko serve said when a write failed, folded under the error's one sentence.
   const [errorRaw, setErrorRaw] = useState<string | null>(null);
   const { data: workspaceInfo } = useWorkspace();
-  const [noticeError, setNoticeError] = useState<string | null>(null);
   // The write roko serve took, which the writing view follows.
   const [accepted, setAccepted] = useState<WireAccepted | null>(null);
   // The request is on its way to roko serve: the writing view shows at once.
@@ -152,22 +150,15 @@ export function PromptPanel({
 
   const showError = useCallback(
     (err: unknown) => {
-      const action = mode === 'generate' ? 'generating plans' : 'revising plans';
-      if (isMissingRoute(err)) {
-        setNoticeError(unsupportedMessage(action));
-        setError(null);
-      } else if (err instanceof ApiError && err.status === 409 && mode === 'revise') {
+      if (err instanceof ApiError && err.status === 409 && mode === 'revise') {
         setError(toRevise409Error(err));
-        setNoticeError(null);
       } else if (!(err instanceof ApiError) && err instanceof Error) {
         // The request was taken, and the write itself failed: say what failed, and fold what roko serve said.
         const failure = writeFailure(err.message, mode, workspaceInfo?.path);
         setError(failure.sentence);
         setErrorRaw(failure.raw);
-        setNoticeError(null);
       } else {
-        setError(describeRequestError(err, action));
-        setNoticeError(null);
+        setError(describeRequestError(err));
       }
     },
     [mode, workspaceInfo?.path],
@@ -179,7 +170,6 @@ export function PromptPanel({
 
     setError(null);
     setErrorRaw(null);
-    setNoticeError(null);
     setNote(null);
     setSubmitting(true);
 
@@ -281,7 +271,6 @@ export function PromptPanel({
                 setError(null);
                 setErrorRaw(null);
               }
-              if (noticeError) setNoticeError(null);
               if (note) setNote(null);
             }}
             onKeyDown={handleKeyDown}
@@ -297,10 +286,6 @@ export function PromptPanel({
             </div>
           )}
         </>
-      )}
-
-      {noticeError && (
-        <Notice kind="unsupported" onClose={() => setNoticeError(null)}>{noticeError}</Notice>
       )}
 
       {note && !waiting && (

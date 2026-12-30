@@ -59,12 +59,12 @@ const primary = () =>
   document.querySelector('[data-action="run"], [data-action="run-again"], [data-action="retry"], [data-action="cancel"]') as HTMLButtonElement;
 
 describe('the editor and Run', () => {
-  it('leaves Run again available when the editor only shows the not-supported notice', async () => {
+  it('leaves Run again available when the editor only shows that its source failed to load', async () => {
     stubFetch([{ path: '/api/plans/hello/source', status: 404 }]);
     setStore(foldEvents(DONE));
     renderView();
     fireEvent.click(document.querySelector('[data-action="edit"]')!);
-    await waitFor(() => expect(document.querySelector('[data-notice="unsupported"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-notice="error"]')).not.toBeNull());
     expect(primary().getAttribute('data-action')).toBe('run-again');
     expect(primary().disabled).toBe(false);
     expect(document.querySelector('[data-reason]')).toBeNull();

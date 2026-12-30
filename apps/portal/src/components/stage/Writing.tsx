@@ -123,7 +123,7 @@ export function Writing({ mode, workspace, request, accepted, sinceMs = 0, onDon
           if (!live.current) return;
           setStopping(false);
           if (!(err instanceof ApiError && err.status === 409)) {
-            setNote(describeRequestError(err, 'stopping the write'));
+            setNote(describeRequestError(err));
           }
           // 409: the write had already written its plan, or is saving it; the follow shows it.
         },

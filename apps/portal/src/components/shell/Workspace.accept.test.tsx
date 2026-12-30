@@ -82,16 +82,12 @@ describe('Workspace', () => {
     expect(document.querySelector('[data-reading="tasks"] svg')!.getAttribute('aria-label')).toBe('tasks: 0 of 2 tasks done');
   });
 
-  it('explains a Run all this server cannot do instead of showing a raw status', async () => {
+  it('says a refused Run all in a sentence, a missing route included, never a raw status', async () => {
     stubFetch([{ method: 'POST', path: '/api/plans/execute', status: 405, statusText: 'Method Not Allowed' }]);
     renderWithClient(<Workspace />, { seed: SEED });
     fireEvent.click(runAll());
-    const alert = await screen.findByText(
-      'This roko serve does not support running all plans yet.',
-      {},
-      { timeout: 1_000 },
-    );
-    expect(alert.closest('[data-region="alert"]')).not.toBeNull();
+    const alert = await screen.findByText('Request failed with status 405.', {}, { timeout: 1_000 });
+    expect(alert.closest('[data-region="alert"]')?.getAttribute('data-severity')).toBe('error');
     expect(textOf(document.body)).not.toMatch(/HTTP 405/);
   });
 

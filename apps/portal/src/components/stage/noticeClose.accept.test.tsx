@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /**
  * Acceptance: every request failure in the editor and the prompt is the one
- * Notice — a missing route as "unsupported", anything else as "error" — with a
- * compact Close inside its row instead of a separate full-width button.
- * Copied verbatim from plans/portal-programme/08e-portal-refine/accept/.
+ * error Notice, with a compact Close inside its row instead of a separate
+ * full-width button.
+ * From plans/portal-programme/08e-portal-refine/accept/.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -38,25 +38,14 @@ describe('Notice close', () => {
   });
 
   it('draws no Close when nothing can close it', () => {
-    render(<Notice>This roko serve does not support editing plans yet.</Notice>);
-    expect(closeIn(note('unsupported'))).toBeNull();
+    render(<Notice>The plan’s file changed on disk.</Notice>);
+    expect(note('info')).not.toBeNull();
+    expect(closeIn(note('info'))).toBeNull();
   });
 });
 
 describe('editor and prompt notices', () => {
-  it('gives the editor’s missing-route notice its only Close', async () => {
-    stubFetch([
-      { path: '/api/plans/hello/source', status: 404, body: { error: 'not_found', message: 'No route matches /api/plans/hello/source' } },
-    ]);
-    const onClose = vi.fn();
-    renderWithClient(<SourceEditor planId="hello" running={false} onClose={onClose} onDirtyChange={() => {}} />);
-    await waitFor(() => expect(note('unsupported')).not.toBeNull());
-    expect(screen.getAllByRole('button', { name: 'Close' })).toEqual([closeIn(note('unsupported'))]);
-    fireEvent.click(closeIn(note('unsupported'))!);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows any other editor load failure as an error notice with the same Close', async () => {
+  it('shows an editor load failure as an error notice with its only Close', async () => {
     stubFetch([{ path: '/api/plans/hello/source', status: 500, body: { message: 'disk full' } }]);
     const onClose = vi.fn();
     renderWithClient(<SourceEditor planId="hello" running={false} onClose={onClose} onDirtyChange={() => {}} />);
@@ -84,14 +73,5 @@ describe('editor and prompt notices', () => {
     fireEvent.click(closeIn(note('error'))!);
     expect(note('error')).toBeNull();
     expect(textOf(document.body)).not.toContain('prompt is empty');
-  });
-
-  it('lets the missing-route notice be closed too', async () => {
-    stubFetch([{ method: 'POST', path: '/api/plans/generate', status: 404 }]);
-    renderWithClient(<PromptPanel mode="generate" workspace="hello" firstRun={false} onDone={() => {}} />);
-    await submit('a rust app that prints hello world');
-    await waitFor(() => expect(note('unsupported')).not.toBeNull());
-    fireEvent.click(closeIn(note('unsupported'))!);
-    expect(note('unsupported')).toBeNull();
   });
 });

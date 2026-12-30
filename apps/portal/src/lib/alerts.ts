@@ -9,8 +9,7 @@
  *    opens the sign-in link roko serve printed, so this outranks the rest.
  * 1a. A request that failed: requestError (portal action rejected by the server), then listError (the plan list's
  *     read, while it fails)
- * 1b. requestNotice (server cannot do this — informational)
- * 1c. newest run.errors entry (execution error); the server's generic
+ * 1b. newest run.errors entry (execution error); the server's generic
  *     "plan <id> completed with task-level failures" yields to rank 2 when
  *     the plan has a known failed task, and otherwise reads "<title> failed".
  *     A failed write or revision of a plan is not repeated here: the box that
@@ -48,8 +47,6 @@ export interface AlertInput {
    * list's read, so it goes once the list reads again (bug-57c627).
    */
   listError?: string | null;
-  /** A server notice about an unsupported operation — shown as an info alert. */
-  requestNotice?: string | null;
   dismissedKey: string | null;
   /**
    * Map of plan id → display title from the plan list (GET /api/plans).
@@ -102,7 +99,7 @@ function failedTaskText(
  * when no alert conditions are present.
  */
 export function pickAlert(input: AlertInput): Alert | null {
-  const { run, connection, selectedPlanId, requestError, listError, requestNotice, dismissedKey, planTitles } = input;
+  const { run, connection, selectedPlanId, requestError, listError, dismissedKey, planTitles } = input;
 
   /** Return `alert` if it is not the dismissed candidate, otherwise null. */
   function tryAlert(alert: Alert): Alert | null {
@@ -124,14 +121,7 @@ export function pickAlert(input: AlertInput): Alert | null {
     if (alert) return alert;
   }
 
-  // ── Rank 1b: requestNotice (server cannot do this — informational) ───────
-  if (requestNotice != null) {
-    const key = `request-notice:${requestNotice.slice(0, 120)}`;
-    const alert = tryAlert({ key, severity: 'info', text: requestNotice, actions: [] });
-    if (alert) return alert;
-  }
-
-  // ── Rank 1c: newest run.errors entry ────────────────────────────────────
+  // ── Rank 1b: newest run.errors entry ────────────────────────────────────
   // The server emits "plan <id> completed with task-level failures" as a
   // catch-all; hide it when rank 2 already has a specific task to show.
   // Without a known failed task, reword it to "<title> failed" (same key).

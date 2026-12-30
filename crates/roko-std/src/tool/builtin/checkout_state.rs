@@ -25,6 +25,9 @@ const UNTRACKED: &str = "??";
 
 /// roko's own directory in a checkout, which it writes during a run: never
 /// counted as a change the run made to the checkout.
+///
+/// A snapshot of the checkout leaves it out too
+/// ([`super::checkout_tree::snapshot_tree`]).
 pub const ROKO_DIR: &str = ".roko";
 
 /// One dirty path of a checkout: its `git status` code, and its size and

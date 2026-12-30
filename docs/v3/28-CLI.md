@@ -2790,7 +2790,7 @@ All runtime data lives under `.roko/` in the workspace root.
 ```
 .roko/
 +-- config.toml             # Optional project-level config override
-+-- roko.log                # Tracing log
++-- roko.log.<date>         # Tracing log, one file a day, the newest 14 kept
 +-- episodes.jsonl          # Agent turn recording (EpisodeLogger)
 +-- signals.jsonl           # Signal log (FileSubstrate; roko serve writes it, plan runs do not)
 +-- notes/                  # Quick notes (roko note)

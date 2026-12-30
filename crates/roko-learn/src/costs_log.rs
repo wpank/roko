@@ -7,8 +7,8 @@
 //! # One appender
 //!
 //! Every writer appends through [`CostsLog`]: one record per line, under the
-//! file's `<file>.lock`, rotated to a timestamped archive at the default
-//! `[resources] log_rotation_max_mb` (`roko_fs::log_rotation::append_jsonl_line_sync`).
+//! file's `<file>.lock`, rotated to a timestamped archive at
+//! `roko_fs::log_rotation::ROTATE_AT_MB` (`append_jsonl_line_sync`).
 //! A writer that appended without the lock could land its row in an archive a
 //! concurrent rotation had just renamed away, and a reader of the live file
 //! would never see it.
@@ -420,7 +420,7 @@ fn serialize_row(row: &impl serde::Serialize) -> io::Result<String> {
 /// Append `line` to the log at `path`, the one way a row reaches it (see the
 /// module docs).
 fn append_line(path: &Path, line: &str) -> io::Result<()> {
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     roko_fs::log_rotation::append_jsonl_line_sync(path, line.as_bytes(), max_mb).map(|_| ())
 }
 

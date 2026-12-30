@@ -33,7 +33,7 @@ pub(crate) async fn append_jsonl_record<T: Serialize + Sync + ?Sized>(
     let mut line = serde_json::to_string(value)?;
     line.push('\n');
     let path = path.to_path_buf();
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     tokio::task::spawn_blocking(move || {
         roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)
     })
@@ -91,7 +91,7 @@ pub(crate) async fn append_learning_jsonl(path: &Path, line: String) -> io::Resu
         roko_fs::log_rotation::append_jsonl_line_sync(
             &path,
             line.as_bytes(),
-            roko_core::config::ResourcesConfig::default().log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB,
         )
     })
     .await

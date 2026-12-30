@@ -188,8 +188,6 @@ pub mod query;
 pub mod recipe;
 /// Atomic TOML recipe persistence.
 pub mod recipe_store;
-/// Shared retention policy type for all data-management subsystems.
-pub mod retention;
 /// The security of roko's workspace directory, `.roko`: created private,
 /// tightened when others can write it, judged for the secure opens.
 pub mod roko_dir;

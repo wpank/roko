@@ -962,7 +962,7 @@ impl AuthoringSpend {
                 return;
             }
         };
-        let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+        let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
         let written = tokio::task::spawn_blocking({
             let path = path.clone();
             move || roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)

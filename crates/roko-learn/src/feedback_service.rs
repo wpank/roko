@@ -296,7 +296,7 @@ impl FeedbackService {
         roko_fs::log_rotation::append_jsonl_line_sync(
             &efficiency_path,
             records.as_bytes(),
-            roko_core::config::ResourcesConfig::default().log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB,
         )?;
 
         self.persist_score_snapshots()?;
@@ -395,7 +395,7 @@ impl FeedbackService {
         roko_fs::log_rotation::append_jsonl_line_sync(
             &path,
             json.to_string().as_bytes(),
-            roko_core::config::ResourcesConfig::default().log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB,
         )?;
 
         tracing::debug!(
@@ -448,7 +448,7 @@ impl FeedbackService {
         roko_fs::log_rotation::append_jsonl_line_sync(
             &path,
             json.to_string().as_bytes(),
-            roko_core::config::ResourcesConfig::default().log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB,
         )?;
 
         self.apply_knowledge_outcome(knowledge_ids, outcome)?;

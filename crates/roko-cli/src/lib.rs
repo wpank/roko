@@ -168,6 +168,7 @@ pub mod event_sources;
 pub mod execution_control;
 pub mod exit_codes;
 pub mod explain;
+pub mod file_log;
 pub mod github_ops;
 pub mod github_ops_impl;
 pub mod graph_checkpoint;

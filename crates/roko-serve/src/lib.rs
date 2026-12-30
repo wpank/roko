@@ -667,8 +667,21 @@ impl ServerBuilder {
                     }
                 };
 
-                // Day-based rolling writer: chain-watcher.log.YYYY-MM-DD
-                let rolling = tracing_appender::rolling::daily(&log_dir, "chain-watcher.log");
+                // Daily files, chain-watcher.log.YYYY-MM-DD, the newest
+                // DAILY_LOG_FILES_KEPT of them kept.
+                let rolling = match tracing_appender::rolling::RollingFileAppender::builder()
+                    .rotation(tracing_appender::rolling::Rotation::DAILY)
+                    .filename_prefix("chain-watcher.log")
+                    .max_log_files(roko_core::layout::DAILY_LOG_FILES_KEPT)
+                    .build(&log_dir)
+                {
+                    Ok(rolling) => rolling,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "chain-watcher log cannot be opened; stopping it");
+                        let _ = child.start_kill();
+                        return;
+                    }
+                };
                 let rolling = std::sync::Arc::new(std::sync::Mutex::new(rolling));
 
                 // Relay stdout and stderr from the subprocess into the rolling log.
@@ -2760,7 +2773,9 @@ fn emit_lens_observation(state: &AppState, event: roko_core::ObservableEvent) {
 ///  1. Opens the hot `FileSubstrate`.
 ///  2. Queries for signals older than 7 days (default).
 ///  3. Batch-archives them to `ArchiveColdSubstrate`.
-///  4. Applies retention compaction on observability artifacts.
+///  4. Applies the retention policies to the observability logs
+///     ([`retention`]), on the blocking pool: rotating a log waits for its
+///     appenders' lock.
 ///
 /// Failures are logged but never crash the server.
 fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
@@ -2821,13 +2836,21 @@ fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
                 }
             }
 
-            // -- Phase 2: apply retention compaction -------------------------
-            let actions = retention::apply_retention(workdir, false);
+            // -- Phase 2: apply retention ------------------------------------
+            let retention_workdir = workdir.clone();
+            let actions = tokio::task::spawn_blocking(move || {
+                retention::apply_retention(&retention_workdir, false)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%error, "retention tick failed");
+                Vec::new()
+            });
             for action in &actions {
                 info!(
                     artifact = %action.artifact,
                     action = ?action.action,
-                    "retention compaction applied"
+                    "retention applied"
                 );
             }
         }

@@ -378,6 +378,86 @@ fn status_works_offline_with_filesystem() {
     );
 }
 
+/// The daily log files, `roko.log.<date>`, in `workdir`'s `.roko`.
+fn day_logs(workdir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(workdir.join(".roko"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("roko.log"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// bug-7dc3ef: a read-only view run where the day's log file does not exist
+/// leaves it so: the log file opens on the first line logged, not at
+/// startup.
+#[test]
+fn a_read_only_view_creates_no_day_log_file() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    for name in day_logs(tmp.path()) {
+        fs::remove_file(tmp.path().join(".roko").join(name)).expect("remove init's log");
+    }
+
+    for view in [
+        &["status"][..],
+        &["plan", "list"],
+        &["show"],
+        &["learn", "all"],
+    ] {
+        Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(tmp.path())
+            .args(view)
+            .arg("--workdir")
+            .arg(tmp.path())
+            .assert()
+            .success();
+    }
+    assert_eq!(day_logs(tmp.path()), Vec::<String>::new());
+}
+
+/// bug-77381a: a command that logs keeps only the newest daily log files: as
+/// it opens the day's file it deletes the older ones beyond the newest 13,
+/// so with the day's file there are 14 at most.
+#[test]
+fn a_command_keeps_only_the_newest_daily_log_files() {
+    let tmp = TempDir::new().expect("tempdir");
+    fs::create_dir(tmp.path().join(".roko")).expect("create .roko");
+    for day in 1..=20 {
+        let old = tmp.path().join(format!(".roko/roko.log.2026-11-{day:02}"));
+        fs::write(old, "an old day\n").expect("seed an old log");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    Command::cargo_bin("roko")
+        .unwrap()
+        .isolated()
+        .env("ROKO_LOG", "trace")
+        .current_dir(tmp.path())
+        .args(["status", "--workdir"])
+        .arg(tmp.path())
+        .output()
+        .expect("run roko status");
+
+    let logs = day_logs(tmp.path());
+    assert_eq!(logs.len(), 14, "{logs:?}");
+    let kept: Vec<String> = (8..=20)
+        .map(|day| format!("roko.log.2026-11-{day:02}"))
+        .collect();
+    assert!(kept.iter().all(|name| logs.contains(name)), "{logs:?}");
+    assert!(
+        !logs.contains(&"roko.log.2026-11-07".to_string()),
+        "{logs:?}"
+    );
+}
+
 /// `roko status` in `workdir`, as JSON with `json`, with roko's internals
 /// with `details`: its stdout.
 fn roko_status(workdir: &std::path::Path, json: bool, details: bool) -> String {

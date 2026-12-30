@@ -27,7 +27,9 @@ re-exported by `src/atomic.rs`) are roko-core's.
   lock alone, for a file read and replaced some other way: roko-cli's `set_env_file_var` holds it on a `.env` file.
 - `src/log_rotation.rs`: `append_jsonl_line_sync` appends one line under the file's append lock (`lock_jsonl`) and
   rotates the file to `<stem>.<timestamp>.jsonl` once it passes a size limit; `discover_archives` finds the rotated
-  files. Episodes and efficiency rows append through it, and the knowledge store takes its lock.
+  files. Episodes and efficiency rows append through it, and the knowledge store takes its lock. roko serve's
+  retention rotates logs through the same locked `rotate_if_needed_sync`, and it and `roko cache prune` delete the
+  archive generations `expired_generations` names: older than their age, the newest kept.
 - `src/run_index.rs`: `run_index_path` and `open_run_index_append` name a run's index beside a global log by the
   SHA-256 of the run id (`.roko/events.jsonl` gets `.roko/events-by-run/`). serve's run routes and roko-cli's event
   log share the rule.
@@ -44,7 +46,7 @@ re-exported by `src/atomic.rs`) are roko-core's.
 ## Invariants and files
 
 - A crash leaves at most a partial last line in a JSONL log, and readers skip it. Committed lines are never rewritten
-  in place: `compact`, rotation and generation replacement swap in a whole new file.
+  in place: `compact` and rotation swap in a whole new file.
 - A JSON state file that several processes update goes through `with_locked_json_transaction`. A plain load and save
   would lose the other process's update, since roko serve and a plan run can share a workspace.
 - A run id never appears in a path: a run index is named by its digest and opened without following a link, inside

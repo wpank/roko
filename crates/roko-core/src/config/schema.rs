@@ -2296,7 +2296,6 @@ impl Default for ColdStorageConfig {
 /// min_free_disk_mb = 2048
 /// warn_disk_mb = 5120
 /// target_max_age_days = 3
-/// log_rotation_max_mb = 100
 /// worktree_max_age_secs = 86400
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2323,13 +2322,6 @@ pub struct ResourcesConfig {
     #[serde(default = "ResourcesConfig::default_target_max_age_days")]
     pub target_max_age_days: u32,
 
-    /// Rotate `.roko/` JSONL log files when they exceed this size in MB.
-    ///
-    /// Applies to `episodes.jsonl`, `signals.jsonl`, `efficiency.jsonl`,
-    /// and other JSONL files in the `learn/` directory. Default: 100 MB.
-    #[serde(default = "ResourcesConfig::default_log_rotation_max_mb")]
-    pub log_rotation_max_mb: u64,
-
     /// How long, in seconds, an attempt checkout that a later run set aside
     /// (`.roko/worktrees/attempt-<id>-<run>`) stays untouched before a plan
     /// run's start removes it (bug-f6d1a3). Only one with no uncommitted
@@ -2353,10 +2345,6 @@ impl ResourcesConfig {
         3
     }
 
-    const fn default_log_rotation_max_mb() -> u64 {
-        100
-    }
-
     const fn default_worktree_max_age_secs() -> u64 {
         86400 // 24 hours
     }
@@ -2368,7 +2356,6 @@ impl Default for ResourcesConfig {
             min_free_disk_mb: Self::default_min_free_disk_mb(),
             warn_disk_mb: Self::default_warn_disk_mb(),
             target_max_age_days: Self::default_target_max_age_days(),
-            log_rotation_max_mb: Self::default_log_rotation_max_mb(),
             worktree_max_age_secs: Self::default_worktree_max_age_secs(),
         }
     }

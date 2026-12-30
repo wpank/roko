@@ -546,7 +546,6 @@ interval_secs = 21600
 min_free_disk_mb = 2048
 warn_disk_mb = 5120
 target_max_age_days = 3
-log_rotation_max_mb = 100
 worktree_max_age_secs = 86400
 
 [dreams]

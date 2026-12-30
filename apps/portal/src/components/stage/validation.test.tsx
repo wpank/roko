@@ -37,9 +37,23 @@ const PLAN: WirePlanSummary = {
 const TASKS: WirePlanTasks = {
   plan_id: 'live-b',
   task_count: 1,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Fixture task T01', tier: 'focused', status: 'pending', depends_on: ['T99'], files: [], completed: false, verify_phases: ['structural'] },
+    {
+      id: 'T01',
+      title: 'Fixture task T01',
+      tier: 'focused',
+      status: 'pending',
+      depends_on: ['T99'],
+      files: [],
+      completed: false,
+      verify_phases: ['structural'],
+      verify: [{ phase: 'structural', command: 'test -f README.md' }],
+    },
   ],
 };
 

@@ -23,17 +23,25 @@ const PLAN: WirePlanSummary = {
   status: 'pending',
   old_format: false,
 };
+const STRUCTURAL = [{ phase: 'structural', command: 'test -f README.md' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
-    { id: 'T02', title: 'Print', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'] },
+    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
+    { id: 'T02', title: 'Print', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
   ],
 };
 const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnostics: [] };
-const SET: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] };
+const SET: WireDashboardEvent = {
+  type: 'plan_set_loaded',
+  plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }],
+};
 const DONE: WireDashboardEvent[] = [
   SET,
   { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },

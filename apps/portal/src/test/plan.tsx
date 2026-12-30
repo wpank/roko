@@ -26,12 +26,19 @@ export function planSummary(id: string, title: string, taskCount: number, extra:
   };
 }
 
-/** A plan's tasks route: `[id, title, depends_on]` per task, each with one declared check. */
+/**
+ * A plan's tasks route: `[id, title, depends_on]` per task, each with one declared check, after which each runs the
+ * project's `compile` rung; the plan has no check of its own.
+ */
 export function planTasks(planId: string, tasks: ReadonlyArray<readonly [string, string, readonly string[]]>): WirePlanTasks {
   return {
     plan_id: planId,
     task_count: tasks.length,
+    title: null,
     max_parallel: 2,
+    plan_checks: [],
+    workspace_rungs: true,
+    workspace_rung_names: ['compile'],
     tasks: tasks.map(([id, title, deps]) => ({
       id,
       title,
@@ -48,8 +55,7 @@ export function planTasks(planId: string, tasks: ReadonlyArray<readonly [string,
 
 /**
  * Render `plan`'s page with `events` folded into the store. `seed` adds or replaces answers; by default the plan
- * is valid and its tasks run the project's `compile` rung (unless `tasks` names its own). Its caps come with its
- * detail (`GET /api/plans/{id}`), which a test stubs or seeds as run facts.
+ * is valid. Its caps come with its detail (`GET /api/plans/{id}`), which a test stubs or seeds as run facts.
  */
 export function renderPlanPage(
   plan: WirePlanSummary,
@@ -67,7 +73,7 @@ export function renderPlanPage(
     />,
     {
       seed: [
-        [queryKeys.planTasks(plan.id), { workspace_rung_names: ['compile'], ...tasks }],
+        [queryKeys.planTasks(plan.id), tasks],
         [queryKeys.validation(plan.id), VALID],
         ...(opts.seed ?? []),
       ],

@@ -126,7 +126,15 @@ describe('what the plans’ files say, read again from the stream', () => {
 
   it.each<[string, WireDashboardEvent]>([
     ['a run ends', { type: 'run_completed', outcome: 'succeeded', duration_ms: 1_000 }],
-    ['a run loads its plans', { type: 'plan_set_loaded', plans: [{ plan_id: 'written-elsewhere' }] }],
+    [
+      'a run loads its plans',
+      {
+        type: 'plan_set_loaded',
+        plans: [
+          { plan_id: 'written-elsewhere', title: 'written-elsewhere', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+        ],
+      },
+    ],
     ['a plan write ends', { type: 'event_log_entry', event_type: 'plan_generate.completed', plan_id: 'written' }],
   ])('reads the plan list and the open plan’s tasks again when %s', async (_why, event) => {
     const stream = await openPage();

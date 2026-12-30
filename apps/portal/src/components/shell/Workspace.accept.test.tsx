@@ -28,13 +28,18 @@ const PLANS = [
   (p) => ({ ...p, tasks_failed: 0, completed: false, status: 'pending', old_format: false }) as unknown as WirePlanSummary,
 );
 
+const STRUCTURAL = [{ phase: 'structural', command: 'test -f README.md' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold the hello project', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
-    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'] },
+    { id: 'T01', title: 'Scaffold the hello project', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
+    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
   ],
 };
 
@@ -48,7 +53,7 @@ const SEED = [
 ] as const;
 
 const HELLO_RUNNING: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
 ];
 const HELLO_DONE: WireDashboardEvent[] = [

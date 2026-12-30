@@ -75,11 +75,11 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState {
       tasksTotal: p.tasks_total,
       tasksDone: p.tasks_done,
       tasksFailed: p.tasks_failed,
-      tasksAccepted: p.tasks_accepted_with_failures ?? 0,
-      tasksUnverified: p.tasks_unverified ?? 0,
-      startedAtMs: p.started_at_ms ?? null,
-      finishedAtMs: p.finished_at_ms ?? null,
-      costUsd: p.cost_usd ?? 0,
+      tasksAccepted: p.tasks_accepted_with_failures,
+      tasksUnverified: p.tasks_unverified,
+      startedAtMs: p.started_at_ms,
+      finishedAtMs: p.finished_at_ms,
+      costUsd: p.cost_usd,
       ...(p.carried_usd ? { carriedUsd: p.carried_usd } : {}),
       ...(p.carried_ms ? { carriedMs: p.carried_ms } : {}),
       ...(p.live_tries ? { liveTries: liveTriesOf(p.live_tries) } : {}),
@@ -101,47 +101,15 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState {
         for (let i = 0; i < setEntries.length; i++) {
           const entry = setEntries[i]!;
           members[entry.plan_id] = {
-            dependsOn: entry.depends_on ?? [],
-            conflictsWith: entry.conflicts_with ?? [],
+            dependsOn: entry.depends_on,
+            conflictsWith: entry.conflicts_with,
           };
         }
 
-        // Apply titles and timing from plan_set entries
-        const isOnePlanSet = setEntries.length === 1;
-        for (let i = 0; i < setEntries.length; i++) {
-          const entry = setEntries[i]!;
-          let plan = plans[entry.plan_id];
-          if (!plan) continue;
-
-          // Fill title from plan_set entry when non-empty
-          if (entry.title) {
-            plan = { ...plan, title: entry.title };
-          }
-
-          // Older servers send no plan times; derive what the set implies.
-          const timesUnknown = plan.startedAtMs === null && plan.finishedAtMs === null;
-
-          // Position 0 while running: startedAtMs = loadedAtMs
-          if (timesUnknown && i === 0 && plan.phase === 'running') {
-            plan = { ...plan, startedAtMs: loadedAtMs };
-          }
-
-          // One-plan set, not pending/running, run_duration_ms known: derive timing
-          if (
-            timesUnknown &&
-            isOnePlanSet &&
-            plan.phase !== 'pending' &&
-            plan.phase !== 'running' &&
-            snapshot.run_duration_ms != null
-          ) {
-            plan = {
-              ...plan,
-              startedAtMs: loadedAtMs,
-              finishedAtMs: loadedAtMs + snapshot.run_duration_ms,
-            };
-          }
-
-          plans[entry.plan_id] = plan;
+        // Each plan's title, from its plan_set entry when it has one.
+        for (const entry of setEntries) {
+          const plan = plans[entry.plan_id];
+          if (plan && entry.title) plans[entry.plan_id] = { ...plan, title: entry.title };
         }
 
         return {

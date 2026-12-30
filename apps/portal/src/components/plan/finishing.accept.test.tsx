@@ -22,7 +22,7 @@ const TASKS = planTasks('greeting', [['T1', 'Write the greeting module', []]]);
 
 /** A one-plan run whose plan has passed; its run_completed is still to come. */
 const PLAN_PASSED: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: PLAN.title, tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'greeting', tasks_total: 1 },
   { type: 'task_started', plan_id: 'greeting', task_id: 'T1', phase: 'implement' },
   { type: 'task_completed', plan_id: 'greeting', task_id: 'T1', outcome: 'passed' },

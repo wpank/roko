@@ -85,8 +85,8 @@ describe('a plan row', () => {
       {
         type: 'plan_set_loaded',
         plans: [
-          { plan_id: 'a', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
-          { plan_id: 'b', tasks_total: 1, wave: 1, depends_on: ['a'], conflicts_with: [] },
+          { plan_id: 'a', title: 'a', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+          { plan_id: 'b', title: 'b', tasks_total: 1, wave: 1, depends_on: ['a'], conflicts_with: [] },
         ],
       },
       { type: 'plan_started', plan_id: 'a', tasks_total: 1 },

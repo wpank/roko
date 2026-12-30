@@ -22,7 +22,7 @@ const WORKSPACE = [queryKeys.workspace, { name: 'greeting-app', path: '/work/gre
 
 /** A one-task run that ended with T1 at `outcome` and the plan at `success`. */
 const ran = (outcome: string, success = true): WireDashboardEvent[] => [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: PLAN.title, tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'greeting', tasks_total: 1 },
   { type: 'task_started', plan_id: 'greeting', task_id: 'T1', phase: 'implement' },
   { type: 'gate_result', plan_id: 'greeting', task_id: 'T1', gate: 'verify[0:build]', passed: outcome === 'passed' },

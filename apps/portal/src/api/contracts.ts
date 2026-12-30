@@ -79,15 +79,15 @@ export const FAILOVER_REFUSED_SIDE_CALL = 'failover_refused' as const;
  * wave: scheduling wave (0 = no prerequisites in the set).
  * depends_on: plan_ids in this set that must succeed before this one starts.
  * conflicts_with: plan_ids that this plan never runs beside (same output files).
- * Older servers omit wave/depends_on/conflicts_with; consumers default to 0/[]/[].
  */
 export interface WirePlanSetEntry {
   plan_id: string;
-  title?: string;
-  tasks_total?: number;
-  wave?: number;
-  depends_on?: string[];
-  conflicts_with?: string[];
+  /** The plan's title; its id when it declares none. */
+  title: string;
+  tasks_total: number;
+  wave: number;
+  depends_on: string[];
+  conflicts_with: string[];
 }
 
 /**
@@ -104,7 +104,7 @@ export type WireDashboardEvent =
       /**
        * How the plan ended, in `run_completed`'s words (`succeeded`, `failed`, `unverified`, `blocked`, `cancelled`,
        * `interrupted`), when roko says. A plan a stop cut off closes `cancelled` or `interrupted` before its run ends
-       * (bug-8f1297); an older roko says none.
+       * (bug-8f1297). Absent from a publisher that knows no more than `success`.
        */
       outcome?: string;
     }
@@ -215,7 +215,7 @@ export type WireDashboardEvent =
   | {
       /**
        * A resumed plan's run carried what its earlier processes spent (BudgetCarried in roko-core, bug-b7f6a8), and
-       * how long they ran, in ms (gap-2cd0ec; absent on older servers).
+       * how long they ran, in ms (gap-2cd0ec; absent when they recorded no run time).
        */
       type: 'budget_carried';
       plan_id: string;
@@ -249,7 +249,7 @@ export type WireDashboardFrame = WireDashboardEvent & { ts_millis: number };
 
 /**
  * Live state of one plan (PlanDisplayState / PlanState in Rust). The run
- * fields describe the plan's latest run; older servers omit them.
+ * fields describe the plan's latest run.
  */
 export interface WirePlanDisplayState {
   plan_id: string;
@@ -262,22 +262,22 @@ export interface WirePlanDisplayState {
   tasks_done: number;
   tasks_failed: number;
   /** Tasks accepted although their verification failed. */
-  tasks_accepted_with_failures?: number;
+  tasks_accepted_with_failures: number;
   /** Tasks that passed their verify steps. */
-  tasks_passed?: number;
+  tasks_passed: number;
   /** Tasks whose work was already there; their verify steps passed on the unchanged tree. */
-  tasks_already_satisfied?: number;
+  tasks_already_satisfied: number;
   /** Tasks that completed without a verify step judging them. */
-  tasks_unverified?: number;
+  tasks_unverified: number;
   /** Tasks that never ran. */
-  tasks_skipped?: number;
+  tasks_skipped: number;
   active: boolean;
   /** When the run started (Unix ms); null until it starts. */
-  started_at_ms?: number | null;
+  started_at_ms: number | null;
   /** When the run ended (Unix ms); null until it ends. */
-  finished_at_ms?: number | null;
+  finished_at_ms: number | null;
   /** What the run's settled tries and side calls have cost so far, in USD. */
-  cost_usd?: number;
+  cost_usd: number;
   /** What earlier processes of a resumed run spent, in USD (`budget_carried`); absent when nothing was carried. */
   carried_usd?: number;
   /** How long earlier processes of a resumed run ran, in ms (`budget_carried`); absent when nothing was carried. */
@@ -286,7 +286,7 @@ export interface WirePlanDisplayState {
   live_tries?: Record<string, WireLiveTry>;
   /**
    * The plan's own check on the run: the latest result of each step that has ended, in step order. A failed step
-   * ends the check, so no step after it reports. Absent until a step ends, and on older servers.
+   * ends the check, so no step after it reports. Absent until a step ends, and again once the plan's next run starts.
    */
   plan_checks?: WirePlanCheckResult[];
 }
@@ -320,9 +320,9 @@ export interface WireTaskState {
   plan_id: string;
   phase: string;
   outcome: string | null;
-  /** The failed task that blocked this one, when it is blocked. Older servers omit it. */
+  /** The failed task that blocked this one, when it will not run because of it (gap-f59fe9); absent otherwise. */
   blocked_by?: string;
-  /** Why the task will not run, when it is blocked. Older servers omit it. */
+  /** Why the task will not run, when it is blocked (gap-f59fe9); absent otherwise. */
   blocked_reason?: string;
 }
 
@@ -352,7 +352,7 @@ export interface WireGateVerdictView {
   ts_millis: number;
 }
 
-/** Gate outputs aggregated per task (optional — may not be present on older servers). */
+/** The latest output of one verify step (gate) of one task (TaskGateOutput in Rust). */
 export interface WireTaskGateOutput {
   plan_id: string;
   task_id: string;
@@ -388,10 +388,7 @@ export interface WireSnapshotStats {
   episodes_total?: number;
 }
 
-/**
- * Plan-set index entry, when present (DashboardSnapshot.plan_set — engine work
- * in progress; may be absent on the current server).
- */
+/** The plan set the latest run announced (PlanSetState in Rust, DashboardSnapshot.plan_set). */
 export interface WirePlanSet {
   plans: WirePlanSetEntry[];
   tasks_total: number;
@@ -405,7 +402,7 @@ export interface WirePlanSet {
 export interface WireDashboardSnapshot {
   /** Active and recently completed plans, keyed by plan_id. */
   plans: Record<string, WirePlanDisplayState>;
-  /** Plan-set index, present once the plan-set is loaded. */
+  /** The plan set the latest run announced; null until a run announces one. */
   plan_set?: WirePlanSet | null;
   /** Active tasks, keyed by "plan_id/task_id". */
   tasks: Record<string, WireTaskState>;
@@ -413,7 +410,7 @@ export interface WireDashboardSnapshot {
   agents: Record<string, WireAgentState>;
   /** Recent gate verdicts (ring of last 256). */
   gates: WireGateVerdictView[];
-  /** Gate outputs aggregated per task (may be absent on older servers). */
+  /** The latest output of each verify step, per task and gate (bounded). */
   task_gate_outputs?: WireTaskGateOutput[];
   /** Live task output lines, keyed by task_id. */
   task_outputs?: Record<string, string[]>;
@@ -465,22 +462,22 @@ export interface WireGapPayload {
 
 /**
  * Wire shape for a plan summary (PlanSummaryDto in plan_types.rs).
- * Optional fields are absent on older servers that have not yet added them.
+ * Optional fields are absent when the plan has none.
  */
 export interface WirePlanSummary {
   id: string;
   title: string;
   task_count: number;
-  tasks_done?: number;
+  tasks_done: number;
   tasks_failed: number;
   completed: boolean;
   status: string;
   superseded_by?: string;
   old_format: boolean;
   last_error?: string;
-  /** Optional grouping label (engine work in progress). */
+  /** The plan set the plan is in, relative to the plans root (e.g. `portal-programme`); absent for a top-level plan. */
   group?: string;
-  /** Estimated duration in minutes (engine work in progress). */
+  /** Estimated wall-clock minutes for the whole plan; absent when the plan gives no estimate. */
   estimated_minutes?: number;
   /**
    * A plan being written, which `GET /api/plans?writing=true` lists until its plan is on disk (gap-6774b5): its
@@ -528,7 +525,7 @@ export interface WireCheckpointRun {
   spent_usd?: number;
   /**
    * What the run may spend, in USD: the cap its request set (a chat host's `max_usd`), while serve holds the run
-   * (gap-acfe4b); absent when it set none, and on older servers.
+   * (gap-acfe4b); absent when it set none.
    */
   max_usd?: number;
   /**
@@ -538,7 +535,7 @@ export interface WireCheckpointRun {
   started_at?: string;
   /**
    * On a resumed run, the run time of its parts before the one `started_at` names, in ms (gap-2cd0ec): TIME adds it.
-   * Absent when nothing was carried, and on older servers.
+   * Absent when nothing was carried, or when the parts recorded no run time.
    */
   carried_ms?: number;
 }
@@ -587,10 +584,9 @@ export interface WireRunSummary {
   result?: WireRunResult | null;
   /**
    * The models whose rates estimated some of the run's calls, on models roko has no price for (roko's fallback rate,
-   * SL-02): its spend includes estimates when this names any (gap-fc9855). Empty, or absent from an older roko, when
-   * none was estimated.
+   * SL-02): its spend includes estimates when this names any (gap-fc9855). Empty when none was estimated.
    */
-  cost_priced_as?: string[];
+  cost_priced_as: string[];
 }
 
 /** One changed file of a run's diff. */
@@ -628,7 +624,7 @@ export interface WireVerifyStep {
 
 /**
  * Wire shape for one task (PlanTaskDto in plan_types.rs).
- * Optional fields are absent on older servers.
+ * Optional fields are absent when the task does not set them.
  */
 export interface WirePlanTask {
   id: string;
@@ -641,30 +637,28 @@ export interface WirePlanTask {
   files: string[];
   completed: boolean;
   verify_phases: string[];
-  verify?: WireVerifyStep[];
+  verify: WireVerifyStep[];
   estimated_minutes?: number;
   model_hint?: string;
 }
 
-/**
- * Wire envelope for the tasks route (PlanTasksDto in plan_types.rs).
- * Optional fields are absent on older servers.
- */
+/** Wire envelope for the tasks route (PlanTasksDto in plan_types.rs). */
 export interface WirePlanTasks {
   plan_id: string;
   task_count: number;
   tasks: WirePlanTask[];
-  title?: string;
-  max_parallel?: number;
-  /** The plan's own checks (`[meta] verify`), run once every task has passed (gap-c1726f); absent on older servers. */
-  plan_checks?: WireVerifyStep[];
-  /** Whether the plan's tasks run the workspace's rungs after their own steps; absent on older servers. */
-  workspace_rungs?: boolean;
+  /** The plan's title, as the plan list gives it; null when the runtime gives none. */
+  title: string | null;
+  max_parallel: number;
+  /** The plan's own checks (`[meta] verify`), run once every task has passed (gap-c1726f). */
+  plan_checks: WireVerifyStep[];
+  /** Whether the plan's tasks run the workspace's rungs after their own steps. */
+  workspace_rungs: boolean;
   /**
    * The workspace rungs each task runs after its own steps, by name (`[[gates.rungs]]`: the required ones that run a
-   * command); empty when the plan opts out, absent on older servers.
+   * command); empty when the plan opts out.
    */
-  workspace_rung_names?: string[];
+  workspace_rung_names: string[];
 }
 
 // ---------------------------------------------------------------------------

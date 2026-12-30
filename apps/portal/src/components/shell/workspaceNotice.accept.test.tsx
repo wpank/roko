@@ -23,8 +23,24 @@ const PLANS = [
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 1,
+  title: null,
   max_parallel: 1,
-  tasks: [{ id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] }],
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
+  tasks: [
+    {
+      id: 'T01',
+      title: 'Scaffold',
+      tier: 'focused',
+      status: 'pending',
+      depends_on: [],
+      files: [],
+      completed: false,
+      verify_phases: ['structural'],
+      verify: [{ phase: 'structural', command: 'test -f README.md' }],
+    },
+  ],
 };
 const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnostics: [] };
 const SEED = [

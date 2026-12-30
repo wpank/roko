@@ -25,13 +25,18 @@ const PLANS = [
   { id: 'hello', title: 'Hello world', task_count: 2 },
 ].map((p) => ({ ...p, tasks_failed: 0, completed: false, status: 'pending', old_format: false }) as WirePlanSummary);
 
+const STRUCTURAL = [{ phase: 'structural', command: 'test -f README.md' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'broken',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold the hello project', tier: 'focused', status: 'pending', depends_on: [], files: ['README.md'], completed: false, verify_phases: ['structural'] },
-    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: ['README.md'], completed: false, verify_phases: ['structural'] },
+    { id: 'T01', title: 'Scaffold the hello project', tier: 'focused', status: 'pending', depends_on: [], files: ['README.md'], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
+    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: ['README.md'], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
   ],
 };
 
@@ -40,7 +45,7 @@ const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnosti
 const GENERIC = 'plan broken completed with task-level failures';
 
 const FAILED_RUN: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'broken', title: 'Broken on purpose', tasks_total: 2 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'broken', title: 'Broken on purpose', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'broken', tasks_total: 2 },
   { type: 'task_started', plan_id: 'broken', task_id: 'T01', phase: 'implement' },
   { type: 'task_completed', plan_id: 'broken', task_id: 'T01', outcome: 'passed' },

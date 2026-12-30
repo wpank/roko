@@ -125,7 +125,13 @@ describe('tries', () => {
 
   it('keeps the count after a reload, from the snapshot agent’s attempt', () => {
     const snapshot = {
-      plans: { greeting: { plan_id: 'greeting', phase: 'completed', tasks_total: 3, tasks_done: 3, tasks_failed: 0, active: false } },
+      plans: {
+        greeting: {
+          plan_id: 'greeting', phase: 'completed', tasks_total: 3, tasks_done: 3, tasks_failed: 0, active: false,
+          tasks_accepted_with_failures: 0, tasks_passed: 3, tasks_already_satisfied: 0, tasks_unverified: 0, tasks_skipped: 0,
+          started_at_ms: 1_000, finished_at_ms: 9_000, cost_usd: 0,
+        },
+      },
       tasks: { [KEY]: { task_id: 'T3', plan_id: 'greeting', phase: 'completed', outcome: 'passed', title: 'Document how to run it' } },
       agents: {
         'greeting/T3': {
@@ -181,6 +187,8 @@ describe('the plan check', () => {
         plans: {
           greeting: {
             plan_id: 'greeting', phase: 'failed', active: false, tasks_total: 3, tasks_done: 3, tasks_failed: 0,
+            tasks_accepted_with_failures: 0, tasks_passed: 3, tasks_already_satisfied: 0, tasks_unverified: 0, tasks_skipped: 0,
+            started_at_ms: 1_000, finished_at_ms: 9_000, cost_usd: 0,
             plan_checks: [
               { step: 1, steps: 3, name: 'cargo build', passed: true },
               { step: 2, steps: 3, name: 'cargo test', passed: false },

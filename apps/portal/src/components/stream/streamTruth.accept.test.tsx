@@ -21,13 +21,18 @@ import { foldEvents, setStore, textOf } from '@/test/dom';
 beforeEach(() => setStore(initialRunState()));
 afterEach(() => cleanup());
 
+const COMPILE = [{ phase: 'compile', command: 'cargo build' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: ['compile'],
   tasks: [
-    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile'] },
-    { id: 'T02', title: 'Greet', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['compile'] },
+    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile'], verify: COMPILE },
+    { id: 'T02', title: 'Greet', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['compile'], verify: COMPILE },
   ],
 };
 

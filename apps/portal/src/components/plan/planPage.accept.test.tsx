@@ -168,8 +168,8 @@ describe('in a plan set', () => {
     {
       type: 'plan_set_loaded',
       plans: [
-        { plan_id: 'farewell', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
-        { plan_id: 'greeting', tasks_total: 3, wave: 1, depends_on: ['farewell'], conflicts_with: [] },
+        { plan_id: 'farewell', title: 'farewell', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+        { plan_id: 'greeting', title: PLAN.title, tasks_total: 3, wave: 1, depends_on: ['farewell'], conflicts_with: [] },
       ],
     },
     { type: 'plan_started', plan_id: 'farewell', tasks_total: 1 },

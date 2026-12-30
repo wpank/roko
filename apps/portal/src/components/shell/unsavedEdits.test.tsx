@@ -45,9 +45,23 @@ const PLANS = [
 const tasks = (plan: string): WirePlanTasks => ({
   plan_id: plan,
   task_count: 1,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: `The ${plan} task`, tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
+    {
+      id: 'T01',
+      title: `The ${plan} task`,
+      tier: 'focused',
+      status: 'pending',
+      depends_on: [],
+      files: [],
+      completed: false,
+      verify_phases: ['structural'],
+      verify: [{ phase: 'structural', command: 'test -f README.md' }],
+    },
   ],
 });
 
@@ -197,7 +211,7 @@ describe('protects unsaved edits', () => {
 
   it('asks nothing when the selection stays on the plan, as a Show for its failed task', async () => {
     const failed: WireDashboardEvent[] = [
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'plan_started', plan_id: 'hello', tasks_total: 1 },
       { type: 'task_started', plan_id: 'hello', task_id: 'T01', phase: 'implement' },
       { type: 'task_completed', plan_id: 'hello', task_id: 'T01', outcome: 'failed' },

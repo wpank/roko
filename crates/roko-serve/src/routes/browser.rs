@@ -22,7 +22,10 @@
 //! and the session cookie keeps its own stricter rule (`Origin` equal to
 //! `Host`, `middleware::check_cookie_same_origin`). Showcase mode does not
 //! install it: a public showcase checks its one public origin and a CSRF
-//! header itself (S11 §4.3).
+//! header itself (S11 §4.3). `/health` answers any name, since a platform's
+//! health check sends its own, but says which server answers only to a
+//! request the `Host` rule accepts ([`BrowserGuard::names_this_server`],
+//! bug-09d0f7): a rebinding page would read the project's path and PID.
 //!
 //! **The headers** (bug-d2f44b), on every answer serve gives:
 //! `X-Frame-Options: DENY` and `frame-ancestors 'none'`, since a page on
@@ -101,12 +104,8 @@ impl BrowserGuard {
     /// Why the guard refuses a request with `method`, `headers` and `uri`, or
     /// `None` when it may go on.
     fn refusal(&self, method: &Method, headers: &HeaderMap, uri: &Uri) -> Option<String> {
-        let host = match headers.get(HOST) {
-            Some(value) => match value.to_str() {
-                Ok(host) => Some(host),
-                Err(_) => return Some("the request's Host is not readable".to_string()),
-            },
-            None => uri.authority().map(Authority::as_str),
+        let Ok(host) = request_host(headers, uri) else {
+            return Some("the request's Host is not readable".to_string());
         };
         if let Some(host) = host
             && !self.host_allowed(host)
@@ -129,6 +128,13 @@ impl BrowserGuard {
             ));
         }
         None
+    }
+
+    /// Whether a request with `headers` and `uri` reached this server by one
+    /// of its names: the `Host` rule alone, which `/health` applies before it
+    /// says which server answers (bug-09d0f7).
+    pub(crate) fn names_this_server(&self, headers: &HeaderMap, uri: &Uri) -> bool {
+        request_host(headers, uri).is_ok_and(|host| host.is_none_or(|host| self.host_allowed(host)))
     }
 
     /// Whether `host`, a `Host` header, names this server.
@@ -163,6 +169,16 @@ impl BrowserGuard {
         };
         host.is_some_and(|host| authority.as_str().eq_ignore_ascii_case(host))
             || self.names.contains(&host_name(authority.host()))
+    }
+}
+
+/// The name a request reached the server by: its `Host`, else its URI's
+/// authority (an HTTP/2 request's); `None` when it gives neither, `Err` when
+/// its `Host` is not readable.
+fn request_host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Result<Option<&'a str>, ()> {
+    match headers.get(HOST) {
+        Some(value) => value.to_str().map(Some).map_err(drop),
+        None => Ok(uri.authority().map(Authority::as_str)),
     }
 }
 

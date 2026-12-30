@@ -219,7 +219,9 @@ is a page elsewhere (cross-site request forgery). Clients outside a browser send
 and use `serve.json`'s `127.0.0.1` address, so they pass; showcase mode checks its one public
 origin instead. Every answer carries `X-Frame-Options: DENY`, `nosniff`, `no-referrer` and a
 content security policy: a portal HTML document allows its own inline scripts by hash, the demo
-app's forbids framing only, and the rest load nothing (`docs/v3/26-HTTP-API.md` §5).
+app's forbids framing only, and the rest load nothing (`docs/v3/26-HTTP-API.md` §5). `GET /health`
+answers any name, but says which serve answers only to a request whose `Host` passes the guard's
+rule.
 
 A JWT (Privy) caller's role comes from the workspace's team membership file,
 `.roko/team/members.json`; a caller it does not list is a Viewer. The `/api/team*` routes

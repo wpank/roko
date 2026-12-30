@@ -292,7 +292,10 @@ session exchange at all, against two attacks that need no credential:
 A refusal is `403` with `{"code": "forbidden", "message": …}` saying which name or origin
 was refused, and serve logs it. A client outside a browser (the Hermes plugin, `roko login`,
 the CLI) sends no `Origin` and uses the `127.0.0.1` address in `serve.json`, so it passes.
-The probes, webhooks, share links and the portal's files answer any name.
+The probes, webhooks, share links and the portal's files answer any name. `GET /health` says
+which serve answers (`pid`, `workdir`, `instance_id`, `git_sha`, …; on a loopback bind only)
+only to a request whose `Host` passes the guard's rule, so a rebinding page gets the bare
+status.
 
 A serve reached by a name (a reverse proxy, a platform's domain, a machine name on a
 non-loopback bind) must list it, without a port:

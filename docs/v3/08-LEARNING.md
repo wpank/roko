@@ -1136,10 +1136,13 @@ which turned one on, was removed (backlog 4110).
 +-----------------------+     +-------------------------+     +------------------+
 ```
 
-**Status:** Not wired. The prompt builder can render a skills section
-(`RoleSystemPromptSpec::with_relevant_skills`), but no dispatch path supplies
-skills, so plan-run prompts carry none (checked at `7c556bc0a`). The
-`SkillLibrary` store the diagram starts from had no caller and was deleted on 2026-12-30 (find-2630b0).
+**Status:** Not wired. Nothing learns skills or matches them to a task. The
+`SkillLibrary` store the diagram starts from had no caller and was deleted on
+2026-12-30 (find-2630b0), and so was the system prompt's skills section, which
+no dispatch path ever handed a skill (find-f00e2a). What remains is manual: a
+plan task can name skills (`skills = [...]` in `tasks.toml`), and its prompt then
+carries the summary and prompt of each one a person wrote to
+`.roko/learn/skills.json` (`## Skills`, roko-cli `dispatch/prompt_builder.rs`).
 
 ### Loop 6: Cost -> Routing
 

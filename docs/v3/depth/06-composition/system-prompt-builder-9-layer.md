@@ -30,7 +30,7 @@ inference gateway to place KV-cache breakpoints for maximum prefix reuse.
 | 4 | Task Context | Task | Plan id, task id and description | What the agent should do right now |
 | 4b | Gate Feedback | Dynamic | Prior verification failures | Structured retry digest from failed attempts |
 | 5 | Tool Instructions | System | Tool definitions, MCP config | Available tools and how to use them |
-| 6 | Relevant Techniques | Task | Playbook rules, learned skills, tool hints | Learned techniques to prefer for this task |
+| 6 | Tool Hints | Task | Learned tool profiles | Tool sequences that work for this task type |
 | 7 | Anti-Patterns | Task | Failure history, anti-knowledge | What mistakes to avoid |
 | 8 | Affect Guidance | Dynamic | Daimon PAD state + temperament | Emotional/motivational modulation |
 
@@ -139,13 +139,13 @@ Available tools and how to use them:
 - MCP server configuration
 - Tool-specific instructions and restrictions
 
-### Layer 6: Relevant Techniques
+### Layer 6: Tool Hints
 
-Learned skills, playbook sequences, and tool usage hints:
-
-- Playbook rules matching the current task's file paths and crates
-- Skill library entries relevant to the task type
-- Tool usage hints from learned profiles (LEARN-12)
+Tool usage hints from learned profiles (LEARN-12), handed to the builder with
+`with_tool_hints`. A plan task's playbooks and knowledge entries reach its prompt
+through the domain context (Layer 3; roko-cli `dispatch/prompt_builder.rs`). The
+builder has no skills or playbooks layer: nothing ever handed it either, and it
+was deleted (find-f00e2a).
 
 ### Layer 7: Anti-Patterns
 
@@ -202,8 +202,6 @@ pub struct SystemPromptBuilder {
     task: Option<String>,
     gate_feedback: Vec<String>,
     tools: Option<String>,
-    relevant_skills: Vec<Skill>,
-    relevant_playbooks: Vec<Playbook>,
     tool_hints: Option<String>,
     anti_patterns: Vec<String>,
     affect_state: Option<PadState>,

@@ -16,7 +16,6 @@ crate doc in `src/lib.rs` maps every module by who uses it.
   `read_newest` and `read_since` read the last episodes from the log's end, not the whole log
 - `playbook` -- reusable step sequences written from verified attempts; `playbook_rules` -- the
   playbook `Rule` type (no store holds rules)
-- `skill_library` -- the `Skill` type prompts can render, and `evolve_skills` (no store holds skills)
 - `cascade_router` -- cost/quality model cascade with tier routing
 - `model_router` -- the LinUCB contextual bandit the cascade router wraps
 - `bandits` -- the elastic weight consolidation regularizer LinUCB's arms carry
@@ -75,4 +74,5 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
 | `c-factor.jsonl` | `roko knowledge dream run`, `roko bench` (`refresh_cfactor_snapshot`); `roko status --cfactor` only reads it, and shows a snapshot it computes and does not record (`compute_cfactor_snapshot`) | a snapshot appended on request |
-| `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
+| `skills.json` | none: a person writes it, and a plan task that names skills (`skills = [...]`) gets their summaries in its prompt (roko-cli `dispatch/prompt_builder.rs`) | nothing learns skills (find-2630b0, find-f00e2a) |
+| `latency-stats.json` | none: `roko config providers health`, `roko config models route --explain` and the dashboard read it | learned state that no Graph-path learner writes |

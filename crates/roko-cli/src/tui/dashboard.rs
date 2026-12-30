@@ -25,8 +25,6 @@ pub use roko_learn::cfactor::{CFactor, CFactorComponents};
 use roko_learn::efficiency::AgentEfficiencyEvent;
 use roko_learn::episode_logger::Episode;
 use roko_learn::prompt_experiment::ExperimentStore;
-#[cfg(test)]
-use roko_learn::skill_library::Skill;
 
 use super::cursors::{EpisodeCursor, SignalCursor};
 use super::display_utils::truncate as truncate_str;
@@ -65,7 +63,6 @@ pub(super) const EFFICIENCY_FILE: &str = "efficiency.jsonl";
 pub(super) const EXPERIMENTS_FILE: &str = "experiments.json";
 pub(super) const GATE_THRESHOLDS_FILE: &str = "gate-thresholds.json";
 pub(super) const CASCADE_ROUTER_FILE: &str = "cascade-router.json";
-pub(super) const SKILLS_FILE: &str = "skills.json";
 pub(super) const PROVIDER_HEALTH_FILE: &str = "provider-health.json";
 pub(super) const LATENCY_STATS_FILE: &str = "latency-stats.json";
 pub(super) const NEURO_DIR: &str = ".roko/neuro";
@@ -2502,10 +2499,6 @@ mod tests {
         });
         write_json(&learn_dir.join(EXPERIMENTS_FILE), &experiment_store);
 
-        let mut skill = Skill::new("route_fix", "Route a fix", "template");
-        skill.first_seen = Some(Utc::now());
-        write_json(&learn_dir.join(SKILLS_FILE), &vec![skill]);
-
         let provider_health = serde_json::json!({
             "providers": {
                 "anthropic": {
@@ -2535,7 +2528,8 @@ mod tests {
         assert!(rendered.contains("CascadeRouter"));
         assert!(rendered.contains("GateThresholds"));
         assert!(rendered.contains("Experiments"));
-        assert!(rendered.contains("SkillLibrary"));
+        // No store holds skills, so the status names no skill library.
+        assert!(!rendered.contains("SkillLibrary"));
         assert!(rendered.contains("MetaPatterns"));
         assert!(!rendered.contains("PatternMiner"));
         assert!(rendered.contains("ProviderHealth"));

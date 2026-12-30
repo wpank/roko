@@ -2061,13 +2061,12 @@ mod tests {
 
     /// gap-eb82c9: episode readers learn from the settled learning label
     /// (S01 §4.1). An unverified success and a provider failure (label
-    /// `null`) teach the skill library and the hindsight relabeler nothing; a
-    /// labelled pass or failure teaches them; an episode written before
-    /// labels existed keeps `success`.
+    /// `null`) teach the hindsight relabeler nothing; a labelled pass or
+    /// failure teaches it; an episode written before labels existed keeps
+    /// `success`.
     #[test]
     fn episode_readers_use_the_learning_label() {
         use crate::hindsight::{AdjustmentKind, HindsightRelabeler};
-        use crate::skill_library::{SkillUpdate, evolve_skills};
 
         let episode = |id: &str, success: bool, label: Option<serde_json::Value>| {
             let mut episode = Episode::new("implementer", "T1");
@@ -2118,16 +2117,6 @@ mod tests {
         assert_eq!(
             learnable,
             ["passed=true", "gate-failed=false", "legacy=true"]
-        );
-
-        // Skill library: an unverified success is no skill, and a provider
-        // failure is no anti-pattern; a pass is a skill.
-        let skills = evolve_skills(&[unverified.clone(), provider_failure], &[]);
-        assert!(skills.is_empty(), "{skills:?}");
-        let skills = evolve_skills(&[passed.clone()], &[]);
-        assert!(
-            matches!(skills.as_slice(), [SkillUpdate::Add { .. }]),
-            "{skills:?}"
         );
 
         // Hindsight: a later gate failure on the same files relabels a

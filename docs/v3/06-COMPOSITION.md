@@ -102,7 +102,7 @@ targets a different cache-stability tier:
 | 4 | Task Context | Task | Task TOML, brief, gate errors | What the agent should do now |
 | 4b | Gate Feedback | Dynamic | Prior verification failures | Retry-specific error digest |
 | 5 | Tool Instructions | System | Tool definitions, MCP config | Available tools and usage |
-| 6 | Relevant Techniques | Task | Playbooks, skills, tool hints | Learned techniques to prefer |
+| 6 | Tool Hints | Task | Learned tool profiles | Tool sequences that work for this task type |
 | 7 | Anti-Patterns | Task | Failure history | What NOT to do |
 | 8 | Affect Guidance | Dynamic | Daimon PAD state | Emotional/motivational modulation |
 
@@ -121,7 +121,7 @@ KV-cache breakpoints for maximum prefix reuse:
 
 <!-- roko:layer:task -->
 {Layer 4: Task Context}
-{Layer 6: Relevant Techniques}
+{Layer 6: Tool Hints}
 {Layer 7: Anti-Patterns}
 
 <!-- roko:layer:dynamic -->
@@ -180,7 +180,7 @@ The 10-layer architecture after the upgrade:
 | 4 | Task Context | Task | Implemented |
 | 4b | Gate Feedback | Dynamic | Implemented |
 | 5 | Tool Instructions | System | Implemented |
-| 6 | Relevant Techniques | Task | Implemented |
+| 6 | Tool Hints | Task | Implemented |
 | 7 | Anti-Patterns | Task | Implemented |
 | 8 | Affect Guidance | Dynamic | Implemented |
 
@@ -205,7 +205,7 @@ block-beta
   block:task["TASK CACHE TIER (changes per task)"]
     columns 3
     L4["Layer 4\nTask Context\n\nTask TOML, brief.\nGate errors, directives."]
-    L6["Layer 6\nRelevant Techniques\n\nPlaybooks, skills.\nTool hints from learning."]
+    L6["Layer 6\nTool Hints\n\nTool usage hints\nfrom learned profiles."]
     L7["Layer 7\nAnti-Patterns\n\nFailure history.\nWhat NOT to do."]
   end
 
@@ -240,8 +240,6 @@ pub struct SystemPromptBuilder {
     task: Option<String>,
     gate_feedback: Vec<String>,
     tools: Option<String>,
-    relevant_skills: Vec<Skill>,
-    relevant_playbooks: Vec<Playbook>,
     tool_hints: Option<String>,
     anti_patterns: Vec<String>,
     affect_state: Option<PadState>,
@@ -409,7 +407,7 @@ Each layer has a default budget share, adjustable by role:
 | 3c. Pheromone Signals | 3% | 3% | 5% | 2% |
 | 4. Task Context | 28% | 33% | 23% | 23% |
 | 5. Tool Instructions | 12% | 12% | 12% | 12% |
-| 6. Relevant Techniques | 5% | 3% | 7% | 5% |
+| 6. Tool Hints | 5% | 3% | 7% | 5% |
 | 7. Anti-Patterns | 7% | 4% | 10% | 7% |
 | 8. Affect Guidance | 2% | 2% | 2% | 2% |
 | *Reserve* | 10% | 3% | 8% | 20% |

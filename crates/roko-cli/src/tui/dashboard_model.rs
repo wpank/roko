@@ -22,14 +22,13 @@ use roko_learn::episode_logger::{Episode, EpisodeLogger};
 use roko_learn::pattern_discovery::CrossEpisodeConsolidator;
 use roko_learn::prompt_experiment::ExperimentStore;
 use roko_learn::provider_health::{CircuitState, ProviderHealth};
-use roko_learn::skill_library::Skill;
 use roko_learn::telemetry::report::RunRecords;
 use roko_learn::telemetry::{AttemptOutcome, AttemptVerdictRecord};
 
 use super::dashboard::{
     CASCADE_ROUTER_FILE, EFFICIENCY_FILE, EXPERIMENTS_FILE, FileStamp, GATE_THRESHOLDS_FILE,
     KNOWLEDGE_CONFIRMATIONS_FILE, KNOWLEDGE_FILE, LATENCY_STATS_FILE, LEARN_DIR, NEURO_DIR,
-    PROVIDER_HEALTH_FILE, SKILLS_FILE, bounded_by_gates, build_agent_activity_snapshot,
+    PROVIDER_HEALTH_FILE, bounded_by_gates, build_agent_activity_snapshot,
     build_gate_results_page_data, file_stamp, format_duration_ms, format_elapsed_ms,
     load_efficiency_trend, load_gate_signal_summaries, load_recent_signals, now_ms,
     resolve_episodes_path, workspace_gates_config,
@@ -73,10 +72,6 @@ pub struct TuiDashboardModel {
     experiments_stamp: FileStamp,
     /// Last observed gate-thresholds file metadata.
     adaptive_thresholds_stamp: FileStamp,
-    /// Persisted skill-library snapshot from `.roko/learn/skills.json`.
-    skills: Vec<Skill>,
-    /// Last observed skills file metadata.
-    skills_stamp: FileStamp,
     /// Optional persisted provider-health snapshot from `.roko/learn/provider-health.json`.
     provider_health: Option<ProviderHealthRegistrySnapshotData>,
     /// Last observed provider-health file metadata.
@@ -137,8 +132,6 @@ pub(super) struct LearningArtifactsSnapshot {
     cascade_stamp: FileStamp,
     experiments_stamp: FileStamp,
     gate_thresholds_stamp: FileStamp,
-    skills: Vec<Skill>,
-    skills_stamp: FileStamp,
     provider_health: Option<ProviderHealthRegistrySnapshotData>,
     provider_health_stamp: FileStamp,
     latency_stats: Option<LatencyStatsData>,
@@ -194,15 +187,12 @@ impl TuiDashboardModel {
         let cascade_path = learn_dir.join(CASCADE_ROUTER_FILE);
         let experiments_path = learn_dir.join(EXPERIMENTS_FILE);
         let thresholds_path = learn_dir.join(GATE_THRESHOLDS_FILE);
-        let skills_path = learn_dir.join(SKILLS_FILE);
         let provider_health_path = learn_dir.join(PROVIDER_HEALTH_FILE);
         let cascade_snapshot = load_json_opt::<CascadeSnapshotData>(&cascade_path);
         let learning_artifacts = LearningArtifactsSnapshot {
             cascade_stamp: file_stamp(&cascade_path),
             experiments_stamp: file_stamp(&experiments_path),
             gate_thresholds_stamp: file_stamp(&thresholds_path),
-            skills: load_json_opt::<Vec<Skill>>(&skills_path).unwrap_or_default(),
-            skills_stamp: file_stamp(&skills_path),
             provider_health: load_json_opt::<ProviderHealthRegistrySnapshotData>(
                 &provider_health_path,
             ),
@@ -329,8 +319,6 @@ impl TuiDashboardModel {
             cascade_snapshot_stamp: learning_artifacts.cascade_stamp,
             experiments_stamp: learning_artifacts.experiments_stamp,
             adaptive_thresholds_stamp: learning_artifacts.gate_thresholds_stamp,
-            skills: learning_artifacts.skills,
-            skills_stamp: learning_artifacts.skills_stamp,
             provider_health: learning_artifacts.provider_health,
             provider_health_stamp: learning_artifacts.provider_health_stamp,
             latency_stats: learning_artifacts.latency_stats,
@@ -805,19 +793,6 @@ impl TuiDashboardModel {
                         "active"
                     } else {
                         "idle"
-                    }
-                ),
-            },
-            LearningSubsystemRow {
-                subsystem: "SkillLibrary",
-                updates: format!("{} skills", self.skills.len()),
-                last: learning_skills_last_updated(&self.skills, self.skills_stamp),
-                health: format!(
-                    "● {}",
-                    if self.skills.is_empty() {
-                        "empty"
-                    } else {
-                        "growing"
                     }
                 ),
             },
@@ -1527,14 +1502,6 @@ fn cascade_stage_label(stage: CascadeStage) -> &'static str {
         CascadeStage::Confidence => "Confidence",
         CascadeStage::Ucb => "UCB",
     }
-}
-
-fn learning_skills_last_updated(skills: &[Skill], stamp: FileStamp) -> String {
-    let latest = skills
-        .iter()
-        .filter_map(|skill| skill.last_matched.or(skill.first_seen))
-        .max();
-    format_relative_timestamp(latest.or_else(|| stamp.modified.map(DateTime::<Utc>::from)))
 }
 
 fn learning_patterns_last_updated(episodes: &[Episode]) -> String {

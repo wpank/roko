@@ -693,7 +693,7 @@ Roko gets better over time through several interconnected feedback mechanisms:
 
 - **Playbook promotion**: when the same approach succeeds repeatedly for a task shape,
   it is promoted to a "when/then" playbook. Playbooks are injected into future prompts
-  (Layer 6 of the system prompt).
+  (the domain context, Layer 3 of the system prompt).
 
 - **Knowledge tier progression**: Transient knowledge that gets confirmed by gate
   results and accumulates enough evidence is promoted to Working, then Reference.

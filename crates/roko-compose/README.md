@@ -16,8 +16,8 @@ dev-dependencies. Three surfaces build their system prompts here, through one co
   (`crates/roko-cli/src/chat_session.rs`).
 
 roko-serve's dispatch (`crates/roko-serve/src/dispatch.rs`) uses `SystemPromptBuilder` directly. The default build
-uses roko-learn's playbooks, skills and section-effectiveness registry and roko-neuro's context chunks; roko-agent,
-roko-daimon and roko-dreams serve the parked cross-cut functors.
+uses roko-learn's section-effectiveness registry and roko-neuro's context chunks; roko-agent, roko-daimon and
+roko-dreams serve the parked cross-cut functors.
 
 ## Main types and functions
 
@@ -27,7 +27,7 @@ roko-daimon and roko-dreams serve the parked cross-cut functors.
   manifest (`builtin_role_profile_for`, `builtin_role_policy_from_manifest`).
 - `SystemPromptBuilder` (`src/system_prompt_builder.rs`): builds the prompt layer by layer, each layer in a cache
   tier: role identity, conventions and tool instructions (system); domain context and active signals (session);
-  task context, techniques and anti-patterns (task); gate feedback and affect guidance (dynamic). `build` emits the
+  task context, tool hints and anti-patterns (task); gate feedback and affect guidance (dynamic). `build` emits the
   layers in tier order and normalizes whitespace (`normalize_for_caching`).
 - `role_identity_for`, `surface_identity_for`, `PromptSurface` (`src/role_identity.rs`): the identity text that
   opens every system prompt: the plan roles' identities (a role without one gets a one-line identity naming it),

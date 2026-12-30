@@ -1631,13 +1631,18 @@ roko learn experiments report <name> [--workdir <path>]
 
 ### `roko learn efficiency`
 
-Show efficiency metrics from `.roko/learn/efficiency.jsonl`.
+Show efficiency metrics from `.roko/learn/efficiency.jsonl`: how many events, over what span, the latest, and how
+many tie to a task.
 
 ```
 roko learn efficiency [--workdir <path>] [--limit <n>] [--tail <n>]
-                      [--since <timestamp>] [--model <slug>]
-                      [--plan <id>] [--task <id>]
+                      [--since <date|time>] [--plan <id>] [--task <id>]
 ```
+
+`--since` (a `YYYY-MM-DD` date, read as midnight UTC, or an RFC 3339 time), `--plan` and `--task` (a part of the
+id) keep only the matching events, and every figure, as text and as `--json`, is of those; the view's first line
+says how many of the log's events it covers, and why (`3 of 220 events (plan p5, the last 3)`). `--limit` or
+`--tail` then keeps the first or the last N of them and lists each one; `--json` lists them as `latest`.
 
 ### `roko learn episodes`
 
@@ -1645,9 +1650,12 @@ Show episode summary from `.roko/episodes.jsonl`.
 
 ```
 roko learn episodes [--workdir <path>] [--limit <n>] [--tail <n>]
-                    [--since <timestamp>] [--model <slug>]
-                    [--plan <id>] [--task <id>] [--status pass|fail]
+                    [--since <date|time>] [--plan <id>] [--task <id>]
+                    [--status pass|fail]
 ```
+
+The filters work as `roko learn efficiency`'s do, and `--status` keeps the episodes that passed or failed. The
+reuse rates are then over the latest of the matching episodes; the hindsight corrections are the log's.
 
 ### `roko learn reflexes`
 

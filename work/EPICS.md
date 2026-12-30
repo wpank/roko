@@ -42,7 +42,7 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 
 ## [spec-1e1b45](items/spec-1e1b45-epic-tracker-tooling-for-parallel-work.md) tracker tooling for parallel work
 
-- **7/8 closed** · goal `tooling` · severity p1
+- **10/11 closed** · goal `tooling` · severity p1
 - open by lane: tracker 1
 - next: [gap-d6fd3c](items/gap-d6fd3c-install-the-work-skills-at-user-level.md) Install the work skills at user level so sessions in worktrees get them
 
@@ -105,9 +105,9 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | bench | 125 | 168 | 43 (43) |
 | docs | 65 | 69 | 4 (4) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 1030 | 1171 | 141 (139) |
+| none | 1060 | 1211 | 151 (142) |
 | paper | 79 | 87 | 8 (8) |
-| rust-cold | 322 | 375 | 53 (53) |
-| rust-hot | 370 | 392 | 22 (22) |
+| rust-cold | 335 | 394 | 59 (59) |
+| rust-hot | 372 | 394 | 22 (22) |
 | tests | 1 | 1 | 0 (0) |
-| tracker | 27 | 30 | 3 (3) |
+| tracker | 33 | 35 | 2 (2) |

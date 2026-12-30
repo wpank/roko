@@ -496,13 +496,6 @@ mod tests {
     /// nearest line that opens a block.
     #[test]
     fn no_failure_exit_is_reported_only_to_tracing() {
-        // Sites that other round-4 branches change (CLI-02's `plan status`
-        // without a run, CLI-06's `show --follow`): delete an entry once it
-        // matches nothing.
-        const CHANGED_ELSEWHERE: &[(&str, &str)] = &[
-            ("plan.rs", "no status file found"),
-            ("show.rs", "SSE stream error"),
-        ];
         const EXITS: &[&str] = &[
             "Ok(EXIT_FAILURE)",
             "Ok(EXIT_SYSTEM_ERROR)",
@@ -551,10 +544,7 @@ mod tests {
                 let prints = branch
                     .iter()
                     .any(|line| PRINTS.iter().any(|print| line.contains(print)));
-                let elsewhere = CHANGED_ELSEWHERE.iter().any(|(file, mark)| {
-                    name == *file && branch.iter().any(|line| line.contains(mark))
-                });
-                if logs && !prints && !elsewhere {
+                if logs && !prints {
                     silent.push(format!("src/commands/{name}:{}", index + 1));
                 }
             }

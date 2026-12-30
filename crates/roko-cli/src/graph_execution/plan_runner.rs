@@ -1193,7 +1193,7 @@ async fn run_graph_plan_body(
             state_hub,
             worktree_mode,
             worktree_per_task,
-            resume_plan: resume_plan.as_deref(),
+            fresh: checkpoint.fresh(),
             rich_topology,
             quiet,
             json,
@@ -1202,7 +1202,7 @@ async fn run_graph_plan_body(
         &mut setup,
     )
     .await?;
-    let mut plan_set = plan_set_driver::drive(
+    let driven = plan_set_driver::drive(
         plan_set_driver::DriveInputs {
             workdir,
             run_id: &run_id,
@@ -1220,25 +1220,46 @@ async fn run_graph_plan_body(
         &setup,
         &mut services,
     )
-    .await?;
+    .await;
     // A conductor `Fail` stopped the run: it fails, naming the watcher. A
     // run that ends with an error delivered nothing, so its knowledge batch
     // is rolled back now, with the error as the reason (bug-2ad4fa).
-    let conductor_failure = services
-        .conductor_stop
-        .lock()
-        .take()
-        .map(|stop| anyhow!("{stop}"));
-    if let Some(error) = conductor_failure.or(plan_set.first_error.take()) {
-        super::learning_commit::settle_errored_run_knowledge(
-            workdir,
-            &services.roko_config,
-            services.knowledge_batch.as_deref(),
-            &error,
-            Some(&services.state_hub),
-        );
-        return Err(error);
-    }
+    let settled = driven.and_then(|mut plan_set| {
+        let conductor_failure = services
+            .conductor_stop
+            .lock()
+            .take()
+            .map(|stop| anyhow!("{stop}"));
+        match conductor_failure.or(plan_set.first_error.take()) {
+            Some(error) => {
+                super::learning_commit::settle_errored_run_knowledge(
+                    workdir,
+                    &services.roko_config,
+                    services.knowledge_batch.as_deref(),
+                    &error,
+                    Some(&services.state_hub),
+                );
+                Err(error)
+            }
+            None => Ok(plan_set),
+        }
+    });
+    let plan_set = match settled {
+        Ok(plan_set) => plan_set,
+        Err(error) => {
+            // A run that fails before its close removes the batch branch it
+            // made when it left no work there, as its close would
+            // (bug-f6d1a3).
+            super::run_close::discard_unused_batch(
+                services.batch.as_ref(),
+                &setup.plans,
+                &services.graph_task_dispatcher,
+                &services.graph_tui_bridge,
+            )
+            .await;
+            return Err(error);
+        }
+    };
     Ok(super::run_close::close_run(
         super::run_close::CloseInputs {
             workdir,
@@ -2251,8 +2272,17 @@ async fn run_admitted_plan(
 /// Repair what a crashed run left behind before the first dispatch
 /// (gap-4ec59f): an unowned repository mutation lock file, stale
 /// `index.lock` files and `git worktree` metadata whose checkout is gone.
-/// A repair that fails is logged, and the run goes on without it.
-async fn repair_worktree_state(worktrees: &crate::orchestrator::worktree::WorktreeManager) {
+/// Then remove the attempt checkouts a later run set aside that nothing
+/// touched for `max_age`, `[resources] worktree_max_age_secs` (bug-f6d1a3;
+/// `0` keeps them): clean ones of a run other than `run_id` and the runs
+/// the current checkpoints name, each with its branch unless the branch
+/// holds work no other branch has, which is kept and said. A repair that
+/// fails is logged, and the run goes on without it.
+async fn repair_worktree_state(
+    worktrees: &crate::orchestrator::worktree::WorktreeManager,
+    max_age: Duration,
+    run_id: &str,
+) {
     let manager = worktrees.clone();
     let cleared = tokio::task::spawn_blocking(move || {
         if let Err(error) = manager.clear_stuck_mutation_lock() {
@@ -2276,6 +2306,29 @@ async fn repair_worktree_state(worktrees: &crate::orchestrator::worktree::Worktr
     match worktrees.prune().await {
         Ok(_) => tracing::debug!("pruned git worktree metadata whose checkout is gone"),
         Err(error) => tracing::warn!(%error, "could not prune stale git worktree metadata"),
+    }
+    if max_age.is_zero() {
+        return;
+    }
+    for checkout in worktrees.remove_set_aside_checkouts(max_age, run_id).await {
+        let path = checkout.path.display();
+        match (&checkout.kept, &checkout.branch) {
+            (Some(reason), _) => {
+                tracing::debug!(%path, %reason, "kept a set-aside attempt checkout");
+            }
+            (None, Some(branch)) if checkout.branch_kept => tracing::warn!(
+                %path,
+                %branch,
+                "removed a set-aside attempt checkout nothing used for [resources] \
+                 worktree_max_age_secs; kept its branch, which holds work no other branch has"
+            ),
+            (None, _) => tracing::info!(
+                %path,
+                branch = checkout.branch.as_deref().unwrap_or("none"),
+                "removed a set-aside attempt checkout, and its branch, which nothing used for \
+                 [resources] worktree_max_age_secs"
+            ),
+        }
     }
 }
 
@@ -2766,6 +2819,12 @@ async fn run_one_plan(
         crate::spec_gate::record_plan(ctx.spec_gate, &tasks_path, ctx.workdir, &run_dir, &run_id)
     {
         ctx.graph_tui_bridge.log_event("spec.gate", &event);
+    }
+    // The plan's checkpoint names the run's batch before any of the plan's
+    // work, so a run that dies before the plan's end resumes on that batch
+    // rather than a new one (bug-f6d1a3).
+    if let Some(batch) = ctx.batch {
+        checkpoint.record_batch(batch.plan_record(&plan.id))?;
     }
     // A resumed run's attempts continue from the plan branch its earlier
     // process accepted work onto, and re-attach the checkouts it kept
@@ -3506,6 +3565,26 @@ fn red_on_base_work(
     )
 }
 
+/// Commit `step`, a state plan `plan_id`'s delivery reached, to its
+/// checkpoint before the delivery goes on (bug-f6d1a3). A step that cannot be
+/// committed is logged: the delivery goes on, and a run that died before its
+/// end would resume the delivery from an earlier step, on the same batch.
+fn record_delivery_step(
+    checkpoint: &mut crate::graph_checkpoint::PreparedGraphCheckpoint,
+    plan_id: &str,
+    step: &roko_graph::delivery::CompletionDeliveryReceiptV1,
+) {
+    if let Err(error) = checkpoint.record_delivery_step(step) {
+        tracing::warn!(
+            %plan_id,
+            state = ?step.state,
+            %error,
+            "the delivery's step is not in the plan's checkpoint; a resume after a crash would \
+             repeat it"
+        );
+    }
+}
+
 /// Deliver `plan`, whose tasks all passed, into the run's batch branch
 /// (spec-f830c4): merge its verified plan-branch tip with the batch's tip, run
 /// the regression check on the merge, move the batch to the merge only once
@@ -3562,8 +3641,11 @@ async fn deliver_plan_to_batch(
     .with_events(delivery_events(graph_tui_bridge));
     let request = batch.recheck_request(&plan.id, verified, handbacks);
     let delivery_id = request.delivery_id.clone();
+    let recorded = checkpoint.recorded_delivery();
     let receipt = match batch
-        .deliver(&service, request, checkpoint.recorded_delivery())
+        .deliver(service, request, recorded, |step| {
+            record_delivery_step(checkpoint, &plan.id, step);
+        })
         .await
     {
         Ok(receipt) => receipt,
@@ -3803,8 +3885,11 @@ async fn deliver_partial_to_batch(
     )
     .with_events(delivery_events(ctx.graph_tui_bridge));
     let request = batch.partial_request(&plan.id, verified);
+    let recorded = checkpoint.recorded_delivery();
     let mut receipt = match batch
-        .deliver(&service, request, checkpoint.recorded_delivery())
+        .deliver(service, request, recorded, |step| {
+            record_delivery_step(checkpoint, &plan.id, step);
+        })
         .await
     {
         Ok(receipt) => receipt,
@@ -4865,7 +4950,7 @@ mod tests {
             },
         );
 
-        repair_worktree_state(&manager).await;
+        repair_worktree_state(&manager, Duration::from_hours(24), "run-1").await;
 
         assert!(!lock.exists(), "the stale index.lock was cleared");
     }
@@ -9666,6 +9751,302 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
         assert_eq!(record["branch"], "roko/work/01-alpha", "{record}");
         let files = git_stdout(repo, &["ls-tree", "--name-only", "roko/work/01-alpha"]);
         assert!(files.contains("alpha.txt"), "{files}");
+    }
+
+    /// Where a run dies during its plan's delivery, as roko-recovery's kill
+    /// matrix names the points (bug-f6d1a3).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum DeliveryKill {
+        /// e: the whole-plan check runs in the regression checkout.
+        PlanCheck,
+        /// e': the batch branch moved to the checked merge, and the run has
+        /// not recorded it.
+        BatchMoved,
+    }
+
+    /// Wait until `path` exists, for at most a minute.
+    async fn file_appears(path: &Path) {
+        for _ in 0..1_200 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    /// The batch branches of the repository at `repo`, by short name.
+    fn batch_branches(repo: &Path) -> Vec<String> {
+        git_stdout(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/roko/work/",
+                "refs/heads/roko/batch/",
+            ],
+        )
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+
+    /// bug-f6d1a3: a run that dies during its plan's delivery, at e (the
+    /// plan's whole-plan check running) or at e' (its batch branch moved to
+    /// the checked merge, the move not yet recorded), resumes on the batch
+    /// branch it had and continues the delivery's receipt: the resume
+    /// leaves exactly one batch branch, holding the work, and at e' it runs
+    /// no second plan check. A resume used to start a new batch,
+    /// `roko/work/<slug>-2`, merge onto it and run the check again, leaving
+    /// the dead run's branch behind. The way back is `--resume-plan` at e, and
+    /// a plain run of the plan, which resumes its checkpoint too, at e'.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_delivery_continues_the_dead_runs_batch() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for kill in [DeliveryKill::PlanCheck, DeliveryKill::BatchMoved] {
+            let signals = tempfile::tempdir().expect("signals");
+            let [checks, reached, release] =
+                ["checks", "reached", "release"].map(|name| signals.path().join(name));
+            let hold = format!(
+                "i=0; while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); \
+                 done",
+                release = release.display()
+            );
+            // The plan check counts its runs; at e it holds there.
+            let check = match kill {
+                DeliveryKill::PlanCheck => format!(
+                    "echo ran >> '{checks}' && touch '{reached}' && {hold} && test -e '{release}'",
+                    checks = checks.display(),
+                    reached = reached.display(),
+                    release = release.display()
+                ),
+                DeliveryKill::BatchMoved => {
+                    format!("echo ran >> '{}'", checks.display())
+                }
+            };
+            let dir = repo_with_file_plans(&["alpha"], Some(&check));
+            let repo = dir.path();
+            let batch = "refs/heads/roko/work/01-alpha";
+            if kill == DeliveryKill::BatchMoved {
+                // At e' the batch moved and git holds roko in the move's
+                // committed hook: the move is done, roko has not heard.
+                let hook = repo.join(".git/hooks/reference-transaction");
+                std::fs::write(
+                    &hook,
+                    format!(
+                        "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n\
+                         while read -r old new ref; do\n\
+                         if [ \"$ref\" = {batch} ] && [ \"$old\" != {zero} ]; then\n\
+                         touch '{reached}'\n{hold}\nfi\ndone\nexit 0\n",
+                        zero = "0".repeat(40),
+                        reached = reached.display(),
+                    ),
+                )
+                .expect("hook");
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod hook");
+            }
+
+            let mut dead = Box::pin(run_graph_plan_in_run(
+                worktree_run_params(repo),
+                Some("run-dead".into()),
+            ));
+            tokio::select! {
+                ended = &mut dead => panic!("{kill:?}: the run ended before its kill: {ended:?}"),
+                () = file_appears(&reached) => {}
+            }
+            // The process dies here.
+            drop(dead);
+            std::fs::write(&release, "").expect("release what the dead run held");
+            let _ = std::fs::remove_file(repo.join(".git/hooks/reference-transaction"));
+            let before = std::fs::read_to_string(&checks).unwrap_or_default();
+            assert_eq!(before.lines().count(), 1, "{kill:?}: {before}");
+
+            let resume = match kill {
+                DeliveryKill::PlanCheck => GraphPlanRunParams {
+                    resume_plan: Some(repo.join(".roko/state/graph")),
+                    ..worktree_run_params(repo)
+                },
+                DeliveryKill::BatchMoved => worktree_run_params(repo),
+            };
+            let again = run_graph_plan_in_run(resume, Some("run-resume".into()))
+                .await
+                .expect("resume the plan");
+
+            assert_eq!(again, EXIT_SUCCESS, "{kill:?}");
+            assert_eq!(
+                batch_branches(repo),
+                ["roko/work/01-alpha"],
+                "{kill:?}: one batch branch"
+            );
+            let files = git_stdout(repo, &["ls-tree", "--name-only", batch]);
+            assert!(files.contains("alpha.txt"), "{kill:?}: {files}");
+            // The check the crash cut short runs again; a passed one does not.
+            let checked = std::fs::read_to_string(&checks).expect("checks");
+            let expected = match kill {
+                DeliveryKill::PlanCheck => 2,
+                DeliveryKill::BatchMoved => 1,
+            };
+            assert_eq!(checked.lines().count(), expected, "{kill:?}: {checked}");
+            let checkpoint: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(repo.join(".roko/state/graph/01-alpha/checkpoint.json"))
+                    .expect("checkpoint"),
+            )
+            .expect("checkpoint json");
+            let record = &checkpoint["extensions"]["roko.batch@1"]["value"];
+            assert_eq!(record["state"], "delivered", "{kill:?}: {record}");
+            assert_eq!(record["run_id"], "run-dead", "{kill:?}: {record}");
+            assert_eq!(record["branch"], "roko/work/01-alpha", "{kill:?}: {record}");
+        }
+    }
+
+    /// bug-f6d1a3: a run that fails before any dispatch, here because its
+    /// plan's checkpoint cannot be resumed (the plan changed), removes the
+    /// batch branch it made, and only that: a batch it continued, which an
+    /// earlier run made, stays where it was. It used to leave its own batch
+    /// branch behind, one per failed resume.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_run_removes_only_the_batch_branch_it_made() {
+        for continued in [false, true] {
+            let dir = repo_with_file_plans(&["alpha"], None);
+            let repo = dir.path();
+            let first = run_graph_plan_in_run(worktree_run_params(repo), Some("run-1".into()))
+                .await
+                .expect("run the plan");
+            assert_eq!(first, EXIT_SUCCESS);
+            let delivered = git_stdout(repo, &["rev-parse", "roko/work/01-alpha"]);
+            if !continued {
+                git_in(repo, &["branch", "-D", "roko/work/01-alpha"]);
+            }
+            // The plan changes, so its checkpoint no longer resumes.
+            let tasks = repo.join("plans/01-alpha/tasks.toml");
+            let changed = std::fs::read_to_string(&tasks)
+                .expect("tasks.toml")
+                .replace("Write alpha.txt.", "Write alpha.txt, again.");
+            std::fs::write(&tasks, changed).expect("change the plan");
+
+            let failed =
+                run_graph_plan_in_run(worktree_run_params(repo), Some("run-2".into())).await;
+
+            assert!(failed.is_err(), "continued {continued}: {failed:?}");
+            let expected: &[&str] = if continued {
+                &["roko/work/01-alpha"]
+            } else {
+                &[]
+            };
+            assert_eq!(batch_branches(repo), expected, "continued {continued}");
+            if continued {
+                assert_eq!(
+                    git_stdout(repo, &["rev-parse", "roko/work/01-alpha"]),
+                    delivered
+                );
+            }
+        }
+    }
+
+    /// bug-f6d1a3: a run removes the attempt checkouts a later run set aside
+    /// (`attempt-<id>-<run8>`) once nothing touched them for `[resources]
+    /// worktree_max_age_secs`, and only the clean ones of a run no current
+    /// checkpoint names. A set-aside branch goes with its checkout when
+    /// another branch holds its tip, and is kept when it holds work no other
+    /// branch has. Nothing removed them, and the key was read by nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_removes_the_old_clean_checkouts_set_aside_before_it() {
+        let dir = repo_with_file_plans(&["alpha"], None);
+        let repo = dir.path();
+        // A linked checkout's administrative directory, which its `.git`
+        // file names.
+        let admin_dir = |checkout: &Path| {
+            let link = std::fs::read_to_string(checkout.join(".git")).expect(".git file");
+            PathBuf::from(link.trim().strip_prefix("gitdir: ").expect("gitdir line"))
+        };
+        let id = |n: u8| format!("attempt-{}", format!("{n}").repeat(20));
+        let set_aside = |n: u8| {
+            let name = format!("{}-runold1", id(n));
+            let path = repo.join(".roko/worktrees").join(&name);
+            git_in(
+                repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "-b",
+                    &format!("roko/attempt/{name}"),
+                    &path.to_string_lossy(),
+                    "main",
+                ],
+            );
+            std::fs::write(admin_dir(&path).join("roko-run"), "run-old-1\n")
+                .expect("record the run");
+            (path, format!("roko/attempt/{name}"))
+        };
+        let (clean, clean_branch) = set_aside(1);
+        let (committed, committed_branch) = set_aside(2);
+        let (dirty, _) = set_aside(3);
+        let (young, _) = set_aside(4);
+        std::fs::write(committed.join("work.txt"), "work\n").expect("work");
+        git_in(&committed, &["add", "work.txt"]);
+        git_in(
+            &committed,
+            &["commit", "--quiet", "-m", "work no other branch has"],
+        );
+        std::fs::write(dirty.join("unsaved.txt"), "unsaved\n").expect("unsaved");
+        // Untouched for two days, past the default day.
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+        for path in [&clean, &committed, &dirty] {
+            let admin = admin_dir(path);
+            for touched in [
+                path.clone(),
+                admin.clone(),
+                admin.join("index"),
+                admin.join("HEAD"),
+            ] {
+                std::fs::File::open(&touched)
+                    .and_then(|file| file.set_modified(old))
+                    .unwrap_or_else(|error| panic!("age {}: {error}", touched.display()));
+            }
+        }
+
+        let exit_code = run_graph_plan_in_run(worktree_run_params(repo), Some("run-new".into()))
+            .await
+            .expect("run the plan");
+
+        assert_eq!(exit_code, EXIT_SUCCESS);
+        let branch_exists = |branch: &str| {
+            std::process::Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ])
+                .status()
+                .expect("git rev-parse")
+                .success()
+        };
+        assert!(!clean.exists(), "the old clean checkout was removed");
+        assert!(
+            !branch_exists(&clean_branch),
+            "its branch held nothing of its own"
+        );
+        assert!(
+            !committed.exists(),
+            "the old checkout with a commit was removed"
+        );
+        assert!(
+            branch_exists(&committed_branch),
+            "its branch holds work no other branch has"
+        );
+        assert!(
+            dirty.join("unsaved.txt").exists(),
+            "a checkout with changes stays"
+        );
+        assert!(young.exists(), "a checkout set aside lately stays");
     }
 
     /// bug-b7d9ad: what roko writes in the person's checkout during a run,

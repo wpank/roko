@@ -15,11 +15,15 @@
 //! (bug-700d7c).
 //!
 //! When `publish=false`, the `Published` state is skipped. Conflict, regression
-//! failure, and publication failure are terminal. The service writes the
-//! `roko.delivery@1` checkpoint extension before queue submission and after
-//! every state transition so resume can continue at the first unproved step.
-//! A delivery's start and the state it ended in are published on the run's
-//! hub ([`DeliveryEvents`]).
+//! failure, and publication failure are terminal. The service hands every
+//! state transition to its [`DeliveryJournal`] and waits until the journal's
+//! reader recorded it, the plan's checkpoint under `roko.delivery@1`, before
+//! it takes the next step (bug-f6d1a3). A run that dies mid-delivery so
+//! leaves the step it reached on record, and its resume continues at the
+//! first unproved step: a merge whose check never ended runs the check
+//! again, and a checked merge the target already moved to is not checked
+//! again. A delivery's start and the state it ended in are published on the
+//! run's hub ([`DeliveryEvents`]).
 //!
 //! The adapter never writes the execution terminal state or releases a workspace
 //! lease -- those are outer-controller concerns.
@@ -1211,6 +1215,66 @@ impl DeliveryEvents {
 }
 
 // ---------------------------------------------------------------------------
+// Delivery journal
+// ---------------------------------------------------------------------------
+
+/// Hands each state a delivery reaches to its reader, which makes it durable,
+/// and holds the delivery until the reader says it has (bug-f6d1a3): the
+/// `roko.delivery@1` contract of [`CompletionDeliveryService`]. A run that
+/// dies between two steps then has the first on record: a merge before its
+/// check runs, a passed check before the target moves. Without a reader
+/// ([`Self::default`]) it records nothing and holds nothing.
+#[derive(Clone, Debug, Default)]
+pub struct DeliveryJournal {
+    steps: Option<tokio::sync::mpsc::Sender<DeliveryStep>>,
+}
+
+/// One state a delivery reached, for its journal's reader to record.
+#[derive(Debug)]
+pub struct DeliveryStep {
+    receipt: CompletionDeliveryReceiptV1,
+    recorded: tokio::sync::oneshot::Sender<()>,
+}
+
+impl DeliveryStep {
+    /// The delivery's receipt in the state it reached.
+    #[must_use]
+    pub const fn receipt(&self) -> &CompletionDeliveryReceiptV1 {
+        &self.receipt
+    }
+
+    /// Say the step is on record, which lets its delivery go on.
+    pub fn recorded(self) {
+        let _ = self.recorded.send(());
+    }
+}
+
+impl DeliveryJournal {
+    /// A journal, and the receiver its steps reach.
+    #[must_use]
+    pub fn channel() -> (Self, tokio::sync::mpsc::Receiver<DeliveryStep>) {
+        let (steps, reader) = tokio::sync::mpsc::channel(1);
+        (Self { steps: Some(steps) }, reader)
+    }
+
+    /// Hand `receipt`'s state to the reader and wait until it is recorded;
+    /// at once without a reader, or when the reader is gone.
+    async fn record(&self, receipt: &CompletionDeliveryReceiptV1) {
+        let Some(steps) = &self.steps else {
+            return;
+        };
+        let (recorded, done) = tokio::sync::oneshot::channel();
+        let step = DeliveryStep {
+            receipt: receipt.clone(),
+            recorded,
+        };
+        if steps.send(step).await.is_ok() {
+            let _ = done.await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CliCompletionDeliveryService
 // ---------------------------------------------------------------------------
 
@@ -1221,22 +1285,23 @@ impl DeliveryEvents {
 /// - Enforces the fixed state transition order.
 /// - Uses `DeliveryReceiptStore` for in-memory receipt tracking with merge
 ///   serialization.
-/// - Writes the `roko.delivery@1` checkpoint extension on every transition
-///   (via a callback the outer controller supplies).
+/// - Hands every transition to its journal ([`Self::with_journal`]) and goes
+///   on once the journal's reader recorded it.
 /// - Publishes the delivery's start and end ([`Self::with_events`]).
 /// - Never writes the plan terminal state or releases workspace leases.
 ///
 /// # Resume semantics
 ///
-/// `reconcile` queries the receipt store for an existing delivery ID and
-/// returns its current receipt. If the delivery had been stored persistently
-/// (via checkpoint extensions) by the outer controller before a crash, the
-/// outer controller restores the store and calls `reconcile` to resume.
+/// `reconcile` continues a delivery the receipt store holds from the state
+/// its receipt reached. A resumed run puts the receipt its checkpoint
+/// recorded back in the store, and reconciles
+/// ([`super::batch::BatchIntegration::deliver`]).
 #[derive(Debug)]
 pub struct CliCompletionDeliveryService {
     store: DeliveryReceiptStore,
     backend: Arc<dyn DeliveryBackend>,
     events: DeliveryEvents,
+    journal: DeliveryJournal,
 }
 
 impl CliCompletionDeliveryService {
@@ -1253,6 +1318,7 @@ impl CliCompletionDeliveryService {
             store,
             backend,
             events: DeliveryEvents::none(),
+            journal: DeliveryJournal::default(),
         }
     }
 
@@ -1263,10 +1329,25 @@ impl CliCompletionDeliveryService {
         self
     }
 
+    /// Hand each state a delivery reaches to `journal`, and take the next
+    /// step only once its reader recorded it (bug-f6d1a3).
+    #[must_use]
+    pub fn with_journal(mut self, journal: DeliveryJournal) -> Self {
+        self.journal = journal;
+        self
+    }
+
     /// Return a reference to the underlying receipt store.
     #[must_use]
     pub fn store(&self) -> &DeliveryReceiptStore {
         &self.store
+    }
+
+    /// `receipt` reached a new state: the store has it, and the journal has
+    /// recorded it before the delivery takes its next step.
+    async fn took_step(&self, receipt: &CompletionDeliveryReceiptV1) {
+        self.store.update(receipt);
+        self.journal.record(receipt).await;
     }
 
     /// Drive the delivery state machine from its current state to terminal,
@@ -1322,7 +1403,7 @@ impl CliCompletionDeliveryService {
                     receipt
                         .advance(CompletionDeliveryState::Queued)
                         .map_err(DeliveryError::Transition)?;
-                    self.store.update(receipt);
+                    self.took_step(receipt).await;
                     debug!(
                         delivery_id = %receipt.request.delivery_id,
                         "delivery advanced to Queued"
@@ -1340,7 +1421,7 @@ impl CliCompletionDeliveryService {
                         self.store
                             .merge_slot()
                             .release(&receipt.request.delivery_id);
-                        self.store.update(receipt);
+                        self.took_step(receipt).await;
                         warn!(
                             delivery_id = %receipt.request.delivery_id,
                             error = %outcome.summary,
@@ -1364,7 +1445,7 @@ impl CliCompletionDeliveryService {
                     receipt
                         .advance(CompletionDeliveryState::Merged)
                         .map_err(DeliveryError::Transition)?;
-                    self.store.update(receipt);
+                    self.took_step(receipt).await;
                     info!(
                         delivery_id = %receipt.request.delivery_id,
                         merge_commit = ?receipt.merge_commit,
@@ -1420,7 +1501,7 @@ impl CliCompletionDeliveryService {
                         receipt
                             .advance(CompletionDeliveryState::Cancelled)
                             .map_err(DeliveryError::Transition)?;
-                        self.store.update(receipt);
+                        self.took_step(receipt).await;
                         warn!(
                             delivery_id = %receipt.request.delivery_id,
                             reason = %outcome.summary,
@@ -1438,7 +1519,7 @@ impl CliCompletionDeliveryService {
                         receipt
                             .advance(CompletionDeliveryState::RegressionFailed)
                             .map_err(DeliveryError::Transition)?;
-                        self.store.update(receipt);
+                        self.took_step(receipt).await;
                         warn!(
                             delivery_id = %receipt.request.delivery_id,
                             error = %outcome.summary,
@@ -1454,7 +1535,7 @@ impl CliCompletionDeliveryService {
                     receipt
                         .advance(CompletionDeliveryState::RegressionPassed)
                         .map_err(DeliveryError::Transition)?;
-                    self.store.update(receipt);
+                    self.took_step(receipt).await;
                     info!(
                         delivery_id = %receipt.request.delivery_id,
                         summary = %outcome.summary,
@@ -1487,7 +1568,7 @@ impl CliCompletionDeliveryService {
                         receipt
                             .advance(CompletionDeliveryState::Conflict)
                             .map_err(DeliveryError::Transition)?;
-                        self.store.update(receipt);
+                        self.took_step(receipt).await;
                         warn!(
                             delivery_id = %receipt.request.delivery_id,
                             error = %moved.summary,
@@ -1512,7 +1593,7 @@ impl CliCompletionDeliveryService {
                             receipt
                                 .advance(CompletionDeliveryState::TerminalFailed)
                                 .map_err(DeliveryError::Transition)?;
-                            self.store.update(receipt);
+                            self.took_step(receipt).await;
                             warn!(
                                 delivery_id = %receipt.request.delivery_id,
                                 error = %outcome.summary,
@@ -1528,7 +1609,7 @@ impl CliCompletionDeliveryService {
                         receipt
                             .advance(CompletionDeliveryState::Published)
                             .map_err(DeliveryError::Transition)?;
-                        self.store.update(receipt);
+                        self.took_step(receipt).await;
                         info!(
                             delivery_id = %receipt.request.delivery_id,
                             publication_ref = ?receipt.publication_ref,
@@ -1539,7 +1620,7 @@ impl CliCompletionDeliveryService {
                         receipt
                             .advance(CompletionDeliveryState::Delivered)
                             .map_err(DeliveryError::Transition)?;
-                        self.store.update(receipt);
+                        self.took_step(receipt).await;
                         info!(
                             delivery_id = %receipt.request.delivery_id,
                             "delivery completed (no publish)"
@@ -1552,7 +1633,7 @@ impl CliCompletionDeliveryService {
                     receipt
                         .advance(CompletionDeliveryState::Delivered)
                         .map_err(DeliveryError::Transition)?;
-                    self.store.update(receipt);
+                    self.took_step(receipt).await;
                     info!(
                         delivery_id = %receipt.request.delivery_id,
                         "delivery completed"

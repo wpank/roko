@@ -24,6 +24,9 @@
 //! - §15.7 Stale lock detection ([`WorktreeManager::clear_stale_locks`])
 //! - §15.8 Clean-only removal (via [`WorktreeManager::remove`])
 //! - §15.9 Prune stale git metadata ([`WorktreeManager::prune`])
+//! - The attempt checkouts a later run set aside are removed once nothing
+//!   touched them for `[resources] worktree_max_age_secs`, clean ones only
+//!   ([`WorktreeManager::remove_set_aside_checkouts`], bug-f6d1a3)
 
 mod acceptance;
 pub use acceptance::{ReviewDiff, attempt_review_diff};
@@ -32,7 +35,9 @@ pub use build_output::LeftOut;
 mod build_trees;
 pub use build_trees::{GivenBuildTree, give_build_trees, warm_build_dirs};
 mod cleanup;
-pub use cleanup::{LEFTOVER_CHECKOUT_MIN_AGE, LeftoverCheckout, clear_stale_index_lock};
+pub use cleanup::{
+    LEFTOVER_CHECKOUT_MIN_AGE, LeftoverCheckout, SetAsideCheckout, clear_stale_index_lock,
+};
 mod creation_journal;
 mod git_ops;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

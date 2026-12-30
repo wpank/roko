@@ -16,7 +16,7 @@ import type {
 } from '@/api/contracts';
 import { applyEvent, fromSnapshot, initialRunState, taskKey } from '@/lib/runState';
 import type { RunState } from '@/lib/runState';
-import { runSpentUsd } from '@/lib/runReadings';
+import { runClock, runSpentUsd } from '@/lib/runReadings';
 import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
 
 /** `events` folded onto `run`, one millisecond apart from `atMs`. */
@@ -721,6 +721,54 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       }),
     );
     expect(runSpentUsd(reloaded, 'hello')).toBe(0.21);
+  });
+});
+
+// gap-2cd0ec: TIME's carried part moves as SPENT's does. roko says how long a resumed run's earlier parts ran in the
+// same `budget_carried` as their spend, the server's snapshot keeps it (`carried_ms`), and a plan set that starts the
+// plan over drops it.
+describe('TIME: what a resume carried of its earlier parts’ run time (§4.8)', () => {
+  const carried: WireDashboardEvent = { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5, carried_ms: 60_000 };
+  const set: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] };
+  // TIME at 1 s after the plan started, counted from its start.
+  const timeOf = (run: RunState) => runClock(run, 'p', null, run.plans.p!.startedAtMs! + 1_000)?.ms;
+
+  it('takes it at once when the page knows the plan, and as the plan starts when it does not', () => {
+    expect(fold([PLAN_STARTED, carried]).plans.p!.carriedMs).toBe(60_000);
+    const said = fold([set, carried]);
+    expect(said.plans.p!.carriedMs).toBe(60_000);
+    expect(timeOf(fold([PLAN_STARTED], said))).toBe(61_000);
+    // A page that missed the plan set: the plan takes it as it starts.
+    const unknown = fold([carried]);
+    expect(unknown.carried).toEqual({ p: { usd: 1.5, ms: 60_000 } });
+    const started = fold([PLAN_STARTED], unknown);
+    expect(started.carried).toEqual({});
+    expect(timeOf(started)).toBe(61_000);
+    // A plan set announced after it starts the plan over, as the server's does.
+    expect(timeOf(fold([set, PLAN_STARTED], said))).toBe(1_000);
+  });
+
+  it('carries none into a fresh run after a resumed one', () => {
+    const run = fold([
+      set,
+      carried,
+      PLAN_STARTED,
+      { type: 'plan_completed', plan_id: 'p', success: true },
+      { type: 'run_completed', outcome: 'succeeded', duration_ms: 1_000 },
+      set,
+      PLAN_STARTED,
+    ]);
+    expect(run.plans.p!.carriedMs).toBeUndefined();
+    expect(timeOf(run)).toBe(1_000);
+  });
+
+  it('reads it from a snapshot, as the live fold counts it', () => {
+    const live = fold([set, carried, PLAN_STARTED]);
+    const reloaded = fromSnapshot(
+      snapshot({ plans: { p: planState('p', { carried_usd: 1.5, carried_ms: 60_000, started_at_ms: 1_002 }) } }),
+    );
+    expect(reloaded.plans.p!.carriedMs).toBe(60_000);
+    expect(timeOf(reloaded)).toBe(timeOf(live));
   });
 });
 

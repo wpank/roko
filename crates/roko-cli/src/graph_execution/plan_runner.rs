@@ -1017,9 +1017,14 @@ pub(crate) async fn run_graph_plan_observed(
         .as_ref()
         .expect("interrupt handle was just set")
         .clone();
-    let run_start = Instant::now();
+    // roko accepts the run now: TIME counts from here, the run's own
+    // `run_completed.duration_ms` and each run's part of it alike
+    // (bug-29f52f, gap-1ac9eb).
+    let part = Arc::new(super::run_manifest::RunPart::start(
+        completed_run_id.clone(),
+    ));
 
-    let result = run_graph_plan_body(params, run_id).await;
+    let result = run_graph_plan_body(params, run_id, &part).await;
 
     let outcome = match &result {
         // Its plans ran no check, and none failed (bug-db89d4).
@@ -1032,10 +1037,14 @@ pub(crate) async fn run_graph_plan_observed(
     // reports as the run's reason.
     let reason = (outcome == roko_serve::interrupted_runs::INTERRUPTED)
         .then(|| roko_serve::interrupted_runs::SERVE_STOPPED_REASON.to_string());
+    // Each run the process worked on records how its part ended, with the
+    // run time `run_completed` says, before anyone hears the run ended.
+    let duration_ms = part.elapsed_ms();
+    part.end(outcome, duration_ms);
     hub_sender.publish(roko_core::DashboardEvent::RunCompleted {
         run_id: Some(completed_run_id),
         outcome: outcome.to_string(),
-        duration_ms: run_start.elapsed().as_millis() as u64,
+        duration_ms,
         cleanup_degraded: false,
         surviving_agent_ids: vec![],
         surviving_agent_pids: vec![],
@@ -1133,6 +1142,7 @@ pub(crate) async fn attach_tool_observability(
 async fn run_graph_plan_body(
     params: GraphPlanRunParams,
     run_id: String,
+    part: &Arc<super::run_manifest::RunPart>,
 ) -> anyhow::Result<RunExit> {
     let GraphPlanRunParams {
         plans_dir,
@@ -1223,6 +1233,7 @@ async fn run_graph_plan_body(
             quiet,
             json,
             interrupt: &interrupt,
+            part,
         },
         &mut setup,
     )
@@ -1789,18 +1800,38 @@ fn plan_end_word(outcome: PlanOutcome, stopped_by: Option<PlanRunInterrupt>) -> 
     }
 }
 
-/// The `budget_carried` event of plan `plan_id`, which resumed with
-/// `carried_micro_usd` that earlier processes of its run spent, `settled`
-/// saying what of it the attempts a stopped process left were charged
-/// (bug-b7f6a8), under `budget`, its budget once it took that spend over.
+/// What earlier processes of a resumed plan's run spent and how long they
+/// ran.
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    /// Their spend, in millionths of one USD (bug-b7f6a8).
+    micro_usd: u64,
+    /// Their run time, in milliseconds (gap-2cd0ec).
+    ms: u64,
+}
+
+/// The `budget_carried` event of plan `plan_id`, which resumed with what
+/// earlier processes of its run spent and how long they ran (`carried`),
+/// `settled` saying what of the spend the attempts a stopped process left
+/// were charged (bug-b7f6a8), under `budget`, its budget once it took that
+/// spend over.
 fn budget_carried(
     plan_id: &str,
-    carried_micro_usd: u64,
+    carried: Carried,
     settled: Option<&crate::graph_checkpoint::SettledHolds>,
     budget: &crate::graph_task_dispatch::GraphPlanBudgetSnapshot,
 ) -> roko_core::DashboardEvent {
     use crate::graph_task_dispatch::micro_usd_to_usd;
-    let carried_usd = micro_usd_to_usd(carried_micro_usd);
+    let carried_usd = micro_usd_to_usd(carried.micro_usd);
+    // Whole seconds, rounded down, as TIME reads.
+    let ran = match carried.ms / 1_000 {
+        0 => String::new(),
+        secs if secs < 60 => format!(" in {secs}s"),
+        secs => format!(
+            " in {}",
+            crate::term_style::duration(Duration::from_secs(secs))
+        ),
+    };
     let settled_usd = settled.map_or(0.0, |settled| micro_usd_to_usd(settled.charged_micro_usd));
     let of_it = settled
         .filter(|settled| !settled.holds.is_empty())
@@ -1823,9 +1854,12 @@ fn budget_carried(
     roko_core::DashboardEvent::BudgetCarried {
         plan_id: plan_id.to_string(),
         carried_usd,
+        carried_ms: carried.ms,
         settled_usd,
         ceiling_usd: budget.ceiling_usd,
-        detail: format!("Resumed with ${carried_usd:.4} spent before the restart{of_it}; {left}"),
+        detail: format!(
+            "Resumed with ${carried_usd:.4} spent{ran} before the restart{of_it}; {left}"
+        ),
     }
 }
 
@@ -2841,9 +2875,10 @@ async fn run_one_plan(
     let _provenance = ctx.provenance_sinks.register(&run_id, provenance);
     // A new run's manifest, or one more invocation of a resumed run; the
     // run's attempt records carry the invocation's ordinal.
-    if let Some(inv) = ctx.run_manifests.open(&run_id, &plan.id) {
+    let opened = ctx.run_manifests.open(&run_id, &plan.id);
+    if let Some(opened) = opened {
         ctx.graph_task_dispatcher
-            .attach_run_invocation(&run_id, inv);
+            .attach_run_invocation(&run_id, opened.inv);
     }
     // The learning components the run's dispatcher has (S01 §5.8); a resume
     // rewrites them, since its build may differ.
@@ -2892,11 +2927,16 @@ async fn run_one_plan(
     let settled = checkpoint.settled_holds().cloned();
     ctx.graph_task_dispatcher
         .attach_plan_budget_checkpoint(&plan.id, checkpoint.take_cost_ledger())?;
-    if carried_micro_usd > 0 {
+    // And how long they ran, which the run's TIME counts (gap-2cd0ec).
+    let carried_ms = opened.map_or(0, |opened| opened.carried_ms);
+    if carried_micro_usd > 0 || carried_ms > 0 {
         let budget = ctx.graph_task_dispatcher.plan_budget_snapshot(&plan.id);
         ctx.graph_tui_bridge.publish_event(budget_carried(
             &plan.id,
-            carried_micro_usd,
+            Carried {
+                micro_usd: carried_micro_usd,
+                ms: carried_ms,
+            },
             settled.as_ref(),
             &budget,
         ));
@@ -6549,6 +6589,105 @@ max_retries = 0
         );
         let closed = resumed.closed.as_ref().expect("the resumed run closed");
         assert_eq!(closed.attempts_opened, 1);
+    }
+
+    /// gap-1ac9eb, bug-29f52f: each invocation of a run records when and
+    /// how its part ended, how long it ran and the index its events went
+    /// to. Phase 5.1's shape: the first part fails, and a resume, whose
+    /// events go under an id of its own, passes. A part's run time is its
+    /// own `run_completed.duration_ms`, so the parts add up to the run's
+    /// TIME, and the resume says, as it starts, the run time it carries.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_invocation_records_its_end_and_outcome() {
+        use roko_learn::telemetry::RunProvenanceManifest;
+
+        // T1's check passes once `gate.ok` exists.
+        let dir = tempfile::tempdir().expect("tempdir");
+        fake_provider_workspace(dir.path(), 0.0, "");
+        std::fs::write(dir.path().join("README.md"), "# run parts\n").expect("readme");
+        write_single_task_plan(dir.path(), "a", "a.txt", &[], Some("test -f gate.ok"));
+
+        let (exit_code, _, _) = run_plan_set(dir.path(), Some(1), None).await;
+        assert_eq!(exit_code, EXIT_FAILURE);
+        std::fs::write(dir.path().join("gate.ok"), "").expect("open the gate");
+        let (exit_code, _, hub) = run_plan_set(dir.path(), Some(1), None).await;
+        assert_eq!(exit_code, EXIT_SUCCESS);
+
+        let run_dirs: Vec<PathBuf> = std::fs::read_dir(dir.path().join(".roko/runs"))
+            .expect("read .roko/runs")
+            .map(|entry| entry.expect("run directory").path())
+            .collect();
+        assert_eq!(
+            run_dirs.len(),
+            1,
+            "the resume continues the run: {run_dirs:?}"
+        );
+        let manifest = RunProvenanceManifest::load(&run_dirs[0])
+            .expect("read the manifest")
+            .expect("the run wrote a manifest");
+        let parts = &manifest.invocations;
+        let ended: Vec<(u32, Option<&str>)> = parts
+            .iter()
+            .map(|part| (part.inv, part.outcome.as_deref()))
+            .collect();
+        assert_eq!(ended, [(1, Some("failed")), (2, Some("succeeded"))]);
+
+        // The first part ran under the run's own id; the resume under its own.
+        let index_ids: Vec<&str> = parts
+            .iter()
+            .map(|part| {
+                part.index_run_id
+                    .as_deref()
+                    .expect("each part names its index")
+            })
+            .collect();
+        assert_eq!(index_ids[0], manifest.run_id);
+        assert_ne!(index_ids[1], manifest.run_id);
+        // Each part's index ends with the `run_completed` whose run time the
+        // part records.
+        let events = RokoLayout::for_project(dir.path()).events_jsonl_path();
+        for (part, index_run_id) in parts.iter().zip(&index_ids) {
+            let index = roko_fs::run_index::run_index_path(&events, index_run_id)
+                .expect("the part's index path");
+            let text = std::fs::read_to_string(&index).expect("the part's index");
+            let completed = text
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|event| event["type"] == "run_completed")
+                .last()
+                .unwrap_or_else(|| panic!("no run_completed in {index_run_id}'s index"));
+            assert_eq!(
+                completed["duration_ms"].as_u64(),
+                part.duration_ms,
+                "{part:?}"
+            );
+            assert_eq!(completed["outcome"].as_str(), part.outcome.as_deref());
+            let started =
+                chrono::DateTime::parse_from_rfc3339(&part.started_at).expect("its start");
+            let ended_at = part.ended_at.as_deref().expect("its end");
+            let ended_at = chrono::DateTime::parse_from_rfc3339(ended_at).expect("its end");
+            assert_eq!(
+                u64::try_from((ended_at - started).num_milliseconds()).ok(),
+                part.duration_ms,
+                "{part:?}"
+            );
+        }
+        let first = parts[0].duration_ms.expect("the first part's run time");
+        let second = parts[1].duration_ms.expect("the resume's run time");
+        assert_eq!(manifest.run_time_ms(None), Some(first + second));
+
+        // The resume said the run time it carried as it started.
+        let carried: Vec<u64> = hub
+            .subscribe_events_from(0)
+            .replay
+            .into_iter()
+            .filter_map(|envelope| match envelope.payload {
+                roko_core::DashboardEvent::BudgetCarried { carried_ms, .. } => Some(carried_ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(carried, [first]);
     }
 
     /// gap-9aca5d, decision 2 of 2026-10-15: `[self_model] mode` defaults to

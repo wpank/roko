@@ -399,9 +399,10 @@ pub struct FinishedPlanCheck {
 /// the report's run state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunReadings {
-    /// From the run's start, when roko accepted it, to its end
-    /// (`run_completed.duration_ms`), or until now while it runs; `None`
-    /// when its event index does not say.
+    /// The sum of its parts' run times (a resume is a part), each from when
+    /// roko accepted it to its end (`run_completed.duration_ms`), the
+    /// running part's until now (bug-29f52f); `None` when neither its
+    /// manifest nor its latest part's event index says.
     pub time: Option<Duration>,
     /// What its calls have cost so far, as one commit of its checkpoint
     /// records it: its settled spend and what each try in flight spent on
@@ -729,9 +730,9 @@ fn recorded_open_tries(
     open
 }
 
-/// What a run's event index (`.roko/events-by-run/`) says of plan `plan_id`
-/// while and after it runs. Plan checks and the run's end are lifecycle
-/// events there, flushed as they happen.
+/// What the event index (`.roko/events-by-run/`) of a run's latest part
+/// says of plan `plan_id` while and after it runs. Plan checks and the
+/// part's end are lifecycle events there, flushed as they happen.
 #[derive(Debug, Default)]
 struct RunIndex {
     /// The plan check step started last, when no `plan_check_finished`
@@ -740,22 +741,24 @@ struct RunIndex {
     /// The plan check step finished last, when no step started after it
     /// (bug-80c642).
     plan_check_finished: Option<FinishedPlanCheck>,
-    /// When this process's part of the run started: its first event, after
-    /// the run's last `run_completed` when an earlier process ended (a
-    /// resume).
+    /// When the part started: its first event, after the index's last
+    /// `run_completed` when an earlier part wrote to the same index.
     started_ms: Option<i64>,
-    /// How long the run took, when it ended last: its `run_completed`'s
-    /// `duration_ms`, from the run's start, when roko accepted it.
+    /// How long the part took, when it ended: its `run_completed`'s
+    /// `duration_ms`, from when roko accepted it. The run's TIME when its
+    /// manifest records no part's run time ([`run_readings`]).
     duration_ms: Option<u64>,
 }
 
 impl RunIndex {
-    /// Read run `run_id`'s event index in `workdir` for plan `plan_id`. It
-    /// only reads; an index that cannot be read says nothing.
-    fn read(workdir: &Path, plan_id: &str, run_id: &str) -> Self {
+    /// Read the event index of `index_run_id` (a run's latest part's: the
+    /// run's own id, or the id a resume's events went under) in `workdir`
+    /// for plan `plan_id`. It only reads; an index that cannot be read says
+    /// nothing.
+    fn read(workdir: &Path, plan_id: &str, index_run_id: &str) -> Self {
         let mut index = Self::default();
         let log = RokoLayout::for_project(workdir).events_jsonl_path();
-        let Ok(path) = roko_fs::run_index::run_index_path(&log, run_id) else {
+        let Ok(path) = roko_fs::run_index::run_index_path(&log, index_run_id) else {
             return index;
         };
         let Ok(file) = roko_fs::run_index::open_existing_run_index(&path) else {
@@ -841,36 +844,40 @@ impl RunIndex {
     }
 }
 
-/// The run's readings by the rule every surface shares (gap-9bfb4e): TIME
-/// from the run's start, when roko accepted it, to its end
-/// (`run_completed.duration_ms`), or until now while it runs; SPENT, the
-/// run's settled spend and what its tries in flight have spent so far; its
-/// cap, from its manifest; and its checks.
+/// The run's readings by the rule every surface shares (gap-9bfb4e): TIME,
+/// the sum of its parts' run times, each from when roko accepted it to its
+/// end, the running part's until now (bug-29f52f); SPENT, the run's settled
+/// spend and what its tries in flight have spent so far; its cap, from its
+/// `manifest`; and its checks. A manifest that records no part's run time
+/// (one written before parts recorded it) leaves TIME to its latest part's
+/// event index: that part's time alone.
 fn run_readings(
     workdir: &Path,
     checkpoint: &CheckpointInspection,
+    manifest: Option<&roko_learn::telemetry::RunProvenanceManifest>,
     definition: Option<&PlanDefinition>,
     tasks: &[TaskDiagnosis],
     index: &RunIndex,
     running: bool,
 ) -> RunReadings {
-    let time = if running {
-        index.started_ms.map(|started| {
-            let now = Utc::now().timestamp_millis();
-            Duration::from_millis(u64::try_from(now.saturating_sub(started)).unwrap_or(0))
-        })
-    } else {
-        index.duration_ms.map(Duration::from_millis)
-    };
+    let now = Utc::now().timestamp_millis();
+    let time = manifest
+        .and_then(|manifest| manifest.run_time_ms(running.then_some(now)))
+        .map(Duration::from_millis)
+        .or_else(|| {
+            if running {
+                index.started_ms.map(|started| {
+                    Duration::from_millis(u64::try_from(now.saturating_sub(started)).unwrap_or(0))
+                })
+            } else {
+                index.duration_ms.map(Duration::from_millis)
+            }
+        });
     // Both parts come from one commit of the checkpoint, which settles a
     // try's spend as its agent's call ends, before its checks run and its
     // verdict closes it: each call counts once, settled or not (bug-80c642).
     let spent_usd = checkpoint.spent_usd();
-    let run_dir = RokoLayout::for_project(workdir).run_dir(&checkpoint.manifest.run_id);
-    let cap_usd = roko_learn::telemetry::RunProvenanceManifest::load(&run_dir)
-        .ok()
-        .flatten()
-        .and_then(|manifest| run_cap_usd(&manifest, &checkpoint.manifest.plan_id));
+    let cap_usd = manifest.and_then(|manifest| run_cap_usd(manifest, &checkpoint.manifest.plan_id));
     let (checks_passed, checks_total, plan_checks) = match definition {
         Some(definition) => task_checks(workdir, definition, tasks),
         None => (0, 0, 0),
@@ -1101,10 +1108,24 @@ fn build_graph_report(
     let run_state = run_state_summary(checkpoint, definition.as_ref(), &tasks, &records);
 
     let running = status == GraphCheckpointStatus::Running;
-    let index = RunIndex::read(workdir, plan_id, run_id);
+    let manifest = roko_learn::telemetry::RunProvenanceManifest::load(
+        &RokoLayout::for_project(workdir).run_dir(run_id),
+    )
+    .ok()
+    .flatten();
+    // The run's latest part's events: under the run's own id, or under the
+    // id its resume was indexed under, which the invocation names
+    // (gap-1ac9eb, bug-29f52f).
+    let index_run_id = manifest
+        .as_ref()
+        .and_then(roko_learn::telemetry::RunProvenanceManifest::latest_invocation)
+        .and_then(|part| part.index_run_id.as_deref())
+        .unwrap_or(run_id.as_str());
+    let index = RunIndex::read(workdir, plan_id, index_run_id);
     let readings = run_readings(
         workdir,
         checkpoint,
+        manifest.as_ref(),
         definition.as_ref(),
         &tasks,
         &index,

@@ -562,9 +562,12 @@ fn assert_reply(what: &str, actual: &Value, names: &[(&str, &str)], expected: Va
     );
 }
 
-/// The keys a run's summary carries: the same in every state.
+/// The keys a run's summary carries: the same in every state. A resume's `carried_usd` and
+/// `carried_ms` are what the run's earlier parts spent and how long they ran (bug-b7f6a8,
+/// gap-2cd0ec).
 const SUMMARY_KEYS: &[&str] = &[
     "active",
+    "carried_ms",
     "carried_usd",
     "checkout_written",
     "cost_priced_as",

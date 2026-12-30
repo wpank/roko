@@ -460,8 +460,10 @@ in-Docker builds are needed.
 ## 6. Daemon Mode: launchd (macOS)
 
 On macOS, Roko runs as a persistent background daemon managed by
-launchd. The `roko daemon install` command generates a launchd plist,
-installs it to `~/Library/LaunchAgents/`, and starts the service.
+launchd. `roko daemon install`, run in a project (or with `--workdir`),
+generates a launchd plist for that project, installs it to
+`~/Library/LaunchAgents/`, and starts it. The daemon serves one workspace,
+so each project gets a login item of its own (bug-6d651d).
 
 **Source:** `crates/roko-cli/src/daemon.rs`, `crates/roko-cli/src/daemon/launchd.rs`
 
@@ -503,8 +505,9 @@ stateDiagram-v2
 roko daemon [COMMAND]
 
 Commands:
-  install      Generate launchd plist and load it (starts on login)
-  uninstall    Unload and remove launchd plist
+  install      Install this project's login item (launchd) or user service
+               (systemd) and start it; --port, default its [server] port
+  uninstall    Remove this project's login item or user service
   start        Start the daemon (if installed but not running)
   stop         Stop the daemon
   restart      Stop and start the daemon
@@ -515,18 +518,29 @@ Commands:
 
 ### launchd plist
 
-Generated plist lives at `~/Library/LaunchAgents/dev.nunchi.roko.plist`.
-Uses user-level LaunchAgents directory (no root required).
+Generated plist lives at
+`~/Library/LaunchAgents/dev.nunchi.roko.serve.<id>.plist`, where `<id>` is
+the first 12 hex digits of the sha256 of the project's path
+(`daemon::project_service_id`). Uses the user-level LaunchAgents directory
+(no root required). `launchctl bootstrap gui/<uid>` loads it, and
+`launchctl bootout gui/<uid>/<label>` unloads it; installing again replaces
+the project's item, and other projects' items stay.
 
 Key configuration:
 
+- `Label = dev.nunchi.roko.serve.<id>` -- one per project
+- `ProgramArguments` -- `roko --workdir <project> daemon start --foreground
+  --port <port>`
+- `WorkingDirectory = <project>`
 - `RunAtLoad = true` -- starts on login
-- `KeepAlive.SuccessfulExit = false` -- restarts on crash, not clean exit
-- `ThrottleInterval = 10` -- minimum 10 seconds between restart attempts
-- Logs to `~/.local/state/roko/daemon.stdout.log` and
-  `~/.local/state/roko/daemon.stderr.log`
-- `Nice = 5` -- slightly lower priority than interactive processes
-- File descriptor limit raised to 4096
+- `KeepAlive = true` -- launchd starts it again whenever it stops
+- Logs to the project's `.roko/logs/daemon.log` and `.roko/logs/daemon.err`
+- `EnvironmentVariables` -- `RUST_LOG` (default `info`) and the installing
+  shell's `PATH` after `~/.cargo/bin`
+
+The install refuses a port another project's roko login item uses: two
+daemons on one port would fail to bind, and launchd would start the loser
+again and again. Install the second project with `--port`.
 
 ### IPC: Unix domain socket
 
@@ -549,11 +563,10 @@ pub enum DaemonCmd {
 
 ### Environment variables
 
-launchd runs daemons in a minimal environment. The `roko daemon install`
-command detects environment variables from the current shell and includes
-relevant ones in the plist: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`RUST_LOG`, `HOME`, `PATH`. Sensitive keys can alternatively be read
-from the macOS Keychain at runtime.
+launchd runs daemons in a minimal environment. The plist keeps the
+installing shell's `PATH` (after `~/.cargo/bin`) and `RUST_LOG`; it holds no
+API keys, which the daemon reads as any roko process does (`~/.roko/.env`,
+the project's config).
 
 ### Log management
 
@@ -563,7 +576,7 @@ from the macOS Keychain at runtime.
 
 ### Graceful shutdown
 
-On SIGTERM (from `launchctl unload` or `roko daemon stop`):
+On SIGTERM (from `launchctl bootout` or `roko daemon stop`):
 
 1. Stop accepting new tasks
 2. Drain running tasks (up to 30 seconds)
@@ -582,20 +595,21 @@ systemd. Identical functionality to the macOS launchd path.
 
 ### systemd user unit file
 
-Generated at `~/.config/systemd/user/roko.service`. Uses user-level
-systemd instance (no root required).
+Generated at `~/.config/systemd/user/roko-serve-<id>.service`, one per
+project (`<id>` as for the launchd label). Uses the user-level systemd
+instance (no root required).
 
 ```ini
 [Unit]
-Description=Roko cognitive agent daemon
+Description=roko daemon for /home/USERNAME/work/my-project
 Documentation=https://github.com/nunchi/roko
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/home/USERNAME/.cargo/bin/roko daemon run \
-    --socket %t/roko-daemon.sock
+ExecStart=/home/USERNAME/.cargo/bin/roko --workdir /home/USERNAME/work/my-project daemon start --foreground --port 6677
+WorkingDirectory=/home/USERNAME/work/my-project
 
 Restart=on-failure
 RestartSec=10
@@ -603,17 +617,16 @@ RestartMaxDelaySec=300
 RestartSteps=5
 
 Environment=RUST_LOG=info
-EnvironmentFile=-%h/.config/roko/daemon.env
+Environment=HOME=/home/USERNAME
+EnvironmentFile=-/home/USERNAME/.roko/daemon.env
 
 LimitNOFILE=4096
 
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.roko %h/.local/state/roko %h/.config/roko
+ReadWritePaths=/home/USERNAME/work/my-project /home/USERNAME/.roko /home/USERNAME/.local/state/roko
 PrivateTmp=true
-
-WatchdogSec=60
 
 [Install]
 WantedBy=default.target
@@ -622,14 +635,14 @@ WantedBy=default.target
 ### Key configuration choices
 
 - `Restart=on-failure` with exponential backoff (10s to 5m)
-- `%t/roko-daemon.sock` expands to `$XDG_RUNTIME_DIR` (typically
-  `/run/user/1000`)
-- `EnvironmentFile=-%h/.config/roko/daemon.env` loads API keys (the
-  `-` prefix means ignore if absent)
+- `EnvironmentFile=-~/.roko/daemon.env` loads API keys (the `-` prefix
+  means ignore if absent)
 - Security hardening: `NoNewPrivileges`, `ProtectSystem=strict`,
-  `ProtectHome=read-only`, `PrivateTmp`
-- `WatchdogSec=60` -- daemon must ping systemd every 60 seconds via
-  `sd_notify`
+  `ProtectHome=read-only`, `PrivateTmp`; the project, `~/.roko` and
+  `~/.local/state/roko` stay writable
+- No `WatchdogSec`: the daemon sends systemd no watchdog pings, and a
+  watchdog nobody feeds would kill it every interval (bug-6d651d).
+  `Restart=on-failure` brings back a daemon that exits with an error.
 
 ### Log management via journald
 
@@ -638,8 +651,8 @@ systemd's journald handles rotation, compression, and retention:
 ```bash
 roko daemon logs                           # Tail logs
 roko daemon logs --lines 100               # Last 100 lines
-journalctl --user-unit roko.service -f     # Direct journalctl access
-journalctl --user-unit roko.service -o json # JSON output for parsing
+journalctl --user-unit 'roko-serve-*' -f   # Direct journalctl access
+journalctl --user-unit 'roko-serve-*' -o json # JSON output for parsing
 ```
 
 Structured logging via `tracing-journald` emits metadata fields
@@ -660,12 +673,13 @@ login sessions.
 |---|---|---|
 | Unit file location | `~/Library/LaunchAgents/` | `~/.config/systemd/user/` |
 | Start on login | `RunAtLoad = true` | `WantedBy=default.target` + enable |
-| Restart on crash | `KeepAlive.SuccessfulExit = false` | `Restart=on-failure` |
+| Restart | `KeepAlive = true` (whenever it stops) | `Restart=on-failure` |
 | Restart backoff | `ThrottleInterval` (flat) | `RestartSec` + exponential |
 | Logs | Custom log files | journald (built-in rotation) |
 | Socket path | `/tmp/roko-daemon.sock` | `/run/user/$UID/roko-daemon.sock` |
 | Security hardening | Sandbox profiles (limited) | Namespaces, ProtectSystem |
-| Watchdog | Not built-in | `WatchdogSec` + `sd_notify` |
+| One per project | `dev.nunchi.roko.serve.<id>` | `roko-serve-<id>.service` |
+| Watchdog | None | None (no `sd_notify` pings) |
 | Persistent without login | Always (user agents) | Requires `loginctl enable-linger` |
 
 ---

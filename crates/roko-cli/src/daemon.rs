@@ -10,7 +10,9 @@
 //! Unix-socket IPC server ([`DaemonCmd`]: status, stop, reload,
 //! subscriptions), SIGHUP reload, and its own record in `.roko/daemon.json`,
 //! which `roko daemon status|stop|logs` read. Without `--foreground` it starts
-//! itself detached; `roko daemon install` sets it up under launchd or systemd.
+//! itself detached; `roko daemon install` keeps the project's daemon running
+//! under launchd or systemd, one login item or user service per project
+//! ([`project_service_id`], bug-6d651d).
 
 use std::fs::{self, File as StdFile};
 use std::io::Write as _;
@@ -593,98 +595,171 @@ pub async fn daemon_restart(workdir: &Path, port: u16) -> Result<()> {
     daemon_start(workdir, false, port).await
 }
 
-/// Install the daemon under the host service manager.
-pub fn daemon_install() -> Result<()> {
+/// What a project's service install is named by: the first 12 hex digits of
+/// the sha256 of its path, so each project gets a launchd label and a
+/// systemd unit of its own (bug-6d651d).
+#[must_use]
+pub fn project_service_id(project: &Path) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    let digest = sha2::Sha256::digest(project.as_os_str().as_encoded_bytes());
+    digest
+        .iter()
+        .take(6)
+        .fold(String::with_capacity(12), |mut id, byte| {
+            let _ = write!(id, "{byte:02x}");
+            id
+        })
+}
+
+/// Keep `workdir`'s daemon running under the host's service manager, on
+/// `port`: a launchd login item on macOS, a systemd user service on Linux,
+/// one per project (bug-6d651d). Installing again replaces the project's
+/// item.
+///
+/// # Errors
+///
+/// The project cannot be resolved, the item cannot be written or loaded, or
+/// this host has neither service manager.
+pub fn daemon_install(workdir: &Path, port: u16) -> Result<()> {
+    let project = workdir
+        .canonicalize()
+        .with_context(|| format!("resolve {}", workdir.display()))?;
+    let logs_dir = roko_fs::RokoLayout::for_project(&project).logs_dir();
+    fs::create_dir_all(&logs_dir).with_context(|| format!("create {}", logs_dir.display()))?;
+
     #[cfg(target_os = "macos")]
     {
-        return daemon_install_launchd();
+        return daemon_install_launchd(&project, port);
     }
 
     #[cfg(target_os = "linux")]
     {
-        return systemd::install_systemd(crate::DEFAULT_SERVE_PORT);
+        return systemd::install_systemd(&project, port);
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
+        let _ = (project, port);
         Err(anyhow!(
             "daemon install is only supported on macOS (launchd) and Linux (systemd)"
         ))
     }
 }
 
-/// Uninstall the daemon from the host service manager.
-pub fn daemon_uninstall() -> Result<()> {
+/// Remove `workdir`'s daemon from the host's service manager; other
+/// projects' items stay.
+///
+/// # Errors
+///
+/// The item cannot be removed, or this host has neither service manager.
+pub fn daemon_uninstall(workdir: &Path) -> Result<()> {
+    let project = workdir
+        .canonicalize()
+        .unwrap_or_else(|_| workdir.to_path_buf());
+
     #[cfg(target_os = "macos")]
     {
-        return daemon_uninstall_launchd();
+        return daemon_uninstall_launchd(&project);
     }
 
     #[cfg(target_os = "linux")]
     {
-        return systemd::uninstall_systemd();
+        return systemd::uninstall_systemd(&project);
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
+        let _ = project;
         Err(anyhow!(
             "daemon uninstall is only supported on macOS (launchd) and Linux (systemd)"
         ))
     }
 }
 
+/// The other projects' roko login items in `launch_agents` whose daemon
+/// listens on `port`, beside `own`, `project`'s item: two daemons on one
+/// port would fail to bind, and launchd would start the loser again and
+/// again.
 #[cfg(target_os = "macos")]
-fn daemon_install_launchd() -> Result<()> {
-    let plist_path = launchd::plist_path();
+fn login_items_on_port(launch_agents: &Path, own: &Path, port: u16) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(launch_agents) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path != own)
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with(launchd::LABEL_PREFIX) && name.ends_with(".plist")
+                })
+        })
+        .filter(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|plist| launchd::plist_port(&plist))
+                == Some(port)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn daemon_install_launchd(project: &Path, port: u16) -> Result<()> {
+    let plist_path = launchd::plist_path(project);
     let plist_dir = plist_path
         .parent()
         .context("resolve LaunchAgents directory")?;
     fs::create_dir_all(plist_dir).with_context(|| format!("create {}", plist_dir.display()))?;
+    if let Some(other) = login_items_on_port(plist_dir, &plist_path, port).first() {
+        return Err(anyhow!(
+            "another project's roko daemon ({}) listens on port {port}; install this one on \
+             another port with `roko daemon install --port <port>`",
+            other.display()
+        ));
+    }
 
-    let home_dir = dirs::home_dir().context("resolve home directory")?;
-    let logs_dir = roko_fs::RokoLayout::for_project(&home_dir).logs_dir();
-    fs::create_dir_all(&logs_dir).with_context(|| format!("create {}", logs_dir.display()))?;
-
-    let plist = launchd::generate_plist(crate::DEFAULT_SERVE_PORT);
+    let plist = launchd::generate_plist(project, port);
     fs::write(&plist_path, plist).with_context(|| format!("write {}", plist_path.display()))?;
 
+    // Installing again replaces the loaded item.
+    let uid = rustix::process::getuid().as_raw();
+    let label = launchd::label(project);
+    let _ = Command::new("launchctl")
+        .args(launchd::bootout_args(uid, &label))
+        .status();
+    let args = launchd::bootstrap_args(uid, &plist_path);
     let status = Command::new("launchctl")
-        .args(["load", "-w"])
-        .arg(&plist_path)
+        .args(&args)
         .status()
-        .with_context(|| format!("run launchctl load -w {}", plist_path.display()))?;
-
+        .with_context(|| format!("run launchctl {}", args.join(" ")))?;
     if !status.success() {
-        return Err(anyhow!(
-            "launchctl load -w {} failed with {}",
-            plist_path.display(),
-            status
-        ));
+        return Err(anyhow!("launchctl {} failed with {status}", args.join(" ")));
     }
 
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn daemon_uninstall_launchd() -> Result<()> {
-    let plist_path = launchd::plist_path();
+fn daemon_uninstall_launchd(project: &Path) -> Result<()> {
+    let plist_path = launchd::plist_path(project);
 
-    // Unload only if the plist file exists; launchctl returns a nonzero exit
-    // status when asked to unload a service that was never registered, so we
-    // treat a missing file as "already uninstalled" and skip the unload step.
+    // An item never installed is already uninstalled.
     if plist_path.exists() {
+        let uid = rustix::process::getuid().as_raw();
+        let args = launchd::bootout_args(uid, &launchd::label(project));
         let status = Command::new("launchctl")
-            .arg("unload")
-            .arg(&plist_path)
+            .args(&args)
             .status()
-            .with_context(|| format!("run launchctl unload {}", plist_path.display()))?;
+            .with_context(|| format!("run launchctl {}", args.join(" ")))?;
 
         if !status.success() {
             // Warn but continue so we still remove the stale plist file.
             warn!(
-                "launchctl unload {} exited with {} — service may not have been registered",
-                plist_path.display(),
-                status
+                "launchctl {} exited with {status}; the item may not have been loaded",
+                args.join(" ")
             );
         }
 

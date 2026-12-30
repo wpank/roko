@@ -1,8 +1,21 @@
-use std::env;
-use std::path::PathBuf;
+//! The login item `roko daemon install` writes on macOS: a launchd agent
+//! that keeps one project's daemon running (bug-6d651d).
+//!
+//! The daemon serves one workspace, the one it runs in: its `.roko/`, its
+//! `serve.json`, its plans. So the item is per project. Its label ends with
+//! a hash of the project's path ([`super::project_service_id`]), it runs
+//! `roko --workdir <project> daemon start --foreground` with the project as
+//! its working directory, and it logs to the project's `.roko/logs/`. Two
+//! projects get two items, and uninstalling one leaves the other. The PATH
+//! of the shell that installed it is kept, since launchd starts agents with
+//! a minimal one.
 
-/// Launchd label for the Roko daemon.
-pub const LABEL: &str = "dev.nunchi.roko";
+use std::env;
+use std::path::{Path, PathBuf};
+
+/// What each project's daemon label starts with; the project's service id
+/// ([`super::project_service_id`]) ends it.
+pub const LABEL_PREFIX: &str = "dev.nunchi.roko.serve";
 
 fn xml_escape(value: &str) -> String {
     value
@@ -14,49 +27,56 @@ fn xml_escape(value: &str) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    dirs::home_dir().unwrap()
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn exe_path() -> PathBuf {
-    env::current_exe().unwrap()
+    env::current_exe().unwrap_or_else(|_| PathBuf::from("roko"))
 }
 
 fn cargo_bin_path() -> PathBuf {
     home_dir().join(".cargo").join("bin")
 }
 
-fn logs_dir() -> PathBuf {
-    roko_fs::RokoLayout::for_project(home_dir()).logs_dir()
-}
-
 fn plist_value(value: impl AsRef<str>) -> String {
     xml_escape(value.as_ref())
 }
 
-/// Return the macOS LaunchAgents plist path for the daemon.
+/// The launchd label of `project`'s daemon.
 #[must_use]
-pub fn plist_path() -> PathBuf {
+pub fn label(project: &Path) -> String {
+    format!("{LABEL_PREFIX}.{}", super::project_service_id(project))
+}
+
+/// Where `project`'s login item lives: the user's LaunchAgents directory,
+/// named by its label.
+#[must_use]
+pub fn plist_path(project: &Path) -> PathBuf {
     home_dir()
         .join("Library")
         .join("LaunchAgents")
-        .join(format!("{LABEL}.plist"))
+        .join(format!("{}.plist", label(project)))
 }
 
-/// Generate the launchd plist for the daemon at the given port.
+/// The launchd plist of `project`'s daemon, which listens on `port`.
 ///
-/// The plist includes:
-/// - `KeepAlive` / `RunAtLoad` for auto-restart on failure and at login.
-/// - `WorkingDirectory` set to the user home directory.
-/// - `StandardOutPath` / `StandardErrorPath` for structured log capture.
-/// - `EnvironmentVariables` with `RUST_LOG=info` and an augmented `PATH`
-///   that includes `~/.cargo/bin` so the daemon can invoke cargo-installed
-///   tools without a shell sourcing profile files.
+/// - `KeepAlive` and `RunAtLoad`: it starts at login and again after it
+///   stops.
+/// - `ProgramArguments`: this binary, `--workdir <project> daemon start
+///   --foreground --port <port>`.
+/// - `WorkingDirectory`: the project.
+/// - `StandardOutPath` and `StandardErrorPath`: the project's
+///   `.roko/logs/daemon.log` and `daemon.err`.
+/// - `EnvironmentVariables`: `RUST_LOG` (default `info`) and the installing
+///   shell's `PATH` after `~/.cargo/bin`, so the daemon finds the tools its
+///   runs call without sourcing a profile.
 #[must_use]
-pub fn generate_plist(port: u16) -> String {
+pub fn generate_plist(project: &Path, port: u16) -> String {
     let exe = plist_value(exe_path().display().to_string());
-    let home = plist_value(home_dir().display().to_string());
-    let stdout_path = plist_value(logs_dir().join("daemon.log").display().to_string());
-    let stderr_path = plist_value(logs_dir().join("daemon.err").display().to_string());
+    let workdir = plist_value(project.display().to_string());
+    let logs = roko_fs::RokoLayout::for_project(project).logs_dir();
+    let stdout_path = plist_value(logs.join("daemon.log").display().to_string());
+    let stderr_path = plist_value(logs.join("daemon.err").display().to_string());
     let cargo_bin = cargo_bin_path();
     let path_value = match env::var("PATH") {
         Ok(current_path) if !current_path.is_empty() => {
@@ -76,6 +96,8 @@ pub fn generate_plist(port: u16) -> String {
   <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
+    <string>--workdir</string>
+    <string>{workdir}</string>
     <string>daemon</string>
     <string>start</string>
     <string>--foreground</string>
@@ -87,7 +109,7 @@ pub fn generate_plist(port: u16) -> String {
   <key>RunAtLoad</key>
   <true/>
   <key>WorkingDirectory</key>
-  <string>{home}</string>
+  <string>{workdir}</string>
   <key>StandardOutPath</key>
   <string>{stdout_path}</string>
   <key>StandardErrorPath</key>
@@ -102,96 +124,116 @@ pub fn generate_plist(port: u16) -> String {
 </dict>
 </plist>
 "#,
-        label = LABEL,
-        exe = exe,
-        port = port,
-        home = home,
-        stdout_path = stdout_path,
-        stderr_path = stderr_path,
+        label = plist_value(label(project)),
         path = plist_value(path_value),
         rust_log = plist_value(rust_log),
     )
+}
+
+/// The port the daemon of login item `plist` (its text) listens on.
+#[must_use]
+pub fn plist_port(plist: &str) -> Option<u16> {
+    let after = &plist[plist.find("<string>--port</string>")? + "<string>--port</string>".len()..];
+    let value = after.trim_start().strip_prefix("<string>")?;
+    value[..value.find("</string>")?].trim().parse().ok()
+}
+
+/// `launchctl` arguments that load login item `plist` into user `uid`'s
+/// session.
+#[must_use]
+pub fn bootstrap_args(uid: u32, plist: &Path) -> Vec<String> {
+    vec![
+        "bootstrap".to_string(),
+        format!("gui/{uid}"),
+        plist.display().to_string(),
+    ]
+}
+
+/// `launchctl` arguments that unload the login item labelled `label` from
+/// user `uid`'s session.
+#[must_use]
+pub fn bootout_args(uid: u32, label: &str) -> Vec<String> {
+    vec!["bootout".to_string(), format!("gui/{uid}/{label}")]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// bug-6d651d: the login item serves the project it was installed for,
+    /// not the home folder: its label is the project's own, it runs the
+    /// daemon with `--workdir <project>` in the project, and it logs to the
+    /// project's `.roko/logs/`. Another project gets another label.
     #[test]
-    fn plist_contains_required_keys() {
-        let plist = generate_plist(6677);
-        assert!(plist.contains("<key>Label</key>"), "Label key missing");
-        assert!(plist.contains(LABEL), "label value dev.nunchi.roko missing");
+    fn generated_plist_serves_the_project_workdir() {
+        let project = Path::new("/work/undertow & co");
+        let plist = generate_plist(project, 6680);
+        let label = label(project);
         assert!(
-            plist.contains("<string>daemon</string>"),
-            "program argument 'daemon' missing"
+            label.starts_with("dev.nunchi.roko.serve.") && label.len() == LABEL_PREFIX.len() + 13,
+            "{label}"
+        );
+        assert_ne!(label, super::label(Path::new("/work/other")));
+        assert!(
+            plist.contains(&format!("<key>Label</key>\n  <string>{label}</string>")),
+            "{plist}"
+        );
+        let args = "    <string>--workdir</string>\n    <string>/work/undertow &amp; co</string>\n    \
+                    <string>daemon</string>\n    <string>start</string>\n    \
+                    <string>--foreground</string>\n    <string>--port</string>\n    \
+                    <string>6680</string>\n  </array>";
+        assert!(plist.contains(args), "{plist}");
+        assert!(
+            plist.contains(
+                "<key>WorkingDirectory</key>\n  <string>/work/undertow &amp; co</string>"
+            ),
+            "{plist}"
         );
         assert!(
-            plist.contains("<string>start</string>"),
-            "program argument 'start' missing"
+            plist.contains("<string>/work/undertow &amp; co/.roko/logs/daemon.log</string>"),
+            "{plist}"
         );
         assert!(
-            plist.contains("<string>--foreground</string>"),
-            "program argument '--foreground' missing"
+            plist.contains("<string>/work/undertow &amp; co/.roko/logs/daemon.err</string>"),
+            "{plist}"
         );
         assert!(
-            plist.contains("<string>--port</string>"),
-            "program argument '--port' missing"
+            !plist.contains(&format!(
+                "<string>{}</string>",
+                plist_value(home_dir().display().to_string())
+            )),
+            "the home folder is not its workspace: {plist}"
         );
-        assert!(
-            plist.contains("<string>6677</string>"),
-            "port value missing"
-        );
-        assert!(
-            plist.contains("<key>KeepAlive</key>"),
-            "KeepAlive key missing"
-        );
-        assert!(
-            plist.contains("<key>RunAtLoad</key>"),
-            "RunAtLoad key missing"
-        );
-        assert!(
-            plist.contains("<key>WorkingDirectory</key>"),
-            "WorkingDirectory key missing"
-        );
-        assert!(
-            plist.contains("<key>StandardOutPath</key>"),
-            "StandardOutPath key missing"
-        );
-        assert!(
-            plist.contains("<key>StandardErrorPath</key>"),
-            "StandardErrorPath key missing"
-        );
-        assert!(
-            plist.contains("daemon.log"),
-            "stdout log path daemon.log missing"
-        );
-        assert!(
-            plist.contains("daemon.err"),
-            "stderr log path daemon.err missing"
-        );
+        assert_eq!(plist_port(&plist), Some(6680));
+        let path = plist_path(project);
+        assert!(path.ends_with(format!("Library/LaunchAgents/{label}.plist")));
     }
 
     #[test]
-    fn plist_contains_rust_log_env_var() {
-        let plist = generate_plist(6677);
-        assert!(
-            plist.contains("<key>EnvironmentVariables</key>"),
-            "EnvironmentVariables dict missing"
-        );
-        assert!(
-            plist.contains("<key>RUST_LOG</key>"),
-            "RUST_LOG key missing from EnvironmentVariables"
-        );
-        assert!(
-            plist.contains("<key>PATH</key>"),
-            "PATH key missing from EnvironmentVariables"
-        );
+    fn plist_contains_required_keys() {
+        let plist = generate_plist(Path::new("/work/p"), 6677);
+        for key in [
+            "Label",
+            "ProgramArguments",
+            "KeepAlive",
+            "RunAtLoad",
+            "WorkingDirectory",
+            "StandardOutPath",
+            "StandardErrorPath",
+            "EnvironmentVariables",
+            "PATH",
+            "RUST_LOG",
+        ] {
+            assert!(
+                plist.contains(&format!("<key>{key}</key>")),
+                "{key} missing: {plist}"
+            );
+        }
     }
 
     #[test]
     fn plist_is_valid_xml_plist_structure() {
-        let plist = generate_plist(9090);
+        let plist = generate_plist(Path::new("/work/p"), 9090);
         assert!(
             plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"),
             "XML declaration missing"
@@ -206,20 +248,21 @@ mod tests {
         assert!(plist.contains("</dict>"), "closing root dict missing");
     }
 
+    /// The item loads into the user's GUI session and unloads by its label.
     #[test]
-    fn plist_path_is_in_launch_agents() {
-        let path = plist_path();
-        assert!(
-            path.to_string_lossy().contains("LaunchAgents"),
-            "plist path should be under LaunchAgents"
+    fn launchctl_loads_and_unloads_the_item_by_session_and_label() {
+        let plist = Path::new("/Users/me/Library/LaunchAgents/dev.nunchi.roko.serve.x.plist");
+        assert_eq!(
+            bootstrap_args(501, plist),
+            [
+                "bootstrap",
+                "gui/501",
+                "/Users/me/Library/LaunchAgents/dev.nunchi.roko.serve.x.plist"
+            ]
         );
-        assert!(
-            path.to_string_lossy().contains(LABEL),
-            "plist path should contain label"
-        );
-        assert!(
-            path.extension().map_or(false, |e| e == "plist"),
-            "plist path should have .plist extension"
+        assert_eq!(
+            bootout_args(501, "dev.nunchi.roko.serve.x"),
+            ["bootout", "gui/501/dev.nunchi.roko.serve.x"]
         );
     }
 

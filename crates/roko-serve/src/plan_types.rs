@@ -201,6 +201,15 @@ pub struct LastRunDto {
     /// When serve accepted the run, RFC 3339 with milliseconds (gap-c1726f).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// On a resumed run, the run time of its parts before the one
+    /// `started_at` names, in milliseconds, as the run's manifest records
+    /// them (gap-2cd0ec): the run's TIME adds it, as SPENT adds what they
+    /// spent. While serve holds no run of the plan, the parts before the
+    /// run's latest. Absent when nothing was carried, when serve's run of
+    /// the plan is not one of the run's recorded parts (it has not reached
+    /// its plan yet), and when a part recorded no run time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_ms: Option<u64>,
 }
 
 /// Wire-format representation of a plan's raw TOML source.

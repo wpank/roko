@@ -2,16 +2,16 @@
 id = "gap-1ac9eb"
 kind = "gap"
 title = "A run manifest's invocations record no end, outcome or event index: phase 5.1's first invocation failed at 17:20Z, yet the manifest says only 'succeeded' at 20:51Z, and the resume's events sit under serve run 4728d22e, which the manifest doesn't name"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-10-27
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "502060c9b"
 source = "round-v7 run-analyst (tmp/hermes-roko-v7/findings/run-analyst.md, §11 and the telemetry gaps T13-T16), the lead's ask"
 discovered_from = "agent:run-analyst (round v7)"
 anchors = ["crates/roko-learn/src/telemetry/records.rs::RunInvocation", "crates/roko-cli/src/graph_execution/run_manifest.rs::RunManifests"]
@@ -19,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["gap-ece700", "bug-b7f6a8"], 
 
 [[verify]]
 command = "grep -rqw 'fn each_invocation_records_its_end_and_outcome' crates/roko-cli/src && cargo test -p roko-cli --lib each_invocation_records_its_end_and_outcome"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:38:08Z"
+commit = "502060c9b"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-30T13:39:51Z"
+forced = false
+evidence = "RunInvocation records index_run_id, ended_at, outcome and duration_ms, and started_at is when the process accepted the run (roko-learn telemetry/records.rs). RunPart (roko-cli graph_execution/run_manifest.rs) records each part with the index its events go to and ends it with the duration_ms its run_completed says; a plan run again within one process ends its part there. A dead part ends at the run last sign of life (record_interruption), on resume and in serve settle, whose run_completed row goes to that part own index. each_invocation_records_its_end_and_outcome passes (phase 5.1 shape: inv 1 failed under the run id, inv 2 succeeded under its own index; each part duration_ms equals its index run_completed duration_ms); a_part_records_its_end_and_a_rerun_splits_it, a_dead_resume_ends_in_its_own_index_with_its_own_run_time and the roko-learn manifest tests pass. Old manifests read with the new fields None. Spend per invocation (optional step 3) not recorded."
 +++
 
 ## Problem
@@ -59,3 +70,13 @@ when the invocation ended, how, or where its events went.
 
 The `[[verify]]` passes, and a resumed run's manifest says when and how each invocation ended and where its events
 are.
+
+2026-12-30 (work/r4-resume-time): `RunInvocation` records `index_run_id` (the run id its events are indexed under),
+`ended_at`, `outcome` (in `closed.status`'s words: the plan's own end when its close recorded one, else the process's)
+and `duration_ms` (the `run_completed.duration_ms` its process published), and its `started_at` is when the process
+accepted the run, the instant that duration counts from. A resume that finds the earlier process gone, and serve's
+settle, record that part's end at the run's last sign of life (`record_interruption`); serve's `run_completed` row for
+it goes to that part's own index, with its own run time. A plan run again within one process ends its part there, so
+no stretch counts twice. Spend per invocation (plan step 3, optional) is not recorded. Old manifests read with the new
+fields `None`. Test: `each_invocation_records_its_end_and_outcome` (phase 5.1's shape: inv 1 failed, inv 2 under its
+own index succeeded; each part's `duration_ms` is its index's `run_completed.duration_ms`).

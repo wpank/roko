@@ -20,8 +20,10 @@
 //! - `resume-events.jsonl`: its events, framed as above;
 //! - `resume-spent.jsonl`: one line per event, what the hub's snapshot holds
 //!   after it: its `plans` (each plan's spend parts: `cost_usd`,
-//!   `carried_usd`, `live_tries`) and its [`DashboardSnapshot::run_spent_usd`],
-//!   the SPENT that roko serve, the TUI and Hermes read.
+//!   `carried_usd`, `live_tries`; and the run time its earlier parts carried,
+//!   `carried_ms`, which TIME adds) and its
+//!   [`DashboardSnapshot::run_spent_usd`], the SPENT that roko serve, the TUI
+//!   and Hermes read.
 //!
 //! The test fails when the shapes or the figures no longer match those
 //! files. The portal's `src/test/wire.test.ts` folds the same files and
@@ -306,7 +308,8 @@ const RESUMED_RUN: &str = "5f0e8a43-9a1c-4f6b-8d2e-2b7c1a9e4d10";
 /// 1. The run's first process passes T1 and is cancelled while T2's first
 ///    try runs; that try never settles.
 /// 2. A second process resumes the run. roko says what the first one spent
-///    (`budget_carried`) between the plan set and the plan's start. T2's try
+///    and how long it ran (`budget_carried`, the 3 750 ms its `run_completed`
+///    said) between the plan set and the plan's start. T2's try
 ///    has a call its provider refused before the try failed over to another
 ///    model, and a helper call; it passes, and so does the plan.
 /// 3. A fresh run, which carries nothing. T1 fails its check and the plan
@@ -317,10 +320,11 @@ fn resumed_run() -> Vec<(u64, DashboardEvent)> {
     let carried = DashboardEvent::BudgetCarried {
         plan_id: PLAN.into(),
         carried_usd: 0.375,
+        carried_ms: 3_750,
         settled_usd: 0.125,
         ceiling_usd: Some(3.0),
-        detail: "Resumed with $0.3750 spent before the restart ($0.1250 of it by 1 attempt a \
-                 stopped process left); $2.6250 of its $3.0000 budget is left"
+        detail: "Resumed with $0.3750 spent in 3s before the restart ($0.1250 of it by 1 attempt \
+                 a stopped process left); $2.6250 of its $3.0000 budget is left"
             .into(),
     };
     published(vec![

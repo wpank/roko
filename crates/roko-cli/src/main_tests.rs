@@ -1895,7 +1895,7 @@ fn effort_value_enum_all_variants() {
 #[test]
 fn exit_code_constants() {
     assert_eq!(EXIT_SUCCESS, 0);
-    assert_eq!(EXIT_AGENT_FAILURE, 1);
+    assert_eq!(EXIT_FAILURE, 1);
     assert_eq!(EXIT_SYSTEM_ERROR, 2);
 }
 

@@ -62,6 +62,27 @@ impl CommandFailure {
         Self::exiting(message.into(), EXIT_SYSTEM_ERROR)
     }
 
+    /// What the person named is not there: a plan, a recipe, a job, a
+    /// signal, the run state of a plan. A lookup that finds nothing answers
+    /// the request, so it exits [`EXIT_FAILURE`], with the code
+    /// `not_found`; the caller adds the hint that says where to look. A
+    /// value outside a fixed set of choices is not a lookup: it is a command
+    /// line roko cannot use, which exits 2 as clap's own refusals do.
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(message).with_code("not_found")
+    }
+
+    /// `roko <command>` has no JSON form, and `--json` asked for one. A
+    /// command whose output is a guide for the person at the terminal (a
+    /// wizard, the dashboard, the demo) refuses the flag with this, through
+    /// one message, rather than print text a script cannot read; exits
+    /// [`EXIT_FAILURE`] with the code `json_unsupported`.
+    pub fn json_unsupported(command: &str) -> Self {
+        Self::new(format!("`roko {command}` has no JSON output"))
+            .with_hint("run it without --json")
+            .with_code("json_unsupported")
+    }
+
     fn exiting(message: String, exit_code: i32) -> Self {
         Self {
             message,
@@ -437,6 +458,38 @@ mod tests {
         );
     }
 
+    /// find-d93b6c: a lookup that finds nothing answers the request (exit 1,
+    /// `not_found`); find-595223: a command with no JSON form refuses
+    /// `--json`, in one message for every such command.
+    #[test]
+    fn not_found_and_json_unsupported_exit_one_with_their_codes() {
+        let missing = ErrorReport::of(
+            &CommandFailure::not_found("recipe 'nightly' not found")
+                .with_hint("run `roko recipe list` to see the recipes")
+                .into(),
+        );
+        assert_eq!(missing.exit_code, EXIT_FAILURE);
+        assert_eq!(
+            missing.document(),
+            serde_json::json!({
+                "error": "recipe 'nightly' not found",
+                "hint": "run `roko recipe list` to see the recipes",
+                "code": "not_found",
+            })
+        );
+
+        let refused = ErrorReport::of(&CommandFailure::json_unsupported("dashboard").into());
+        assert_eq!(refused.exit_code, EXIT_FAILURE);
+        assert_eq!(
+            refused.document(),
+            serde_json::json!({
+                "error": "`roko dashboard` has no JSON output",
+                "hint": "run it without --json",
+                "code": "json_unsupported",
+            })
+        );
+    }
+
     /// A system failure exits 2, and its details reach the document.
     #[test]
     fn a_system_failure_exits_two_with_its_details() {
@@ -499,7 +552,6 @@ mod tests {
         const EXITS: &[&str] = &[
             "Ok(EXIT_FAILURE)",
             "Ok(EXIT_SYSTEM_ERROR)",
-            "Ok(EXIT_AGENT_FAILURE)",
             "Ok(1)",
             "Ok(2)",
         ];

@@ -59,11 +59,29 @@ Examples:
 /// global `--quiet`), `graph run` prints no progress, only errors.
 #[allow(dead_code)] // entry point from binary (main.rs); unreachable from lib
 pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
+    let (GraphCmd::Run { path } | GraphCmd::Validate { path } | GraphCmd::Show { path }) = &cmd;
+    require_graph_file(path)?;
     match cmd {
         GraphCmd::Run { path } => cmd_graph_run(&path, workdir, json, quiet).await,
         GraphCmd::Validate { path } => cmd_graph_validate(&path, workdir, json),
         GraphCmd::Show { path } => cmd_graph_show(&path, workdir),
     }
+}
+
+/// `Ok` when the graph file a `roko graph` command names is at `path`; else
+/// the failure that it is not there (exit 1, find-d93b6c). A file that is
+/// there but cannot be read stays an error.
+fn require_graph_file(path: &Path) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    Err(
+        CommandFailure::not_found(format!("no graph file at {}", path.display()))
+            .with_hint(
+                "name a graph definition, a TOML file such as examples/graphs/linear-gates.toml",
+            )
+            .into(),
+    )
 }
 
 /// The checks `roko graph run` makes before any node runs: the graph loads,

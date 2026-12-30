@@ -130,7 +130,7 @@ use tracing_subscriber::registry::LookupSpan;
 // Exit codes
 // -----------------------------------------------------------------------
 
-use roko_cli::exit_codes::{EXIT_AGENT_FAILURE, EXIT_FAILURE, EXIT_SUCCESS, EXIT_SYSTEM_ERROR};
+use roko_cli::exit_codes::{EXIT_FAILURE, EXIT_SUCCESS, EXIT_SYSTEM_ERROR};
 
 // -----------------------------------------------------------------------
 // Effort level
@@ -149,18 +149,20 @@ pub enum Effort {
     Max,
 }
 
-/// Size override for `roko run --complexity`.
+/// Size override for `roko run --complexity`. Each value's doc comment is
+/// what `roko run --help` says it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum RunComplexity {
-    /// Mechanical: single-line / derive-only change.
+    /// One task at the `mechanical` tier (`mechanical` is accepted too).
     #[value(alias = "mechanical")]
     Trivial,
-    /// Direct single-agent workflow.
+    /// One task at the `focused` tier.
     Simple,
-    /// Planned workflow.
+    /// A plan written from the prompt, then run (`standard` is accepted too).
     #[value(alias = "standard")]
     Medium,
-    /// Full architectural workflow.
+    /// A plan written from the prompt, then run (`architectural` is accepted
+    /// too).
     #[value(alias = "architectural")]
     Complex,
 }
@@ -1558,9 +1560,9 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Screenshot(args) => {
             commands::screenshot::cmd_screenshot(resolve_workdir(cli), args)
         }
-        Command::Login(args) => commands::auth::cmd_login(args).await,
-        Command::Logout => commands::auth::cmd_logout(),
-        Command::Whoami => commands::auth::cmd_whoami().await,
+        Command::Login(args) => commands::auth::cmd_login(args, cli.json).await,
+        Command::Logout => commands::auth::cmd_logout(cli.json),
+        Command::Whoami => commands::auth::cmd_whoami(cli.json).await,
         Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(cli, args).await,
         Command::Resume { run_id, max_tasks } => {
             commands::plan::cmd_resume(cli, run_id, max_tasks).await

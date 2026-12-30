@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::Subcommand;
+use roko_cli::cli_output::CommandFailure;
 use roko_core::RecipeStore;
 use serde_json::Value;
 
@@ -43,9 +44,7 @@ pub(crate) fn cmd_recipe(cli: &Cli, command: RecipeCmd) -> Result<i32> {
             }
         }
         RecipeCmd::Show { id } => {
-            let recipe = store
-                .load(&id)
-                .with_context(|| format!("load recipe '{id}'"))?;
+            let recipe = load_recipe(&store, &id)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&recipe)?);
             } else {
@@ -54,15 +53,14 @@ pub(crate) fn cmd_recipe(cli: &Cli, command: RecipeCmd) -> Result<i32> {
         }
         // The report every `validate` command prints: the findings, as text
         // or as `{"valid", "errors", "warnings"}`, exit 1 when there are any.
-        // A recipe that does not parse is not valid; one that cannot be read
-        // is an error.
+        // A recipe that does not parse is not valid; one that is not there
+        // is a failure (exit 1, `not_found`); one that cannot be read is an
+        // error.
         RecipeCmd::Validate { id } => {
             let errors = match store.load(&id) {
                 Ok(recipe) => recipe.validate(),
                 Err(roko_core::RokoError::Invalid(message)) => vec![message],
-                Err(error) => {
-                    return Err(anyhow::Error::from(error).context(format!("load recipe '{id}'")));
-                }
+                Err(error) => return Err(recipe_load_error(&id, error)),
             };
             if cli.json {
                 println!(
@@ -87,9 +85,7 @@ pub(crate) fn cmd_recipe(cli: &Cli, command: RecipeCmd) -> Result<i32> {
             }
         }
         RecipeCmd::Run { id, inputs } => {
-            let recipe = store
-                .load(&id)
-                .with_context(|| format!("load recipe '{id}'"))?;
+            let recipe = load_recipe(&store, &id)?;
             let inputs = parse_inputs(&inputs)?;
             let output = recipe.evaluate(&inputs)?;
             if cli.json {
@@ -100,6 +96,24 @@ pub(crate) fn cmd_recipe(cli: &Cli, command: RecipeCmd) -> Result<i32> {
         }
     }
     Ok(EXIT_SUCCESS)
+}
+
+/// The recipe `id` names in `store`.
+fn load_recipe(store: &RecipeStore, id: &str) -> Result<roko_core::Recipe> {
+    store.load(id).map_err(|error| recipe_load_error(id, error))
+}
+
+/// Why the recipe `id` did not load: not there is an answer (exit 1,
+/// `not_found`, find-d93b6c); any other error stays an error.
+fn recipe_load_error(id: &str, error: roko_core::RokoError) -> anyhow::Error {
+    match error {
+        roko_core::RokoError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            CommandFailure::not_found(format!("recipe '{id}' not found"))
+                .with_hint("run `roko recipe list` to see the recipes")
+                .into()
+        }
+        error => anyhow::Error::from(error).context(format!("load recipe '{id}'")),
+    }
 }
 
 fn parse_inputs(entries: &[String]) -> Result<HashMap<String, Value>> {

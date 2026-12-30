@@ -19,7 +19,7 @@ use std::process::Command as ProcessCommand;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
 use roko_fs::RokoLayout;
@@ -576,11 +576,15 @@ pub(crate) fn build_report(workdir: &Path, plan_id: &str, verbose: bool) -> Resu
     let checkpoint = inspect_canonical_checkpoint(workdir, plan_id)
         .with_context(|| format!("reading the Graph checkpoint of plan '{plan_id}'"))?;
     let Some(checkpoint) = checkpoint else {
-        bail!(
-            "No run state for plan '{plan_id}': it has no Graph checkpoint under {}.{} Run `roko plan run` first.",
+        // A plan with no run to report is an answer about what was asked
+        // (exit 1), not a system error (find-d93b6c).
+        return Err(crate::cli_output::CommandFailure::not_found(format!(
+            "No run state for plan '{plan_id}': it has no Graph checkpoint under {}.{}",
             workdir.join(GRAPH_STATE_DIR).display(),
             checkpointed_plans_hint(workdir),
-        );
+        ))
+        .with_hint(format!("run the plan first: `roko run plans/{plan_id}`"))
+        .into());
     };
     Ok(build_graph_report(workdir, plan_id, &checkpoint, verbose))
 }
@@ -4250,9 +4254,14 @@ title = "Tidy the changelog"
         std::fs::create_dir_all(&other).expect("checkpoint dir");
         std::fs::write(other.join("checkpoint.json"), "{}").expect("checkpoint");
 
-        let error = build_report(workspace.path(), "nonexistent", false)
-            .expect_err("no run state")
-            .to_string();
+        let error = build_report(workspace.path(), "nonexistent", false).expect_err("no run state");
+        // find-d93b6c: a plan with no run is an answer (exit 1), not a
+        // system error.
+        let failure = error
+            .downcast_ref::<crate::cli_output::CommandFailure>()
+            .expect("a CommandFailure");
+        assert_eq!(failure.exit_code(), crate::exit_codes::EXIT_FAILURE);
+        let error = error.to_string();
         assert!(
             error.contains("No run state for plan 'nonexistent'"),
             "{error}"

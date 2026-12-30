@@ -764,13 +764,22 @@ fn render_history(state: &ShowState) -> String {
     out
 }
 
+/// The failure for a subject `roko show` does not know: neither one of its
+/// sections nor a work item's id (exit 1, `not_found`, find-d93b6c).
+fn unknown_subject(work_id: &str) -> anyhow::Error {
+    roko_cli::cli_output::CommandFailure::not_found(format!(
+        "`{work_id}` is not a recognised subject or work-item ID"
+    ))
+    .with_hint(
+        "the subjects are overview, costs, agents, knowledge, plans, learning and history; \
+         `roko show` with no argument gives the overview",
+    )
+    .into()
+}
+
 fn render_work_detail(state: &ShowState, work_id: &str) -> Result<String> {
     let Some(item) = state.work_items.iter().find(|item| item.id == work_id) else {
-        anyhow::bail!(
-            "`{work_id}` is not a recognised subject or work-item ID.\n\
-            Valid subjects: overview, costs, agents, knowledge, plans, learning, history\n\
-            Run `roko show` with no argument for an overview, or `roko show <subject>` to inspect a section."
-        );
+        return Err(unknown_subject(work_id));
     };
 
     let mut out = header(state, work_id);
@@ -1132,10 +1141,7 @@ fn history_json(state: &ShowState) -> Value {
 
 fn work_detail_json(state: &ShowState, work_id: &str) -> Result<Value> {
     let Some(item) = state.work_items.iter().find(|item| item.id == work_id) else {
-        anyhow::bail!(
-            "`{work_id}` is not a recognised subject or work-item ID.\n\
-            Valid subjects: overview, costs, agents, knowledge, plans, learning, history"
-        );
+        return Err(unknown_subject(work_id));
     };
     let plan = state
         .data
@@ -2123,6 +2129,11 @@ mod tests {
                 .to_string()
                 .contains("`nope` is not a recognised subject")
         );
+        // find-d93b6c: an unknown subject is the answer (exit 1).
+        let failure = error
+            .downcast_ref::<roko_cli::cli_output::CommandFailure>()
+            .expect("a CommandFailure");
+        assert_eq!(failure.exit_code(), roko_cli::exit_codes::EXIT_FAILURE);
     }
 
     #[test]

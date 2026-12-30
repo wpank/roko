@@ -286,9 +286,8 @@ async fn cmd_status(cli: &Cli, id: &str) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Ok(resp) if resp.status().as_u16() == 404 => {
-            Err(CommandFailure::new(format!("feed '{id}' not found"))
+            Err(CommandFailure::not_found(format!("feed '{id}' not found"))
                 .with_hint("run `roko feed list` to see the running feeds")
-                .with_code("not_found")
                 .into())
         }
         Ok(resp) => Err(serve_refused(resp).await),

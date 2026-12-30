@@ -120,6 +120,20 @@ fn jobs_dir(workdir: &Path) -> PathBuf {
     roko_fs::RokoLayout::for_project(workdir).jobs_dir()
 }
 
+/// `error` as a job command reports it: a job the person named that is not
+/// there is the answer (exit 1, `not_found`, find-d93b6c); any other job
+/// error stays an error.
+fn job_error(error: roko_core::JobError) -> anyhow::Error {
+    match error {
+        roko_core::JobError::NotFound(id) => {
+            CommandFailure::not_found(format!("job '{id}' not found"))
+                .with_hint("run `roko job list` to see the jobs")
+                .into()
+        }
+        error => anyhow::anyhow!("{error}"),
+    }
+}
+
 /// The headers that authenticate a request to roko serve: the API key the
 /// CLI resolves for the workspace's `[serve.auth]`, when there is one.
 fn serve_auth_headers(workdir: &Path) -> reqwest::header::HeaderMap {
@@ -341,14 +355,8 @@ async fn job_show(cli: &Cli, id: &str) -> Result<i32> {
     let wd = resolve_workdir(cli);
     let store = roko_core::FileJobStore::new(jobs_dir(&wd));
 
-    let resolved_id = store
-        .resolve_by_prefix(id)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let job = store
-        .get(&resolved_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let resolved_id = store.resolve_by_prefix(id).await.map_err(job_error)?;
+    let job = store.get(&resolved_id).await.map_err(job_error)?;
 
     if let Some(diag) = roko_core::FileJobStore::migration_diagnostic(&job)
         && diag.disagreement
@@ -454,7 +462,7 @@ async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
             .with_details(serde_json::json!({ "job_id": held_id }))
             .into());
         }
-        Err(e) => bail!("{e}"),
+        Err(e) => return Err(job_error(e)),
     };
 
     if !cli.json {
@@ -559,7 +567,7 @@ async fn job_cancel(cli: &Cli, id: &str) -> Result<i32> {
         .with_code("active_cancellation_requires_executor_ack")
         .with_details(serde_json::json!({ "job_id": held_id, "status": status }))
         .into()),
-        Err(e) => Err(anyhow::anyhow!("{e}")),
+        Err(e) => Err(job_error(e)),
     }
 }
 
@@ -572,7 +580,7 @@ async fn job_recover(cli: &Cli, id: &str) -> Result<i32> {
     let receipt = svc
         .recover(id, roko_core::JobExecutionMode::Local)
         .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(job_error)?;
 
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&receipt)?);

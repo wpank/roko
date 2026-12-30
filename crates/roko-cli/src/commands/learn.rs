@@ -2326,9 +2326,26 @@ fn cmd_experiments_create(
     Ok(EXIT_SUCCESS)
 }
 
+/// The failure for an experiment `name` that `experiments.json` at `path`
+/// does not hold (exit 1, `not_found`, find-d93b6c).
+fn experiment_not_found(name: &str, path: &std::path::Path) -> anyhow::Error {
+    roko_cli::cli_output::CommandFailure::not_found(format!(
+        "experiment '{name}' not found at {}",
+        path.display()
+    ))
+    .with_hint("run `roko learn experiments list` to see the experiments")
+    .into()
+}
+
 /// `roko learn experiments conclude` — force-conclude an experiment by picking the best variant.
 fn cmd_experiments_conclude(workdir: &std::path::Path, name: &str) -> Result<i32> {
     let prompt_path = learn_root(workdir).join("experiments.json");
+    if ExperimentStore::load_or_new(&prompt_path)
+        .get(name)
+        .is_none()
+    {
+        return Err(experiment_not_found(name, &prompt_path));
+    }
 
     let winner_id = ExperimentStore::transaction(&prompt_path, |store| store.force_conclude(name))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -2346,9 +2363,9 @@ fn cmd_experiments_report(workdir: &std::path::Path, name: &str) -> Result<i32> 
     let prompt_path = learn_root(workdir).join("experiments.json");
     let store = ExperimentStore::load_or_new(&prompt_path);
 
-    let exp = store.get(name).ok_or_else(|| {
-        anyhow::anyhow!("experiment '{name}' not found at {}", prompt_path.display())
-    })?;
+    let exp = store
+        .get(name)
+        .ok_or_else(|| experiment_not_found(name, &prompt_path))?;
 
     println!("Experiment: {}", exp.experiment_id);
     println!("  Section:  {}", exp.section_name);

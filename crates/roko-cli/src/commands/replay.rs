@@ -1,6 +1,7 @@
 //! `roko replay <hash>`: walk the signal DAG rooted at a signal and print it.
 
 use crate::*;
+use roko_cli::cli_output::CommandFailure;
 
 /// `roko replay`'s options, as clap parses them.
 #[derive(Debug, clap::Args)]
@@ -35,10 +36,25 @@ pub(crate) async fn cmd_replay(cli: &Cli, args: ReplayArgs) -> Result<i32> {
     // Resolve output format: global --json and --format must agree.
     let output_format =
         ReplayFormat::resolve(format.as_deref(), cli.json).map_err(|msg| anyhow!("{msg}"))?;
+    // `--format json` asks for JSON as `--json` does, and `main` knows only
+    // `--json`: a failure is reported as JSON here then.
+    let fail = |failure: CommandFailure| -> Result<i32> {
+        let failure = anyhow::Error::from(failure);
+        if matches!(output_format, ReplayFormat::Json) && !cli.json {
+            return Ok(roko_cli::cli_output::report_error(&failure, true));
+        }
+        Err(failure)
+    };
 
-    // Validate and parse the root hash.
-    let start = ContentHash::from_hex(&hash)
-        .ok_or_else(|| anyhow!("invalid hash (expected 64 hex chars): {hash}"))?;
+    // A hash that cannot name a signal is looked up like one the log does
+    // not hold: the answer is that it is not there (exit 1, find-d93b6c).
+    let Some(start) = ContentHash::from_hex(&hash) else {
+        return fail(
+            CommandFailure::new(format!("invalid hash (expected 64 hex chars): {hash}"))
+                .with_hint("a signal's hash is the 64 hex characters `.roko/signals.jsonl` records")
+                .with_code("replay_invalid_hash"),
+        );
+    };
 
     // Open the substrate and load all signals into memory for traversal.
     let substrate = FileSubstrate::open(
@@ -88,14 +104,6 @@ pub(crate) async fn cmd_replay(cli: &Cli, args: ReplayArgs) -> Result<i32> {
             }
             Ok(REPLAY_EXIT_SUCCESS)
         }
-        ReplayResult::Err(err) => {
-            let failure = anyhow::Error::from(roko_cli::cli_output::CommandFailure::from(err));
-            // `--format json` asks for JSON as `--json` does, and `main`
-            // knows only `--json`: report the failure as JSON here.
-            if matches!(output_format, ReplayFormat::Json) && !cli.json {
-                return Ok(roko_cli::cli_output::report_error(&failure, true));
-            }
-            Err(failure)
-        }
+        ReplayResult::Err(err) => fail(CommandFailure::from(err)),
     }
 }

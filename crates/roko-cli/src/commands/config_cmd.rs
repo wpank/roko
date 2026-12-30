@@ -2028,7 +2028,9 @@ async fn plugin_install(workdir: &Path, source: String) -> Result<i32> {
         return Ok(EXIT_SUCCESS);
     }
 
-    // Find the manifest file.
+    // Find the manifest file. A directory that holds no plugin is the
+    // answer (exit 1, find-d93b6c); a manifest that does not load is an
+    // error.
     let manifest_path = if source_path.is_file() {
         source_path.to_path_buf()
     } else if source_path.is_dir() {
@@ -2036,7 +2038,12 @@ async fn plugin_install(workdir: &Path, source: String) -> Result<i32> {
         if candidate.exists() {
             candidate
         } else {
-            anyhow::bail!("no plugin.toml found in {}", source_path.display());
+            return Err(roko_cli::cli_output::CommandFailure::not_found(format!(
+                "no plugin.toml found in {}",
+                source_path.display()
+            ))
+            .with_hint("give the directory of a plugin, which holds its plugin.toml")
+            .into());
         }
     } else {
         anyhow::bail!("source path does not exist: {source}");

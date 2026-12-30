@@ -421,6 +421,14 @@ async fn research_topic(
     }
 }
 
+/// The failure for a plan `enhance-plan` or `enhance-tasks` names that is
+/// not there: the answer, before any agent runs (exit 1, find-d93b6c).
+fn missing_plan(message: String) -> anyhow::Error {
+    roko_cli::cli_output::CommandFailure::not_found(message)
+        .with_hint("run `roko plan list` to see available plans")
+        .into()
+}
+
 /// `roko research enhance-plan`: the research agent rewrites
 /// `plans/<plan>/plan.md` and `tasks.toml` in place with research-backed
 /// decomposition, context, verification and cost choices.
@@ -429,10 +437,10 @@ async fn research_enhance_plan(ctx: &ResearchContext<'_>, plan: &str) -> Result<
 
     let plan_dir = roko_cli::plan::plans_dir(&ctx.workdir).join(plan);
     if !plan_dir.is_dir() {
-        anyhow::bail!(
-            "Plan directory not found: {}\n  -> Run `roko plan list` to see available plans.",
+        return Err(missing_plan(format!(
+            "Plan directory not found: {}",
             plan_dir.display()
-        );
+        )));
     }
     println!("🔬 Enhancing plan: {plan}");
     let task_prompt = format!(
@@ -482,7 +490,10 @@ async fn research_enhance_tasks(ctx: &ResearchContext<'_>, plan: &str) -> Result
         .join(plan)
         .join("tasks.toml");
     if !tasks_path.exists() {
-        anyhow::bail!("tasks.toml not found: {}", tasks_path.display());
+        return Err(missing_plan(format!(
+            "tasks.toml not found: {}",
+            tasks_path.display()
+        )));
     }
     println!("🔬 Optimizing tasks: {plan}");
     let raw_content = std::fs::read_to_string(&tasks_path)?;

@@ -62,11 +62,20 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
             }
             let cfg = roko_agent::mcp::McpConfig::load(&path)
                 .map_err(|e| anyhow!("parse MCP config at {}: {}", path.display(), e))?;
+            // A server the config does not name is the answer (exit 1); a
+            // config that is not there is a config error (exit 2).
             let server = cfg
                 .servers
                 .iter()
                 .find(|s| s.name == *name)
-                .ok_or_else(|| anyhow!("server '{}' not found in {}", name, path.display()))?;
+                .ok_or_else(|| {
+                    roko_cli::cli_output::CommandFailure::not_found(format!(
+                        "server '{}' not found in {}",
+                        name,
+                        path.display()
+                    ))
+                    .with_hint("run `roko config mcp list` to see the servers")
+                })?;
             let custom_timeout = Some(Duration::from_secs(*timeout_secs));
             let report =
                 roko_agent::mcp::test_mcp_server(server, path.clone(), custom_timeout).await;

@@ -2,6 +2,7 @@
 
 use crate::*;
 use anyhow::Context as _;
+use roko_cli::cli_output::CommandFailure;
 use roko_cli::plan_validate;
 use roko_fs::RokoLayout;
 
@@ -159,9 +160,15 @@ rejected: in the dashboard (y or n), with `roko plan review`, or with the portal
     Run(PlanRunArgs),
     /// Generate a plan from a prompt or a file (a spec, requirements, notes).
     Generate {
-        /// Source: free-text prompt, or path to a file (spec, requirements, etc).
+        /// The request, as free text (quote it). The words are the request
+        /// itself, never a file to read: pass a written spec with
+        /// `--from-file`. A markdown file of the workspace that the words
+        /// name is read for its checks, when the words state none.
+        #[arg(conflicts_with = "from_file")]
         source: Vec<String>,
-        /// Treat source as a file path to read (instead of inline text).
+        /// Read the request from this file (a written spec, requirements,
+        /// notes) instead of the words, which are not given with it. The
+        /// plan's slug is the file's stem.
         #[arg(long)]
         from_file: Option<PathBuf>,
         /// Additional context files/dirs/globs to include in the prompt.
@@ -708,6 +715,15 @@ fn plan_validate_dir(cli: &Cli, args: PlanValidateArgs) -> Result<i32> {
     } else {
         workdir.join(&args.dir)
     };
+    // A plan that is not there is the answer, as for every lookup; one that
+    // cannot be read is an error (exit 2).
+    if !plans_dir.exists() {
+        return Err(
+            CommandFailure::not_found(format!("{} does not exist", plans_dir.display()))
+                .with_hint("run `roko plan list` to see available plans")
+                .into(),
+        );
+    }
     // 3214: `--dynamic` proves each task's checks red on the base;
     // gap-d21da9: and runs what can tell whether the tasks the score leaves
     // out can pass. gap-e02ec4: an unchanged task's decided runs are reused
@@ -984,9 +1000,12 @@ fn plan_show(cli: &Cli, plan_id: String) -> Result<i32> {
     let Some(plan_info) =
         roko_cli::plan::discover_plan_by_id(&wd, plan_id).map_err(|e| anyhow!("{e}"))?
     else {
-        anyhow::bail!(
-            "plan '{plan_id}' not found.\n  hint: run `roko plan list` to see available plans, or `roko plan create` to create a new one"
-        );
+        return Err(CommandFailure::not_found(format!("plan '{plan_id}' not found"))
+            .with_hint(
+                "run `roko plan list` to see available plans, or `roko plan create` to create a \
+                 new one",
+            )
+            .into());
     };
     let mut summary = roko_cli::plan::summarize_plan_info(&plan_info);
     // What the plan's Graph run left, as `plan list` says it
@@ -1301,7 +1320,7 @@ async fn plan_regenerate(cli: &Cli, plan_dir: PathBuf, dry_run: bool) -> Result<
     };
     let tasks_path = plan_dir.join("tasks.toml");
     if !tasks_path.exists() {
-        anyhow::bail!("No tasks.toml found in {}", plan_dir.display());
+        return Err(missing_tasks_toml(&plan_dir).into());
     }
     let source_path = roko_cli::plan_generate::plan_source_document(&plan_dir)?;
     let model_key = roko_cli::model_selection::resolve_planner_model(
@@ -1544,18 +1563,33 @@ async fn cmd_plan_dir_status(
 /// reported as every command's failure is
 /// ([`roko_cli::cli_output::report_error`]); its caller exits 1.
 fn report_missing_tasks_toml(json: bool, plan_dir: &std::path::Path) {
-    let failure = roko_cli::cli_output::CommandFailure::new(format!(
-        "no tasks.toml found in {}",
-        plan_dir.display()
-    ))
-    .with_hint("run `roko plan list` to see available plans")
-    .with_code("not_found");
-    roko_cli::cli_output::report_error(&failure.into(), json);
+    roko_cli::cli_output::report_error(&missing_tasks_toml(plan_dir).into(), json);
+}
+
+/// The failure for a plan directory, named by the person, that holds no
+/// `tasks.toml`: the plan is not there (exit 1).
+fn missing_tasks_toml(plan_dir: &Path) -> CommandFailure {
+    CommandFailure::not_found(format!("no tasks.toml found in {}", plan_dir.display()))
+        .with_hint("run `roko plan list` to see available plans")
 }
 
 // ---------------------------------------------------------------------------
 // Queue manifest subcommands
 // ---------------------------------------------------------------------------
+
+/// `Ok` when the queue manifest `show` and `validate` were asked about is at
+/// `path`; else the failure that it is not there (exit 1), with the command
+/// that writes one.
+fn require_queue_manifest(path: &Path) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    Err(
+        CommandFailure::not_found(format!("no queue manifest at {}", path.display()))
+            .with_hint("`roko plan queue init` writes one")
+            .into(),
+    )
+}
 
 async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
     match cmd {
@@ -1566,6 +1600,7 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
             } else {
                 wd.join(file)
             };
+            require_queue_manifest(&manifest_path)?;
             let manifest =
                 roko_cli::runner::queue_manifest::QueueManifest::from_file(&manifest_path)?;
 
@@ -1606,6 +1641,7 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
             } else {
                 wd.join(file)
             };
+            require_queue_manifest(&manifest_path)?;
             let text = std::fs::read_to_string(&manifest_path)
                 .with_context(|| format!("read queue manifest: {}", manifest_path.display()))?;
 
@@ -2079,10 +2115,16 @@ fn plan_tasks_path(workdir: &Path, plan: &str) -> Result<PathBuf> {
     }
     let info = roko_cli::plan::discover_plan_by_id(workdir, plan)
         .with_context(|| format!("find plan `{plan}` in {}", workdir.display()))?
-        .ok_or_else(|| anyhow!("no plan `{plan}` in {}", workdir.display()))?;
-    roko_cli::plan::tasks_path(&info)
+        .ok_or_else(|| {
+            CommandFailure::not_found(format!("no plan `{plan}` in {}", workdir.display()))
+                .with_hint("run `roko plan list` to see available plans")
+        })?;
+    Ok(roko_cli::plan::tasks_path(&info)
         .filter(|path| path.is_file())
-        .ok_or_else(|| anyhow!("plan `{plan}` has no tasks.toml"))
+        .ok_or_else(|| {
+            CommandFailure::not_found(format!("plan `{plan}` has no tasks.toml"))
+                .with_hint("run `roko plan list` to see available plans")
+        })?)
 }
 
 /// How `plan_id`'s last run failed, for its planner, within a quarter of the
@@ -2561,8 +2603,6 @@ fn print_dag_analysis(dag_dir: &Path, json: bool) -> Result<()> {
 /// --waves` and `plan validate --dag`. Plans that do not load, or that
 /// depend on each other in a cycle, are the command's failure.
 fn plans_dag(dir: &Path) -> Result<roko_cli::runner::plan_dag::CrossPlanDag> {
-    use roko_cli::cli_output::CommandFailure;
-
     let plans = roko_cli::runner::plan_loader::load_plans(dir).map_err(|error| {
         CommandFailure::new(format!(
             "cannot load the plans in {}: {error:#}",

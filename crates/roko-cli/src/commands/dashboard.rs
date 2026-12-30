@@ -30,7 +30,12 @@ pub(crate) struct DashboardArgs {
 /// Run `roko dashboard`: the accessibility flags become the
 /// `ROKO_HIGH_CONTRAST` and `ROKO_REDUCED_MOTION` the TUI reads, then the
 /// headless snapshot of every tab (`--snapshot`) or the dashboard itself.
+/// Its pages are drawn for a person, so it refuses `--json`; `roko status
+/// --json` and `roko show --json` give the same state as data.
 pub(crate) async fn dispatch_dashboard(cli: &Cli, args: DashboardArgs) -> Result<i32> {
+    if cli.json {
+        return Err(roko_cli::cli_output::CommandFailure::json_unsupported("dashboard").into());
+    }
     #[allow(unsafe_code)]
     if args.high_contrast {
         unsafe { std::env::set_var("ROKO_HIGH_CONTRAST", "1") };

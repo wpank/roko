@@ -297,9 +297,6 @@ impl DreamLoopConfig {
     }
 }
 
-/// Backwards-compatible config alias for callers that want a shorter name.
-pub type DreamConfig = DreamLoopConfig;
-
 /// Budget consumed by dream replay and consolidation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DreamBudget {
@@ -961,25 +958,6 @@ impl DreamRunner {
         )
     }
 
-    /// Select a replay batch with optional affect modulation (P1-33).
-    ///
-    /// When `emotional_context` is `Some`, high-affect episodes are
-    /// preferentially replayed: negative pleasure biases toward failure
-    /// episodes, and high arousal increases the replay batch size.
-    #[must_use]
-    pub fn plan_replay_with_affect(
-        &self,
-        episodes: &[Episode],
-        emotional_context: Option<&roko_core::affect::PadVector>,
-    ) -> DreamReplayBatch {
-        select_replay_episodes_with_affect(
-            episodes,
-            &self.controls.replay,
-            Utc::now(),
-            emotional_context,
-        )
-    }
-
     /// Load the latest persisted dream report from `.roko/dreams/`.
     ///
     /// # Errors
@@ -1003,14 +981,6 @@ impl DreamRunner {
             .with_context(|| format!("read episode log from {}", episodes_path.display()))?;
         let latest_report = self.latest_report()?;
         Ok(self.heartbeat_snapshot(&episodes, latest_report.as_ref(), Utc::now()))
-    }
-
-    /// Read-only preview of what a dream consolidation would process.
-    ///
-    /// Returns the heartbeat report without invoking any provider calls,
-    /// writing knowledge, or modifying any state. Useful for `--dry-run`.
-    pub fn dream_preview(&self) -> Result<DreamHeartbeatReport> {
-        self.heartbeat_report()
     }
 
     /// Run a full dream consolidation cycle against the workspace, which

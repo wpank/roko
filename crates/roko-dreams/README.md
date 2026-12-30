@@ -31,7 +31,7 @@ No plan run starts a dream.
   caller's `ModelCaller` when it has one, otherwise with roko-agent's `create_agent_for_model`.
 - `select_replay_episodes` and `compute_replay_utility` (`src/replay.rs`): which episodes a dream replays, weighted by
   utility (Mattar and Daw), with an affect-aware variant.
-- `imagine` and `counterfactual_episode` (`src/imagination.rs`): counterfactual episodes for later validation.
+- `imagine` (`src/imagination.rs`): evaluates a counterfactual query in a causal model, for later validation.
 - `enumerate_threats` and `threat_warning_entries` (`src/threat.rs`): failure scenarios from the episodes, and
   warning entries for the severe ones.
 - `StagingBuffer` (`src/staging.rs`): the hypotheses a dream generates climb `ConfidenceStage`s there; nothing

@@ -29,7 +29,7 @@
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
 | Dream cycle orchestration | `crates/roko-dreams/src/cycle.rs` | `DreamCycle`, `DreamCycleReport`, `AgentDispatcher`, staging, consolidation, routing advice |
-| Dream runner | `crates/roko-dreams/src/runner.rs` | `DreamRunner`, `DreamEngine`, `DreamConfig`, triggers, heartbeat, budget, journal |
+| Dream runner | `crates/roko-dreams/src/runner.rs` | `DreamRunner`, `DreamEngine`, `DreamLoopConfig`, triggers, heartbeat, budget, journal |
 | NREM replay planning | `crates/roko-dreams/src/replay.rs` | `ReplayUtility`, `DreamReplayMode`, `MattarDawConfig`, affect-weighted selection |
 | REM imagination | `crates/roko-dreams/src/imagination.rs` | `ImaginationMode`, `CounterfactualQuery`, `CausalModel`, hypothesis synthesis |
 | Hypnagogia engine | `crates/roko-dreams/src/hypnagogia.rs` | `HypnagogiaEngine`, `ThalamicGate`, `ExecutiveLoosener`, `DaliInterrupt`, `HomuncularObserver` |

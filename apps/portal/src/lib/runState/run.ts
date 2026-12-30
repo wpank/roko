@@ -195,9 +195,19 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
   };
 }
 
-/** `plan_started`: a plan begins to run, a new run of it when it had ended. */
+/**
+ * `plan_started`: a plan begins to run, a new run of it when it had ended. A start published again while the plan
+ * runs (a duplicate publication) leaves it alone, as the server's snapshot does: its clock, its plan check and the
+ * run's start stay, and only a larger total counts.
+ */
 export function planStarted(state: RunState, event: EventOf<'plan_started'>, nowMs: number): RunState {
   const existing = state.plans[event.plan_id];
+  if (existing?.phase === 'running') {
+    const tasksTotal = Math.max(existing.tasksTotal, event.tasks_total ?? 0);
+    return tasksTotal === existing.tasksTotal
+      ? state
+      : { ...state, plans: { ...state.plans, [event.plan_id]: { ...existing, tasksTotal } } };
+  }
 
   let plan: PlanRun;
   let newTasks = state.tasks;
@@ -300,7 +310,10 @@ export function planCompleted(state: RunState, event: EventOf<'plan_completed'>,
   };
 }
 
-/** `run_completed`: the run ended, with roko's own duration and outcome; what still ran ends with it. */
+/**
+ * `run_completed`: the run ended, with roko's own duration and outcome; what still ran ends with it, but for the
+ * agents whose processes a degraded cleanup left running.
+ */
 export function runCompleted(state: RunState, event: EventOf<'run_completed'>, nowMs: number): RunState {
   // durationMs/outcome set only when durationMs is currently null
   const newRun =
@@ -341,10 +354,13 @@ export function runCompleted(state: RunState, event: EventOf<'run_completed'>, n
     }
   }
 
-  // Every agent → inactive
+  // Every agent ends with the run, unless the run's cleanup degraded and could not stop its process: an agent the
+  // run's end names as surviving runs on, as the server's snapshot says, whether or not it had ended before.
+  const survivors = new Set(event.cleanup_degraded ? (event.surviving_agent_ids ?? []) : []);
   const newAgents: Record<string, AgentRun> = {};
   for (const [id, agent] of Object.entries(state.agents)) {
-    newAgents[id] = agent.active ? { ...agent, active: false } : agent;
+    const active = survivors.has(id);
+    newAgents[id] = agent.active === active ? agent : { ...agent, active };
   }
 
   return {

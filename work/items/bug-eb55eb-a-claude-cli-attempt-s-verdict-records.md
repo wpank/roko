@@ -9,9 +9,8 @@ goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch", "roko-agent/claude_cli"]
 created = 2026-10-17
-updated = 2026-12-28
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
 source = "round-v6-dogfood-will#R4-3"
 discovered_from = "agent:dogfood-will (round v6 run 4, 2026-10-17)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-agent/src/claude_cli_agent.rs::ClaudeCliAgent", "crates/roko-core/src/config/provider.rs::ModelProfile", "crates/roko-core/src/config/model_registry.rs::EffectiveRates", "crates/roko-serve/src/routes/providers.rs::ModelInfo"]
@@ -102,3 +101,13 @@ rate), and `cost_cache_write_1h_per_m`, the 1-hour rate Claude Code's print mode
 $6.00. Still open, for the spend worker who owns how an unpriced call is priced (SL-02): a CLI attempt on a model
 the snapshot does not list still records source unknown (graph_task_dispatch/attempt.rs, bug-c67afc), and
 `cli_attempt_cost_is_priced_and_sourced` does not exist yet.
+
+2026-12-30 (work/r4-acp-pricing): the remaining half no longer holds after the fallback price. A Claude CLI attempt
+on a model the price snapshot does not list keeps its usage's source, `cli_usage`, since bug-c67afc; its cost row is
+priced at the CLI's own figure and names no `priced_as` (a CLI agent's figure stands, so the fallback rate never
+applies to it); only its API-equivalent figures stay unknown, as they must with no row for the model
+(`cli_attempt_on_an_unlisted_model_keeps_its_cost_source`). Added the test the first `[[verify]]` names,
+`cli_attempt_cost_is_priced_and_sourced`: run 4's attempt (claude-sonnet-4-6; 4 input, 4,334 output, 41,276
+cache-read and 23,178 one-hour cache-write tokens; $0.2165 by the CLI) settles with source `cli_usage`, vendor
+$0.2165, and an API-equivalent of $0.2165 at the built-in snapshot, cache writes at its 1-hour rate. It passes on
+main's code: the fix was bug-c67afc's and the dated snapshot's, so the test pins it.

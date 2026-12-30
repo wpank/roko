@@ -1241,7 +1241,9 @@ fn normalize_serve_dispatch_config(config: &mut RokoConfig) -> Result<()> {
         .context("validate model configuration before server startup")
 }
 
-fn build_server_router(
+/// The router serve runs: the API's and the browser routes' fallback, every
+/// answer with the security headers (`routes::browser`, bug-d2f44b).
+pub(crate) fn build_server_router(
     state: Arc<AppState>,
     cors_origins: &[String],
     unsafe_public_cors: bool,
@@ -1265,7 +1267,7 @@ fn build_server_router(
         .with_state(state);
 
     let router = api_router.merge(fallback_router);
-    if track_activity {
+    let router = if track_activity {
         // Every request but the health checks keeps a showcase serve, or one
         // started with `--idle-exit`, awake (G10, gap-fb1594).
         router.layer(axum::middleware::from_fn_with_state(
@@ -1274,7 +1276,8 @@ fn build_server_router(
         ))
     } else {
         router
-    }
+    };
+    router.layer(axum::middleware::from_fn(routes::browser::security_headers))
 }
 
 fn api_or_ws_path_requires_json_404(path: &str) -> bool {

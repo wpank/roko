@@ -453,6 +453,7 @@ Runs a chat host starts through the `/mcp` endpoint's `run_prompt` and `plan_run
 | `bind` | String | `"127.0.0.1"` | Bind address |
 | `port` | u16 | 6677 | The port `roko serve` listens on, and the one config key for it: `--port`, then the `PORT` variable, then this key (`ServerConfig::listen_port`) |
 | `cors_origins` | Vec\<String\> | `[]` | Allowed CORS origins |
+| `allowed_hosts` | Vec\<String\> | `[]` | Names, besides `localhost` and IP addresses, that `roko serve` is reached by (a reverse proxy's or platform's domain, a machine name on a non-loopback bind). `/api`, `/mcp` and the sockets refuse any other `Host` with 403, auth on or off (DNS rebinding); a page on a listed name may also write. Names only; showcase mode ignores it ([26-HTTP-API](../../26-HTTP-API.md) §5.2) |
 
 ---
 

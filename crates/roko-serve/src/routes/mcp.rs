@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
@@ -72,16 +72,17 @@ const DEFAULT_RECALL_LIMIT: usize = 5;
 const MAX_RECALL_LIMIT: usize = 50;
 
 /// `POST /mcp` — one JSON-RPC message in, one JSON response out.
+///
+/// MCP's Streamable HTTP transport asks a server to check `Origin`, so that a
+/// web page cannot reach it through DNS rebinding: the browser guard in front
+/// of this route checks it, and `Host`, as it does for the API
+/// (`routes::browser`). Hosts call `/mcp` from outside a browser and send no
+/// `Origin`.
 async fn mcp(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return ApiError::forbidden("MCP calls from a web page on another origin are refused")
-            .into_response();
-    }
     let request = match parse_request(&body) {
         Ok(request) => request,
         Err(error) => return rpc_response(Value::Null, Err(error)),
@@ -94,28 +95,6 @@ async fn mcp(
     let auth = auth.map(|Extension(context)| context);
     let result = handle(&state, auth.as_ref(), request).await;
     rpc_response(id, result)
-}
-
-/// Whether the request's `Origin`, when it sends one, is this machine. MCP's
-/// Streamable HTTP transport asks servers to check it, so that a web page
-/// cannot reach `/mcp` through DNS rebinding; hosts call `/mcp` from outside a
-/// browser and send none.
-fn origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return true;
-    };
-    let Some(authority) = origin.to_str().ok().and_then(|origin| {
-        origin
-            .strip_prefix("http://")
-            .or_else(|| origin.strip_prefix("https://"))
-    }) else {
-        return false;
-    };
-    let host = match authority.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next(),
-        None => authority.split(':').next(),
-    };
-    matches!(host, Some("localhost" | "127.0.0.1" | "::1"))
 }
 
 /// The one JSON-RPC 2.0 request in `body`.
@@ -1232,7 +1211,7 @@ fn tool_failure(error: &ApiError) -> Value {
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, header};
     use roko_core::config::ServeAuthConfig;
     use roko_core::config::schema::RokoConfig;
     use tower::ServiceExt;

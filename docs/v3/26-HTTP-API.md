@@ -139,14 +139,15 @@ bind = "127.0.0.1"
 port = 6677
 rate_limit_per_sec = 100          # global backstop
 rate_limit_per_key_per_sec = 30   # per-caller keyed limit
+cors_origins = []                 # pages elsewhere that may call the API (§5.1)
 unsafe_public_cors = false
+allowed_hosts = []                # names besides localhost and IP addresses serve is reached by (§5.2)
 
 [serve]
 terminal_enabled = false
 terminal_commands = []            # command lines a session may run instead of the login shell
 terminal_max_sessions = 8         # open PTY sessions; 0 lifts the cap
 terminal_session_ttl_secs = 28800 # PTY lifetime (8 h); 0 lifts it
-cors_origins = []
 
 [serve.auth]
 enabled = true            # the default; false turns auth off for local use
@@ -171,7 +172,9 @@ With no key configured, `roko serve` on a loopback address mints a per-run
 launch token and prints a sign-in link, and
 `roko config set serve.auth.api_key <key>` sets a lasting key. For local use
 you can turn auth off with `serve.auth.enabled = false`, and then all routes are
-open; a bind beyond localhost also needs `serve.acknowledge_public_risk = true`.
+open to any client that can reach the port, though a web page elsewhere still
+cannot drive them (the browser guard, §5.2); a bind beyond localhost also needs
+`serve.acknowledge_public_risk = true`.
 With auth on, a bind beyond localhost refuses to start when
 `serve.auth.privy_app_id` is set without a Privy allow-list
 ([24-AUTH](24-AUTH.md) §7.2).
@@ -255,14 +258,69 @@ body:
 
 ---
 
-## 5. CORS Configuration
+## 5. Browser Protections
 
-Configured via `serve.cors_origins` (string array of allowed origins). When
-the list is empty, `CorsLayer::permissive()` is used (allow all origins).
+The API serves the portal, which runs in a browser, so serve also defends against what a
+web page elsewhere could make the visitor's browser do. The code is
+`crates/roko-serve/src/routes/browser.rs` (and `cors_layer` in `routes/middleware.rs`).
 
-When `server.unsafe_public_cors = true`, CORS is permissive regardless of the
-origins list. When auth is enabled and `unsafe_public_cors` is false, only
-listed origins are allowed.
+### 5.1 CORS
+
+`server.cors_origins` lists the origins whose pages may read the API's answers. Empty (the
+default), only this machine's origins may: `localhost`, `127.0.0.1` and `::1`, on any port.
+`server.unsafe_public_cors = true` with no `cors_origins` lets any origin read, and serve logs
+that as critical when auth is off. Serve never sends `Access-Control-Allow-Credentials`, so a
+page elsewhere cannot read an answer to a request that carried the portal's cookie.
+
+### 5.2 The browser guard
+
+CORS only decides who may read an answer. Whether or not auth is on, the browser guard
+decides who may reach `/api`, `/mcp`, the event and terminal sockets, the relay and the
+session exchange at all, against two attacks that need no credential:
+
+- **DNS rebinding**: a page on `evil.example` points its own name at `127.0.0.1`, and the
+  browser then treats serve as `evil.example` itself. The guard refuses a request whose
+  `Host` is not `localhost` (or a name under `.localhost`), an IP address, the bind address,
+  or a name `server.allowed_hosts` lists. A rebinding page always sends its own name.
+- **Cross-site request forgery**: any page can send a form POST or open a WebSocket to
+  `http://127.0.0.1:6677`. On a request that is not GET, HEAD or OPTIONS, and on a WebSocket
+  upgrade, the guard refuses an `Origin` that is not this machine on any port (the portal, a
+  dev server), the request's own origin, a page on a name `allowed_hosts` lists, or one
+  `cors_origins` lists (any origin with `unsafe_public_cors`); `null` never passes. A request
+  with no `Origin` passes: browsers send one on every such request.
+
+A refusal is `403` with `{"code": "forbidden", "message": …}` saying which name or origin
+was refused, and serve logs it. A client outside a browser (the Hermes plugin, `roko login`,
+the CLI) sends no `Origin` and uses the `127.0.0.1` address in `serve.json`, so it passes.
+The probes, webhooks, share links and the portal's files answer any name.
+
+A serve reached by a name (a reverse proxy, a platform's domain, a machine name on a
+non-loopback bind) must list it, without a port:
+
+```toml
+[server]
+bind = "0.0.0.0"
+allowed_hosts = ["roko.example.com"]
+```
+
+Serve warns at start when it listens beyond loopback and the list is empty. Behind a proxy
+that rewrites `Host` to `127.0.0.1`, the listed name still lets the portal's own pages
+(`Origin: https://roko.example.com`) write. Showcase mode installs no guard: it checks its one
+public origin and a CSRF header itself (S11 §4.3).
+
+### 5.3 Security headers
+
+Every answer carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer` and a `Content-Security-Policy` with
+`frame-ancestors 'none'`: a page on another localhost port is same-site with the portal and
+gets its cookie, so it must not be able to frame a signed-in portal and steal a click on Run
+or Approve. The policy itself depends on the answer:
+
+| Answer | `Content-Security-Policy` |
+|--------|---------------------------|
+| A portal HTML document | `default-src 'self'`; scripts from serve's origin and by the SHA-256 hash of each inline script the document carries (Next.js's hydration data, the theme script), worked out from the document as it is served, never `'unsafe-inline'`; inline styles; `data:` images |
+| The demo app (`/demo`) | `frame-ancestors 'none'; object-src 'none'; base-uri 'none'` only: the app loads stylesheets and fonts from three CDNs and renders `<style>` elements |
+| Everything else (JSON, the share page, errors) | `default-src 'none'; style-src 'unsafe-inline'`: a document loads nothing and runs no script |
 
 ---
 
@@ -270,28 +328,32 @@ listed origins are allowed.
 
 The middleware stack is applied in this order (outermost first):
 
-1. **CORS** -- origin validation
-2. **TraceLayer** -- request/response tracing
-3. **Per-caller keyed rate limit** -- checked first
-4. **Global rate limit backstop** -- checked second
-5. **Body limit** -- 4 MiB cap
-6. **Secret scrubber** -- redacts API key patterns from JSON response bodies (up to 16 MiB)
-7. **Auth** (when enabled) -- `require_api_key` -> `require_scope` -> `require_route_permission`
+1. **Security headers** -- on every answer (§5.3)
+2. **CORS** -- which origins may read the answer (§5.1)
+3. **TraceLayer** -- request/response tracing
+4. **Per-caller keyed rate limit** -- checked first
+5. **Global rate limit backstop** -- checked second
+6. **Body limit** -- 4 MiB cap
+7. **Browser guard** -- `Host` and `Origin` on `/api`, `/mcp`, the sockets, the relay, the terminal and the session exchange, auth on or off; not in showcase mode (§5.2)
+8. **Secret scrubber** -- redacts API key patterns from JSON response bodies (up to 16 MiB)
+9. **Auth** (when enabled) -- `require_api_key` -> `require_scope` -> `require_route_permission`
 
 ```mermaid
 block-beta
   columns 1
   block:stack["Inbound Request"]
-    A["1. CORS\n(origin validation)"]
-    B["2. TraceLayer\n(request/response tracing)"]
-    C["3. Per-Caller Rate Limit\n(30 req/s per key/IP)"]
-    D["4. Global Rate Limit\n(100 req/s backstop)"]
-    E["5. Body Limit\n(4 MiB cap)"]
-    F["6. Secret Scrubber\n(redact API key patterns)"]
-    G["7. Auth (on by default)\nAPI Key → Scope → RBAC"]
+    S["1. Security Headers\n(CSP, framing, nosniff, referrer)"]
+    A["2. CORS\n(who may read)"]
+    B["3. TraceLayer\n(request/response tracing)"]
+    C["4. Per-Caller Rate Limit\n(30 req/s per key/IP)"]
+    D["5. Global Rate Limit\n(100 req/s backstop)"]
+    E["6. Body Limit\n(4 MiB cap)"]
+    W["7. Browser Guard\n(Host and Origin)"]
+    F["8. Secret Scrubber\n(redact API key patterns)"]
+    G["9. Auth (on by default)\nAPI Key → Scope → RBAC"]
     H["Route Handler"]
   end
-  A --> B --> C --> D --> E --> F --> G --> H
+  S --> A --> B --> C --> D --> E --> W --> F --> G --> H
 ```
 
 All `/api/*` responses pass through the secret-scrubbing middleware. Binary
@@ -1009,9 +1071,9 @@ response per request and no SSE stream: `initialize`, `ping`, `tools/list` and
 `tools/call`; a notification such as `notifications/initialized` gets 202 with no
 body, and protocol errors are JSON-RPC errors. With auth on it takes the API's
 key, scope and RBAC checks (`read` scope, `dashboard:view`), and `tools/call`
-checks each tool's own scope. A request whose `Origin` is not this machine is
-refused with 403, so a web page cannot reach it through DNS rebinding; hosts
-call it from outside a browser and send no `Origin`.
+checks each tool's own scope. The browser guard (§5.2) checks its `Host` and
+`Origin` as it does the API's, so a web page cannot reach it through DNS
+rebinding; hosts call it from outside a browser and send no `Origin`.
 
 The tools and their arguments are the contract with hosts. Each returns its
 JSON as text and as `structuredContent`; a tool's own failure, such as an

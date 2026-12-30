@@ -827,7 +827,7 @@ fn cookie_cross_origin_response() -> Response {
 /// Whether the request asks to switch to the WebSocket protocol
 /// (`Upgrade: websocket`, matched case-insensitively among any listed
 /// protocols).
-fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+pub(crate) fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get(UPGRADE)
         .and_then(|value| value.to_str().ok())
@@ -1474,8 +1474,10 @@ pub fn cors_layer(policy: &CorsPolicy) -> CorsLayer {
         .allow_headers(allowed_cors_headers())
 }
 
-/// Returns `true` when `origin` is a localhost or loopback origin on any port.
-fn is_local_origin(origin: &str) -> bool {
+/// Returns `true` when `origin` is a localhost or loopback origin on any port: the
+/// origins CORS answers by default, and those the browser guard lets write
+/// (`routes::browser`).
+pub(crate) fn is_local_origin(origin: &str) -> bool {
     let Ok(uri) = origin.parse::<axum::http::Uri>() else {
         return false;
     };

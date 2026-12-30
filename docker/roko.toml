@@ -28,6 +28,10 @@ bare_mode = true
 # replaces the port.
 bind = "0.0.0.0"
 port = 6677
+# The names this server is reached by (the platform's domain, a proxy's name):
+# /api, /mcp and the sockets refuse any other Host with 403 (DNS rebinding);
+# localhost and IP addresses always work.
+# allowed_hosts = ["roko.example.com"]
 
 [serve]
 auto_start = false

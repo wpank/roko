@@ -13,6 +13,9 @@ last_verified = 2026-12-28
 source = "found while fixing flaky-tests FLK-04 (refactor round 3, 2026-12-28)"
 anchors = ["crates/roko-agent-server/src/lib.rs::serve", "crates/roko-cli/src/agent_serve.rs::build_server"]
 links = { depends_on = [], blocks = [], related = ["bug-b32a26"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn roko_agent_serve_serves_before_its_registration_is_answered' crates/roko-cli/tests/agent_serve.rs && grep -q 'tokio::spawn(register_with_serve(' crates/roko-cli/src/agent_serve.rs && cargo test -p roko-cli --test agent_serve -- roko_agent_serve_serves_before_its_registration_is_answered"
 +++
 
 ## Problem

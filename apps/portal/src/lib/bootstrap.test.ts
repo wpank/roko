@@ -298,7 +298,7 @@ describe('startLiveState: session outcomes', () => {
 });
 
 // ---------------------------------------------------------------------------
-// startLiveState — a sign-in link that arrives after the start (PORTAL-02)
+// startLiveState — a sign-in link that arrives after the start (bug-9f2ef7)
 // ---------------------------------------------------------------------------
 
 describe('startLiveState: signIn with a link pasted into the open tab', () => {

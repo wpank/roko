@@ -17,9 +17,17 @@
  * - resume-events.jsonl and resume-spent.jsonl, from the same roko-core test, hold a record for SPENT: a run that stops
  *   and resumes, a fresh run after it, and that run's plan run again before it ends; after each event, the hub's
  *   snapshot's plans (which hold SPENT's parts) and the run's SPENT as roko counts it (`run_spent_usd`).
+ * - stops-events.jsonl and stops-states.jsonl, from the same roko-core test, hold two runs that end other than by
+ *   passing: a stop, a cleanup that leaves an agent running, a failed task blocking another, a roko process dying
+ *   mid-task, and a plan's start published twice; after each event, what a reload reads of the hub's snapshot.
+ * - task-outcomes.json, from the same roko-core test: how the hub classes each task outcome roko sends, and what a
+ *   plan counts once a task ends with it.
  *
  * Folded with the portal's own code, the run must read what roko counted, live and after a reload, so a wire change
- * that breaks the portal fails here rather than on someone's screen.
+ * that breaks the portal fails here rather than on someone's screen. The portal's fold is a hand copy of the hub's
+ * (lib/runState/fold.ts): after every event of the stops record, and at the end of the passing run, the live fold must
+ * read what a reload reads from the hub's snapshot of that moment (gap-08decf). The resume record is held to SPENT
+ * alone, because a plan's next run is where the two folds still part (bug-12b511).
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -27,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, waitFor } from '@testing-library/react';
 import type {
+  WireDashboardEvent,
   WireDashboardFrame,
   WireDashboardSnapshot,
   WirePlanDetail,
@@ -35,7 +44,7 @@ import type {
 import { queryKeys } from '@/api/queries';
 import { runClock, runSpentUsd } from '@/lib/runReadings';
 import { applyEvent, fromSnapshot, initialRunState } from '@/lib/runState';
-import type { RunState } from '@/lib/runState';
+import type { RunState, TaskStatus } from '@/lib/runState';
 import { setStore, stubFetch } from '@/test/dom';
 import { renderPlanPage } from '@/test/plan';
 
@@ -55,6 +64,38 @@ const DETAIL = JSON.parse(read('plan-detail.json')) as WirePlanDetail;
 /** The run folded live, as the store folds each frame: at the time its hub published it. */
 function liveRun(frames: readonly WireDashboardFrame[] = FRAMES): RunState {
   return frames.reduce((run, frame) => applyEvent(run, frame, frame.ts_millis ?? 0), initialRunState());
+}
+
+/**
+ * What must read the same live and after a reload (design system §4.8): the plan set and the run's start and end;
+ * each plan's phase, task counts, times, plan check and SPENT; each task's status; whether each agent still runs. A
+ * reload knows less than the live fold of the rest (each task's tries and checks, transcripts), so those are left out.
+ */
+function picture(run: RunState) {
+  return {
+    planSet: run.planSet?.planIds ?? null,
+    run: run.run,
+    plans: Object.fromEntries(
+      Object.entries(run.plans).map(([id, plan]) => [
+        id,
+        {
+          phase: plan.phase,
+          tasksTotal: plan.tasksTotal,
+          tasksDone: plan.tasksDone,
+          tasksFailed: plan.tasksFailed,
+          tasksAccepted: plan.tasksAccepted,
+          tasksUnverified: plan.tasksUnverified ?? 0,
+          startedAtMs: plan.startedAtMs,
+          finishedAtMs: plan.finishedAtMs,
+          carriedMs: plan.carriedMs ?? 0,
+          planChecks: plan.planChecks ?? [],
+          spentUsd: runSpentUsd(run, id),
+        },
+      ]),
+    ),
+    tasks: Object.fromEntries(Object.entries(run.tasks).map(([key, task]) => [key, task.status])),
+    agents: Object.fromEntries(Object.entries(run.agents).map(([id, agent]) => [id, agent.active])),
+  };
 }
 
 const label = (name: string) =>
@@ -94,6 +135,10 @@ describe('the golden run', () => {
     const unread = FRAMES.filter((f) => typeOf(f) === 'plan_check_started');
     expect(unread).toHaveLength(2);
     expect(liveRun(FRAMES.filter((f) => !unread.includes(f)))).toEqual(liveRun());
+  });
+
+  it('reads the same live as from the snapshot the hub folded it into', () => {
+    expect(picture(liveRun())).toEqual(picture(fromSnapshot(SNAPSHOT)));
   });
 });
 
@@ -186,5 +231,92 @@ describe('SPENT around a resume (bug-1b238f)', () => {
       const seen = [runSpentUsd(reloaded, PLAN), ...spentAlong(reloaded, RESUME.slice(i + 1))];
       expect(seen, `reloaded after event ${i + 1} (${RESUME[i]!.type})`).toEqual(counted.slice(i));
     }
+  });
+});
+
+describe('runs that end other than by passing', () => {
+  /** What a reload read of the hub's snapshot after an event of the record (`reload_state` in portal_wire.rs). */
+  type HubState = Pick<
+    WireDashboardSnapshot,
+    'plans' | 'plan_set' | 'tasks' | 'agents' | 'run_duration_ms' | 'run_outcome'
+  >;
+  const STOPS = jsonLines<WireDashboardFrame>('stops-events.jsonl');
+  const HUB = jsonLines<HubState>('stops-states.jsonl');
+
+  /** The page reloaded after event `i`: what the hub's snapshot held then. */
+  const reloadedAfter = (i: number): RunState =>
+    fromSnapshot({
+      ...HUB[i]!,
+      gates: [],
+      errors: [],
+      stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
+    });
+
+  it('is two runs of three plans, with what the hub held after each of their events', () => {
+    expect(HUB).toHaveLength(STOPS.length);
+    expect(STOPS.filter((frame) => frame.type === 'run_completed')).toHaveLength(2);
+    expect(Object.keys(HUB.at(-1)!.plans).sort()).toEqual(['farewell', 'greeting', 'parting']);
+  });
+
+  it("reads after every event what a reload reads from the hub's snapshot", () => {
+    let live = initialRunState();
+    STOPS.forEach((frame, i) => {
+      live = applyEvent(live, frame, frame.ts_millis ?? 0);
+      expect(picture(live), `after event ${i + 1} (${frame.type})`).toEqual(picture(reloadedAfter(i)));
+    });
+  });
+});
+
+describe("roko's task outcome classes", () => {
+  /** How the hub classes a task outcome roko sends, and what a plan counts once one task ends with it. */
+  interface OutcomeClass {
+    outcome: string;
+    class: string;
+    tasks_done: number;
+    tasks_failed: number;
+    tasks_accepted_with_failures: number;
+    tasks_unverified: number;
+  }
+  const CLASSES = JSON.parse(read('task-outcomes.json')) as OutcomeClass[];
+  /** The statuses this page shows each of the hub's classes as; it has no blocked status and shows one as skipped. */
+  const SHOWN_AS: Readonly<Record<string, readonly TaskStatus[]>> = {
+    Passed: ['passed', 'passed_with_preexisting_failures'],
+    AcceptedWithFailures: ['accepted_with_failures'],
+    AlreadySatisfied: ['already_satisfied'],
+    Unverified: ['unverified'],
+    Skipped: ['skipped'],
+    Blocked: ['skipped'],
+    Cancelled: ['cancelled'],
+    Failed: ['failed', 'interrupted'],
+  };
+
+  it('names every class the hub has, and no other', () => {
+    expect(new Set(CLASSES.map((row) => row.class))).toEqual(new Set(Object.keys(SHOWN_AS)));
+  });
+
+  it.each(CLASSES)('reads $outcome as the hub classes it ($class) and counts it so, live and after a reload', (row) => {
+    const events: WireDashboardEvent[] = [
+      { type: 'plan_started', plan_id: 'greeting', tasks_total: 1 },
+      { type: 'task_started', plan_id: 'greeting', task_id: 'T1', phase: 'implement' },
+      { type: 'task_completed', plan_id: 'greeting', task_id: 'T1', outcome: row.outcome },
+    ];
+    const live = events.reduce((run, event) => applyEvent(run, event, 1_000), initialRunState());
+    const status = live.tasks['greeting/T1']!.status;
+    expect(SHOWN_AS[row.class]).toContain(status);
+    expect(live.plans.greeting).toMatchObject({
+      tasksDone: row.tasks_done,
+      tasksFailed: row.tasks_failed,
+      tasksAccepted: row.tasks_accepted_with_failures,
+      tasksUnverified: row.tasks_unverified,
+    });
+    const reloaded = fromSnapshot({
+      plans: {},
+      tasks: { 'greeting/T1': { task_id: 'T1', plan_id: 'greeting', phase: 'completed', outcome: row.outcome } },
+      agents: {},
+      gates: [],
+      errors: [],
+      stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
+    });
+    expect(reloaded.tasks['greeting/T1']!.status).toBe(status);
   });
 });

@@ -25,20 +25,39 @@
 //!   [`DashboardSnapshot::run_spent_usd`], the SPENT that roko serve, the TUI
 //!   and Hermes read.
 //!
-//! The test fails when the shapes or the figures no longer match those
+//! A third record holds the ways a run ends other than by passing: a stop,
+//! a cleanup that left an agent running, a failed task blocking another, a
+//! roko process dying mid-task, and a plan's start published twice.
+//!
+//! - `stops-events.jsonl`: its events, framed as above;
+//! - `stops-states.jsonl`: one line per event, what a reloading portal reads
+//!   of the hub's snapshot after it (`fromSnapshot`): its plans, plan set,
+//!   tasks and agents, and how the run ended.
+//!
+//! And `task-outcomes.json` holds how the hub classes each task outcome roko
+//! sends ([`classify_task_outcome`]) and what a plan counts once a task ends
+//! with it, which the portal's own classification must match.
+//!
+//! The tests fail when the shapes or the figures no longer match those
 //! files. The portal's `src/test/wire.test.ts` folds the same files and
-//! checks the run card's readings, live and after a reload, and its SPENT
-//! against the hub's after every event, so both sides read one record. After
-//! a deliberate change to these shapes or to the hub's fold, rewrite the
-//! files with `ROKO_UPDATE_PORTAL_WIRE=1 cargo test -p roko-core --test
-//! portal_wire`, then run the portal's tests (`npx vitest run
-//! src/test/wire.test.ts` in `apps/portal`).
+//! checks the run card's readings, live and after a reload, its SPENT
+//! against the hub's after every event of the resume, and its whole picture
+//! of the stops (each task's status, each plan's phase, counts, times, plan
+//! check and SPENT, each agent's activity, the run's end) against the hub's
+//! after every event, so both sides read one record. After a deliberate
+//! change to these shapes or to the hub's fold, rewrite the files with
+//! `ROKO_UPDATE_PORTAL_WIRE=1 cargo test -p roko-core --test portal_wire`,
+//! then run the portal's tests (`npx vitest run src/test/wire.test.ts` in
+//! `apps/portal`).
 
 use std::path::PathBuf;
 
 use roko_core::dashboard_snapshot::{
-    AttemptSettlement, DashboardEvent, DashboardSnapshot, FAILOVER_REFUSED_SIDE_CALL, PlanSetEntry,
-    side_call_usd_metric,
+    AttemptSettlement, DashboardEvent, DashboardSnapshot, FAILOVER_REFUSED_SIDE_CALL,
+    PLAN_PHASE_INTERRUPTED, PlanSetEntry, TASK_OUTCOME_ACCEPTED_WITH_FAILURES,
+    TASK_OUTCOME_ALREADY_SATISFIED, TASK_OUTCOME_BLOCKED, TASK_OUTCOME_CANCELLED,
+    TASK_OUTCOME_INTERRUPTED, TASK_OUTCOME_PASSED, TASK_OUTCOME_PASSED_WITH_PREEXISTING_FAILURES,
+    TASK_OUTCOME_UNVERIFIED, classify_task_outcome, side_call_usd_metric,
 };
 use serde_json::Value;
 
@@ -53,19 +72,24 @@ fn wire_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/portal/src/test/wire")
 }
 
-fn task_started(task: &str, title: &str) -> DashboardEvent {
+fn task_started(plan: &str, task: &str, title: &str) -> DashboardEvent {
     DashboardEvent::TaskStarted {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         title: title.into(),
         phase: "implement".into(),
     }
 }
 
-fn agent_spawned(task: &str, attempt: u32) -> DashboardEvent {
+/// The agent that works `plan`'s `task`, named `<plan>/<task>`.
+fn agent_id(plan: &str, task: &str) -> String {
+    format!("{plan}/{task}")
+}
+
+fn agent_spawned(plan: &str, task: &str, attempt: u32) -> DashboardEvent {
     DashboardEvent::AgentSpawned {
-        agent_id: format!("{PLAN}/{task}"),
-        plan_id: PLAN.into(),
+        agent_id: agent_id(plan, task),
+        plan_id: plan.into(),
         task_id: task.into(),
         attempt,
         role: "implementer".into(),
@@ -74,25 +98,32 @@ fn agent_spawned(task: &str, attempt: u32) -> DashboardEvent {
     }
 }
 
-fn agent_completed(task: &str, attempt: u32) -> DashboardEvent {
+fn agent_completed(plan: &str, task: &str, attempt: u32) -> DashboardEvent {
     DashboardEvent::AgentCompleted {
-        agent_id: format!("{PLAN}/{task}"),
-        plan_id: PLAN.into(),
+        agent_id: agent_id(plan, task),
+        plan_id: plan.into(),
         task_id: task.into(),
         attempt,
     }
 }
 
 /// A try's one model call; its cost is a binary fraction, so sums are exact.
-fn call_cost(task: &str, attempt: u32, usd: f64) -> DashboardEvent {
-    nth_call_cost(task, attempt, 1, usd, usd)
+fn call_cost(plan: &str, task: &str, attempt: u32, usd: f64) -> DashboardEvent {
+    nth_call_cost(plan, task, attempt, 1, usd, usd)
 }
 
 /// A try's model call `call`, costing `usd`, after which the try's calls have
 /// cost `so_far`.
-fn nth_call_cost(task: &str, attempt: u32, call: u32, usd: f64, so_far: f64) -> DashboardEvent {
+fn nth_call_cost(
+    plan: &str,
+    task: &str,
+    attempt: u32,
+    call: u32,
+    usd: f64,
+    so_far: f64,
+) -> DashboardEvent {
     DashboardEvent::CallCost {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         attempt,
         call,
@@ -110,9 +141,9 @@ fn nth_call_cost(task: &str, attempt: u32, call: u32, usd: f64, so_far: f64) -> 
     }
 }
 
-fn gate(task: &str, name: &str, passed: bool, output: &str) -> DashboardEvent {
+fn gate(plan: &str, task: &str, name: &str, passed: bool, output: &str) -> DashboardEvent {
     DashboardEvent::GateResult {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         gate: name.into(),
         passed,
@@ -120,9 +151,9 @@ fn gate(task: &str, name: &str, passed: bool, output: &str) -> DashboardEvent {
     }
 }
 
-fn cost_row(task: &str, attempt: u32, usd: f64) -> DashboardEvent {
+fn cost_row(plan: &str, task: &str, attempt: u32, usd: f64) -> DashboardEvent {
     DashboardEvent::EfficiencyEvent {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         attempt: Some(attempt),
         metric: "cost_usd".into(),
@@ -132,9 +163,9 @@ fn cost_row(task: &str, attempt: u32, usd: f64) -> DashboardEvent {
 
 /// The cost row of a side call with `role` that a try made (bug-11e54b),
 /// naming the try (gap-1430ea).
-fn side_call_row(task: &str, attempt: u32, role: &str, usd: f64) -> DashboardEvent {
+fn side_call_row(plan: &str, task: &str, attempt: u32, role: &str, usd: f64) -> DashboardEvent {
     DashboardEvent::EfficiencyEvent {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         attempt: Some(attempt),
         metric: side_call_usd_metric(role),
@@ -143,6 +174,7 @@ fn side_call_row(task: &str, attempt: u32, role: &str, usd: f64) -> DashboardEve
 }
 
 fn settled(
+    plan: &str,
     task: &str,
     attempt: u32,
     verdict: &str,
@@ -150,7 +182,7 @@ fn settled(
     usd: f64,
 ) -> DashboardEvent {
     DashboardEvent::AttemptSettled {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         attempt,
         settled: Box::new(AttemptSettlement {
@@ -166,9 +198,9 @@ fn settled(
     }
 }
 
-fn task_completed(task: &str, outcome: &str) -> DashboardEvent {
+fn task_completed(plan: &str, task: &str, outcome: &str) -> DashboardEvent {
     DashboardEvent::TaskCompleted {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         task_id: task.into(),
         outcome: outcome.into(),
     }
@@ -186,18 +218,29 @@ fn plan_set() -> DashboardEvent {
     }
 }
 
-fn plan_started() -> DashboardEvent {
+fn plan_started(plan: &str, tasks_total: usize) -> DashboardEvent {
     DashboardEvent::PlanStarted {
-        plan_id: PLAN.into(),
-        tasks_total: 2,
+        plan_id: plan.into(),
+        tasks_total,
     }
 }
 
-fn plan_completed(success: bool) -> DashboardEvent {
+/// `plan` ended, as a publisher that knows only whether it succeeded says.
+fn plan_completed(plan: &str, success: bool) -> DashboardEvent {
     DashboardEvent::PlanCompleted {
-        plan_id: PLAN.into(),
+        plan_id: plan.into(),
         success,
         outcome: None,
+    }
+}
+
+/// `plan` ended with `outcome`, in its run's own words, as the Graph runner
+/// says (bug-8f1297): only `succeeded` is a success.
+fn plan_ended(plan: &str, outcome: &str) -> DashboardEvent {
+    DashboardEvent::PlanCompleted {
+        plan_id: plan.into(),
+        success: outcome == "succeeded",
+        outcome: Some(outcome.into()),
     }
 }
 
@@ -222,10 +265,16 @@ fn published(events: Vec<DashboardEvent>) -> Vec<(u64, DashboardEvent)> {
         .collect()
 }
 
-fn plan_check(step: u32, name: &str, command: &str, passed: bool) -> [DashboardEvent; 2] {
+fn plan_check(
+    plan: &str,
+    step: u32,
+    name: &str,
+    command: &str,
+    passed: bool,
+) -> [DashboardEvent; 2] {
     [
         DashboardEvent::PlanCheckStarted {
-            plan_id: PLAN.into(),
+            plan_id: plan.into(),
             stage: "in_place".into(),
             step,
             steps: 2,
@@ -236,7 +285,7 @@ fn plan_check(step: u32, name: &str, command: &str, passed: bool) -> [DashboardE
             source: "authored".into(),
         },
         DashboardEvent::PlanCheckFinished {
-            plan_id: PLAN.into(),
+            plan_id: plan.into(),
             stage: "in_place".into(),
             step,
             steps: 2,
@@ -258,38 +307,57 @@ fn plan_check(step: u32, name: &str, command: &str, passed: bool) -> [DashboardE
 fn run() -> Vec<(u64, DashboardEvent)> {
     let mut events = vec![
         plan_set(),
-        plan_started(),
-        task_started("T1", "Write the greeting module"),
-        agent_spawned("T1", 1),
-        call_cost("T1", 1, 0.25),
-        agent_completed("T1", 1),
-        gate("T1", "verify[0:test]", false, "test greets ... FAILED"),
-        cost_row("T1", 1, 0.25),
-        settled("T1", 1, "gate_failed", Some("verify:0/test"), 0.25),
-        agent_spawned("T1", 2),
-        call_cost("T1", 2, 0.5),
-        agent_completed("T1", 2),
-        gate("T1", "verify[0:test]", true, "test greets ... ok"),
-        cost_row("T1", 2, 0.5),
-        settled("T1", 2, "passed", None, 0.5),
-        task_completed("T1", "passed"),
-        task_started("T2", "Add the command-line entry point"),
-        agent_spawned("T2", 1),
-        call_cost("T2", 1, 0.125),
-        agent_completed("T2", 1),
-        gate("T2", "verify[0:build]", true, "Finished `dev` profile"),
-        cost_row("T2", 1, 0.125),
-        settled("T2", 1, "passed", None, 0.125),
-        task_completed("T2", "passed"),
+        plan_started(PLAN, 2),
+        task_started(PLAN, "T1", "Write the greeting module"),
+        agent_spawned(PLAN, "T1", 1),
+        call_cost(PLAN, "T1", 1, 0.25),
+        agent_completed(PLAN, "T1", 1),
+        gate(
+            PLAN,
+            "T1",
+            "verify[0:test]",
+            false,
+            "test greets ... FAILED",
+        ),
+        cost_row(PLAN, "T1", 1, 0.25),
+        settled(PLAN, "T1", 1, "gate_failed", Some("verify:0/test"), 0.25),
+        agent_spawned(PLAN, "T1", 2),
+        call_cost(PLAN, "T1", 2, 0.5),
+        agent_completed(PLAN, "T1", 2),
+        gate(PLAN, "T1", "verify[0:test]", true, "test greets ... ok"),
+        cost_row(PLAN, "T1", 2, 0.5),
+        settled(PLAN, "T1", 2, "passed", None, 0.5),
+        task_completed(PLAN, "T1", "passed"),
+        task_started(PLAN, "T2", "Add the command-line entry point"),
+        agent_spawned(PLAN, "T2", 1),
+        call_cost(PLAN, "T2", 1, 0.125),
+        agent_completed(PLAN, "T2", 1),
+        gate(
+            PLAN,
+            "T2",
+            "verify[0:build]",
+            true,
+            "Finished `dev` profile",
+        ),
+        cost_row(PLAN, "T2", 1, 0.125),
+        settled(PLAN, "T2", 1, "passed", None, 0.125),
+        task_completed(PLAN, "T2", "passed"),
     ];
     events.extend(plan_check(
+        PLAN,
         1,
         "cargo build",
         "cargo build --workspace",
         true,
     ));
-    events.extend(plan_check(2, "cargo test", "cargo test --workspace", true));
-    events.push(plan_completed(true));
+    events.extend(plan_check(
+        PLAN,
+        2,
+        "cargo test",
+        "cargo test --workspace",
+        true,
+    ));
+    events.push(plan_completed(PLAN, true));
     // From roko accepting the run, 500 ms before T0, to this event.
     events.push(run_completed(
         "31e52490-4366-4ca8-9aa5-7e1e81b45fc1",
@@ -330,56 +398,214 @@ fn resumed_run() -> Vec<(u64, DashboardEvent)> {
     published(vec![
         // 1. The run's first process, cancelled.
         plan_set(),
-        plan_started(),
-        task_started("T1", "Write the greeting module"),
-        agent_spawned("T1", 1),
-        call_cost("T1", 1, 0.25),
-        agent_completed("T1", 1),
-        gate("T1", "verify[0:test]", true, "test greets ... ok"),
-        cost_row("T1", 1, 0.25),
-        settled("T1", 1, "passed", None, 0.25),
-        task_completed("T1", "passed"),
-        task_started("T2", "Add the command-line entry point"),
-        agent_spawned("T2", 1),
-        call_cost("T2", 1, 0.125),
+        plan_started(PLAN, 2),
+        task_started(PLAN, "T1", "Write the greeting module"),
+        agent_spawned(PLAN, "T1", 1),
+        call_cost(PLAN, "T1", 1, 0.25),
+        agent_completed(PLAN, "T1", 1),
+        gate(PLAN, "T1", "verify[0:test]", true, "test greets ... ok"),
+        cost_row(PLAN, "T1", 1, 0.25),
+        settled(PLAN, "T1", 1, "passed", None, 0.25),
+        task_completed(PLAN, "T1", "passed"),
+        task_started(PLAN, "T2", "Add the command-line entry point"),
+        agent_spawned(PLAN, "T2", 1),
+        call_cost(PLAN, "T2", 1, 0.125),
         run_completed(RESUMED_RUN, "cancelled", 3_750),
         // 2. The resume.
         plan_set(),
         carried,
-        plan_started(),
-        task_started("T2", "Add the command-line entry point"),
-        agent_spawned("T2", 2),
+        plan_started(PLAN, 2),
+        task_started(PLAN, "T2", "Add the command-line entry point"),
+        agent_spawned(PLAN, "T2", 2),
         // Refused, and billed: the try's calls hold it, and its cost row
         // bills the plan as a side call.
-        nth_call_cost("T2", 2, 1, 0.25, 0.25),
-        side_call_row("T2", 2, FAILOVER_REFUSED_SIDE_CALL, 0.25),
-        nth_call_cost("T2", 2, 2, 0.25, 0.5),
-        side_call_row("T2", 2, "helper", 0.125),
-        agent_completed("T2", 2),
-        gate("T2", "verify[0:build]", true, "Finished `dev` profile"),
+        nth_call_cost(PLAN, "T2", 2, 1, 0.25, 0.25),
+        side_call_row(PLAN, "T2", 2, FAILOVER_REFUSED_SIDE_CALL, 0.25),
+        nth_call_cost(PLAN, "T2", 2, 2, 0.25, 0.5),
+        side_call_row(PLAN, "T2", 2, "helper", 0.125),
+        agent_completed(PLAN, "T2", 2),
+        gate(
+            PLAN,
+            "T2",
+            "verify[0:build]",
+            true,
+            "Finished `dev` profile",
+        ),
         // The try's own cost leaves out the refused call.
-        cost_row("T2", 2, 0.25),
-        settled("T2", 2, "passed", None, 0.25),
-        task_completed("T2", "passed"),
-        plan_completed(true),
+        cost_row(PLAN, "T2", 2, 0.25),
+        settled(PLAN, "T2", 2, "passed", None, 0.25),
+        task_completed(PLAN, "T2", "passed"),
+        plan_completed(PLAN, true),
         run_completed(RESUMED_RUN, "succeeded", 4_250),
         // 3. A fresh run, and the plan run again within it.
         plan_set(),
-        plan_started(),
-        task_started("T1", "Write the greeting module"),
-        agent_spawned("T1", 1),
-        call_cost("T1", 1, 0.125),
-        agent_completed("T1", 1),
-        gate("T1", "verify[0:test]", false, "test greets ... FAILED"),
-        cost_row("T1", 1, 0.125),
-        settled("T1", 1, "gate_failed", Some("verify:0/test"), 0.125),
-        task_completed("T1", "gate_failed"),
-        plan_completed(false),
-        plan_started(),
-        task_started("T1", "Write the greeting module"),
-        agent_spawned("T1", 2),
-        call_cost("T1", 2, 0.25),
+        plan_started(PLAN, 2),
+        task_started(PLAN, "T1", "Write the greeting module"),
+        agent_spawned(PLAN, "T1", 1),
+        call_cost(PLAN, "T1", 1, 0.125),
+        agent_completed(PLAN, "T1", 1),
+        gate(
+            PLAN,
+            "T1",
+            "verify[0:test]",
+            false,
+            "test greets ... FAILED",
+        ),
+        cost_row(PLAN, "T1", 1, 0.125),
+        settled(PLAN, "T1", 1, "gate_failed", Some("verify:0/test"), 0.125),
+        task_completed(PLAN, "T1", "gate_failed"),
+        plan_completed(PLAN, false),
+        plan_started(PLAN, 2),
+        task_started(PLAN, "T1", "Write the greeting module"),
+        agent_spawned(PLAN, "T1", 2),
+        call_cost(PLAN, "T1", 2, 0.25),
     ])
+}
+
+/// The plan [`cancelled_run`] stops, which waits on `greeting`.
+const FAREWELL: &str = "farewell";
+/// The plan whose roko process dies in [`interrupted_run`].
+const PARTING: &str = "parting";
+
+/// Two runs on one long-lived hub, in the order it publishes them, each
+/// event with the time it was published, and neither ending by passing:
+/// [`cancelled_run`], then [`interrupted_run`]. Neither runs a plan the other
+/// ran: how a plan's next run takes over its last run's tasks is where the
+/// hub's fold and the portal's still part (bug-12b511).
+fn stopped_runs() -> Vec<(u64, DashboardEvent)> {
+    let mut events = cancelled_run();
+    events.extend(interrupted_run());
+    published(events)
+}
+
+/// `greeting`, then `farewell`, which waits on it. greeting's one task
+/// passes; between the two steps of its plan check roko publishes its start
+/// again, which a running plan ignores: its clock and the step that ended
+/// stay. While farewell's two tasks run the operator stops the run: each
+/// task the stop cut off ends `cancelled`, neither done nor failed
+/// (bug-1d09e8), and so does the plan (bug-8f1297). The run's cleanup cannot
+/// stop F2's agent process, so the run ends with its cleanup degraded and
+/// that agent still running.
+fn cancelled_run() -> Vec<DashboardEvent> {
+    let mut events = vec![
+        DashboardEvent::PlanSetLoaded {
+            plans: vec![
+                PlanSetEntry {
+                    plan_id: PLAN.into(),
+                    title: "Say hello from the command line".into(),
+                    tasks_total: 1,
+                    ..PlanSetEntry::default()
+                },
+                PlanSetEntry {
+                    plan_id: FAREWELL.into(),
+                    title: "Say goodbye on the way out".into(),
+                    tasks_total: 2,
+                    wave: 1,
+                    depends_on: vec![PLAN.into()],
+                    ..PlanSetEntry::default()
+                },
+            ],
+        },
+        plan_started(PLAN, 1),
+        task_started(PLAN, "T1", "Write the greeting module"),
+        agent_spawned(PLAN, "T1", 1),
+        call_cost(PLAN, "T1", 1, 0.25),
+        agent_completed(PLAN, "T1", 1),
+        gate(PLAN, "T1", "verify[0:test]", true, "test greets ... ok"),
+        cost_row(PLAN, "T1", 1, 0.25),
+        settled(PLAN, "T1", 1, "passed", None, 0.25),
+        task_completed(PLAN, "T1", TASK_OUTCOME_PASSED),
+    ];
+    events.extend(plan_check(
+        PLAN,
+        1,
+        "cargo build",
+        "cargo build --workspace",
+        true,
+    ));
+    // The same start again: a duplicate publication.
+    events.push(plan_started(PLAN, 1));
+    events.extend(plan_check(
+        PLAN,
+        2,
+        "cargo test",
+        "cargo test --workspace",
+        true,
+    ));
+    events.extend([
+        plan_ended(PLAN, "succeeded"),
+        plan_started(FAREWELL, 2),
+        task_started(FAREWELL, "F1", "Write the farewell module"),
+        agent_spawned(FAREWELL, "F1", 1),
+        task_started(FAREWELL, "F2", "Print it on exit"),
+        agent_spawned(FAREWELL, "F2", 1),
+        call_cost(FAREWELL, "F2", 1, 0.125),
+        // The stop: each task it cut off, then the plan, then the run.
+        task_completed(FAREWELL, "F1", TASK_OUTCOME_CANCELLED),
+        task_completed(FAREWELL, "F2", TASK_OUTCOME_CANCELLED),
+        plan_ended(FAREWELL, "cancelled"),
+        DashboardEvent::RunCompleted {
+            run_id: Some("8c2d6f1e-3b7a-4e95-a0d4-6f1c2e9b7a35".into()),
+            outcome: "cancelled".into(),
+            duration_ms: 6_250,
+            cleanup_degraded: true,
+            surviving_agent_ids: vec![agent_id(FAREWELL, "F2")],
+            surviving_agent_pids: vec![48_213],
+            reason: None,
+        },
+    ]);
+    events
+}
+
+/// `parting`: P1 fails its check, so P2, which waits on it, will not run:
+/// the status poll reports it skipped, then roko says P1 blocked it
+/// (gap-f59fe9). While P3 runs, the run's roko process dies, and roko serve
+/// ends the run `interrupted` (bug-a4b5bd): P3 ends with it, counted failed
+/// (bug-60ccba), and no agent runs any more, F2's from [`cancelled_run`]
+/// included.
+fn interrupted_run() -> Vec<DashboardEvent> {
+    vec![
+        DashboardEvent::PlanSetLoaded {
+            plans: vec![PlanSetEntry {
+                plan_id: PARTING.into(),
+                title: "Part ways cleanly".into(),
+                tasks_total: 3,
+                ..PlanSetEntry::default()
+            }],
+        },
+        plan_started(PARTING, 3),
+        task_started(PARTING, "P1", "Close the open files"),
+        agent_spawned(PARTING, "P1", 1),
+        task_started(PARTING, "P3", "Flush the log"),
+        agent_spawned(PARTING, "P3", 1),
+        call_cost(PARTING, "P3", 1, 0.125),
+        agent_completed(PARTING, "P1", 1),
+        gate(
+            PARTING,
+            "P1",
+            "verify[0:test]",
+            false,
+            "test closes ... FAILED",
+        ),
+        task_completed(PARTING, "P1", "failed"),
+        task_completed(PARTING, "P2", "skipped"),
+        DashboardEvent::TaskBlocked {
+            plan_id: PARTING.into(),
+            task_id: "P2".into(),
+            title: "Remove the lock file".into(),
+            blocked_by: Some("P1".into()),
+            reason: "blocked by failed task 'P1'".into(),
+        },
+        DashboardEvent::RunCompleted {
+            run_id: Some("b41e9a07-5c2f-4d8b-9e63-0a7f5d2c8e14".into()),
+            outcome: PLAN_PHASE_INTERRUPTED.into(),
+            duration_ms: 3_000,
+            cleanup_degraded: false,
+            surviving_agent_ids: Vec::new(),
+            surviving_agent_pids: Vec::new(),
+            reason: Some("its roko process stopped".into()),
+        },
+    ]
 }
 
 /// Each event of `run` as `GET /api/events` frames it (routes/sse.rs
@@ -396,6 +622,28 @@ fn frames(run: &[(u64, DashboardEvent)]) -> String {
         frames.push('\n');
     }
     frames
+}
+
+/// The parts of `snapshot` that a reloading portal builds its picture of the
+/// run from (`fromSnapshot` in its `src/lib/runState/snapshot.ts`), as roko
+/// serves them: the plans, the plan set, the tasks and agents, and how the
+/// run ended. The checks, output and errors it also reads are left out: the
+/// portal's parity check compares none of them.
+fn reload_state(snapshot: &DashboardSnapshot) -> Value {
+    let state = serde_json::to_value(snapshot).expect("serialize the snapshot");
+    let read = [
+        "plans",
+        "plan_set",
+        "tasks",
+        "agents",
+        "run_duration_ms",
+        "run_outcome",
+    ];
+    sorted(Value::Object(
+        read.into_iter()
+            .map(|key| (key.to_owned(), state[key].clone()))
+            .collect(),
+    ))
 }
 
 /// `value` with every object's keys sorted, so a file reads the same
@@ -512,4 +760,143 @@ fn the_portal_s_golden_resume_matches_what_roko_counts() {
     assert_eq!(spent.len(), 45);
 
     check_golden("resume-spent.jsonl", &lines, json_lines);
+}
+
+/// gap-08decf: the record of runs that end other than by passing. After each
+/// event of [`stopped_runs`] it keeps what a reloading portal reads of the
+/// hub's snapshot. The portal folds the same frames and must read, after
+/// every event, what it reads from that snapshot: each task's status, each
+/// plan's phase, counts, times, plan check and SPENT, each agent's activity.
+#[test]
+#[allow(clippy::float_cmp)] // the figures are binary fractions, so their sums are exact
+fn the_portal_s_golden_stops_match_what_roko_folds() {
+    let run = stopped_runs();
+    check_golden("stops-events.jsonl", &frames(&run), json_lines);
+
+    let mut snapshot = DashboardSnapshot::default();
+    let mut lines = String::new();
+    let mut hub = Vec::new();
+    for (ts, event) in &run {
+        snapshot.apply_with_ts(event, *ts);
+        lines.push_str(&reload_state(&snapshot).to_string());
+        lines.push('\n');
+        hub.push(snapshot.clone());
+    }
+
+    // What the record says, in the hub's own terms.
+    let after = |n: usize| &hub[n - 1];
+    let started_at = run[1].0;
+    // The start published again leaves the running plan its clock and the
+    // plan check's step that ended.
+    let greeting = &after(13).plans[PLAN];
+    assert_eq!(greeting.started_at_ms, Some(started_at));
+    assert_eq!(greeting.plan_checks.len(), 1);
+    assert_eq!(after(15).plans[PLAN].plan_checks.len(), 2);
+    // A task the stop cut off reads cancelled, counted neither done nor
+    // failed; its try's calls stay in SPENT.
+    let farewell = &after(25).plans[FAREWELL];
+    assert_eq!(
+        (
+            farewell.phase.as_str(),
+            farewell.tasks_done,
+            farewell.tasks_failed
+        ),
+        ("cancelled", 0, 0)
+    );
+    assert_eq!(
+        after(25).tasks["farewell/F1"].outcome.as_deref(),
+        Some(TASK_OUTCOME_CANCELLED)
+    );
+    assert_eq!(farewell.spent_usd(), 0.125);
+    // The degraded cleanup left F2's agent running, and only it.
+    let active = |n: usize| {
+        let mut ids: Vec<&str> = after(n)
+            .agents
+            .values()
+            .filter(|agent| agent.active)
+            .map(|agent| agent.agent_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(active(26), ["farewell/F2"]);
+    // The status poll's skip counts until roko says P1 blocked P2.
+    assert_eq!(after(37).plans[PARTING].tasks_done, 1);
+    assert_eq!(after(38).plans[PARTING].tasks_done, 0);
+    // The run's end interrupts P3, counted failed with P1, and ends every
+    // agent: this cleanup did not degrade.
+    let parting = &after(39).plans[PARTING];
+    assert_eq!(
+        (
+            parting.phase.as_str(),
+            parting.tasks_done,
+            parting.tasks_failed
+        ),
+        (PLAN_PHASE_INTERRUPTED, 0, 2)
+    );
+    assert_eq!(
+        after(39).tasks["parting/P3"].outcome.as_deref(),
+        Some(TASK_OUTCOME_INTERRUPTED)
+    );
+    assert!(active(39).is_empty());
+    assert_eq!(hub.len(), 39);
+
+    check_golden("stops-states.jsonl", &lines, json_lines);
+}
+
+/// Each task outcome roko sends, and the other words the hub's
+/// classification knows, in its branch order.
+const OUTCOMES: [&str; 20] = [
+    TASK_OUTCOME_ACCEPTED_WITH_FAILURES,
+    TASK_OUTCOME_ALREADY_SATISFIED,
+    TASK_OUTCOME_BLOCKED,
+    "skipped",
+    "condition-skipped",
+    "unknown",
+    TASK_OUTCOME_PASSED,
+    TASK_OUTCOME_PASSED_WITH_PREEXISTING_FAILURES,
+    "succeeded",
+    "success",
+    TASK_OUTCOME_CANCELLED,
+    "canceled",
+    "Cancelled",
+    "failed",
+    "gate_failed",
+    "error",
+    "halted",
+    TASK_OUTCOME_INTERRUPTED,
+    TASK_OUTCOME_UNVERIFIED,
+    "completed",
+];
+
+/// gap-08decf: how the hub classes each task outcome
+/// ([`classify_task_outcome`]) and what a plan counts once one task ends
+/// with it. The portal classes outcomes in its own code
+/// (`classifyOutcome`), which must agree.
+#[test]
+fn the_portal_s_outcome_classes_match_roko_s() {
+    let mut rows = Vec::new();
+    for outcome in OUTCOMES {
+        let mut snapshot = DashboardSnapshot::default();
+        for event in [
+            plan_started(PLAN, 1),
+            task_started(PLAN, "T1", "Write the greeting module"),
+            task_completed(PLAN, "T1", outcome),
+        ] {
+            snapshot.apply_with_ts(&event, T0);
+        }
+        let plan = &snapshot.plans[PLAN];
+        rows.push(serde_json::json!({
+            "outcome": outcome,
+            "class": format!("{:?}", classify_task_outcome(outcome)),
+            "tasks_done": plan.tasks_done,
+            "tasks_failed": plan.tasks_failed,
+            "tasks_accepted_with_failures": plan.tasks_accepted_with_failures,
+            "tasks_unverified": plan.tasks_unverified,
+        }));
+    }
+    let mut document =
+        serde_json::to_string_pretty(&sorted(Value::Array(rows))).expect("format the table");
+    document.push('\n');
+    check_golden("task-outcomes.json", &document, json_document);
 }

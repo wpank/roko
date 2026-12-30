@@ -11,13 +11,20 @@
  *    plan list, plan tasks, plan source and validation caches.
  *  - Run / cancel invalidate the plan list only.
  *  - A review decision invalidates the plan's tasks.
- *  - No polling intervals; no optimistic updates.
+ *  - What the plans' files say (the plan list, a plan's tasks, source and
+ *    validation) is read again when the window regains focus and when the
+ *    event stream says the files may have changed (`invalidatePlanFiles`,
+ *    called by useStateHubSSE): the stream carries runs, not files.
+ *  - No optimistic updates.
  *  - Errors propagate as `ApiError`; callers read `.body` for detail.
  */
 
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '@/api/client';
+import { isWriteEvent } from '@/lib/writing';
 import type {
+  WireDashboardEvent,
   WirePlanDetail,
   WirePlanSummary,
   WirePlanTasks,
@@ -84,15 +91,40 @@ export function useWorkspace() {
 // Plans
 // ---------------------------------------------------------------------------
 
+/** The reads of one plan's files, by the third part of their keys. */
+const PLAN_FILE_READS: ReadonlySet<string> = new Set(['tasks', 'source', 'validation']);
+
 /**
- * The plan list, with a row for each plan being written (gap-f8c57a; older servers send none). While a write runs,
- * the list is read again every 2 s: its row's spend moves as its calls settle, and its plan replaces it.
+ * Mark every read of the plans' files stale (the plan list, and each plan's tasks, source and validation), so the ones
+ * on screen are read again. A plan written, edited or deleted outside the portal (a terminal, Hermes, an editor, a
+ * `git pull`) reaches the portal only through these reads.
+ */
+export function invalidatePlanFiles(queryClient: QueryClient): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      queryKey[0] === 'plans' && (queryKey.length === 1 || PLAN_FILE_READS.has(String(queryKey[2]))),
+  });
+}
+
+/**
+ * Whether `event` says the plans' files may have changed: a plan write started or ended (its row comes or goes,
+ * gap-f8c57a), a run loaded its plans (one may be new to the portal), or a run ended (its plans' files may say so).
+ */
+export function planFilesChangedBy(event: WireDashboardEvent): boolean {
+  return isWriteEvent(event) || event.type === 'plan_set_loaded' || event.type === 'run_completed';
+}
+
+/**
+ * The plan list, with a row for each plan being written (gap-f8c57a). While a write runs, the list is read again
+ * every 2 s: its row's spend moves as its calls settle, and its plan replaces it. Coming back to the window reads it
+ * again: plans come and go on disk.
  */
 export function usePlans() {
   return useQuery<WirePlanSummary[]>({
     queryKey: queryKeys.plans,
     queryFn: () => api.get<WirePlanSummary[]>('/api/plans?writing=true'),
     refetchInterval: (query) => (query.state.data?.some((row) => row.writing) ? 2_000 : false),
+    refetchOnWindowFocus: 'always',
   });
 }
 
@@ -102,26 +134,40 @@ export function usePlanTasks(id: string | undefined) {
     queryFn: () =>
       api.get<WirePlanTasks>(`/api/plans/${encodeURIComponent(id!)}/tasks`),
     enabled: Boolean(id),
+    refetchOnWindowFocus: 'always',
   });
+}
+
+function getPlanSource(id: string): Promise<WirePlanSource> {
+  return api.get<WirePlanSource>(`/api/plans/${encodeURIComponent(id)}/source`);
 }
 
 export function usePlanSource(id: string | undefined, enabled = true) {
   return useQuery<WirePlanSource>({
     queryKey: queryKeys.planSource(id ?? ''),
-    queryFn: () =>
-      api.get<WirePlanSource>(`/api/plans/${encodeURIComponent(id!)}/source`),
+    queryFn: () => getPlanSource(id!),
     enabled: Boolean(id) && enabled,
+    refetchOnWindowFocus: 'always',
+  });
+}
+
+/** Read plan `id`'s source now, into its cache entry: what a save would replace. */
+export function readPlanSource(queryClient: QueryClient, id: string): Promise<WirePlanSource> {
+  return queryClient.fetchQuery({
+    queryKey: queryKeys.planSource(id),
+    queryFn: () => getPlanSource(id),
+    staleTime: 0,
   });
 }
 
 export function useValidation(id: string | undefined) {
   return useQuery<WireValidation>({
     queryKey: queryKeys.validation(id ?? ''),
-    // No body: validate the saved file (ask P-3). Servers before the fix
-    // answered `{}` with 400, since they required `toml` in any body.
+    // No body: validate the saved file (ask P-3).
     queryFn: () =>
       api.post<WireValidation>(`/api/plans/${encodeURIComponent(id!)}/validate`),
     enabled: Boolean(id),
+    refetchOnWindowFocus: 'always',
   });
 }
 

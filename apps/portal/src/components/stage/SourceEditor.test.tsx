@@ -4,8 +4,10 @@
  * jumps to that task's `[[task]]` line (design §4a, gap-cb9274).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import type { QueryClient } from '@tanstack/react-query';
 import type { WireDiagnostic } from '@/api/contracts';
+import { queryKeys } from '@/api/queries';
 import { SourceEditor, findTaskLine } from '@/components/stage/SourceEditor';
 import { renderWithClient, stubFetch, textOf } from '@/test/dom';
 
@@ -120,5 +122,91 @@ describe('SourceEditor diagnostics', () => {
     fireEvent.click(document.querySelector('[data-task-link="T02"]')!);
     expect(editor.selectionStart).toBe(taskLine(1));
     expect(editor.value).toBe(TOML);
+  });
+});
+
+describe('SourceEditor and the file on disk (PORTAL-06)', () => {
+  const PATH = '/api/plans/hello/source';
+  const source = (toml: string) => ({ id: 'hello', path: 'plans/hello/tasks.toml', toml });
+  /** The file as a terminal left it while the editor was open. */
+  const CHANGED = TOML.replace('title = "Scaffold the project"', 'title = "Scaffold the workspace"');
+  const MINE = TOML + '\n# my edit\n';
+  const SAVED = { saved: true, errors: [], warnings: [], diagnostics: [] };
+  const puts = (fetch: ReturnType<typeof stubFetch>) =>
+    fetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET') === 'PUT');
+  const notice = () => document.querySelector('[data-region="changed-on-disk"]');
+  /** What the event stream and a focused window do: mark the source stale, so the editor reads it again. */
+  const readAgain = (client: QueryClient) =>
+    act(() => client.invalidateQueries({ queryKey: queryKeys.planSource('hello') }));
+
+  /** Open the editor on TOML and type an edit; the file then says CHANGED. */
+  async function editThenChangeOnDisk(onClose = () => {}, onDirtyChange = vi.fn()) {
+    stubFetch([{ path: PATH, body: source(TOML) }]);
+    const { client } = renderWithClient(
+      <SourceEditor planId="hello" running={false} onClose={onClose} onDirtyChange={onDirtyChange} />,
+    );
+    const editor = (await screen.findByLabelText('Plan source TOML')) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor.value).toBe(TOML));
+    fireEvent.change(editor, { target: { value: MINE } });
+    const fetch = stubFetch([
+      { path: PATH, body: source(CHANGED) },
+      { method: 'PUT', path: PATH, body: SAVED },
+    ]);
+    return { client, editor, fetch };
+  }
+
+  it('reads the file again before a save, and replaces nothing that changed on disk since it opened', async () => {
+    const onClose = vi.fn();
+    const { editor, fetch } = await editThenChangeOnDisk(onClose);
+    fireEvent.click(document.querySelector('[data-action="save-source"]')!);
+    await waitFor(() => expect(notice()).not.toBeNull());
+    expect(textOf(notice())).toContain('plans/hello/tasks.toml changed on disk');
+    expect(puts(fetch)).toHaveLength(0);
+    expect(editor.value).toBe(MINE);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('saves over the change only when asked to', async () => {
+    const onClose = vi.fn();
+    const { fetch } = await editThenChangeOnDisk(onClose);
+    fireEvent.click(document.querySelector('[data-action="save-source"]')!);
+    await waitFor(() => expect(notice()).not.toBeNull());
+    fireEvent.click(document.querySelector('[data-action="save-anyway"]')!);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(puts(fetch).map(([, init]) => JSON.parse(String(init!.body)).toml)).toEqual([MINE]);
+  });
+
+  it('loads the changed file in place of the edits when asked to', async () => {
+    const onDirtyChange = vi.fn();
+    const { editor, fetch } = await editThenChangeOnDisk(() => {}, onDirtyChange);
+    fireEvent.click(document.querySelector('[data-action="save-source"]')!);
+    await waitFor(() => expect(notice()).not.toBeNull());
+    fireEvent.click(document.querySelector('[data-action="load-file"]')!);
+    expect(editor.value).toBe(CHANGED);
+    expect(notice()).toBeNull();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(puts(fetch)).toHaveLength(0);
+  });
+
+  it('says so as soon as it reads the change under unsaved edits, before any save', async () => {
+    const { client, editor } = await editThenChangeOnDisk();
+    await readAgain(client);
+    await waitFor(() => expect(notice()).not.toBeNull());
+    expect(editor.value).toBe(MINE);
+  });
+
+  it('follows the file while it holds no edits', async () => {
+    stubFetch([{ path: PATH, body: source(TOML) }]);
+    const onDirtyChange = vi.fn();
+    const { client } = renderWithClient(
+      <SourceEditor planId="hello" running={false} onClose={() => {}} onDirtyChange={onDirtyChange} />,
+    );
+    const editor = (await screen.findByLabelText('Plan source TOML')) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor.value).toBe(TOML));
+    stubFetch([{ path: PATH, body: source(CHANGED) }]);
+    await readAgain(client);
+    await waitFor(() => expect(editor.value).toBe(CHANGED));
+    expect(notice()).toBeNull();
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
   });
 });

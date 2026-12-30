@@ -196,6 +196,9 @@ Expected: before each privileged tool effect there is an acknowledged pre-effect
     neither `Debug` impl prints it. `scripts/run_evidence.py` copies only its listed ledgers and
     `.roko/state/graph/<plan>/`. The secret canaries scan files but copy none, and the cloud worker never commits
     `.roko/`.
+- 2026-12-30 (find-57a76c): `ToolDispatcher`'s `safety_denial_callback` (with `with_safety_denial_callback` and
+  `SafetyDenialCallback`) was deleted: nothing registered one, so the call on denial never ran. `file_audit` is the
+  dispatcher's one optional side channel left to copy (Where, above).
 
 ## Original notes
 

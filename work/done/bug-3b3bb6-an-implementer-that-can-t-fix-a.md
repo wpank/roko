@@ -9,7 +9,7 @@ goal = "truth"
 size = "M"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-10-26
-updated = 2026-10-27
+updated = 2026-12-30
 last_verified = 2026-10-27
 last_verified_rev = "7324ba607"
 source = "round-v7 run-analyst from the pilot's phase 5 evidence (tmp/hermes-roko-v7/findings/hermes-pilot.md section R; Undertow run 1f677933), the lead's ask"
@@ -19,9 +19,14 @@ links = { depends_on = [], blocks = [], related = ["bug-fc05a3", "bug-7ecea3", "
 
 [[verify]]
 command = "grep -rqw 'fn implementer_never_changes_what_a_check_measures' crates/roko-compose/src && cargo test -p roko-compose implementer_never_changes_what_a_check_measures"
+superseded = "2026-12-30: b91b8b966 deleted the implementer template with this test, and the rule moved unchanged into the implementer's identity in roko-compose's role_identity.rs, which no test reads; verify 3 checks the identity for what the test asserted"
+superseded_by = "b91b8b966"
 
 [[verify]]
 command = "grep -rqw 'fn a_try_blocked_by_another_tasks_file_is_handed_back' crates/roko-cli/src && cargo test -p roko-cli --lib a_try_blocked_by_another_tasks_file_is_handed_back"
+
+[[verify]]
+command = "grep -q 'Never change what a check measures to make it pass' crates/roko-compose/src/role_identity.rs && grep -q 'scale, pad or fabricate an output' crates/roko-compose/src/role_identity.rs && grep -q 'by any means other than the code meant to produce it' crates/roko-compose/src/role_identity.rs && ! grep -q 'overwrite an output' crates/roko-compose/src/role_identity.rs && grep -q 'with a line .Blocked: <path> — <why>. naming that file' crates/roko-compose/src/role_identity.rs"
 
 [closed]
 at = 2026-10-27

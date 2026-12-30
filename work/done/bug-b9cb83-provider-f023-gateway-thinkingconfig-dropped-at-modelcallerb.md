@@ -9,7 +9,7 @@ size = "M"
 goal = "core"
 subsystem = ["roko-gateway/provider"]
 created = 2026-09-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "aec267cac"
 source = "tmp/archive/provider-audit/29-FINDINGS-REGISTER.md#F023"
@@ -19,6 +19,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "sed -n '/fn request(&self, request: &InferenceRequest)/,/^    }/p' crates/roko-gateway/src/provider.rs | grep -q thinking && grep -rqw 'fn model_caller_backend_forwards_thinking_config' crates/roko-gateway/ && cargo test -p roko-gateway model_caller_backend_forwards_thinking_config"
+superseded = "2026-12-30: 7923929a9 deleted the roko-gateway crate, which this verify greps and tests"
+superseded_by = "7923929a9"
 
 [closed]
 at = 2026-10-01

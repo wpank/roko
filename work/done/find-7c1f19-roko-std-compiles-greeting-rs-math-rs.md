@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-std"]
 created = 2026-12-28
-updated = 2026-12-28
+updated = 2026-12-30
 last_verified = 2026-12-28
 last_verified_rev = "983854c3f"
 source = "audit orphans ORPH-09 (refactor round 3, 2026-12-22)"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-std/src/greeting.rs && test ! -e crates/roko-std/src/math.rs && test ! -e crates/roko-std/src/scorer.rs && test ! -e crates/roko-std/src/tool/mock_dispatcher.rs && test ! -e tests/tests/tool_replay.rs && ! grep -rqwE 'SumScorer|MulScorer|NoOpComposer|NoOpPolicy|MockToolDispatcher|format_greeting' crates/ tests/ && cargo test -p roko-std --lib noop"
+superseded = "2026-12-30: a compile check written as a cargo test filter that matches no test (noop), which bug-19ced9 makes fail; verify 2 builds the tests with --no-run, which says so"
+superseded_by = "bug-19ced9"
+
+[[verify]]
+command = "test ! -e crates/roko-std/src/greeting.rs && test ! -e crates/roko-std/src/math.rs && test ! -e crates/roko-std/src/scorer.rs && test ! -e crates/roko-std/src/tool/mock_dispatcher.rs && test ! -e tests/tests/tool_replay.rs && ! grep -rqwE 'SumScorer|MulScorer|NoOpComposer|NoOpPolicy|MockToolDispatcher|format_greeting' crates/ tests/ && cargo test -p roko-std --lib --no-run"
 
 [closed]
 at = 2026-12-28

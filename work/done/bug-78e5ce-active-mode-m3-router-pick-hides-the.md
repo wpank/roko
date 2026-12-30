@@ -9,7 +9,7 @@ goal = "cybernetic"
 size = "M"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-03
-updated = 2026-10-04
+updated = 2026-12-30
 last_verified = 2026-10-04
 last_verified_rev = "d16bc9969"
 source = "wave-9 follow-up reports 2026-10-03 (gap-d2d750)"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn streaming_dispatch_forecasts_through_the_self_model' crates/roko-cli/ && cargo test -p roko-cli streaming_dispatch_forecasts_through_the_self_model"
+superseded = "2026-12-30: d45eebd41 deleted the unused streaming dispatch, with this test"
+superseded_by = "d45eebd41"
 
 [closed]
 at = 2026-10-04

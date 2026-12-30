@@ -10,7 +10,7 @@ rank = 42
 size = "L"
 subsystem = ["roko-learn/loop_audit"]
 created = 2026-10-02
-updated = 2026-10-03
+updated = 2026-12-30
 last_verified = 2026-10-03
 last_verified_rev = "c1eb6c2c5"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK42"
@@ -36,6 +36,8 @@ command = "grep -rqw 'fn prompt_experiment_aa_false_winner_rate_below_alpha' cra
 
 [[verify]]
 command = "grep -rqw 'fn model_experiment_aa_false_winner_rate_below_alpha' crates/roko-learn/src/model_experiment.rs && cargo test -p roko-learn model_experiment_aa_false_winner_rate_below_alpha"
+superseded = "2026-12-30: cc741ed36 deleted model A/B experiments, with this test"
+superseded_by = "cc741ed36"
 
 [[verify]]
 command = "grep -rqw 'fn fault_flags_expire_and_are_invisible_to_estimators' crates/roko-learn/src/loop_audit/ && cargo test -p roko-learn --features fault-injection fault_flags_expire_and_are_invisible_to_estimators"

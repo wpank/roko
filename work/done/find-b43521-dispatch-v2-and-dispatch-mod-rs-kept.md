@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-30
 last_verified = 2026-12-09
 last_verified_rev = "3d2f215ea"
 source = "audit cli-runner RUN-12 (refactor round 2026-12-09)"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE 'REASONING_DELTA_PREFIX|dispatch_via_model_call_service|spawn_agent_result_bridge|run_agent_streaming|fn run_agent_result_bridge\\(|run_agent_result_bridge_with_mcp|resolve_agent_runtime|plan_logged' crates/ && cargo test -p roko-cli --lib dispatch_v2::tests"
+superseded = "2026-12-30: ca111eb0c moved dispatch_v2.rs into dispatch/ as the provider, cli_provider and pricing modules, with its tests; verify 2 runs them there"
+superseded_by = "ca111eb0c"
+
+[[verify]]
+command = "! grep -rqE 'REASONING_DELTA_PREFIX|dispatch_via_model_call_service|spawn_agent_result_bridge|run_agent_streaming|fn run_agent_result_bridge\\(|run_agent_result_bridge_with_mcp|resolve_agent_runtime|plan_logged' crates/ && cargo test -p roko-cli --lib -- dispatch::provider::tests dispatch::pricing::tests"
 
 [closed]
 at = 2026-12-09

@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-16
-updated = 2026-12-16
+updated = 2026-12-30
 last_verified = 2026-12-16
 last_verified_rev = "66d1b45e2"
 source = "worker R2-5 baseline run of cargo test -p roko-cli at 7af3bd6a6 (refactor round 2, 2026-12-16)"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = ["gap-5a09e2"], supersedes = [
 
 [[verify]]
 command = "cargo test -p roko-cli --test runner_integration agent_contract_check_pre_execution_rejects_unknown_tool"
+superseded = "2026-12-30: 66d1b45e2, the item's own closing commit, renamed agent_contract_check_pre_execution_rejects_unknown_tool to a_contract_allowlist_refuses_a_tool_it_does_not_name, so this filter matched no test from the day it closed; verify 2 names the new test"
+superseded_by = "66d1b45e2"
+
+[[verify]]
+command = "grep -qw 'fn a_contract_allowlist_refuses_a_tool_it_does_not_name' crates/roko-cli/tests/runner_integration.rs && cargo test -p roko-cli --test runner_integration a_contract_allowlist_refuses_a_tool_it_does_not_name"
 
 [closed]
 at = 2026-12-16

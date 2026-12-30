@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/dispatch_v2"]
 created = 2026-10-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "d1e3c5681"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = ["find-6ee709"], supersedes = 
 
 [[verify]]
 command = "cargo test -p roko-cli --lib chat_strips_cache_markers"
+superseded = "2026-12-30: 78d6a68f5 deleted dispatch_v2's test-only CLI invocation builder, with chat_strips_cache_markers"
+superseded_by = "78d6a68f5"
 
 [closed]
 at = 2026-10-01

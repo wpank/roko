@@ -8,7 +8,7 @@ severity = "p2"
 goal = "release"
 subsystem = ["roko-serve/bench"]
 created = 2026-09-28
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "39cd18049"
 source = "tmp/cybernetic-harness/assessment-2026-09-28/s07-s09-bench.md"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = ["bug-3a037b"], supersedes = [
 
 [[verify]]
 command = "! grep -q 'text.contains(expected.as_str())' crates/roko-serve/src/routes/bench.rs && cargo test -p roko-serve routes::bench::tests::unedited_learnable_scaffold_fails_grading"
+superseded = "2026-12-30: 9608e617b deleted the bench routes and what only they used, with this test"
+superseded_by = "9608e617b"
 
 [closed]
 at = 2026-09-30

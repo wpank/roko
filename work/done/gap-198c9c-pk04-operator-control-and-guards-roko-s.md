@@ -10,7 +10,7 @@ rank = 4
 size = "L"
 subsystem = ["roko-cli/graph-execution"]
 created = 2026-10-02
-updated = 2026-12-11
+updated = 2026-12-30
 last_verified = 2026-10-02
 last_verified_rev = "e53136640"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK04"
@@ -58,6 +58,11 @@ command = "awk '/async fn regression_output/,/^    }$/' crates/roko-cli/src/grap
 
 [[verify]]
 command = "grep -q 'check_shell_command' crates/roko-acp/src/builtin_tools.rs && grep -rqw 'fn acp_bash_refuses_git_stash' crates/roko-acp/ && cargo test -p roko-acp acp_bash_refuses_git_stash"
+superseded = "2026-12-30: 5169bccfb gave ACP sessions roko-std's bash, which applies check_shell_command, and deleted builtin_tools.rs with acp_bash_refuses_git_stash; verify 13 runs builtin_bash_applies_the_shell_policy_and_marks_the_session, in which ACP's bash refuses git stash"
+superseded_by = "5169bccfb"
+
+[[verify]]
+command = "grep -rqw 'fn builtin_bash_applies_the_shell_policy_and_marks_the_session' crates/roko-acp/src/ && cargo test -p roko-acp --lib bridge_events::tests::builtin_bash_applies_the_shell_policy_and_marks_the_session"
 
 [closed]
 at = 2026-10-02

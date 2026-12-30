@@ -8,7 +8,7 @@ severity = "p0"
 goal = "core"
 subsystem = ["roko-agent/safety"]
 created = 2026-09-25
-updated = 2026-09-28
+updated = 2026-12-30
 last_verified = 2026-09-28
 source = "tmp/dogfood/2026-09-25-portal-programme-run.md#P0-2. Every non-implementer role is denied the tools its task needs"
 discovered_from = "audit:tmp/dogfood/2026-09-25-portal-programme-run.md#P0-2. Every non-implementer role is denied the tools its task needs"
@@ -17,6 +17,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "cargo test -p roko-agent --lib menus_stay_within_contracts"
+superseded = "2026-12-30: 36f6b6488 deleted the unattached ToolSelector, with this test"
+superseded_by = "36f6b6488"
 
 [[verify]]
 command = "cargo test -p roko-agent --lib quick_reviewer_contract_reads_but_never_edits"

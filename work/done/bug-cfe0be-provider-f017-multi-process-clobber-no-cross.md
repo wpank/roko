@@ -8,7 +8,7 @@ severity = "p2"
 goal = "core"
 subsystem = ["roko-learn/provider_health"]
 created = 2026-09-01
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "tmp/archive/provider-audit/29-FINDINGS-REGISTER.md#F017"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'with_locked_json_transaction' crates/roko-learn/src/provider_health.rs && cargo test -p roko-learn provider_health::tests::concurrent_registries_merge_on_save  (roko_fs::with_locked_json_transaction at crates/roko-fs/src/atomic.rs:55 is the existing locked read-modify-write helper; the test must be added by the fix)"
+superseded = "2026-12-30: the command ends in a parenthesised note, which the shell refuses, so it could never run; verify 2 is the same check without the note"
+superseded_by = "bug-19ced9"
+
+[[verify]]
+command = "grep -q 'with_locked_json_transaction' crates/roko-learn/src/provider_health.rs && grep -qw 'fn concurrent_registries_merge_on_save' crates/roko-learn/src/provider_health.rs && cargo test -p roko-learn --lib provider_health::tests::concurrent_registries_merge_on_save"
 
 [closed]
 at = 2026-10-01

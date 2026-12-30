@@ -8,7 +8,7 @@ severity = "p2"
 goal = "release"
 subsystem = ["roko-serve/rbac"]
 created = 2026-09-28
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "39cd18049"
 source = "local-audit-2026-09-26"
@@ -18,6 +18,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'fn relay_path_requires_agent_spawn' crates/roko-serve/src/routes/route_permissions.rs && cargo test -p roko-serve route_permissions::tests::relay_path_requires_agent_spawn"
+superseded = "2026-12-30: fbe637a85 replaced route_permissions with the route-guard table and deleted this test; the /relay proxy is parked behind the relay feature (decision 9201)"
+superseded_by = "fbe637a85"
 
 [closed]
 at = 2026-09-30

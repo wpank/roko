@@ -9,7 +9,7 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-cli/graph-task-dispatch"]
 created = 2026-10-05
-updated = 2026-10-05
+updated = 2026-12-30
 last_verified = 2026-10-05
 last_verified_rev = "8e04833bb"
 source = "wave-20 follow-up reports 2026-10-05 (bug-897879, work/bug-897879)"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn acp_abandons_a_post_launch_provider_refusal' crates/roko-acp/ && cargo test -p roko-acp acp_abandons_a_post_launch_provider_refusal"
+superseded = "2026-12-30: 4a1d48fd3: no model call outside a Graph run settles a prompt-experiment trial, so ACP abandons no receipt; the test went with that path"
+superseded_by = "4a1d48fd3"
 
 [closed]
 at = 2026-10-05

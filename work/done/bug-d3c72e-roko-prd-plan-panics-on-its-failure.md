@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/prd"]
 created = 2026-10-01
-updated = 2026-10-02
+updated = 2026-12-30
 last_verified = 2026-10-02
 last_verified_rev = "4dc345a29"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["gap-9681d2"], supersedes = [
 
 [[verify]]
 command = "cargo test -p roko-cli --lib prd_failure_output_cuts_at_a_char_boundary"
+superseded = "2026-12-30: 7f2776fc1 replaced the PRD pipeline with plan_generate, which keeps the char-boundary cut, and renamed the test to failure_output_cuts_at_a_char_boundary; verify 2 names it"
+superseded_by = "7f2776fc1"
+
+[[verify]]
+command = "grep -rqw 'fn failure_output_cuts_at_a_char_boundary' crates/roko-cli/src/plan_generate/ && cargo test -p roko-cli --lib plan_generate::pipeline::tests::failure_output_cuts_at_a_char_boundary"
 
 [closed]
 at = 2026-10-02

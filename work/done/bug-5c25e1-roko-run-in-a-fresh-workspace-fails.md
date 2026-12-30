@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["cli", "config"]
 created = 2026-09-29
-updated = 2026-09-29
+updated = 2026-12-30
 last_verified = 2026-09-29
 last_verified_rev = "5e50e959a"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = [], blocks = [], related = ["bug-09690f"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn fresh_workspace_run_passes_budget_admission' crates/roko-cli/src/ && cargo test -p roko-cli --lib fresh_workspace_run_passes_budget_admission"
+superseded = "2026-12-30: c7cf40b8a gave plan runs, chat, ACP and the rest one daily-ceiling read for admission and deleted this test; its own tests cover the ceiling"
+superseded_by = "c7cf40b8a"
 
 [closed]
 at = 2026-09-29

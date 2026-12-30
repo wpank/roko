@@ -9,7 +9,7 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/tests"]
 created = 2026-10-11
-updated = 2026-10-26
+updated = 2026-12-30
 last_verified = 2026-10-26
 last_verified_rev = "8e82c1f75"
 source = "CI-like local sweep 2026-10-11 (roko-90)"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = ["bug-2a31bc", "bug-13bbe9", "
 
 [[verify]]
 command = '''grep -q 'fn with_mock_agents' crates/roko-cli/tests/common/mod.rs && env -i HOME="$(mktemp -d)" USER="$USER" LOGNAME="$USER" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$(mktemp -d)" CARGO_INCREMENTAL=0 SKIP_FRONTEND_BUILD=1 CI=true cargo test -p roko-cli --no-fail-fast --test cost_dedup --test default_engine --test doctor --test graph_plan_callers --test phase0_wiring --test phase1_protocols --test smoke --test worktree_task_diff -- --exact default_engine_does_real_work doctor_human_output_contains_v2_abstractions doctor_human_output_succeeds_for_bootstrapped_workspace doctor_json_output_contains_v2_abstractions item_03_episode_logger_appends_memory_log item_04_plan_runner_reports_non_zero_agent_calls item_06_plan_run_persists_learning_feedback phase0_cascade_router_persists_after_plan_run phase0_episodes_still_logged run_plan_executes_through_graph_engine single_task_plan_emits_one_efficiency_event_per_attempt worktree_task_that_fails_verify_keeps_its_worktree_and_merges_nothing'''
+superseded = "2026-12-30: 55ad820cd deleted the phase1_protocols target and the two doctor tests of v2 abstractions with the kernel's universal-loop types, so cargo refused the command; verify 2 runs the other ten tests"
+superseded_by = "55ad820cd"
+
+[[verify]]
+command = "grep -q 'fn with_mock_agents' crates/roko-cli/tests/common/mod.rs && env -i HOME=\"$(mktemp -d)\" USER=\"$USER\" LOGNAME=\"$USER\" CARGO_HOME=\"$HOME/.cargo\" RUSTUP_HOME=\"$HOME/.rustup\" PATH=\"$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin\" TMPDIR=\"$(mktemp -d)\" CARGO_INCREMENTAL=0 SKIP_FRONTEND_BUILD=1 CI=true cargo test -p roko-cli --no-fail-fast --test cost_dedup --test default_engine --test doctor --test graph_plan_callers --test phase0_wiring --test smoke --test worktree_task_diff -- --exact default_engine_does_real_work doctor_human_output_succeeds_for_bootstrapped_workspace item_03_episode_logger_appends_memory_log item_04_plan_runner_reports_non_zero_agent_calls item_06_plan_run_persists_learning_feedback phase0_cascade_router_persists_after_plan_run phase0_episodes_still_logged run_plan_executes_through_graph_engine single_task_plan_emits_one_efficiency_event_per_attempt worktree_task_that_fails_verify_keeps_its_worktree_and_merges_nothing"
 
 [closed]
 at = 2026-10-26

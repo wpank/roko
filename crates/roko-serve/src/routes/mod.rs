@@ -11,6 +11,7 @@ mod aggregator;
 pub(crate) mod arenas;
 pub(crate) mod auth;
 mod blocking;
+pub(crate) mod browser;
 mod cancel;
 #[cfg(feature = "alloy-backend")]
 mod chain;
@@ -306,6 +307,17 @@ pub fn build_router(
     let terminal_enabled = roko_config.serve.terminal_enabled && !showcase_mode;
     let public_routes = &roko_config.serve.public_routes;
     let public = |group: &str| public_routes.iter().any(|listed| listed == group);
+    // One Host and Origin rule for every group a web page could drive, auth on
+    // or off (bug-8f82f7, `browser`). Showcase mode checks its one public origin
+    // itself.
+    let browser_guard = (!showcase_mode).then(|| {
+        browser::warn_if_names_unlisted(&roko_config.server);
+        Arc::new(browser::BrowserGuard::new(
+            &roko_config.server,
+            cors_origins,
+        ))
+    });
+    let browser_guard = browser_guard.as_ref();
 
     // Per-route keyed rate limiters for expensive endpoint groups.
     // These are checked per-caller (key = API key hash or client IP) and bound
@@ -401,6 +413,7 @@ pub fn build_router(
         scrubber,
         middleware::scrub_secrets,
     ));
+    let api = browser_guarded(api, browser_guard);
 
     // Terminal routes always require auth + scope when enabled, even on loopback.
     let terminal = if terminal_enabled {
@@ -416,6 +429,7 @@ pub fn build_router(
     } else {
         Router::new()
     };
+    let terminal = browser_guarded(terminal, browser_guard);
 
     let ws = if api_auth.enabled {
         ws::routes().layer(axum::middleware::from_fn_with_state(
@@ -425,15 +439,18 @@ pub fn build_router(
     } else {
         ws::routes()
     };
+    let ws = browser_guarded(ws, browser_guard);
 
     let relay = if api_auth.enabled {
         guarded(relay_routes(), &state)
     } else {
         relay_routes()
     };
+    let relay = browser_guarded(relay, browser_guard);
 
     // MCP for chat hosts (9114), at the root like the relay: the API's auth
-    // layers when auth is on, and its secret scrubbing always.
+    // layers when auth is on, and its secret scrubbing and browser guard
+    // always.
     let mcp = if api_auth.enabled {
         guarded(mcp::routes(), &state)
     } else {
@@ -443,6 +460,7 @@ pub fn build_router(
         Arc::clone(&state.scrubber),
         middleware::scrub_secrets,
     ));
+    let mcp = browser_guarded(mcp, browser_guard);
 
     // The unauthenticated groups, each only when `serve.public_routes` lists it.
     let mut router = Router::new();
@@ -472,7 +490,7 @@ pub fn build_router(
     let router = router
         // Session minting: outside require_api_key (it IS how you get a
         // credential) but still covered by the global rate limiter.
-        .merge(auth_session::routes())
+        .merge(browser_guarded(auth_session::routes(), browser_guard))
         // PTY terminal sessions for web UI — gated by config and bind policy.
         .merge(terminal)
         .nest("/api", api);
@@ -521,6 +539,21 @@ fn guarded(router: Router<Arc<AppState>>, state: &Arc<AppState>) -> Router<Arc<A
             Arc::clone(state),
             middleware::require_api_key,
         ))
+}
+
+/// `router` behind the browser guard when it is on (outside showcase mode):
+/// outermost, so a request the guard refuses reaches nothing else.
+fn browser_guarded(
+    router: Router<Arc<AppState>>,
+    guard: Option<&Arc<browser::BrowserGuard>>,
+) -> Router<Arc<AppState>> {
+    match guard {
+        Some(guard) => router.layer(axum::middleware::from_fn_with_state(
+            Arc::clone(guard),
+            browser::guard,
+        )),
+        None => router,
+    }
 }
 
 /// The relay proxy, mounted at the server root. A build without `relay`

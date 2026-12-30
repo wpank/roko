@@ -13,7 +13,6 @@ import { queryKeys } from '@/api/queries';
 import { Workspace } from '@/components/shell/Workspace';
 import { PlanPage } from '@/components/plan/PlanPage';
 import { ValidationBadge, validationCounts } from '@/components/stage/ValidationBadge';
-import { OUTDATED_SERVER } from '@/lib/apiErrors';
 import { initialRunState } from '@/lib/runState';
 import { renderWithClient, setStore, stubFetch, textOf } from '@/test/dom';
 import type { FetchRoute } from '@/test/dom';
@@ -109,7 +108,7 @@ describe('validation badge', () => {
 
   const failures: Array<[string, FetchRoute | null, string]> = [
     [
-      'an older server rejects the body (400)',
+      'the server cannot read the body (400)',
       {
         method: 'POST',
         path: VALIDATE,
@@ -120,7 +119,7 @@ describe('validation badge', () => {
           details: { reason: 'missing field `toml` at line 1 column 2' },
         },
       },
-      OUTDATED_SERVER,
+      'request body must be valid JSON',
     ],
     [
       'the plan is gone (404)',

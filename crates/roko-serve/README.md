@@ -211,6 +211,16 @@ one row of `ROUTE_GUARDS` (`src/routes/route_guard.rs`), read by both authorizat
 the probes, the signed webhooks, share links and session minting, each group only when
 `serve.public_routes` lists it.
 
+Auth on or off, the `/api` router, `/mcp`, the event sockets, the relay, the terminal and the
+session exchange also sit behind the browser guard (`src/routes/browser.rs`): it refuses (403) a
+request whose `Host` is not `localhost`, an IP address, the bind address or a name
+`[server] allowed_hosts` lists (DNS rebinding), and a write or WebSocket upgrade whose `Origin`
+is a page elsewhere (cross-site request forgery). Clients outside a browser send no `Origin`
+and use `serve.json`'s `127.0.0.1` address, so they pass; showcase mode checks its one public
+origin instead. Every answer carries `X-Frame-Options: DENY`, `nosniff`, `no-referrer` and a
+content security policy: a portal HTML document allows its own inline scripts by hash, the demo
+app's forbids framing only, and the rest load nothing (`docs/v3/26-HTTP-API.md` §5).
+
 A JWT (Privy) caller's role comes from the workspace's team membership file,
 `.roko/team/members.json`; a caller it does not list is a Viewer. The `/api/team*` routes
 (`src/routes/team.rs`: members, invitations and `/api/team/join`) are that file's only writer,

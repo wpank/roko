@@ -1346,6 +1346,15 @@ pub struct ServerConfig {
     /// Allowed CORS origins. Empty = local-only.
     #[serde(default)]
     pub cors_origins: Vec<String>,
+    /// The names, besides `localhost` and IP addresses, that `roko serve` is
+    /// reached by: a reverse proxy's or a platform's domain, or this machine's
+    /// name on a non-loopback bind. `/api`, `/mcp` and the sockets refuse
+    /// (403) a request whose `Host` is any other name, auth on or off, since
+    /// that is what a DNS-rebinding page sends; a web page on a listed name
+    /// may also change things there. Names only (a port is ignored), matched
+    /// without case. Empty by default; showcase mode does not read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
     /// Optional bearer token for API authentication.
     #[serde(default)]
     pub auth_token: Option<String>,
@@ -1405,6 +1414,7 @@ impl Default for ServerConfig {
             bind: default_bind(),
             port: default_port(),
             cors_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
             auth_token: None,
             unsafe_public_cors: false,
             rate_limit_per_sec: default_rate_limit_per_sec(),

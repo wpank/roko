@@ -40,16 +40,13 @@ export interface WritingProps {
   onFailed(err: unknown): void;
 }
 
-/** Why there's no stop key on a roko serve that can't stop a write. */
-export const NO_STOP = 'This roko serve can’t stop a plan write: it ends on its own.';
-
 export function Writing({ mode, workspace, request, accepted, sinceMs = 0, onDone, onStopped, onFailed }: WritingProps) {
   const [elapsedMs, setElapsedMs] = useState(sinceMs);
   const [costUsd, setCostUsd] = useState(0);
   // The cap from the write's progress, for a start answer that didn't give one; undefined until one says.
   const [progressCap, setProgressCap] = useState<number | null | undefined>(undefined);
   const capUsd = accepted?.max_usd !== undefined ? accepted.max_usd : progressCap;
-  const [canStop, setCanStop] = useState(mode === 'generate');
+  const canStop = mode === 'generate';
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const cancelWrite = useCancelPlan();
@@ -125,11 +122,7 @@ export function Writing({ mode, workspace, request, accepted, sinceMs = 0, onDon
         onError: (err) => {
           if (!live.current) return;
           setStopping(false);
-          if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-            // An older roko serve: a write isn't a run it can find.
-            setCanStop(false);
-            setNote(NO_STOP);
-          } else if (!(err instanceof ApiError && err.status === 409)) {
+          if (!(err instanceof ApiError && err.status === 409)) {
             setNote(describeRequestError(err, 'stopping the write'));
           }
           // 409: the write had already written its plan, or is saving it; the follow shows it.

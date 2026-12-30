@@ -7,7 +7,6 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { OUTDATED_SERVER } from '@/lib/apiErrors';
 import { Notice } from '@/components/primitives/Notice';
 import { PromptPanel } from '@/components/stage/PromptPanel';
 import { SourceEditor } from '@/components/stage/SourceEditor';
@@ -74,17 +73,17 @@ describe('editor and prompt notices', () => {
         method: 'POST',
         path: '/api/plans/generate',
         status: 400,
-        body: { code: 'invalid_json', message: 'request body must be valid JSON', details: { reason: 'missing field `slug`' } },
+        body: { code: 'bad_request', message: 'prompt is empty' },
       },
     ]);
     renderWithClient(<PromptPanel mode="generate" workspace="hello" firstRun={false} onDone={() => {}} />);
     await submit('a rust app that prints hello world');
-    await screen.findByText(OUTDATED_SERVER);
-    expect(textOf(note('error'))).toContain(OUTDATED_SERVER);
+    await screen.findByText('prompt is empty');
+    expect(textOf(note('error'))).toContain('prompt is empty');
     expect(note('error')?.querySelector('[data-error]')).not.toBeNull();
     fireEvent.click(closeIn(note('error'))!);
     expect(note('error')).toBeNull();
-    expect(textOf(document.body)).not.toContain(OUTDATED_SERVER);
+    expect(textOf(document.body)).not.toContain('prompt is empty');
   });
 
   it('lets the missing-route notice be closed too', async () => {

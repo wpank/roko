@@ -2207,6 +2207,7 @@ fn build_schema_tree() -> toml::Value {
     auth.privy_allowed_roles = vec![String::new()];
     auth.privy_allowed_users = vec![String::new()];
     config.server.auth_token = Some(String::new());
+    config.server.allowed_hosts = vec![String::new()];
     let deploy = &mut config.deploy;
     deploy.railway_api_token = Some(String::new());
     deploy.project_id = Some(String::new());

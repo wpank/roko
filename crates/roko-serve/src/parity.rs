@@ -157,7 +157,10 @@ pub struct ParityEntry {
     pub tui_tab: Option<String>,
     /// TUI subview within the tab, if applicable.
     pub tui_subview: Option<String>,
-    /// CLI fallback command that exposes this data, if any.
+    /// The CLI command that shows this data, if any: a command line a person
+    /// can type once its `<placeholders>` are filled in, with no prose in it
+    /// (roko-cli's `parity_cli_fallbacks_are_commands_roko_parses` parses
+    /// each one).
     pub cli_fallback: Option<String>,
     /// Backend data source (file path, StateHub key, runtime call, etc.).
     pub backend_source: String,
@@ -232,7 +235,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: Some("GET /api/plans/{id}/status".into()),
             tui_tab: Some("F2 Plans".into()),
             tui_subview: Some("Wave progress bars".into()),
-            cli_fallback: Some("roko plan run <dir> (live output)".into()),
+            cli_fallback: Some("roko plan run <dir>".into()),
             backend_source: "AppState::runs + executor snapshots".into(),
             status: ParityStatus::Partial,
         },
@@ -242,7 +245,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: Some("GET /api/agents".into()),
             tui_tab: Some("F3 Agents".into()),
             tui_subview: Some("Agent list + output pane".into()),
-            cli_fallback: Some("roko status (agent count)".into()),
+            cli_fallback: Some("roko agent list".into()),
             backend_source: "ProcessSupervisor + agent registry".into(),
             status: ParityStatus::Partial,
         },
@@ -252,7 +255,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: Some("GET /api/agents/{id}, GET /api/agents/{id}/logs".into()),
             tui_tab: Some("F3 Agents".into()),
             tui_subview: Some("Agent detail panel".into()),
-            cli_fallback: Some("roko chat --agent <id>".into()),
+            cli_fallback: Some("roko agent status --name <id>".into()),
             backend_source: "Agent sidecar proxy + episode logger".into(),
             status: ParityStatus::Partial,
         },
@@ -262,7 +265,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: Some("GET /api/gates/summary, GET /api/gates/{gate}/history".into()),
             tui_tab: Some("F2 Plans".into()),
             tui_subview: Some("Verify result badges".into()),
-            cli_fallback: Some("roko plan run <dir> (gate output in log)".into()),
+            cli_fallback: Some("roko plan status <dir>".into()),
             backend_source: ".roko/episodes.jsonl (gate events) + adaptive thresholds".into(),
             status: ParityStatus::Full,
         },
@@ -332,7 +335,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: None,
             tui_tab: Some("F1 Dashboard".into()),
             tui_subview: Some("C-Factor gauge".into()),
-            cli_fallback: Some("roko status (summary)".into()),
+            cli_fallback: Some("roko show learning".into()),
             backend_source: ".roko/learn/efficiency.jsonl + cfactor computation".into(),
             status: ParityStatus::Partial,
         },
@@ -362,7 +365,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: Some("GET /api/episodes".into()),
             tui_tab: Some("F7 Inspect".into()),
             tui_subview: Some("Episode list + replay".into()),
-            cli_fallback: Some("roko replay".into()),
+            cli_fallback: Some("roko learn episodes".into()),
             backend_source: ".roko/episodes.jsonl".into(),
             status: ParityStatus::Partial,
         },
@@ -372,7 +375,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             dashboard_route: Some("GET /api/signals".into()),
             tui_tab: Some("F7 Inspect".into()),
             tui_subview: Some("Signal DAG inspector".into()),
-            cli_fallback: Some("roko replay (walks signal DAG)".into()),
+            cli_fallback: Some("roko replay <hash>".into()),
             backend_source: ".roko/engrams.jsonl".into(),
             status: ParityStatus::Partial,
         },

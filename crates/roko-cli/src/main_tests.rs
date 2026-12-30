@@ -64,6 +64,32 @@ fn command_groups_cover_the_visible_commands() {
     }
 }
 
+/// CLI-10: every CLI fallback `GET /api/parity` names is a command this
+/// binary parses, its placeholders (`<id>`, `<dir>`) filled in, so a
+/// surface that shows one tells a person something they can type.
+#[test]
+fn parity_cli_fallbacks_are_commands_roko_parses() {
+    for entry in roko_serve::parity::build_parity_matrix().entries {
+        let Some(command) = entry.cli_fallback else {
+            continue;
+        };
+        let args: Vec<&str> = command
+            .split_whitespace()
+            .map(|word| {
+                if word.starts_with('<') && word.ends_with('>') {
+                    "x"
+                } else {
+                    word
+                }
+            })
+            .collect();
+        assert_eq!(args.first(), Some(&"roko"), "{}: {command}", entry.feature);
+        if let Err(error) = try_parse_cli(&args) {
+            panic!("{}: `{command}` does not parse: {error}", entry.feature);
+        }
+    }
+}
+
 #[test]
 fn cli_parses_no_args() {
     // With no args and no subcommand, cli.prompt and cli.command are None.

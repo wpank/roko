@@ -7,7 +7,7 @@ use roko_learn::telemetry::{ScopeFinding, VerifyStepVerdict};
 
 use super::checkout_writes::CheckoutWritten;
 use super::retry_feedback::RetryNotice;
-use super::tui_forward::append_jsonl_line_async;
+use super::tui_forward::append_learn_row;
 use super::turn_policy::head_and_tail;
 use super::*;
 use crate::runner::promise_tracker::PromiseTracker;
@@ -754,7 +754,7 @@ impl GraphTaskDispatcher {
                     if let Ok(line) = serde_json::to_string(&record) {
                         let path = gf_path.clone();
                         crate::background_writes::spawn(&gf_path, async move {
-                            if let Err(error) = append_jsonl_line_async(path, line).await {
+                            if let Err(error) = append_learn_row(path, line).await {
                                 tracing::warn!(
                                     %error,
                                     "gate failure record write failed (non-fatal)"

@@ -13,8 +13,8 @@ updated = 2026-12-30
 last_verified = 2026-12-30
 source = "found while fixing bug-950251 (round 4, work/r4-io-dreams, 2026-12-30)"
 discovered_from = "item:bug-950251"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/tui_forward.rs::append_jsonl_line_async", "crates/roko-acp/src/bridge_events/cost.rs::emit_acp_efficiency_event"]
-links = { depends_on = [], blocks = [], related = ["bug-950251", "bug-cc81ce", "bug-399240"], supersedes = [], duplicate_of = "" }
+anchors = ["crates/roko-cli/src/graph_task_dispatch/tui_forward.rs::append_learn_row", "crates/roko-acp/src/bridge_events/cost.rs::emit_acp_efficiency_event"]
+links = { depends_on = [], blocks = [], related = ["bug-950251", "bug-cc81ce", "bug-399240", "bug-3b3a6f", "bug-c86059"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -qw 'fn append_jsonl_line_async' crates/roko-cli/src/graph_task_dispatch/tui_forward.rs && grep -rqw 'fn a_graph_efficiency_row_appends_under_the_log_lock' crates/roko-cli/src && cargo test -p roko-cli --lib a_graph_efficiency_row_appends_under_the_log_lock"
@@ -65,4 +65,16 @@ locked appender does (`scrub_secrets_in_jsonl`), so moving them loses nothing.
 
 ## Done when
 
-No writer of a rotated `.roko/learn` log appends without its lock, and the `[[verify]]` passes.
+The writers this item names, the Graph run's efficiency, gate-failure and helper-call rows and ACP's efficiency
+rows, append under the log's lock with the torn-line rule, and the `[[verify]]` passes. The other writers of rotated
+logs that take no lock are bug-3b3a6f's (`.roko/learn`) and bug-c86059's (`.roko/signals.jsonl`).
+
+## Notes
+
+- 2026-12-30 (work/r4-flake-logs): an audit of every unlocked JSONL appender found six more writers of rotated
+  `.roko/learn` logs (serve's efficiency rows, judge calibration, hindsight adjustments, the homeostasis ledger,
+  provider-model outcomes, run metrics: bug-3b3a6f) and the writers of `.roko/signals.jsonl`, whose `FileSubstrate`
+  keeps one append handle across rotations (bug-c86059). This item's Done when, which said no writer of a rotated
+  `.roko/learn` log appends without its lock, now covers the writers it names; those two items cover the rest.
+- serve's retention rotates `learn/efficiency.jsonl` from 20 MiB (bug-a40f30), so the efficiency rows this item
+  moves could reach an archive in practice, not only at the appenders' 100 MB.

@@ -576,9 +576,13 @@ pub(crate) async fn append_acp_cost_row(
 /// Append an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl` and
 /// wait for the write.
 ///
-/// The write runs on a blocking thread, off the async workers, and it lands
-/// before this returns: a prompt's learning records settle before the prompt
-/// does (bug-0e081d). A failure is logged and swallowed.
+/// It appends as every writer of the rotated log does
+/// ([`roko_fs::log_rotation::append_jsonl_line_sync`], bug-551c64): under the
+/// log's lock, so the row never lands in an archive a rotation renamed or in
+/// a file a rewrite replaces, and on a line of its own after a row a crash
+/// tore. The write runs on a blocking thread, off the async workers, and it
+/// lands before this returns: a prompt's learning records settle before the
+/// prompt does (bug-0e081d). A failure is logged and swallowed.
 pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
     let path = roko_core::layout::RokoLayout::for_project(workdir).efficiency_path();
 
@@ -590,7 +594,10 @@ pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEffici
                 return;
             }
         };
-        if let Err(err) = roko_core::io::append_jsonl_line(&path, &line) {
+        let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
+        if let Err(err) =
+            roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)
+        {
             tracing::warn!(error = %err, "failed to write efficiency event");
         }
     })
@@ -837,5 +844,42 @@ mod distillation_tests {
         assert_eq!(rows[0]["role"], roko_neuro::DISTILLATION_ROLE);
         assert_eq!(rows[0]["cost_usd"], 0.125);
         assert_eq!(rows[0]["task_id"], "acp-session-1");
+    }
+
+    /// bug-551c64: an ACP prompt's efficiency row is appended as every
+    /// writer of the rotated log appends: it waits for the log's lock, which
+    /// a rotation and the log's rewrite take, and after a row a crash tore
+    /// it starts a line of its own, so it reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acp_efficiency_rows_append_under_the_log_lock() {
+        const TORN: &str = r#"{"agent_id":"acp-torn"#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = roko_core::layout::RokoLayout::for_project(tmp.path()).efficiency_path();
+        std::fs::create_dir_all(path.parent().expect("the learn directory")).expect("mkdir");
+        std::fs::write(&path, TORN).expect("a torn row");
+        let lock = roko_fs::log_rotation::lock_jsonl(&path).expect("the log's lock");
+
+        let workdir = tmp.path().to_path_buf();
+        let event = AgentEfficiencyEvent {
+            agent_id: "acp".to_string(),
+            ..AgentEfficiencyEvent::default()
+        };
+        let emitted = tokio::spawn(async move { emit_acp_efficiency_event(&workdir, event).await });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(
+            !emitted.is_finished(),
+            "the row was written under the log's lock"
+        );
+        let log = std::fs::read_to_string(&path).expect("the log");
+        assert_eq!(log, TORN, "nothing reached the log while its lock was held");
+
+        drop(lock);
+        emitted.await.expect("the row's writer");
+        let log = std::fs::read_to_string(&path).expect("the log");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(lines[0], TORN, "the torn row is a line of its own");
+        let row: serde_json::Value = serde_json::from_str(lines[1]).expect("the row reads");
+        assert_eq!(row["agent_id"], "acp");
     }
 }

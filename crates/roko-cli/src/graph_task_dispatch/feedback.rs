@@ -9,7 +9,7 @@ use roko_core::ContentHash;
 use roko_core::extension::CamelTaintLevel;
 use roko_learn::section_effect::{SectionBandit, SectionDecision};
 
-use super::tui_forward::append_jsonl_line_async;
+use super::tui_forward::append_learn_row;
 use super::verification::verify_step_label;
 use super::*;
 use crate::dispatch::ToolCallRecord;
@@ -533,7 +533,7 @@ impl GraphTaskDispatcher {
                     let plan_id = spec.plan_id.clone();
                     let task_id = task.id.clone();
                     crate::background_writes::spawn(&eff_path, async move {
-                        if let Err(error) = append_jsonl_line_async(path, line).await {
+                        if let Err(error) = append_learn_row(path, line).await {
                             tracing::warn!(
                                 plan_id = %plan_id,
                                 task_id = %task_id,
@@ -1743,6 +1743,70 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
         );
         let provider_failed = row(serde_json::Value::Null);
         assert_eq!(provider_failed["ttft_unknown"], true, "{provider_failed}");
+    }
+
+    /// bug-551c64: a Graph attempt's efficiency row is appended as every
+    /// writer of the rotated log appends: it waits for the log's lock, which
+    /// a rotation and the log's rewrite take, so it never lands in an archive
+    /// or in a file a rewrite replaces; and after a row a crash tore, it
+    /// starts a line of its own, so it reads. The row goes to a log of the
+    /// test's own: on the attempt's path, other writers of the workspace's
+    /// log wait for its lock too, and would hold the attempt with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_graph_efficiency_row_appends_under_the_log_lock() {
+        const TORN: &str = r#"{"schema":"agent_efficiency_event/v1","agent_id":"torn"#;
+        let temp = tempdir().expect("tempdir");
+        let efficiency_path = temp.path().join("graph-efficiency.jsonl");
+        std::fs::write(&efficiency_path, TORN).expect("a torn row");
+        let feedback = GraphFeedbackContext {
+            efficiency_path: Some(efficiency_path.clone()),
+            ..GraphFeedbackContext::default()
+        };
+        let (dispatcher, task) =
+            make_test_dispatcher(&temp, VERIFY_PROVIDER, no_auto_fix, feedback).await;
+        // Another thread holds the log's lock, as a rotation does, until
+        // released, half a minute at most.
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let path = efficiency_path.clone();
+            move || {
+                let lock = roko_fs::log_rotation::lock_jsonl(&path).expect("the log's lock");
+                held.send(()).expect("held");
+                let _ = released.recv_timeout(std::time::Duration::from_secs(30));
+                drop(lock);
+            }
+        });
+        is_held.recv().expect("the lock is held");
+
+        let (spec, ctx) = (make_spec(&task), CellContext::new());
+        let attempt = dispatcher.dispatch(&spec, Vec::new(), &ctx);
+        tokio::time::timeout(std::time::Duration::from_secs(20), attempt)
+            .await
+            .expect("the attempt does not wait for the log's lock; its row's write does")
+            .expect("the attempt completes");
+        let written = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::background_writes::settled(&efficiency_path),
+        )
+        .await;
+        let log = std::fs::read_to_string(&efficiency_path).expect("the log");
+        assert_eq!(log, TORN, "a row reached the log while its lock was held");
+        assert!(written.is_err(), "the row's write waits for the log's lock");
+
+        release.send(()).expect("release the lock");
+        holder.join().expect("the lock's holder");
+        let rows = jsonl_rows_where(&efficiency_path, 1, |row| {
+            row["schema"] == roko_learn::efficiency::AGENT_EFFICIENCY_EVENT_SCHEMA
+        })
+        .await;
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        let log = std::fs::read_to_string(&efficiency_path).expect("the log");
+        assert_eq!(
+            log.lines().next(),
+            Some(TORN),
+            "the torn row is a line of its own"
+        );
     }
 
     /// backlog 2108: an efficiency row lists each prompt section with the

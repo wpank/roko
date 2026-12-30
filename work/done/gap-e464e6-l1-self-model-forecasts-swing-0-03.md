@@ -2,16 +2,16 @@
 id = "gap-e464e6"
 kind = "gap"
 title = "L1 self-model forecasts swing 0.03-0.97 for a mixed pass rate instead of settling, once warm"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "cybernetic"
 size = "M"
 subsystem = ["roko-learn/self-model"]
 created = 2026-10-03
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "f2a80b21e"
 source = "wave-9 follow-up reports 2026-10-03 (PK52 gap-0c429f)"
 discovered_from = "gap-0c429f"
 anchors = ["crates/roko-learn/src/self_model/logit.rs::OnlineLogit::update", "crates/roko-learn/src/self_model/model.rs::N_MIN", "tmp/cybernetic-harness/specs/S04-self-model-routing.md:141"]
@@ -20,6 +20,17 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn forecast_settles_at_a_fixed_mixed_pass_rate' crates/roko-learn/ && cargo test -p roko-learn forecast_settles_at_a_fixed_mixed_pass_rate"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:25:42Z"
+commit = "f2a80b21e"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-30T13:40:26Z"
+forced = false
+evidence = "f2a80b21e: OnlineLogit::update grows each feature curvature by w*x^2/4 (the Boehning bound of the 2026-10-15 decision 9, applied to every feature) and keeps the implicit step of fb7136729 (bug-bce0ed). forecast_settles_at_a_fixed_mixed_pass_rate is the decision acceptance: 24 always-on features at a pass rate of 0.6, seeds 1-5, the forecast stays within [0.2, 0.9] from outcome 100 to 400 (0.275-0.882); at 0.9 it stays above 0.7 from outcome 300. Red first on the main rule (h grown by p(1-p)x^2 at the landed forecast): seed 1 reached 0.9058 at outcome 136; the 0.9 case alone failed at seed 4, outcome 336 (0.6717). A Python copy of the update on the same TestRng streams: 30% of 400 seeds leave the 0.6 band on the main rule, 9.5% with the bound. The verify passes at f2a80b21e (1 test run). S04 L1 block (tmp/cybernetic-harness/specs/S04-self-model-routing.md:138-145, gitignored): worktree isolation blocked writing the main checkout, so the change is a patch, S04.patch, in the scratchpad folder work-r4-self-model; it applies cleanly. Tests: roko-learn lib 1187/0, its 11 integration binaries and doctests; roko-cli lib self-model, routing and ladder tests 204/0; learning_wiring_census 4/0; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

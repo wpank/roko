@@ -1320,9 +1320,7 @@ impl RokoLayout {
             .await?;
         }
         if !canonical_bytes.is_empty() || canonical.exists() {
-            let temporary = self.root.join("episodes.jsonl.v3.tmp");
-            tokio::fs::write(&temporary, &canonical_bytes).await?;
-            tokio::fs::rename(&temporary, &canonical).await?;
+            crate::io::atomic_write_bytes_async(&canonical, &canonical_bytes).await?;
         }
 
         for legacy in [&learn, &memory] {
@@ -1337,9 +1335,8 @@ impl RokoLayout {
     }
 
     async fn write_version_atomic(&self, version: LayoutVersion) -> std::io::Result<()> {
-        let temporary = self.root.join("VERSION.tmp");
-        tokio::fs::write(&temporary, version.as_u32().to_string()).await?;
-        tokio::fs::rename(temporary, self.version_file()).await
+        let version = version.as_u32().to_string();
+        crate::io::atomic_write_bytes_async(&self.version_file(), version.as_bytes()).await
     }
 }
 
@@ -1498,11 +1495,7 @@ async fn write_malformed_quarantine(
         line.push(b'\n');
         existing.extend(line);
     }
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    tokio::fs::write(&temporary, existing).await?;
-    tokio::fs::rename(temporary, path).await
+    crate::io::atomic_write_bytes_async(path, &existing).await
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -1511,6 +1504,16 @@ async fn write_malformed_quarantine(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// The staging files a write left in `dir`.
+    fn staging_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect()
+    }
 
     #[test]
     fn layout_root_is_what_was_passed() {
@@ -1790,7 +1793,7 @@ mod tests {
         assert!(canonical.contains("memory-unversioned"));
         assert!(!layout.learn_dir().join("episodes.jsonl").exists());
         assert!(!layout.memory_dir().join("episodes.jsonl").exists());
-        assert!(!layout.root().join("VERSION.tmp").exists());
+        assert_eq!(staging_files(layout.root()), Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -1870,7 +1873,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(quarantined_bytes.contains(&b"not-json\n".to_vec()));
         assert!(quarantined_bytes.contains(&b"{broken\n".to_vec()));
-        assert!(!layout.root().join("VERSION.tmp").exists());
+        assert_eq!(staging_files(layout.root()), Vec::<String>::new());
 
         let canonical_before = std::fs::read(layout.episodes_path()).expect("read canonical");
         let quarantine_before = std::fs::read(&quarantine_path).expect("read quarantine");

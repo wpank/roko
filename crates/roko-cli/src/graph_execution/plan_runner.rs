@@ -541,25 +541,28 @@ pub fn kill_descendants() -> usize {
     0
 }
 
-/// This run's agent processes that are still descendants of this process,
-/// plus all of their descendants. Checking descendancy avoids signalling a PID
-/// that was recycled after its agent exited.
-///
-/// The run's agents are those registered in this thread's spawn scope: `roko
+/// This run's agents: the PIDs registered in this thread's spawn scope. `roko
 /// serve` runs each plan on a thread it scopes, so stopping one run leaves the
 /// plan generation, revision and chat agents the server runs beside it alone
 /// (find-65ff6b). A CLI run has no scope and owns every unscoped agent.
 #[cfg(unix)]
-fn live_agent_process_trees() -> Vec<u32> {
+fn run_agents() -> Vec<u32> {
+    roko_agent::process::registered_pids_in_scope(roko_agent::process::current_spawn_scope())
+}
+
+/// The agents of `agents` that are still descendants of this process, plus
+/// all of their descendants. Checking descendancy avoids signalling a PID
+/// that was recycled after its agent exited.
+#[cfg(unix)]
+fn live_agent_process_trees(agents: &[u32]) -> Vec<u32> {
     let ours = roko_agent::process::collect_descendants(std::process::id())
         .into_iter()
         .collect::<std::collections::HashSet<_>>();
-    let scope = roko_agent::process::current_spawn_scope();
     let mut targets = Vec::new();
-    for pid in roko_agent::process::registered_pids_in_scope(scope) {
-        if ours.contains(&pid) {
-            targets.extend(roko_agent::process::collect_descendants(pid));
-            targets.push(pid);
+    for pid in agents {
+        if ours.contains(pid) {
+            targets.extend(roko_agent::process::collect_descendants(*pid));
+            targets.push(*pid);
         }
     }
     targets
@@ -577,23 +580,45 @@ fn signal_processes(pids: impl IntoIterator<Item = u32>, signal: libc::c_int) ->
         .count()
 }
 
-/// Ask in-flight agents to stop so a cancelled graph settles promptly.
-fn terminate_in_flight_agents() -> usize {
-    #[cfg(unix)]
-    {
-        signal_processes(live_agent_process_trees(), libc::SIGTERM)
-    }
-    #[cfg(not(unix))]
-    {
-        0
+/// The SIGTERM a stopping plan gives its run's agents, so its cancelled graph
+/// settles promptly (spec-3cb55d): each agent gets one, those in flight when
+/// the stop came and any that started while the graph drained, which a
+/// single sweep at the stop would leave running until the drain's SIGKILL
+/// ([`kill_in_flight_agents`]).
+#[derive(Debug, Default)]
+struct AgentStops {
+    /// The agents (their registered PIDs) already sent SIGTERM.
+    signalled: std::collections::HashSet<u32>,
+}
+
+impl AgentStops {
+    /// Send SIGTERM to each of the run's agents not sent one yet, and to its
+    /// process tree; returns how many processes took it. While no agent
+    /// started since the last call it reads only the PID registry.
+    fn terminate_new(&mut self) -> usize {
+        #[cfg(unix)]
+        {
+            let new: Vec<u32> = run_agents()
+                .into_iter()
+                .filter(|pid| self.signalled.insert(*pid))
+                .collect();
+            if new.is_empty() {
+                return 0;
+            }
+            signal_processes(live_agent_process_trees(&new), libc::SIGTERM)
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
     }
 }
 
-/// Kill in-flight agents that ignored [`terminate_in_flight_agents`].
+/// Kill in-flight agents that ignored their SIGTERM ([`AgentStops`]).
 fn kill_in_flight_agents() -> usize {
     #[cfg(unix)]
     {
-        signal_processes(live_agent_process_trees(), libc::SIGKILL)
+        signal_processes(live_agent_process_trees(&run_agents()), libc::SIGKILL)
     }
     #[cfg(not(unix))]
     {
@@ -2380,6 +2405,8 @@ struct FlowWatch {
     /// Whether a task that completed is held back until the graph's output
     /// gives its verdict ([`Self::holding_completions`]).
     hold_completions: bool,
+    /// The SIGTERM each of the run's agents got once a stop request came.
+    agent_stops: AgentStops,
 }
 
 impl FlowWatch {
@@ -2392,6 +2419,7 @@ impl FlowWatch {
             abandoned: false,
             statuses,
             hold_completions: false,
+            agent_stops: AgentStops::default(),
         }
     }
 
@@ -2419,8 +2447,9 @@ impl FlowWatch {
 
     /// One tick: whether `flow_handle`'s graph still runs. A stop request
     /// cancels the graph and asks in-flight agents to stop so their nodes
-    /// settle; after [`INTERRUPT_DRAIN_TIMEOUT`] the attempts still running
-    /// are stopped (`stop_attempts`), and after a further
+    /// settle, and every tick of the drain asks any agent that started since
+    /// (spec-3cb55d); after [`INTERRUPT_DRAIN_TIMEOUT`] the attempts still
+    /// running are stopped (`stop_attempts`), and after a further
     /// [`INTERRUPT_SETTLE_TIMEOUT`] the graph is given up on, so the
     /// checkpoint is still finalized. An operator cancel routed to the plan
     /// (`control`) cancels the graph.
@@ -2436,6 +2465,16 @@ impl FlowWatch {
             return false;
         }
         if let Some(deadline) = self.drain_deadline {
+            // A try that launched its agent just as the run began to stop,
+            // after the first sweep, gets its SIGTERM now.
+            let late = self.agent_stops.terminate_new();
+            if late > 0 {
+                tracing::warn!(
+                    plan_id,
+                    signalled = late,
+                    "asked agents that started while the run was stopping to stop"
+                );
+            }
             if Instant::now() >= deadline {
                 if stop_attempts.swap(true, Ordering::AcqRel) {
                     tracing::warn!(
@@ -2455,9 +2494,10 @@ impl FlowWatch {
             }
         } else if let Some(reason) = ctx.interrupt.requested() {
             flow_handle.cancel();
-            // An agent that exits on this SIGTERM settles as cancelled.
+            // An agent that exits on this SIGTERM settles as cancelled, and
+            // no try launches another (spec-3cb55d).
             ctx.graph_task_dispatcher.begin_stop();
-            let signalled = terminate_in_flight_agents();
+            let signalled = self.agent_stops.terminate_new();
             tracing::warn!(
                 plan_id,
                 signal = reason.label(),
@@ -7812,7 +7852,7 @@ exec sleep 60
                 let gate_ctx = roko_core::Context::now();
                 let stop = async {
                     let _ = cancelled.await;
-                    terminate_in_flight_agents()
+                    AgentStops::default().terminate_new()
                 };
                 let (_, signalled) = tokio::join!(gate.verify(&signal, &gate_ctx), stop);
                 signalled
@@ -7857,6 +7897,39 @@ exec sleep 60
         cancel_other.send(()).expect("cancel the other run");
         assert!(other_run.join().expect("the other run") > 0);
         assert!(other.join("got-term").exists());
+    }
+
+    /// spec-3cb55d: a stopping plan sends each of its run's agents one
+    /// SIGTERM: those in flight when the stop came, and, on a later sweep of
+    /// the drain, one that started after the first sweep, which a single
+    /// sweep left running until the drain's SIGKILL.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_starts_during_the_drain_gets_its_sigterm() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let _scope = roko_agent::process::enter_spawn_scope(roko_agent::process::new_spawn_scope());
+        let start_agent = || {
+            let agent = std::process::Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .expect("start an agent");
+            roko_agent::process::register_spawned_pid(agent.id());
+            agent
+        };
+        let mut stops = AgentStops::default();
+        let mut in_flight = start_agent();
+        assert_eq!(stops.terminate_new(), 1, "the agent in flight at the stop");
+
+        let mut late = start_agent();
+        assert_eq!(stops.terminate_new(), 1, "the agent that started since");
+        assert_eq!(stops.terminate_new(), 0, "each agent gets one SIGTERM");
+
+        for agent in [&mut in_flight, &mut late] {
+            let ended = agent.wait().expect("the agent ended");
+            roko_agent::process::unregister_pid(agent.id());
+            assert_eq!(ended.signal(), Some(libc::SIGTERM), "{ended:?}");
+        }
     }
 
     #[test]

@@ -769,7 +769,8 @@ impl GraphTaskDispatcher {
     /// (bug-28b604). So does a verify step that fails then, a gate command
     /// stopped with the agents say, and no further verify step starts
     /// (bug-82cbef); a step waiting for siblings or for the compile lock
-    /// stops waiting (bug-3a3968).
+    /// stops waiting (bug-3a3968). A try that has not launched its agent
+    /// launches none ([`Self::stopped_before_launch`], spec-3cb55d).
     pub fn begin_stop(&self) {
         self.stopping.cancel();
     }
@@ -777,6 +778,21 @@ impl GraphTaskDispatcher {
     /// Whether the plan run began to stop ([`Self::begin_stop`]).
     fn is_stopping(&self) -> bool {
         self.stopping.is_cancelled()
+    }
+
+    /// The cancellation a try of `plan_id/task` that has not launched its
+    /// agent ends with once its run began to stop ([`Self::begin_stop`]): it
+    /// launches none (spec-3cb55d), so no paid call starts after the stop,
+    /// and no agent starts after the stop's SIGTERM sweep. `None` while the
+    /// run goes on. A try asks before it is admitted, once admitted, once its
+    /// checkout is ready, and before each provider call it would make
+    /// ([`Self::run_bridge_with_failover`]).
+    fn stopped_before_launch(&self, plan_id: &str, task: &str) -> Option<RokoError> {
+        self.is_stopping().then(|| {
+            RokoError::cancelled(format!(
+                "{plan_id}/{task} launched no agent: its plan run was stopping"
+            ))
+        })
     }
 
     /// The cancellation a call of `plan_id/task_id` that ended with `cause`
@@ -1193,8 +1209,10 @@ impl GraphTaskDispatcher {
 impl TaskDispatcher for GraphTaskDispatcher {
     /// Run one try of `spec`'s task, phase by phase ([`try_run`] says what
     /// each phase owns and why). A refusal before the try's attempt opens
-    /// needs no undoing; every end after it goes through
-    /// [`Self::finish`], which settles the attempt once.
+    /// needs no undoing but its checkout's release; every end after it goes
+    /// through [`Self::finish`], which settles the attempt once. Once the run
+    /// began to stop, the try launches no agent
+    /// ([`Self::stopped_before_launch`], spec-3cb55d).
     async fn dispatch(
         &self,
         spec: &TaskExecutionSpec,
@@ -1205,13 +1223,28 @@ impl TaskDispatcher for GraphTaskDispatcher {
         // (gap-6a319c), the agent slot it waited for included.
         let entered = Instant::now();
         let slot_wait_ms = SLOT_WAIT_MS.try_with(|ms| *ms).unwrap_or(0);
+        // A run that began to stop launches no agent (spec-3cb55d): before
+        // the try is admitted, and below once it was and once its checkout
+        // is ready, a stopped try ends with nothing to undo but its checkout.
+        let named = ctx.cell_id.as_deref().unwrap_or(&spec.title);
+        if let Some(stopped) = self.stopped_before_launch(&spec.plan_id, named) {
+            return Err(stopped);
+        }
         let admitted = self.admit(spec, ctx).await?;
+        if let Some(stopped) = self.stopped_before_launch(&spec.plan_id, &admitted.task.id) {
+            return Err(stopped);
+        }
         if let Some(reflex) = self.reflex_match(spec, &admitted.task) {
             return self.serve_by_reflex(spec, ctx, admitted, reflex).await;
         }
         let (checkout, setup) = self
             .acquire_checkout(spec, ctx, &admitted, entered, slot_wait_ms)
             .await?;
+        if let Some(stopped) = self.stopped_before_launch(&spec.plan_id, &admitted.task.id) {
+            self.keep_checkout(&spec.plan_id, &admitted.task.id, checkout.lease.as_ref())
+                .await;
+            return Err(stopped);
+        }
         let (mut run, mut attempt, opened) =
             self.open_try(spec, ctx, admitted, checkout, setup).await;
         let prepared = self
@@ -2803,19 +2836,35 @@ sleep 30
     #[tokio::test]
     async fn a_sigterm_exit_during_the_drain_settles_as_cancelled() {
         let temp = tempdir().expect("tempdir");
-        let script = "#!/bin/sh\ncat >/dev/null\nkill -TERM $$\n";
-        let (dispatcher, task) = make_scripted_batch_dispatcher(&temp, script, |_| {}).await;
+        let (started, stop) = (temp.path().join("started"), temp.path().join("stop"));
+        // The agent runs until the run stops, and exits on its SIGTERM.
+        let script = format!(
+            "#!/bin/sh\ncat >/dev/null\ntouch '{started}'\n\
+             i=0; while [ ! -e '{stop}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n\
+             kill -TERM $$\n",
+            started = started.display(),
+            stop = stop.display()
+        );
+        let (dispatcher, task) = make_scripted_batch_dispatcher(&temp, &script, |_| {}).await;
         let runs = temp.path().join(".roko/runs");
         let dispatcher = dispatcher.with_feedback(GraphFeedbackContext {
             runs_dir: Some(runs.clone()),
             ..GraphFeedbackContext::default()
         });
-        dispatcher.begin_stop();
         let ctx = CellContext::new().with_run_id("stopping-run".to_string());
-        let error = dispatcher
-            .dispatch(&make_spec(&task), Vec::new(), &ctx)
-            .await
-            .expect_err("the agent exited on SIGTERM");
+        let spec = make_spec(&task);
+        let stopping = async {
+            for _ in 0..3_000 {
+                if started.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            dispatcher.begin_stop();
+            std::fs::write(&stop, "").expect("signal the agent");
+        };
+        let (dispatched, ()) = tokio::join!(dispatcher.dispatch(&spec, Vec::new(), &ctx), stopping);
+        let error = dispatched.expect_err("the agent exited on SIGTERM");
         assert!(matches!(error, RokoError::Cancelled(_)), "got {error:?}");
         // Closing the run's writer flushes its lines.
         drop(dispatcher);
@@ -2824,6 +2873,45 @@ sleep 30
         let is_verdict = |row: &serde_json::Value| row["schema_version"] == "roko.verdict/1";
         let verdicts = jsonl_rows_where(&attempts, 1, is_verdict).await;
         assert_eq!(verdicts[0]["outcome"], "cancelled", "{}", verdicts[0]);
+    }
+
+    /// spec-3cb55d: once the plan run began to stop, a try that has not
+    /// launched its agent launches none. It fails with a cancellation,
+    /// which the task executor does not retry, without opening an attempt,
+    /// and its provider never runs. The try used to start the provider, paid
+    /// and outside the stop's SIGTERM sweep.
+    #[tokio::test]
+    async fn dispatch_after_cancel_launches_no_provider() {
+        let temp = tempdir().expect("tempdir");
+        let calls = temp.path().join("provider-calls");
+        let script = format!(
+            "#!/bin/sh\necho call >> '{}'\n{}",
+            calls.display(),
+            VERIFY_PROVIDER.trim_start_matches("#!/bin/sh\n")
+        );
+        let (dispatcher, task) = make_scripted_batch_dispatcher(&temp, &script, |_| {}).await;
+        let runs = temp.path().join(".roko/runs");
+        let dispatcher = dispatcher.with_feedback(GraphFeedbackContext {
+            runs_dir: Some(runs.clone()),
+            ..GraphFeedbackContext::default()
+        });
+        dispatcher.begin_stop();
+
+        let ctx = CellContext::new().with_run_id("stopped-run".to_string());
+        let error = dispatcher
+            .dispatch(&make_spec(&task), Vec::new(), &ctx)
+            .await
+            .expect_err("a stopped run starts no try");
+
+        assert!(matches!(error, RokoError::Cancelled(_)), "got {error:?}");
+        assert!(!calls.exists(), "the provider ran after the stop");
+        drop(dispatcher);
+        let attempts = runs.join("stopped-run").join("attempts.jsonl");
+        assert_eq!(
+            std::fs::read_to_string(&attempts).unwrap_or_default(),
+            "",
+            "no attempt opened"
+        );
     }
 
     /// The agent id, model and provider of each `agent_spawned` event

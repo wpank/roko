@@ -700,8 +700,11 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 **Signals.** A CLI plan run claims SIGINT, SIGTERM and SIGHUP for its lifetime (`install_plan_run_signal_handlers` in
 `plan_runner.rs`; `cli_signals.rs`).
 
-- The first signal cancels the graph and sends SIGTERM to in-flight agents. Running checkpoints are finalized as
-  `interrupted`. Agents that ignored SIGTERM are killed once the graph has ended.
+- The first signal cancels the graph and sends SIGTERM to in-flight agents. From then on no try launches an agent:
+  it checks before it is admitted, once its checkout is ready and before each provider call
+  (`GraphTaskDispatcher::stopped_before_launch`), and an agent that started just as the stop came gets its SIGTERM
+  on the next tick of the drain (`AgentStops` in `plan_runner.rs`, spec-3cb55d). Running checkpoints are finalized
+  as `interrupted`. Agents that ignored SIGTERM are killed once the graph has ended.
 - A second signal, or `FORCED_EXIT_GRACE` after the first, forces the exit from a plain thread, so a wedged async
   runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks the checkpoints the process
   has open `interrupted` through their commit points (bug-4641e3, `mark_open_checkpoints_interrupted` in

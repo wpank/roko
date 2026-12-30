@@ -62,13 +62,10 @@ const NESTED_COMMANDS: &[&[&str]] = &[
     &["research", "analyze"],
     &["research", "list"],
     &["research", "search"],
-    &["config", "init"],
     &["config", "show"],
     &["config", "path"],
     &["config", "edit"],
     &["config", "set"],
-    &["config", "set-secret"],
-    &["config", "check-secrets"],
     &["config", "validate"],
     &["config", "migrate"],
     &["config", "providers", "list"],
@@ -758,6 +755,33 @@ fn dashboard_text_fallback_works_offline() {
     assert!(
         stdout.contains("dashboard scaffold:"),
         "dashboard --text did not render dashboard text in offline mode\n{stdout}"
+    );
+}
+
+/// CLI-16: `roko resume <id>` of a run not on record exits 1 and names what
+/// `roko status` shows of a stopped run, its resume command: status lists
+/// the runs by plan, without the run ids `resume <id>` takes.
+#[test]
+fn resume_of_an_unknown_run_names_the_resume_command() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+
+    let assert = Command::cargo_bin("roko")
+        .unwrap()
+        .isolated()
+        .current_dir(tmp.path())
+        .args(["resume", "graph-nosuch-20261230T000000", "--workdir"])
+        .arg(tmp.path())
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    assert!(
+        stderr.contains("no Graph run graph-nosuch-20261230T000000 on record"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("roko run <dir> --resume-plan"),
+        "the hint names no resume command:\n{stderr}"
     );
 }
 

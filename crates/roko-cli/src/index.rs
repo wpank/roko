@@ -456,7 +456,10 @@ pub fn rebuild_research_index(workdir: &Path) -> Result<()> {
     let mut out = String::new();
     let _ = writeln!(out, "# Research Index");
     let _ = writeln!(out, "\n> Auto-generated. Do not edit manually.");
-    let _ = writeln!(out, "> Rebuilt on every `roko research` command.\n");
+    let _ = writeln!(
+        out,
+        "> Rebuilt by every `roko research` command that writes an artifact.\n"
+    );
 
     let _ = writeln!(out, "| Artifact | Size | Modified |");
     let _ = writeln!(out, "|----------|------|----------|");

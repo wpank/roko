@@ -34,9 +34,6 @@ Examples:
     Run {
         /// Path to a graph TOML file.
         path: PathBuf,
-        /// Suppress human-readable progress output. Errors are still printed.
-        #[arg(long, short = 'q')]
-        quiet: bool,
     },
     /// Validate a graph definition (check for cycles, unknown cell types, unresolved refs).
     #[command(after_help = "\
@@ -58,11 +55,12 @@ Examples:
 }
 
 /// Dispatch a `roko graph` subcommand in `workdir` (the workspace the global
-/// `--workdir`/`--repo` name), printing JSON with `json`.
+/// `--workdir`/`--repo` name), printing JSON with `json`; with `quiet` (the
+/// global `--quiet`), `graph run` prints no progress, only errors.
 #[allow(dead_code)] // entry point from binary (main.rs); unreachable from lib
-pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32> {
+pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
     match cmd {
-        GraphCmd::Run { path, quiet } => cmd_graph_run(&path, workdir, json, quiet).await,
+        GraphCmd::Run { path } => cmd_graph_run(&path, workdir, json, quiet).await,
         GraphCmd::Validate { path } => cmd_graph_validate(&path, workdir, json),
         GraphCmd::Show { path } => cmd_graph_show(&path, workdir),
     }

@@ -1,7 +1,6 @@
 //! `roko config validate` is roko's one config health check (find-026cb8):
-//! it reports the settings `plan run` ignores, `--quick` leaves out its
-//! network probes, and the older `config doctor` and `config providers
-//! validate` still run it, saying so on stderr.
+//! it reports the settings `plan run` ignores, and `--quick` leaves out its
+//! network probes.
 
 mod common;
 
@@ -68,31 +67,4 @@ fn validate_quick_leaves_out_the_network_probes() {
         !report.contains("unreachable"),
         "--quick probes nothing: {report}"
     );
-}
-
-#[test]
-fn config_doctor_runs_the_quick_check_and_names_it() {
-    let (home, workdir) = workspace();
-    let checked = roko(home.path(), workdir.path())
-        .args(["config", "doctor"])
-        .assert()
-        .success();
-    let notice = text(&checked.get_output().stderr);
-    assert!(notice.contains("roko config validate --quick"), "{notice}");
-    let report = text(&checked.get_output().stdout);
-    assert!(report.contains("Phase 1: TOML syntax"), "{report}");
-    assert!(!report.contains("unreachable"), "{report}");
-}
-
-#[test]
-fn providers_validate_runs_the_check_and_names_it() {
-    let (home, workdir) = workspace();
-    let checked = roko(home.path(), workdir.path())
-        .args(["config", "providers", "validate"])
-        .assert()
-        .success();
-    let notice = text(&checked.get_output().stderr);
-    assert!(notice.contains("roko config validate"), "{notice}");
-    let report = text(&checked.get_output().stdout);
-    assert!(report.contains("Phase 1: TOML syntax"), "{report}");
 }

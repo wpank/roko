@@ -9,11 +9,14 @@
 //! runtime), and `dispatch_subcommand` gives each command one arm.
 //!
 //! The flags every command shares are global (`global = true` on `Cli`):
-//! `--workdir`, `--repo`, `--json`, `--config`, `--model` and the rest are
-//! accepted before or after the subcommand, and no subcommand declares its
-//! own copy, so no command can read one differently or ignore it. A handler
-//! takes its workspace from [`resolve_workdir`] and its output mode from
-//! `cli.json`.
+//! `--workdir`, `--repo`, `--json`, `--config`, `--model`, `--verbose`,
+//! `--quiet` and the rest are accepted before or after the subcommand. No
+//! subcommand declares an arg with a global's id
+//! (`no_subcommand_declares_a_global_flag` checks): clap would parse that
+//! copy in its place there, with the copy's own help and shorts, and give
+//! both the one value. A handler takes its workspace from
+//! [`resolve_workdir`], its output mode from `cli.json`, its model from
+//! `cli.model` and its verbosity from `cli.verbose`.
 
 #![allow(missing_docs)]
 // Temporary broad allows matching lib.rs while the CLI crate is cleaned.
@@ -402,7 +405,7 @@ struct Cli {
     log_format: LogFormat,
 
     /// Suppress non-essential output.
-    #[arg(long, global = true)]
+    #[arg(long, short = 'q', global = true)]
     quiet: bool,
 
     /// Enable verbose tracing output to stderr. Without this, tracing goes only to .roko/roko.log.
@@ -731,6 +734,10 @@ Examples:
                                     The same with no questions")]
     Setup(commands::setup::SetupArgs),
     /// Diagnose why a plan failed: a readable report, or structured JSON with `--json`.
+    ///
+    /// The global `--verbose` also shows the tries of the tasks that passed;
+    /// `--json` then lists their attempts, verify failures and episodes too
+    /// (always listed for tasks that did not pass).
     #[command(after_help = "\
 Examples:
   roko diagnose my-plan             Show why a plan's last run failed, and what to do
@@ -739,11 +746,6 @@ Examples:
     Diagnose {
         /// Plan ID to diagnose.
         plan_id: String,
-        /// Also show the tries of the tasks that passed; `--json` then lists
-        /// their attempts, verify failures and episodes too (always listed
-        /// for tasks that did not pass).
-        #[arg(long)]
-        verbose: bool,
     },
 
     // ── Planning ────────────────────────────────────────────────────
@@ -897,8 +899,9 @@ Examples:
     /// POST /task and GET /status need the worker's task token, ROKO_WORKER_TOKEN, as a bearer
     /// token. Off loopback the worker does not start without one.
     Worker {
-        /// Port to listen on (default: 8080, overridden by PORT env).
-        #[arg(long, default_value_t = 8080)]
+        /// Port to listen on; without the flag, `PORT` (which Railway sets),
+        /// else 8080.
+        #[arg(long, env = "PORT", default_value_t = 8080)]
         port: u16,
         /// Address to listen on. Any but a loopback address needs ROKO_WORKER_TOKEN.
         #[arg(long, default_value = "0.0.0.0")]
@@ -1029,14 +1032,16 @@ Examples:
 // Knowledge: neuro + dreams + custody + archive
 // -----------------------------------------------------------------------
 
-fn parse_decay_factor(value: &str) -> std::result::Result<f64, String> {
+/// Parse a value in [0, 1]: a threshold, a confidence or a decay factor.
+/// clap names the flag in the error, so the message names no quantity.
+fn parse_unit_interval(value: &str) -> std::result::Result<f64, String> {
     let parsed = value
         .parse::<f64>()
-        .map_err(|error| format!("invalid decay factor `{value}`: {error}"))?;
+        .map_err(|error| format!("`{value}` is not a number: {error}"))?;
     if parsed.is_finite() && (0.0..=1.0).contains(&parsed) {
         Ok(parsed)
     } else {
-        Err("decay factor must be between 0.0 and 1.0".to_owned())
+        Err("must be between 0.0 and 1.0".to_owned())
     }
 }
 
@@ -1509,17 +1514,18 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Showcase { cmd } => commands::showcase::cmd_showcase(cmd),
         Command::Audit { cmd } => commands::audit::cmd_audit(cli, cmd),
         Command::Setup(args) => commands::setup::cmd_setup(cli, args).await,
-        Command::Diagnose { plan_id, verbose } => {
-            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, verbose, cli.json)
+        Command::Diagnose { plan_id } => {
+            commands::diagnose::cmd_diagnose(&resolve_workdir(cli), &plan_id, cli.verbose, cli.json)
         }
         // ── Planning, agents, research, knowledge, learning ────────
         Command::Plan { cmd } => commands::plan::dispatch_plan(cli, cmd).await,
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
         Command::Research { cmd, agent, resume } => {
             let workdir = resolve_workdir(cli);
+            let writes = cmd.writes();
             let result =
                 commands::research::cmd_research(cli, &agent, resume.as_deref(), cmd).await;
-            finish_with_index_rebuild(result, &workdir, true)
+            writes.rebuild_stale_indexes(result, &workdir)
         }
         Command::Think { question } => commands::think::cmd_think(cli, question).await,
         Command::Note { tags, text } => {
@@ -1534,7 +1540,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Config { cmd } => commands::config_cmd::dispatch_config(cli, cmd).await,
         Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
-            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
+            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json, cli.quiet).await
         }
         Command::Feed { cmd } => commands::feed::cmd_feed(cli, cmd).await,
         Command::Recipe { cmd } => commands::recipe::cmd_recipe(cli, cmd),
@@ -1556,7 +1562,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Login(args) => commands::auth::cmd_login(args).await,
         Command::Logout => commands::auth::cmd_logout(),
         Command::Whoami => commands::auth::cmd_whoami().await,
-        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(args).await,
+        Command::VisionLoop(args) => commands::vision_loop::cmd_vision_loop(cli, args).await,
         Command::Resume { run_id, max_tasks } => {
             commands::plan::cmd_resume(cli, run_id, max_tasks).await
         }

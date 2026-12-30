@@ -116,9 +116,8 @@ impl PhaseReport {
 /// Validate the active `roko.toml` in phases: syntax, config paths, secrets,
 /// schema, the core loader's invariants, and semantics, which include the
 /// settings `plan run` ignores. It is roko's one config health check
-/// (find-026cb8): `roko config doctor` and `roko config providers validate`
-/// run it too. `quick` leaves out the network probes of the providers' base
-/// URLs, the only part that is not offline. With `print`, each phase's
+/// (find-026cb8). `quick` leaves out the network probes of the providers'
+/// base URLs, the only part that is not offline. With `print`, each phase's
 /// report is printed as it ends.
 pub async fn validate_config(workdir: &Path, quick: bool, print: bool) -> Result<ConfigValidation> {
     let out = PhaseReport { print };

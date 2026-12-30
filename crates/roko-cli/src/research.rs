@@ -445,9 +445,9 @@ fn slug(text: &str) -> String {
         .join("-")
 }
 
-/// List research artifacts.
+/// The research artifacts: the `.md` files in `.roko/research/`, sorted.
+/// None when the directory does not exist, which a listing does not create.
 pub fn list_research(workdir: &Path) -> Result<Vec<PathBuf>> {
-    ensure_dirs(workdir)?;
     let dir = research_dir(workdir);
     let mut files = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {

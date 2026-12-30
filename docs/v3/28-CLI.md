@@ -265,8 +265,7 @@ roko's one onboarding command. In a workspace it detects the providers, stores a
 key in `~/.roko/.env`, runs `roko init` when there is no `roko.toml`, adds the detected
 providers to it and runs `roko doctor`. With `--global` it writes the user's global config
 (`~/.roko/config.toml`) instead: the agent CLI (picked from the LLM CLIs on `PATH`), the token
-budget and the default gates. `roko config init` (alias `wizard`), the global wizard's old
-spelling, still runs it for one release, as a hidden alias that prints this command.
+budget and the default gates.
 
 ```
 roko setup [--workdir <path>] [--yes | --quick]
@@ -489,9 +488,12 @@ roko show [<subject>] [--dashboard] [--follow] [--serve-url <url>] [--workdir <p
 |---|---|---|
 | `<subject>` | -- | One of: `costs`, `agents`, `knowledge`, `plans`, `learning`, `history`, or a work item/plan ID. |
 | `--dashboard` | false | Open the interactive TUI dashboard. |
-| `--follow`, `-f` | false | Stream live events from a running `roko serve` instance via SSE. |
-| `--serve-url <url>` | `http://localhost:6677` | URL for `--follow`. |
+| `--follow`, `-f` | false | Stream the live events of this workspace's `roko serve` until Ctrl+C: a line each on stderr, or with `--json` one JSON object per line on stdout. |
+| `--serve-url <url>` | this workspace's serve, else `http://localhost:6677` | The serve `--follow` streams from (needs `--follow`). Only this workspace's own serve is sent its launch token; another gets only the API key roko resolves (`ROKO_API_KEY`, `[serve.auth]`, `roko login`). |
 | `--workdir <path>` | cwd | Working directory. |
+
+`--dashboard` and `--follow` show no subject, so they refuse one and `--since`. When `--follow` cannot reach
+the serve, or the serve refuses every credential, it says why and exits 2.
 
 ```bash
 roko show                     # Overview
@@ -1994,8 +1996,6 @@ roko job recover <id> [--workdir <path>]
 ### Core config management
 
 The global-config wizard is `roko setup --global` (see [`roko setup`](#roko-setup)).
-`roko config init` and `roko config wizard`, its old spellings, still run it for one release, as
-hidden aliases that print the new command.
 
 #### `roko config show`
 
@@ -2046,9 +2046,7 @@ roko's one config health check: `roko.toml`'s syntax, schema and the loader's in
 provider and model references, unset API key variables, the settings `plan run` ignores, and
 whether each provider's base URL answers. `--quick` leaves out that network probe; every other
 check is offline. It exits 1 when the file is not valid, and `--json` prints its report as
-`{"valid", "path", "errors", "warnings"}` (see [Exit codes](#exit-codes)). `roko config doctor` (as `--quick`) and
-`roko config providers validate` still run it for one release, as hidden aliases that print
-this command.
+`{"valid", "path", "errors", "warnings"}` (see [Exit codes](#exit-codes)).
 
 ```
 roko config validate [--quick] [--workdir <path>]
@@ -2178,9 +2176,6 @@ a terminal, which keeps it out of shell history. `rotate` also records the rotat
 config file's `${VAR}` references and reports which are set and which missing (a
 `GITHUB_TOKEN` or `SLACK_BOT_TOKEN` is checked against its API too); it exits non-zero when
 one is missing or refused.
-
-`roko config set-secret <NAME> <VALUE>` and `roko config check-secrets` still run for one
-release, as hidden aliases that print the command replacing them.
 
 ### MCP servers
 
@@ -2364,7 +2359,7 @@ each task it is sent.
 roko worker [--port <port>] [--bind <address>]
 ```
 
-Default port: `8080`, overridden by `PORT` env. Default address: `0.0.0.0`.
+Port: `--port`, else `PORT`, else `8080`. Default address: `0.0.0.0`.
 
 | Route | Who may call it |
 |---|---|
@@ -2690,10 +2685,16 @@ roko vision-loop <target-file> --goal <text> --url <url>
 | `--target-score <f>` | 9.0 | Score threshold (1-10) for early stopping. |
 | `--consecutive-target <n>` | 2 | Consecutive target hits before stopping. |
 | `--regression-threshold <f>` | 3.0 | Score drop from peak that triggers rollback. |
-| `--model <model>` | auto | Vision model key from `roko.toml`. |
+| `--model <model>` | auto | Vision model key from `roko.toml` (the global `--model`). |
 | `--viewport-width <px>` | 1280 | Viewport width in pixels. |
 | `--viewport-height <px>` | 720 | Viewport height in pixels. |
 | `--wait-ms <ms>` | 2000 | HMR settle time in milliseconds. |
+
+It exits 0 only when the score held at the target; 1 when the loop stopped short of it (the
+iterations spent, a regression rolled back, the day's budget spent). `--json` prints the whole
+result: the stop reason, the iterations with their scores, the best one and the run id. The
+workspace `--workdir` or `--repo` names keeps the loop's checkpoints and cost records and holds a
+relative target file; without either, the project the target file is in does.
 
 ---
 
@@ -2744,7 +2745,7 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 | `NUNCHI_DASHBOARD_URL` | Override the dashboard URL for browser auth (`roko login`). |
 | `PERPLEXITY_API_KEY` | Required for `roko research search` and Perplexity-backed research. |
 | `GEMINI_API_KEY` | Required for Gemini-grounded research. |
-| `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on, over its `--port`. |
+| `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on when `--port` is not given. |
 | `ROKO_WORKER_TOKEN` | The bearer token `roko worker`'s `POST /task` and `GET /status` need; off loopback the worker does not start without it (see [`roko worker`](#roko-worker)). |
 | `GITHUB_TOKEN` | Required for `roko github status` remote sections. |
 | `ROKO_AUDIT_HOME` | Root of the audit vault that runs write and `roko audit` reads (default `~/.roko/audit`; wins over `[audit] home`). |

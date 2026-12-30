@@ -1721,7 +1721,10 @@ pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usi
     if let Some(id) = run_id.as_deref() {
         let Some(plan_id) = roko_cli::graph_checkpoint::plan_of_run(&workdir, id) else {
             eprintln!("no Graph run {id} on record in {}", workdir.display());
-            eprintln!("hint: `roko status` lists the last runs");
+            eprintln!(
+                "hint: `roko status` lists the last runs by plan, and names a stopped one's \
+                 resume command (`roko run <dir> --resume-plan`)"
+            );
             return Ok(1);
         };
         return resume_graph_run(cli, &workdir, &plan_id, id, max_tasks).await;

@@ -64,6 +64,154 @@ fn command_groups_cover_the_visible_commands() {
     }
 }
 
+/// CLI-10: every CLI fallback `GET /api/parity` names is a command this
+/// binary parses, its placeholders (`<id>`, `<dir>`) filled in, so a
+/// surface that shows one tells a person something they can type.
+#[test]
+fn parity_cli_fallbacks_are_commands_roko_parses() {
+    for entry in roko_serve::parity::build_parity_matrix().entries {
+        let Some(command) = entry.cli_fallback else {
+            continue;
+        };
+        let args: Vec<&str> = command
+            .split_whitespace()
+            .map(|word| {
+                if word.starts_with('<') && word.ends_with('>') {
+                    "x"
+                } else {
+                    word
+                }
+            })
+            .collect();
+        assert_eq!(args.first(), Some(&"roko"), "{}: {command}", entry.feature);
+        if let Err(error) = try_parse_cli(&args) {
+            panic!("{}: `{command}` does not parse: {error}", entry.feature);
+        }
+    }
+}
+
+/// CLI-04: the flags every command shares are declared once, global, on
+/// `Cli` (or on a group, as `research --resume`), and no subcommand below
+/// declares an arg of the same id. clap skips a global's definition in a
+/// subcommand that has its own (`_propagate_global_args`), so the copy is
+/// what parses there, with its own help and shorts (`roko diagnose p -v`
+/// was a usage error), and gives both the one value.
+#[test]
+fn no_subcommand_declares_a_global_flag() {
+    let globals_of = |cmd: &clap::Command| -> Vec<String> {
+        cmd.get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .map(|arg| arg.get_id().to_string())
+            .collect()
+    };
+    let root = Cli::command();
+    let mut pending: Vec<(String, &clap::Command, BTreeSet<String>)> = root
+        .get_subcommands()
+        .map(|sub| {
+            let inherited = globals_of(&root).into_iter().collect();
+            (sub.get_name().to_string(), sub, inherited)
+        })
+        .collect();
+    let mut shadows = Vec::new();
+    while let Some((path, cmd, inherited)) = pending.pop() {
+        shadows.extend(
+            cmd.get_arguments()
+                .filter(|arg| inherited.contains(arg.get_id().as_str()))
+                .map(|arg| format!("{path} --{}", arg.get_id())),
+        );
+        let mut globals = inherited;
+        globals.extend(globals_of(cmd));
+        pending.extend(cmd.get_subcommands().map(|sub| {
+            let path = format!("{path} {}", sub.get_name());
+            (path, sub, globals.clone())
+        }));
+    }
+    shadows.sort();
+    assert!(
+        shadows.is_empty(),
+        "subcommands declare their own copy of a global flag: {shadows:?}"
+    );
+}
+
+/// CLI-04: `roko diagnose` reads the global `--verbose`, so `-v` works too,
+/// before or after the subcommand.
+#[test]
+fn diagnose_takes_the_global_verbose() {
+    for args in [
+        &["roko", "diagnose", "p", "-v"][..],
+        &["roko", "diagnose", "p", "--verbose"][..],
+        &["roko", "-v", "diagnose", "p"][..],
+    ] {
+        let cli = try_parse_cli(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        assert!(cli.verbose, "{args:?}");
+        assert!(
+            matches!(&cli.command, Some(Command::Diagnose { plan_id, .. }) if plan_id == "p"),
+            "{args:?}"
+        );
+    }
+}
+
+/// CLI-14: CLAUDE.md's "CLI commands reference", which agents read to choose
+/// a command, names every visible subcommand: some code span in it is
+/// `roko <parents> <name>`, where the name may be one of `a/b/c` or `a|b|c`
+/// (`a\|b` in a table), or an alias.
+#[test]
+fn claude_md_lists_every_command() {
+    let claude_md =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CLAUDE.md"))
+            .expect("read CLAUDE.md");
+    let reference = claude_md
+        .split("\n## CLI commands reference\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("CLAUDE.md has a CLI commands reference");
+    let spans: Vec<Vec<&str>> = reference
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|span| span.strip_prefix("roko "))
+        .map(|span| span.split_whitespace().collect())
+        .collect();
+    let visible = |cmd: &clap::Command| !cmd.is_hide_set() && cmd.get_name() != "help";
+    let root = Cli::command();
+    let mut pending: Vec<(Vec<&str>, &clap::Command)> = root
+        .get_subcommands()
+        .filter(|sub| visible(sub))
+        .map(|sub| (Vec::new(), sub))
+        .collect();
+    let mut missing = Vec::new();
+    while let Some((parents, cmd)) = pending.pop() {
+        let mut path = parents.clone();
+        path.push(cmd.get_name());
+        let subs: Vec<&clap::Command> = cmd.get_subcommands().filter(|sub| visible(sub)).collect();
+        if !subs.is_empty() {
+            pending.extend(subs.into_iter().map(|sub| (path.clone(), sub)));
+            continue;
+        }
+        let names: Vec<&str> = std::iter::once(cmd.get_name())
+            .chain(cmd.get_all_aliases())
+            .collect();
+        let listed = spans.iter().any(|span| {
+            span.len() > parents.len()
+                && span
+                    .iter()
+                    .zip(&parents)
+                    .all(|(word, parent)| word == parent)
+                && span[parents.len()]
+                    .split(['/', '|', '\\'])
+                    .any(|name| names.contains(&name))
+        });
+        if !listed {
+            missing.push(format!("roko {}", path.join(" ")));
+        }
+    }
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "CLAUDE.md's CLI commands reference does not list {missing:#?}"
+    );
+}
+
 #[test]
 fn cli_parses_no_args() {
     // With no args and no subcommand, cli.prompt and cli.command are None.
@@ -854,14 +1002,16 @@ fn cli_parses_acp_subcommand() {
         cli.command,
         Some(Command::Acp(AcpArgs {
             ref profile,
-            config: Some(ref config),
             global_config: Some(ref global_config),
             ref log_file,
         })) if profile == "editor"
-            && config == &PathBuf::from("/tmp/project/roko.toml")
             && global_config == &PathBuf::from("/tmp/global-roko.toml")
             && log_file == &PathBuf::from(".roko/editor-acp.log")
     ));
+    assert_eq!(
+        cli.config.as_deref(),
+        Some(Path::new("/tmp/project/roko.toml"))
+    );
     assert_eq!(
         commands::acp::acp_workdir(&cli),
         PathBuf::from("/tmp/project")
@@ -1239,6 +1389,76 @@ fn plan_run_does_not_rebuild_indexes() {
         cmd.should_rebuild_indexes(),
         Some(EXIT_SUCCESS)
     ));
+}
+
+/// CLI-08: `roko research list` reads: it rebuilds no generated index and
+/// creates no research directory (before, every research command rebuilt
+/// `plans/INDEX.md`, the research index and the master index).
+#[tokio::test]
+async fn research_list_writes_no_index() {
+    let tmp = tempdir().unwrap();
+    let workdir = tmp.path();
+    std::fs::create_dir_all(workdir.join("plans")).unwrap();
+    std::fs::create_dir_all(workdir.join(".roko")).unwrap();
+    let workdir_arg = workdir.to_str().unwrap();
+    let mut cli =
+        Cli::try_parse_from(["roko", "--workdir", workdir_arg, "research", "list"]).unwrap();
+    let command = cli.command.take().expect("research list");
+
+    let exit = dispatch_subcommand(command, &cli)
+        .await
+        .expect("research list");
+
+    assert_eq!(exit, EXIT_SUCCESS);
+    for written in ["plans/INDEX.md", ".roko/INDEX.md", ".roko/research"] {
+        assert!(
+            !workdir.join(written).exists(),
+            "research list wrote {written}"
+        );
+    }
+}
+
+/// CLI-08: each research command rebuilds only the indexes what it wrote
+/// left stale: none after a read, the research and master indexes after a
+/// research artifact, and the plans index too after it rewrote a plan.
+#[test]
+fn research_rebuilds_only_the_indexes_it_changed() {
+    use commands::research::ResearchWrites;
+
+    for (args, writes) in [
+        (&["list"][..], ResearchWrites::Nothing),
+        (&["search", "q", "--no-save"], ResearchWrites::Nothing),
+        (&["search", "q"], ResearchWrites::Artifact),
+        (&["topic", "t"], ResearchWrites::Artifact),
+        (&["analyze"], ResearchWrites::Artifact),
+        (&["enhance-plan", "p"], ResearchWrites::Plan),
+        (&["enhance-tasks", "p"], ResearchWrites::Plan),
+    ] {
+        let cli = Cli::try_parse_from(["roko", "research"].iter().chain(args)).unwrap();
+        let Some(Command::Research { cmd, .. }) = cli.command else {
+            panic!("not research: {args:?}");
+        };
+        assert_eq!(cmd.writes(), writes, "{args:?}");
+    }
+
+    let rebuilt = |writes: ResearchWrites| {
+        let tmp = tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("plans")).unwrap();
+        std::fs::create_dir_all(tmp.path().join(".roko/research")).unwrap();
+        let exit = writes
+            .rebuild_stale_indexes(Ok(EXIT_SUCCESS), tmp.path())
+            .unwrap();
+        assert_eq!(exit, EXIT_SUCCESS);
+        [
+            "plans/INDEX.md",
+            ".roko/research/INDEX.md",
+            ".roko/INDEX.md",
+        ]
+        .map(|index| tmp.path().join(index).exists())
+    };
+    assert_eq!(rebuilt(ResearchWrites::Nothing), [false, false, false]);
+    assert_eq!(rebuilt(ResearchWrites::Artifact), [false, true, true]);
+    assert_eq!(rebuilt(ResearchWrites::Plan), [true, true, true]);
 }
 
 #[test]
@@ -1814,21 +2034,6 @@ fn cli_parses_config_show_effective() {
     ));
 }
 
-/// find-026cb8: `config init` and `config wizard` still parse, hidden from
-/// the help, as the old spellings of `roko setup --global`.
-#[test]
-fn cli_parses_config_wizard_alias() {
-    for args in [["roko", "config", "wizard"], ["roko", "config", "init"]] {
-        let cli = Cli::try_parse_from(args).unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Command::Config {
-                cmd: ConfigCmd::Init { .. }
-            })
-        ));
-    }
-}
-
 /// find-026cb8: `roko setup --global` is the global-config wizard, its
 /// questions answered by its flags and the global `--model`; those flags
 /// need `--global`, which `--quick` cannot go with.
@@ -1882,31 +2087,6 @@ fn cli_parses_setup_global() {
     }
 }
 
-/// find-026cb8: `config check-secrets` and `config set-secret` still parse,
-/// hidden from the help, as aliases of `config secrets check` and `config
-/// secrets set`.
-#[test]
-fn cli_parses_check_secrets_subcommand() {
-    let cli = Cli::try_parse_from(["roko", "config", "check-secrets"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::CheckSecrets { .. }
-        })
-    ));
-}
-
-#[test]
-fn cli_parses_set_secret_subcommand() {
-    let cli = Cli::try_parse_from(["roko", "config", "set-secret", "TOKEN", "value"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::SetSecret { .. }
-        })
-    ));
-}
-
 #[test]
 fn cli_parses_config_secrets_subcommand() {
     let cli =
@@ -1949,10 +2129,11 @@ fn cli_parses_config_secrets_subcommand() {
     }
 }
 
-/// find-026cb8: the help lists `config secrets` and `config validate`, and
-/// not the spellings they replace, which still parse.
+/// find-026cb8, CLI-14: the help lists `config secrets` and `config
+/// validate`, and the spellings they replaced, kept one release as hidden
+/// aliases, are gone: each is a usage error.
 #[test]
-fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
+fn config_help_lists_secrets_and_validate_and_the_old_spellings_are_gone() {
     use clap::CommandFactory as _;
     let listed = |help: &str, name: &str| {
         help.lines()
@@ -1966,20 +2147,21 @@ fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
     for shown in ["secrets", "validate"] {
         assert!(listed(&help, shown), "{shown}: {help}");
     }
-    for hidden in ["set-secret", "check-secrets", "doctor", "init", "wizard"] {
-        assert!(!listed(&help, hidden), "{hidden}: {help}");
-    }
-    let providers = config
-        .find_subcommand_mut("providers")
-        .expect("config providers");
-    let help = providers.render_help().to_string();
-    assert!(!listed(&help, "validate"), "{help}");
 
     for args in [
-        &["roko", "config", "doctor"][..],
+        &["roko", "config", "init"][..],
+        &["roko", "config", "wizard"],
+        &["roko", "config", "doctor"],
+        &["roko", "config", "set-secret", "TOKEN", "value"],
+        &["roko", "config", "check-secrets"],
         &["roko", "config", "providers", "validate"],
     ] {
-        Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        let error = Cli::try_parse_from(args).expect_err("a removed spelling");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidSubcommand,
+            "{args:?}: {error}"
+        );
     }
     let cli = Cli::try_parse_from(["roko", "config", "validate", "--quick"]).unwrap();
     assert!(matches!(
@@ -2528,6 +2710,47 @@ fn cli_validates_knowledge_import_decay_factor() {
     assert!(error.to_string().contains("between 0.0 and 1.0"));
 }
 
+/// CLI-16: a flag that takes a value in [0, 1] says so without naming a
+/// quantity (clap names the flag): `--threshold` and `--min-confidence` are
+/// not decay factors.
+#[test]
+fn unit_interval_flags_name_no_decay_factor() {
+    for (args, says) in [
+        (
+            &["roko", "knowledge", "gc", "--threshold", "1.5"][..],
+            "between 0.0 and 1.0",
+        ),
+        (
+            &[
+                "roko",
+                "knowledge",
+                "export",
+                "out.jsonl",
+                "--min-confidence",
+                "2",
+            ][..],
+            "between 0.0 and 1.0",
+        ),
+        (
+            &[
+                "roko",
+                "knowledge",
+                "import",
+                "in.jsonl",
+                "--min-confidence",
+                "x",
+            ][..],
+            "not a number",
+        ),
+    ] {
+        let error = Cli::try_parse_from(args)
+            .expect_err("a value outside [0, 1]")
+            .to_string();
+        assert!(!error.contains("decay factor"), "{args:?}: {error}");
+        assert!(error.contains(says), "{args:?}: {error}");
+    }
+}
+
 #[test]
 fn cli_parses_knowledge_restore_subcommand() {
     let cli = Cli::try_parse_from([
@@ -2735,6 +2958,21 @@ fn cli_daemon_restart_defaults_to_canonical_port() {
             cmd: DaemonCmd::Restart { port }
         }) if port == roko_cli::DEFAULT_SERVE_PORT
     ));
+}
+
+/// CLI-16: clap reads `roko worker`'s `PORT`, so `--port` beats it and it
+/// beats 8080, as for `roko serve`; Railway, which sets `PORT` and passes no
+/// `--port`, still decides the port.
+#[test]
+fn worker_port_flag_beats_the_port_env() {
+    let root = Cli::command();
+    let worker = root.find_subcommand("worker").expect("roko worker");
+    let port = worker
+        .get_arguments()
+        .find(|arg| arg.get_id() == "port")
+        .expect("--port");
+    assert_eq!(port.get_env(), Some(std::ffi::OsStr::new("PORT")));
+    assert_eq!(port.get_default_values(), ["8080"]);
 }
 
 #[test]

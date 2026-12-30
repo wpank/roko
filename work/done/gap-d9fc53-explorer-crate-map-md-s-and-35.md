@@ -2,7 +2,7 @@
 id = "gap-d9fc53"
 kind = "gap"
 title = "explorer/crate-map.md's and 35-ARCHITECTURE.md's dependency edges are drawn by hand and nothing checks them against the manifests: the Architecture Guide's arrows ran backwards until gap-831ca6"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "56239ea6d"
 source = "refactor round 4 worker r4-docs, closing gap-831ca6, 2026-12-30"
 discovered_from = "gap-831ca6"
 anchors = ["docs/v3/explorer/crate-map.md", "docs/v3/35-ARCHITECTURE.md:183", "tools/docs_integrity/crate_graph.py::check"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-831ca6"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'test_hand_drawn_edges_match_the_manifests' tools/docs_integrity/test_crate_graph.py && python3 -m unittest tools.docs_integrity.test_crate_graph && python3 tools/docs_integrity/crate_graph.py --check"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T21:42:18Z"
+commit = "56239ea6d"
+forced = false
+evidence = "Commit 56239ea6d: tools/docs_integrity/crate_graph.py check_drawn (run by --check and by writing) reads the Mermaid fence marked %% tools/docs_integrity/crate_graph.py --check checks these edges against the manifests in docs/v3/explorer/crate-map.md and docs/v3/35-ARCHITECTURE.md section 4, maps each node to the crate its label names, and compares the edges with _edges of the drawn crates from both workspaces manifests: it fails on an edge the manifests lack, an implied edge, a left-out normal dependency (or the integration tests dev-dependency), a wrong solid or dotted arrow, an unknown label or an unreadable line; optional edges are drawn where wanted. It flagged the crate map tests node, relabelled roko-tests; all other edges matched. test_hand_drawn_edges_match_the_manifests and test_a_hand_drawn_diagram_is_marked_and_read_whole pass (10 crate_graph tests); a scratch copy of the real manifests with roko-serve -> roko-gate dropped and roko-graph -> roko-agent added fails both pages. Docs Lint also watches tests/Cargo.toml. Verify passes here, fails on the parent."
 +++
 
 ## Problem

@@ -100,15 +100,15 @@ describe('validation badge', () => {
     expect(textOf(document.body)).not.toContain('valid ✓');
   });
 
-  it('reads an older server’s counts from the diagnostics', async () => {
+  it('counts errors and warnings from the diagnostics, a warning as no error', async () => {
     stubFetch([
       {
         method: 'POST',
         path: VALIDATE,
         body: {
           valid: false,
-          errors: 1,
-          warnings: 1,
+          errors: INVALID.errors,
+          warnings: ["PLAN_031: task 'T01' reads a missing file"],
           diagnostics: [
             ...INVALID.diagnostics,
             { severity: 'warning', rule_id: 'PLAN_031', task_id: 'T01', message: "task 'T01' reads a missing file" },

@@ -2,14 +2,16 @@
 id = "bug-27c6f4"
 kind = "bug"
 title = "roko plan status with no run printed nothing and exited 1: its only message went to the log file"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/plan-status"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "63b9c6480"
 source = "audit cli-consistency CLI-02 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-02"
 anchors = ["crates/roko-cli/src/commands/plan.rs::plan_status", "crates/roko-cli/src/commands/plan.rs::no_plan_run_lines"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn plan_status_with_no_run_says_so' crates/roko-cli/tests/cli_fallback.rs && cargo test -p roko-cli --test cli_fallback plan_status_with_no_run_says_so"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:05:04Z"
+commit = "63b9c6480"
+forced = false
+evidence = "63b9c6480: roko plan status with no plan run on record (no .roko/state/status.json) is a view with nothing to show, as roko status and roko plan status <dir> say it: crates/roko-cli/src/commands/plan.rs::plan_status prints no_plan_run_lines (the run view header and: No plan has run here yet. Run one with roko run plans/<plan>.) on stdout and exits 0; --json prints {\"run_id\": null} and exits 0. Red on main behaviour (warm build of b983bde81): it printed nothing and exited 1 (its one message was a tracing warning, which reaches the log file). Green: plan_status_with_no_run_says_so (crates/roko-cli/tests/cli_fallback.rs) passes, and the branch binary prints the view; rcargo test -p roko-cli all pass."
 +++
 
 ## Problem

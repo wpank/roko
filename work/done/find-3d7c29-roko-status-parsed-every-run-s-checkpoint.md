@@ -2,14 +2,16 @@
 id = "find-3d7c29"
 kind = "finding"
 title = "roko status parsed every run's checkpoint manifest four times, read the costs log and ran git once per run, for all runs ever, to show five"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/status"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "63b9c6480"
 source = "audit performance PERF-06 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-06"
 anchors = ["crates/roko-cli/src/status_view.rs::run_records", "crates/roko-cli/src/status_view.rs::collect_shown", "crates/roko-cli/src/graph_execution/batch.rs::MergeCommands", "crates/roko-learn/src/costs_log.rs::runs_priced_as"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn status_reads_only_the_runs_it_lists' crates/roko-cli/src/status_view.rs && grep -qw 'fn merge_commands_read_at_once_are_merge_commands' crates/roko-cli/src/graph_execution/batch.rs && cargo test -p roko-cli --lib -- status_reads_only_the_runs_it_lists merge_commands_read_at_once_are_merge_commands"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:05:11Z"
+commit = "63b9c6480"
+forced = false
+evidence = "63b9c6480: roko status reads each run checkpoint manifest once into a CheckpointView (crates/roko-cli/src/status_view.rs::run_records); every delivered run merge command comes from three git for-each-ref calls whatever the number of runs (graph_execution/batch.rs::MergeCommands, which answers as merge_command does, branch by branch: merge_commands_read_at_once_are_merge_commands); the listed runs estimated rates from one read of the costs log (roko_learn costs_log::runs_priced_as). The text (collect_shown) inspects only the five runs it lists, counts the rest and takes Next from every run; --json and roko show (collect) list every run as before. status_reads_only_the_runs_it_lists checks the shown lines equal the full ones. Measured: on a 300-run synthetic workspace roko status took 8-24 s with main binary and 0.2-0.5 s with this one, text and --json byte-identical; on a copy of the main checkout runs, status, --json status and show costs print the same bytes from both. Not done: the two O(file) reads of the costs log for the workspace totals (daily_cost, unpriced_calls) remain; they do not grow with runs."
 +++
 
 ## Problem

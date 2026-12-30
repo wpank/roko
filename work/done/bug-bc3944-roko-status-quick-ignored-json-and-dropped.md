@@ -2,14 +2,16 @@
 id = "bug-bc3944"
 kind = "bug"
 title = "roko status --quick ignored --json and dropped --details; roko status --cfactor wrote c-factor.jsonl under the shared read lock"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/status"]
 created = 2026-12-30
 updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "63b9c6480"
 source = "audit cli-consistency CLI-05 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-05"
 anchors = ["crates/roko-cli/src/commands/status.rs::QuickStatus", "crates/roko-cli/src/commands/status.rs::cfactor_details", "crates/roko-learn/src/runtime_feedback/cfactor_snapshot.rs::compute_cfactor_snapshot"]
@@ -17,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -q 'refresh_cfactor_snapshot' crates/roko-cli/src/commands/status.rs && grep -qw 'fn status_quick_json_is_the_quick_report' crates/roko-cli/tests/cli_fallback.rs && cargo test -p roko-cli --bin roko the_cfactor_is_computed_and_not_recorded && cargo test -p roko-cli --test cli_fallback status_quick_json_is_the_quick_report"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T19:05:05Z"
+commit = "63b9c6480"
+forced = false
+evidence = "63b9c6480: roko status --quick builds one QuickStatus (crates/roko-cli/src/commands/status.rs: provider, learning, workspace, roko_toml, healthy) rendered as the same three lines or, with --json, as JSON, exit 1 when not healthy either way; --quick conflicts with --details and --cfactor. --cfactor computes the snapshot with roko_learn compute_cfactor_snapshot (now public) and records nothing; its trend runs over the history plus that snapshot. Red on main behaviour (warm build of b983bde81): --json status --quick printed three text lines, status --quick --details ran silently, status --cfactor created .roko/learn/c-factor.jsonl. Green: the_cfactor_is_computed_and_not_recorded and quick_status_json_says_what_its_lines_say (bin tests), status_quick_json_is_the_quick_report (tests/cli_fallback.rs), e2e status_cfactor_reports_trend_and_components still passes; rcargo test -p roko-cli and -p roko-learn pass, clippy clean."
 +++
 
 ## Problem

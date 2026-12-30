@@ -959,8 +959,9 @@ pub fn compute_fleet_cfactor(events: &[AgentEfficiencyEvent]) -> FleetCFactor {
 ///
 /// This function reads `efficiency.jsonl`, rewrites any line whose
 /// `gate_passed` is `Some(false)` AND whose `outcome` is `"success"` (or
-/// empty) to `gate_passed: null`, and atomically replaces the file.
-/// Lines that cannot be parsed are preserved verbatim.
+/// empty) to `gate_passed: null`, and replaces the file atomically and
+/// durably ([`roko_core::io::atomic_write_bytes`]). Lines that cannot be
+/// parsed are preserved verbatim.
 ///
 /// It holds the log's append lock ([`roko_fs::log_rotation::lock_jsonl`])
 /// from the read through the replacement, so an append or a rotation made
@@ -1041,10 +1042,7 @@ pub fn null_ambiguous_gate_failed_entries(
         return Ok(0);
     }
 
-    // Write atomically using a .tmp sibling.
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &output)?;
-    std::fs::rename(&tmp, path)?;
+    roko_core::io::atomic_write_bytes(path, &output)?;
 
     Ok(patched)
 }

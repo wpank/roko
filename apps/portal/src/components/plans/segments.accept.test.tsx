@@ -6,7 +6,7 @@
  * Copied verbatim from plans/portal-programme/08f-final-polish/accept/.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanSummary, WirePlanTasks, WireValidation } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
 import { PlanPage } from '@/components/plan/PlanPage';
@@ -44,11 +44,6 @@ const HALF_FAILED: WireDashboardEvent[] = [
   { type: 'task_completed', plan_id: 'hello', task_id: 'T02', outcome: 'failed' },
   { type: 'plan_completed', plan_id: 'hello', success: false },
 ];
-
-const segs = (root: ParentNode | null) =>
-  [...(root?.querySelectorAll<HTMLElement>('[data-segment]') ?? [])].map(
-    (s) => `${s.dataset.segment} ${Number.parseFloat(s.style.width).toFixed(1)}%`,
-  );
 
 function rowFor(live: Partial<PlanRun> | null, disk: Partial<WirePlanSummary> = {}) {
   const run = initialRunState();

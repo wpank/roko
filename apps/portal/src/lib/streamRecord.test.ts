@@ -5,7 +5,6 @@ import {
   decodeStreamRecord,
   toolGlyph,
   toBlocks,
-  type StreamRecord,
   type AttemptDivider,
   type TranscriptEntry,
 } from './streamRecord';

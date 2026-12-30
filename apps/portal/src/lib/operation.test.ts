@@ -367,6 +367,7 @@ describe('waitForOperation: transient fetch errors', () => {
 
     const result = await waitForOperation(makeAccepted(), deps, { expect: 'new-plan' });
     expect(result).toEqual({ slug: 'my-plan' });
+    expect(errorCount).toBe(6);
   });
 });
 

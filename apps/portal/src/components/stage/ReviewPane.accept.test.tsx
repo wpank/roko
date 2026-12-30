@@ -10,7 +10,7 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { WireDashboardEvent, WireTaskDiff } from '@/api/contracts';
 import { ReviewPane } from '@/components/stage/ReviewPane';
 import { initialRunState } from '@/lib/runState';
-import { foldEvents, renderWithClient, setStore, stubFetch, textOf } from '@/test/dom';
+import { renderWithClient, setStore, stubFetch, textOf } from '@/test/dom';
 import { planSummary, planTasks, renderPlanPage } from '@/test/plan';
 
 const DIFF_PATH = '/api/plans/hello/tasks/T02/diff';

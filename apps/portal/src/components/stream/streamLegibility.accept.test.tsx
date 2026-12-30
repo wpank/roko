@@ -7,14 +7,13 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
-import type { WireDashboardEvent, WirePlanTasks } from '@/api/contracts';
-import { queryKeys } from '@/api/queries';
+import type { WireDashboardEvent } from '@/api/contracts';
 import { Checks } from '@/components/stream/Checks';
 import { Transcript } from '@/components/stream/Transcript';
 import { taskKey } from '@/lib/runState';
 import type { CheckRun } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX, TRUNCATED_PREFIX } from '@/lib/streamRecord';
-import { foldEvents, renderWithClient, setStore } from '@/test/dom';
+import { foldEvents } from '@/test/dom';
 
 afterEach(() => cleanup());
 

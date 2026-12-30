@@ -8,15 +8,12 @@
  * Copied verbatim from plans/portal-programme/08f-final-polish/accept/.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
-import type { WireDashboardEvent, WirePlanTasks } from '@/api/contracts';
-import { queryKeys } from '@/api/queries';
+import { cleanup, render } from '@testing-library/react';
 import { Checks } from '@/components/stream/Checks';
 import { digestOutput } from '@/lib/checks';
 import { initialRunState } from '@/lib/runState';
 import type { CheckRun } from '@/lib/runState';
-import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
-import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
+import { setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
 afterEach(() => cleanup());

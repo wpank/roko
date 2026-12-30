@@ -79,7 +79,6 @@ if !heartbeat.enough_recent_episodes {
 | `CounterfactualHypothesis` entries | REM Imagination to Neuro | Hypotheses staged at confidence 0.20-0.30 |
 | Confidence updates | Integration to Neuro | Promoted insights with updated confidence |
 | Deprecated entries | Integration to Neuro | Entries with reduced confidence after re-evaluation |
-| Playbook revisions | Integration to Neuro | New or updated strategy entries |
 
 The `TierProgression` system classifies dream-generated insights into tiers:
 
@@ -163,15 +162,12 @@ cycles to skip already-processed episodes.
 
 ### Playbook Store Integration
 
-Dreams can generate playbook revisions. The `PlaybookStore` is passed
-directly to the `DreamCycle`:
-
-```rust
-let playbooks_root =
-    roko_core::layout::RokoLayout::for_project(&self.workdir).playbooks_dir();
-let playbooks = Arc::new(PlaybookStore::new(playbooks_root));
-let mut cycle = DreamCycle::new(episodes, knowledge, playbooks, dispatcher);
-```
+A dream writes nothing to the `PlaybookStore`, and `DreamCycle` is not given
+one. The playbook a cycle drafts for a reliable success cluster is a template
+of the cluster's ids, model and gates, with nothing a model distilled, so it
+stays in the cluster's entry of the dream report (`DreamClusterReport::playbook`),
+where the prompt's playbook reader never looks (bug-d97983). Playbooks reach
+prompts from a Graph run's verified passes instead ([08-LEARNING](../../08-LEARNING.md)).
 
 ### Pattern Discovery Integration
 
@@ -206,7 +202,6 @@ When an agent's context is assembled for a waking task:
 |--------------|--------------------|
 | Knowledge context | Recently promoted dream insights (T3+) |
 | Emotional context | Post-dream PAD state (with depotentiation) |
-| Strategy context | Dream-generated playbook revisions that have been validated |
 | Warning context | Threat simulation results from dream REM phase |
 
 ### Dream Prompt Assembly
@@ -216,7 +211,7 @@ The dream consolidation process itself requires prompt assembly:
 ```rust
 let dispatcher: Arc<dyn AgentDispatcher> =
     Arc::new(self.config.agent.build_agent(&self.workdir));
-let mut cycle = DreamCycle::new(episodes, knowledge, playbooks, dispatcher);
+let mut cycle = DreamCycle::new(episodes, knowledge, dispatcher);
 cycle.run().await
 ```
 
@@ -392,7 +387,7 @@ The complete event flow for a dream cycle touching all subsystems:
  7. Integration Phase:
     a. Insights staged in Neuro at T1-T2 confidence
     b. Hypotheses staged at 0.20-0.30 confidence
-    c. Playbook revisions written to PlaybookStore
+    c. Playbook drafts kept in the report, not the PlaybookStore (bug-d97983)
     d. Gate threshold proposals generated
     e. CascadeRouter updates proposed
     f. Promotion Pulses published for downstream refresh

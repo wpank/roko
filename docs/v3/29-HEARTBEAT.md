@@ -572,7 +572,7 @@ computation).
 | Transient | 0.1x base | (initial state) |
 | Working | 0.5x base | `transient_confirmations` confirmations (default 2) and confidence >= 0.50 |
 | Consolidated | 1.0x base | `working_contexts` distinct contexts (default 3) and confidence >= 0.60 |
-| Persistent | 5.0x base | No promotion reaches it; the dream cycle writes the playbooks it compiles at this tier |
+| Persistent | 5.0x base | No promotion reaches it, and a dream writes no playbook there (bug-7e0556, bug-d97983) |
 
 `PromotionRule` (`crates/roko-neuro/src/tier_progression.rs`) is the one rule that promotes an
 entry, one tier at a time and never past Consolidated. Use alone never promotes: a confidence

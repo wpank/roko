@@ -22,7 +22,9 @@
 > the dream channel's trust; its template-built hypotheses stay in its report
 > and staging buffer, which promotes nothing until waking validation exists,
 > and prompts withhold a dream's knowledge until a run confirms it
-> (bug-7e0556, 2026-12).
+> (bug-7e0556, 2026-12). A dream saves no playbook: the one it drafts for a
+> reliable success cluster is a template of the cluster's ids, model and
+> gates, and stays in its report (bug-d97983).
 
 ### Implementation sources
 
@@ -804,8 +806,8 @@ and climb a confidence ladder through waking validation:
 | >= 0.70 | **Promoted** | Written to NeuroStore as validated insight |
 
 **Promotion** writes a `KnowledgeEntry` with `source: "dream"` provenance.
-If the hypothesis represents a new heuristic, it is also written to the
-playbook store. A `DreamOutcomeEvent` is emitted for downstream listeners.
+A `DreamOutcomeEvent` is emitted for downstream listeners. Nothing a dream
+derives reaches the playbook store (bug-d97983).
 
 **Expiration.** Hypotheses not validated within 5,000 ticks (~3.5 days)
 expire. The hypothesis enters normal temporal decay.
@@ -1275,7 +1277,6 @@ flowchart TB
 | **Episode logger** | Source data: `.roko/episodes.jsonl` feeds replay |
 | **NeuroStore** | Output sink: insights promoted as `KnowledgeEntry` with dream provenance |
 | **Daimon** | Affect: PAD vectors modulate replay priority; depotentiation updates arousal |
-| **Playbook store** | Output sink: dream-derived heuristics written as when/then entries |
 | **CascadeRouter** | Model selection: routing advice biases cascade for specific task shapes |
 | **Plan executor** | Scheduling: detects idle gaps between tasks and signals the dream scheduler |
 | **Staging buffer** | Intermediate store: hypotheses accumulate confidence through waking validation |

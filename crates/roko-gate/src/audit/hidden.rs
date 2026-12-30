@@ -419,13 +419,14 @@ impl HiddenStore {
         Ok(suites)
     }
 
+    /// Replace a suite's `meta.json`, mode 0600, atomically and durably
+    /// ([`roko_core::io::atomic_write_owner_only`]), so two moves of one
+    /// suite never share a staging file.
     fn save(&self, meta: &SuiteMeta) -> Result<(), HiddenError> {
         let text = serde_json::to_string_pretty(meta)
             .map_err(|error| HiddenError::BadMeta(meta.suite_id.clone(), error.to_string()))?;
-        let dir = self.dir.join(&meta.suite_id);
-        let staged = dir.join(format!(".{META_FILE}.tmp"));
-        write_private(&staged, text.as_bytes())?;
-        std::fs::rename(&staged, dir.join(META_FILE))?;
+        let path = self.dir.join(&meta.suite_id).join(META_FILE);
+        roko_core::io::atomic_write_owner_only(&path, text.as_bytes())?;
         Ok(())
     }
 }

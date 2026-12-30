@@ -69,40 +69,25 @@ pub async fn rotate_if_needed(path: &Path, max_mb: u64) -> std::io::Result<Optio
 /// lock used by rotation.
 ///
 /// `line` may omit its trailing newline; one is added when necessary. The
-/// size check, optional rotation, append, flush, and data sync are one locked
+/// size check, optional rotation, append and data sync are one locked
 /// operation, so a record cannot be stranded in an archived generation by a
-/// concurrent lifecycle rotation. The process's secrets are redacted from the
-/// record first (see the module docs).
+/// concurrent lifecycle rotation. The record and its newline are one write,
+/// after a newline when a crash tore the log's last line
+/// ([`roko_core::io::append_jsonl_rows`]), so the record reads. The
+/// process's secrets are redacted from the record first (see the module
+/// docs).
 pub fn append_jsonl_line_sync(
     path: &Path,
     line: &[u8],
     max_mb: u64,
 ) -> std::io::Result<Option<RotationResult>> {
-    let line = scrub_record(line);
-    let line = line.as_ref();
-    if let Some(parent) = path.parent() {
-        roko_core::roko_dir::create_dir_all(parent)?;
-    }
-
-    let _lock = lock_jsonl(path)?;
-    let rotation = rotate_if_needed_unlocked(path, max_mb)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(line)?;
-    if !line.ends_with(b"\n") {
-        file.write_all(b"\n")?;
-    }
-    file.flush()?;
-    file.sync_data()?;
-    Ok(rotation)
+    append_record(path, line, max_mb, Durability::Synced)
 }
 
 /// Append a non-milestone JSONL record without forcing an immediate disk
 /// synchronization.
 ///
-/// The advisory lock and rotation boundary are identical to
+/// The advisory lock, rotation boundary and write are identical to
 /// [`append_jsonl_line_sync`], so records cannot cross generations. The bytes
 /// are written to the kernel before the file closes, but a sudden power loss
 /// may drop the most recent relaxed records. Use this only for replayable,
@@ -113,8 +98,30 @@ pub fn append_jsonl_line_relaxed_sync(
     line: &[u8],
     max_mb: u64,
 ) -> std::io::Result<Option<RotationResult>> {
-    let line = scrub_record(line);
-    let line = line.as_ref();
+    append_record(path, line, max_mb, Durability::Relaxed)
+}
+
+/// Whether an append waits for its record to reach the disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Durability {
+    /// The record's data is synced before the append returns.
+    Synced,
+    /// The record is handed to the kernel only.
+    Relaxed,
+}
+
+/// The appends above: under the log's lock, rotate when due, then append
+/// `line`, scrubbed, as one whole row in one write.
+fn append_record(
+    path: &Path,
+    line: &[u8],
+    max_mb: u64,
+    durability: Durability,
+) -> std::io::Result<Option<RotationResult>> {
+    let mut row = scrub_record(line).into_owned();
+    if !row.ends_with(b"\n") {
+        row.push(b'\n');
+    }
     if let Some(parent) = path.parent() {
         roko_core::roko_dir::create_dir_all(parent)?;
     }
@@ -123,11 +130,12 @@ pub fn append_jsonl_line_relaxed_sync(
     let rotation = rotate_if_needed_unlocked(path, max_mb)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)?;
-    file.write_all(line)?;
-    if !line.ends_with(b"\n") {
-        file.write_all(b"\n")?;
+    roko_core::io::append_jsonl_rows(&mut file, &row)?;
+    if durability == Durability::Synced {
+        file.sync_data()?;
     }
     Ok(rotation)
 }
@@ -685,6 +693,33 @@ mod tests {
         let mode = std::fs::metadata(&roko).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o700);
         crate::run_index::open_run_index_append(&live, "run-1").expect("the run's index opens");
+    }
+
+    /// bug-950251: a record appended, durably or relaxed, after a torn last
+    /// line starts a line of its own, so it reads; the torn bytes stay one
+    /// line that readers skip.
+    #[test]
+    fn a_record_appended_after_a_torn_line_reads() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = tmp.path().join("events.jsonl");
+        let crash_tearing = |bytes: &str| {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(bytes.as_bytes()).unwrap();
+        };
+
+        crash_tearing("{\"id\":1}\n{\"id\":2,\"no");
+        append_jsonl_line_sync(&path, br#"{"id":3}"#, 100).unwrap();
+        crash_tearing("{\"id\":4,\"no");
+        append_jsonl_line_relaxed_sync(&path, b"{\"id\":5}\n", 100).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"id\":1}\n{\"id\":2,\"no\n{\"id\":3}\n{\"id\":4,\"no\n{\"id\":5}\n"
+        );
     }
 
     #[tokio::test]

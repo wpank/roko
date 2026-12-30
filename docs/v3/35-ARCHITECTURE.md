@@ -688,9 +688,9 @@ The feedback loop that makes the system improve over time.
 
 | Crate | What it does | Key types |
 |-------|-------------|-----------|
-| **roko-learn** | Learning: episodes, pattern discovery, model routing, bandits, when/then playbooks, prompt experiments and efficiency events. | `CascadeRouter`, `EpisodeLogger`, `PlaybookStore`, `SkillLibrary` |
+| **roko-learn** | Learning: episodes, pattern discovery, model routing, bandits, when/then playbooks, prompt experiments and efficiency events. | `CascadeRouter`, `EpisodeLogger`, `PlaybookStore` |
 | **roko-neuro** | The durable knowledge store: the lessons runs learn, and how they are admitted, ranked, promoted through tiers and retired. | `KnowledgeStore`, `KnowledgeEntry`, `ContextAssembler` |
-| **roko-dreams** | Offline consolidation: a dream replays past episodes, distils them into knowledge and playbooks, and writes a report. | `DreamRunner`, `DreamCycle`, `StagingBuffer` |
+| **roko-dreams** | Offline consolidation: a dream replays past episodes, distils them into knowledge, and writes a report (a playbook it drafts stays in the report). | `DreamRunner`, `DreamCycle`, `StagingBuffer` |
 | **roko-daimon** | The affect engine: a pleasure-arousal-dominance state, in three layers that change at different speeds (emotion, mood, temperament), that task outcomes move. With `[daimon] enabled` (off by default) it shifts each plan dispatch's routing tier. | `DaimonState`, `AffectState`, `SomaticLandscape` |
 
 ### Tier 5: External Interfaces

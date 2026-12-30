@@ -16,10 +16,11 @@
 //! unreadable: it reads as `Unknown` and is written back as it was. Imports
 //! and exports read strictly and refuse a store with such lines.
 //!
-//! An append after a torn last line starts on a new line (`append_rows`),
-//! so the torn line stays one line of its own and the rows appended after
-//! it read (bug-055ab1). The store's logs beside it, of confirmations, held
-//! confirmations and retirements, append the same way.
+//! An append after a torn last line starts on a new line (`append_rows`,
+//! through `roko_core::io::append_jsonl_rows`), so the torn line stays one
+//! line of its own and the rows appended after it read (bug-055ab1). The
+//! store's logs beside it, of confirmations, held confirmations and
+//! retirements, append the same way.
 
 mod anti_pattern;
 mod backup;
@@ -38,7 +39,7 @@ pub mod types;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -623,15 +624,17 @@ fn warn_unreadable(path: &Path, unreadable: &[UnreadableLine]) {
 }
 
 /// Append `rows`, whole JSONL lines that each end in a newline, to the file
-/// at `path` in one write, and sync it. The file and its directory are
-/// created if they don't exist.
+/// at `path` in one write, and sync it: the store's appends, and the crate's
+/// other logs (admission, lifecycle, heuristic observations and demotions).
+/// The file and its directory are created if they don't exist.
 ///
 /// When a crash tore the file's last line (the file ends without a
-/// newline), the write starts with one: the torn line stays one line of its
-/// own, which reads skip and rewrites keep, and the rows read (bug-055ab1).
-/// Without it the first row is glued onto the torn line and neither parses.
-/// The caller holds the store's write guard, so no other writer of the store
-/// appends between the check and the write.
+/// newline), the write starts with one ([`roko_core::io::append_jsonl_rows`]):
+/// the torn line stays one line of its own, which reads skip and rewrites
+/// keep, and the rows read (bug-055ab1). Without it the first row is glued
+/// onto the torn line and neither parses. The store's callers hold its write
+/// guard, so no other writer of the store appends between the check and the
+/// write.
 pub(crate) fn append_rows(path: &Path, rows: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -641,26 +644,8 @@ pub(crate) fn append_rows(path: &Path, rows: &[u8]) -> io::Result<()> {
         .read(true)
         .append(true)
         .open(path)?;
-    let mut bytes = Vec::with_capacity(rows.len() + 1);
-    if ends_mid_line(&mut file)? {
-        bytes.push(b'\n');
-    }
-    bytes.extend_from_slice(rows);
-    file.write_all(&bytes)?;
+    roko_core::io::append_jsonl_rows(&mut file, rows)?;
     file.sync_all()
-}
-
-/// Whether `file` ends partway through a line: it is not empty, and its last
-/// byte is not a newline.
-fn ends_mid_line(file: &mut File) -> io::Result<bool> {
-    let len = file.metadata()?.len();
-    if len == 0 {
-        return Ok(false);
-    }
-    file.seek(SeekFrom::Start(len - 1))?;
-    let mut last = [0_u8];
-    file.read_exact(&mut last)?;
-    Ok(last[0] != b'\n')
 }
 
 // ── NeuroStore trait impl ────────────────────────────────────────────

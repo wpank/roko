@@ -2,16 +2,16 @@
 id = "gap-2cd0ec"
 kind = "gap"
 title = "A resumed run's TIME on the web and in Hermes counts only its latest part: serve's last_run.started_at and run_completed.duration_ms are the resume's own, and roko reports no earlier part's run time, where §4.8 counts the sum of every part"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
 size = "M"
 subsystem = ["apps/portal"]
 created = 2026-11-18
-updated = 2026-12-22
-last_verified = 2026-12-22
-last_verified_rev = "0fce7fe60"
+updated = 2026-12-30
+last_verified = 2026-12-30
+last_verified_rev = "502060c9b"
 source = "round v8 portal-v8, agreeing bug-29f52f's definition with roko-recovery (2026-11-13)"
 discovered_from = "agent:portal-v8 (round v8)"
 anchors = ["crates/roko-learn/src/telemetry/records.rs::RunInvocation", "crates/roko-serve/src/plan_types.rs::LastRunDto", "crates/roko-serve/src/routes/plans/reads.rs", "apps/portal/src/lib/runReadings.ts::runClock"]
@@ -19,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-29f52f", "gap-1ac9eb", "
 
 [[verify]]
 command = "grep -qw 'carried_ms' crates/roko-serve/src/plan_types.rs && grep -qi 'carried' apps/portal/src/lib/runReadings.ts && cd apps/portal && npx vitest run src/lib/runReadings.test.ts"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T15:38:14Z"
+commit = "502060c9b"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-30T13:40:02Z"
+forced = false
+evidence = "roko reports the earlier parts run time as carried_ms: on budget_carried and the hub snapshot plan state (roko-core dashboard_snapshot.rs), in the run summary and so MCP run_status beside carried_usd (roko-serve routes/runs.rs; run_status_replies lists the key), and as LastRunDto.carried_ms in GET /api/plans/{id} (plan_types.rs, routes/plans/reads.rs; route test a_resumed_runs_last_run_says_what_its_earlier_parts_ran). The portal runClock adds it (apps/portal/src/lib/runReadings.ts). npx vitest run src/lib/runReadings.test.ts was red on main (66000 ms where the sum is 777416) and passes; runClock.accept.test.tsx checks the glass, the chip and the list row; portal suite 794 passed, typecheck clean. Hermes reads none of it yet: gap-7c1d04."
 +++
 
 ## Problem

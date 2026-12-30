@@ -2,7 +2,7 @@
 id = "bug-51ed38"
 kind = "bug"
 title = "gap-ebd5e0's and bug-3f3990's verify commands can pass before their Done when holds"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/work"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "d2928f4ca"
 source = "tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-11"
 discovered_from = "round 4 test-quality audit (2026-12-30), finding TQ-11"
 anchors = ["work/items/gap-ebd5e0-roko-s-own-agent-tools-bash-run.md", "work/items/bug-3f3990-the-linux-firejail-plugin-sandbox-ignores.md"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-ebd5e0", "bug-3f3990", "
 
 [[verify]]
 command = "grep -q 'fn bash_tool_command_gets_no_github_login' work/*/gap-ebd5e0-*.md && grep -q 'fn an_approved_staged_call_gets_no_github_login' work/*/gap-ebd5e0-*.md && grep -q 'fn a_shell_exec_cell_command_gets_no_github_login' work/*/gap-ebd5e0-*.md && grep -q -- '--read-only=' work/*/bug-3f3990-*.md"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T17:53:45Z"
+commit = "d2928f4ca"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "d2928f4ca: gap-ebd5e0 has four verifies, one per part of its Done when: the apply_tool_env helper test guarded by its own name, and for roko-std bash and run_tests, an approved staged call (effects_apply.rs) and a ShellExec cell, a grep that the call site uses apply_tool_env plus a test named for that path. bug-3f3990s verify also greps extension_loader.rs for a --read-only= firejail rule, and its note says the named test must build on every OS, since work.py verify now fails a step that runs no test (bug-19ced9). work.py verify --static-only: all five fail on todays code, as open items should; check --lint lists none of them. bug-c1649d, the findings third case, is held (dec-e70592) and was left. The verify passes."
 +++
 
 ## Problem

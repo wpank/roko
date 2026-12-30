@@ -246,7 +246,9 @@ impl KnowledgeStore {
         let mut line = serde_json::to_string(row).context("serialize a retirement")?;
         line.push('\n');
         super::append_rows(&path, line.as_bytes())
-            .with_context(|| format!("append to {}", path.display()))
+            .with_context(|| format!("append to {}", path.display()))?;
+        self.forget_snapshot();
+        Ok(())
     }
 }
 

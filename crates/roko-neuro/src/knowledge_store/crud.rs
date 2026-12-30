@@ -303,6 +303,7 @@ impl KnowledgeStore {
         let rows = roko_core::obs::scrub_secrets_in_jsonl(&rows);
         super::append_rows(&self.path, rows.as_bytes())
             .with_context(|| format!("append to knowledge store at {}", self.path.display()))?;
+        self.forget_snapshot();
 
         // Append the records of the confirmations that counted to the sibling
         // JSONL file; a held confirmation's record waits for its run's

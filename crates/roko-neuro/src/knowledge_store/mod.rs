@@ -32,6 +32,7 @@ pub mod pending;
 mod query;
 pub mod retire;
 pub(crate) mod scoring;
+mod snapshot;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
@@ -579,6 +580,7 @@ impl KnowledgeStore {
         roko_fs::atomic_write_bytes(&self.path, &bytes).with_context(|| {
             format!("atomically rewrite knowledge store {}", self.path.display())
         })?;
+        self.forget_snapshot();
         Ok(())
     }
 }

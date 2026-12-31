@@ -29,7 +29,7 @@ use roko_learn::efficiency::ExecutedRow;
 use roko_learn::telemetry::{CostSource, HelperCallsUsage};
 
 use super::served_model::{is_cli_backend, same_model};
-use super::tui_forward::append_jsonl_line_async;
+use super::tui_forward::append_learn_row;
 use super::*;
 use crate::audit::worker::{AuditUnit, CallLog, CheckCall};
 use crate::dispatch::pricing::api_equiv;
@@ -649,7 +649,7 @@ impl SideCallRows<'_> {
                 row: call.served_row(&event),
             };
             let written = match serde_json::to_string(&row) {
-                Ok(line) => append_jsonl_line_async(path.to_path_buf(), line)
+                Ok(line) => append_learn_row(path.to_path_buf(), line)
                     .await
                     .map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),

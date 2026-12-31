@@ -394,9 +394,10 @@ pub(super) fn is_roko_state(path: &str) -> bool {
 }
 
 /// Tree id of `workdir`'s working tree as it is now: the tracked files and
-/// the untracked ones `.gitignore` keeps, hashed into the object store
-/// through a copy of the repository's index, which is left untouched.
-/// `None` outside a git work tree, or when git fails.
+/// the untracked ones `.gitignore` keeps, roko's own `.roko/` left out,
+/// hashed into the object store through a copy of the repository's index,
+/// which is left untouched. `None` outside a git work tree, or when git
+/// fails.
 pub(super) async fn snapshot_tree(workdir: &Path) -> Option<String> {
     roko_std::tool::builtin::checkout_tree::snapshot_tree(workdir).await
 }

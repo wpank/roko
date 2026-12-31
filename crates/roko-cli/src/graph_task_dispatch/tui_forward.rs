@@ -1,4 +1,5 @@
-//! Forwarding of agent events to the TUI dashboard, and the JSONL append helpers.
+//! Forwarding of agent events to the TUI dashboard, and the append of Graph
+//! dispatch's rows to `.roko/learn`'s rotated logs.
 
 use super::*;
 
@@ -183,55 +184,29 @@ pub(super) fn forward_live_event_to_tui(
     }
 }
 
-/// Append a single JSON line to a JSONL file, creating parent dirs as needed.
-#[allow(dead_code)] // sync fallback; production paths use append_jsonl_line_async
-fn append_jsonl_line(path: &std::path::Path, value: &impl serde::Serialize) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut line = serde_json::to_string(value)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    line.push('\n');
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(line.as_bytes())?;
-    file.flush()?;
-    Ok(())
-}
-
-/// Async wrapper for [`append_jsonl_line`].
-///
-/// Serializes `value` on the calling async task (cheap), then offloads the
-/// blocking file I/O to a `spawn_blocking` thread so the Tokio reactor is
-/// not stalled on disk writes inside `async fn emit_feedback`. The process's
-/// secrets are redacted from the record first: efficiency and gate-failure
-/// records carry agent and verify output.
-pub(super) async fn append_jsonl_line_async(
+/// Append `line`, one JSONL row, to `path`, one of `.roko/learn`'s rotated
+/// logs (the efficiency and gate-failure logs), as every writer of a rotated
+/// log appends ([`roko_fs::log_rotation::append_jsonl_line_sync`],
+/// bug-551c64): under the log's lock, which its rotation and the efficiency
+/// log's rewrite take too, so the row never lands in an archive or in a file
+/// a rewrite replaces; whole, on a line of its own, after a row a crash tore
+/// too (bug-779ae7, bug-950251); with the process's secrets redacted, since
+/// these rows carry agent and verify output; and synced. The wait for the
+/// lock and the write run on the blocking pool, off the reactor.
+pub(super) async fn append_learn_row(
     path: std::path::PathBuf,
     line: String,
 ) -> std::io::Result<()> {
     tokio::task::spawn_blocking(move || {
-        use std::io::Write;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut line = roko_core::obs::scrub_secrets_in_jsonl(&line).into_owned();
-        line.push('\n');
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        // One write per row, newline included: rows appended at once would
-        // otherwise interleave a row with another's newline (bug-779ae7).
-        file.write_all(line.as_bytes())?;
-        file.flush()?;
-        Ok(())
+        roko_fs::log_rotation::append_jsonl_line_sync(
+            &path,
+            line.as_bytes(),
+            roko_fs::log_rotation::ROTATE_AT_MB,
+        )
+        .map(|_rotated| ())
     })
     .await
-    .unwrap_or_else(|join_err| Err(std::io::Error::new(std::io::ErrorKind::Other, join_err)))
+    .unwrap_or_else(|join_error| Err(std::io::Error::other(join_error)))
 }
 
 #[cfg(test)]
@@ -247,7 +222,7 @@ mod tests {
         let appends: Vec<_> = (0..64_u64)
             .map(|id| {
                 let row = serde_json::json!({ "id": id, "pad": "x".repeat(512) });
-                tokio::spawn(append_jsonl_line_async(path.clone(), row.to_string()))
+                tokio::spawn(append_learn_row(path.clone(), row.to_string()))
             })
             .collect();
         for append in appends {

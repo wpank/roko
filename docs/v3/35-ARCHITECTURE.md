@@ -189,6 +189,7 @@ that a longer path implies is left out). User-facing entry points sit at the top
 
 ```mermaid
 graph TB
+    %% tools/docs_integrity/crate_graph.py --check checks these edges against the manifests
     subgraph UserFacing ["User-Facing Entry Points"]
         CLI["roko-cli<br/><i>the roko binary: commands,<br/>TUI dashboard, plan runner</i>"]
         SERVE["roko-serve<br/><i>HTTP control plane,<br/>REST routes, SSE, WebSocket</i>"]

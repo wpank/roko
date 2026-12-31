@@ -124,9 +124,13 @@ The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a chan
   description, written by hand). From the same data it writes the part of `docs/v3/explorer/architecture.md`
   between the page's `crate-graph` markers: the graph as a static Mermaid diagram, and a table of the crates by
   tier. The check fails when the file or that part of the page is not what the tool would write now, when
-  `crates.toml` leaves out a crate that declares a layer, or when it names a docs page that does not exist. After
-  changing a crate's dependencies, run `python3 tools/docs_integrity/crate_graph.py` and commit `crates.json` and
-  the page.
+  `crates.toml` leaves out a crate that declares a layer, or when it names a docs page that does not exist. It also
+  reads the two dependency diagrams drawn by hand, in `docs/v3/explorer/crate-map.md` and
+  `docs/v3/35-ARCHITECTURE.md` §4 (the Mermaid fence holding the line
+  `%% tools/docs_integrity/crate_graph.py --check checks these edges against the manifests`), and fails on an edge
+  the manifests don't have, an edge a longer path implies, or a dependency between two drawn crates that the
+  diagram leaves out. After changing a crate's dependencies, run `python3 tools/docs_integrity/crate_graph.py`,
+  commit `crates.json` and the page, and redraw the edges it names in those two diagrams.
 - **Every Mermaid diagram parses** (`tools/docs_integrity/check_mermaid.py`): the site draws each `mermaid` code
   fence in the reader's browser, so a fence Mermaid can't parse shows as an empty box, and building the site doesn't
   notice. The check reads the Mermaid fences of the files the link check reads, and Mermaid itself parses each one:

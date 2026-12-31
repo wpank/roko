@@ -2,7 +2,7 @@
 id = "gap-a076c8"
 kind = "gap"
 title = "docs/v3/explorer/data-flow.md's Plan Execution (Phase 2) and Agent Dispatch scenarios, and its Data Flow Animator, describe a dispatch roko does not have: PlanRunner, AgentDispatcher, a 9-layer prompt, affect modulation and replanning"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "f7965a45a"
 source = "refactor round 4 worker r4-docs, closing gap-629634 and gap-831ca6, 2026-12-30"
 discovered_from = "gap-629634"
 anchors = ["docs/v3/explorer/data-flow.md:82", "docs/v3/explorer/data-flow.md:129", "docs/v3/.vitepress/components/DataFlowAnimator.vue:229"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-629634", "gap-831ca6"], 
 
 [[verify]]
 command = "! grep -qE 'PlanRunner|AgentDispatcher|9-layer|DispatchModulation|trigger replanning' docs/v3/explorer/data-flow.md docs/v3/.vitepress/components/DataFlowAnimator.vue"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T21:52:21Z"
+commit = "f7965a45a"
+forced = false
+evidence = "Commit f7965a45a: docs/v3/explorer/data-flow.md Phase 2 now runs plan run -> GraphEngine/TaskExecutorCell -> GraphTaskDispatcher (agent, task checks, attempt record, learners, checkpoint, retry up to max_retries, then [meta] verify and delivery); Agent Dispatch follows try_run.rs phases (admission, checkout, attempt opened before the prompt, --model or model_hint else the model ladder with the cascade router pick logged beside it, affect only with [daimon] enabled, roko-cli prompt builder plus SystemPromptBuilder layers as its module doc lists them, ToolDispatcher policies, failover); the Knowledge Query note says entries join the task context domain notes; DataFlowAnimator.vue eight stages describe a try (Compose without a layer count, React: learners, retry, conductor advice or restart, nothing replans; Verify and Write no longer claim the 7-rung pipeline or the signal log). Verify passes (8 matching lines on the parent), check_mermaid.py passes; in chrome-headless-shell the page draws its 8 diagrams with no console error and the animator steps through 8 stages with the new text."
 +++
 
 ## Problem

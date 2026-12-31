@@ -22,25 +22,41 @@ The site's crate drawings and this page used to carry crate tables and dependenc
 own, with line, test and route counts, that went stale (gap-b57fd6, gap-6918e1). No count is
 written anywhere, and every edge is a manifest's.
 
+Two other diagrams draw dependency edges by hand, with labels and groupings no tool writes:
+explorer/crate-map.md (every crate and app) and 35-ARCHITECTURE.md §4 (the crates the system
+overview draws). `check_drawn` checks each page's Mermaid fence that holds DRAWN_MARK on a line of
+its own against the manifests of both workspaces. A node is the crate its label names
+(`<b>roko-core</b><br/>...` names roko-core). The edges between the crates a diagram draws are the
+ones `_edges` gives for those crates alone, as in the generated diagram: each drawn edge must be one
+of them, and each normal dependency among them must be drawn; an optional dependency's edge is drawn
+where the page wants it. A crate that depends on no other member, the integration tests, is drawn by
+its dev-dependencies. An arrow is solid for a dependency the crate's default build has (a normal
+one, or an optional one a default feature turns on) and dotted for the rest.
+
 With --check it writes nothing and exits 1 when crates.json or the page section is not what it
 would write, when the page has no section, when a member that declares a layer has no entry in
-crates.toml, or when an entry names a crate that is not a member, a field it does not know, a tier
-crates.toml does not define, or a docs page that does not exist. It reads only TOML, JSON, Markdown
-and file names, so it needs no cargo and runs in Docs Lint.
+crates.toml, when an entry names a crate that is not a member, a field it does not know, a tier
+crates.toml does not define, or a docs page that does not exist, or when a hand-drawn diagram's
+edges are not the manifests'. Writing, it reports the hand-drawn diagrams' problems too, since
+those are fixed by hand. It reads only TOML, JSON, Markdown and file names, so it needs no cargo and
+runs in Docs Lint.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
 
 try:
     from tools.docs_integrity.check_member_readmes import _members
+    from tools.docs_integrity.check_mermaid import diagrams
 except ImportError:  # run as a script: this file's directory is on sys.path, the repository root is not
     from check_member_readmes import _members
+    from check_mermaid import diagrams
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -58,6 +74,9 @@ GENERATED = (
     f"Written by tools/docs_integrity/crate_graph.py from {EDITORIAL} and the workspace manifests. "
     "Do not edit: change those and run the tool."
 )
+# The pages whose dependency diagram is drawn by hand, and the line that marks it (check_drawn).
+DRAWN_PAGES = (f"{SITE}/explorer/crate-map.md", f"{SITE}/35-ARCHITECTURE.md")
+DRAWN_MARK = "%% tools/docs_integrity/crate_graph.py --check checks these edges against the manifests"
 
 
 def _load(path: Path) -> dict:
@@ -317,27 +336,195 @@ def check(root: Path) -> list[str]:
     return problems
 
 
+SOLID, DOTTED = "-->", "-.->"
+# A node, `id["label"]`, and an edge, `a --> b` or `a -.->|label| b`: the forms a checked diagram uses.
+_NODE = re.compile(r'^(?P<id>\w+)\s*\["(?P<label>[^"]*)"\]$')
+_EDGE = re.compile(r"^(?P<source>\w+)\s*(?P<arrow>-->|-\.->)\s*(?:\|[^|]*\|\s*)?(?P<target>\w+)$")
+# A line that draws neither: a comment, the header, a box, its direction or end, a style or a link.
+_NEITHER = re.compile(r"^(?:%%|(?:graph|flowchart|subgraph|direction|style|classDef|class|click|linkStyle)\b|end$)")
+
+
+def _workspace_manifests(root: Path) -> dict[str, tuple[dict, dict]]:
+    """Each member of the default and the chain workspace by package name: its manifest, and its workspace's
+    `[workspace.dependencies]`."""
+    found: dict[str, tuple[dict, dict]] = {}
+    for workspace in ("Cargo.toml", "chain/Cargo.toml"):
+        if not (root / workspace).is_file():
+            continue
+        workspace_deps = _load(root / workspace).get("workspace", {}).get("dependencies", {})
+        for member in _members(root, workspace):
+            manifest = _load(member / "Cargo.toml")
+            found[manifest["package"]["name"]] = (manifest, workspace_deps)
+    return found
+
+
+def _default_features(manifest: dict) -> set[str]:
+    """The features a default build turns on: `default` and every feature it names, transitively."""
+    features = manifest.get("features", {})
+    on: set[str] = set()
+    stack = ["default"]
+    while stack:
+        name = stack.pop()
+        if name not in on:
+            on.add(name)
+            stack += [entry for entry in features.get(name, ()) if "/" not in entry and not entry.startswith("dep:")]
+    return on
+
+
+def _drawn_kinds(drawn: set[str], manifests: dict[str, tuple[dict, dict]]) -> tuple[dict, dict[str, set[str]]]:
+    """The edges a diagram of the crates `drawn` may draw, and each drawn crate's dependencies.
+
+    The edges are `_edges` of the drawn crates alone: a path through a crate the diagram leaves out implies
+    nothing. Each maps to its kind and the features that turn it on: `required` (a normal dependency),
+    `default` and `optional` (an optional one that a default feature turns on, or not), or `dev` (a
+    dev-dependency of a crate that depends on no other member).
+    """
+    members = set(manifests)
+    entries, dev, default_features = [], set(), {}
+    for name in sorted(drawn):
+        manifest, workspace_deps = manifests[name]
+        deps, optional = _dependencies(manifest, workspace_deps, members)
+        if not deps:
+            dev_tables = {
+                "dependencies": manifest.get("dev-dependencies", {}),
+                "target": {
+                    cfg: {"dependencies": target.get("dev-dependencies", {})}
+                    for cfg, target in manifest.get("target", {}).items()
+                },
+            }
+            deps, optional = _dependencies(dev_tables, workspace_deps, members)
+            if deps:
+                dev.add(name)
+        entries.append({"name": name, "deps": deps, "optional": optional})
+        default_features[name] = _default_features(manifest)
+    kinds = {}
+    for name, dep, features in _edges(entries):
+        if name in dev:
+            kind = "dev"
+        elif features is None:
+            kind = "required"
+        else:
+            kind = "default" if default_features[name] & set(features) else "optional"
+        kinds[(name, dep)] = (kind, features)
+    return kinds, {entry["name"]: set(entry["deps"]) for entry in entries}
+
+
+def _describe(kind: str, features: list[str] | None) -> str:
+    if kind == "required":
+        return "a normal dependency"
+    if kind == "dev":
+        return "a dev-dependency"
+    which = "a default feature turns on" if kind == "default" else "no default feature turns on"
+    return f"an optional dependency {which} ({', '.join(features or ())})"
+
+
+def _crate_named(label: str) -> str:
+    """The crate a node's label names: its first line, without markup."""
+    first = re.split(r"<br\s*/?>", label, maxsplit=1, flags=re.IGNORECASE)[0]
+    return re.sub(r"<[^>]*>", "", first).strip()
+
+
+def _check_fence(page: str, opening: int, text: str, manifests: dict[str, tuple[dict, dict]]) -> list[str]:
+    """One message per problem in one hand-drawn diagram; `opening` is its fence's line in `page`."""
+    problems: list[str] = []
+    crate_of: dict[str, str] = {}  # node id -> crate
+    node_of: dict[str, str] = {}  # crate -> node id
+    edges: list[tuple[int, str, str, str]] = []  # (line, source id, arrow, target id)
+    for line, row in enumerate(text.splitlines(), start=opening + 1):
+        stripped = row.strip()
+        if not stripped or _NEITHER.match(stripped):
+            continue
+        node, edge = _NODE.match(stripped), _EDGE.match(stripped)
+        if node:
+            crate = _crate_named(node["label"])
+            if crate not in manifests:
+                problems.append(
+                    f"{page}:{line}: node {node['id']} is labelled {crate!r}, which is no workspace member's package"
+                )
+            elif node_of.get(crate, node["id"]) != node["id"]:
+                problems.append(f"{page}:{line}: nodes {node_of[crate]} and {node['id']} both draw {crate}")
+            else:
+                crate_of[node["id"]], node_of[crate] = crate, node["id"]
+        elif edge:
+            edges.append((line, edge["source"], edge["arrow"], edge["target"]))
+        else:
+            problems.append(
+                f'{page}:{line}: this check reads nodes as id["label"] and edges as a --> b or a -.->|label| b, '
+                f"not: {stripped}"
+            )
+    kinds, deps = _drawn_kinds(set(node_of), manifests)
+    seen: set[tuple[str, str]] = set()
+    for line, source, arrow, target in edges:
+        undefined = [node for node in (source, target) if node not in crate_of]
+        if undefined:
+            problems.append(f"{page}:{line}: {source} -> {target}: {' and '.join(undefined)} draws no crate")
+            continue
+        a, b = crate_of[source], crate_of[target]
+        seen.add((a, b))
+        if (a, b) not in kinds:
+            if b in deps[a]:
+                problems.append(f"{page}:{line}: {a} -> {b}: a longer path of required dependencies implies it")
+            else:
+                problems.append(f"{page}:{line}: {a} -> {b}: {a} has no such dependency in its Cargo.toml")
+            continue
+        kind, features = kinds[(a, b)]
+        want = SOLID if kind in ("required", "default") else DOTTED
+        if arrow != want:
+            problems.append(f"{page}:{line}: {a} -> {b} is {_describe(kind, features)}: draw it {want}")
+    for (a, b), (kind, features) in kinds.items():
+        if kind in ("required", "dev") and (a, b) not in seen:
+            arrow = SOLID if kind == "required" else f"{DOTTED}|dev|"
+            problems.append(
+                f"{page}:{opening}: the diagram leaves out {a} -> {b}, {_describe(kind, features)} that no longer "
+                f"path implies: draw {node_of[a]} {arrow} {node_of[b]}"
+            )
+    return problems
+
+
+def check_drawn(root: Path) -> list[str]:
+    """One message per problem in the dependency diagrams drawn by hand (DRAWN_PAGES; see the module doc)."""
+    root = root.resolve()
+    manifests = _workspace_manifests(root)
+    problems: list[str] = []
+    for page in DRAWN_PAGES:
+        path = root / page
+        fenced = diagrams(path.read_text(encoding="utf-8"))[0] if path.is_file() else []
+        marked = [(line, text) for line, text in fenced if DRAWN_MARK in (row.strip() for row in text.splitlines())]
+        if not marked:
+            problems.append(
+                f"{page} has no Mermaid diagram with the line {DRAWN_MARK!r}, so no diagram of it is checked"
+            )
+        for opening, text in marked:
+            problems += _check_fence(page, opening, text, manifests)
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--check",
         action="store_true",
-        help="write nothing; exit 1 when crates.json or the page section is out of date, or crates.toml has a problem",
+        help="write nothing; exit 1 when crates.json or the page section is out of date, crates.toml has a problem, "
+        "or a hand-drawn diagram's edges are not the manifests'",
     )
     args = parser.parse_args(argv)
     if args.check:
         problems = check(REPO_ROOT)
     else:
         document, problems = write(REPO_ROOT)
+        if not problems:
+            print(f"Wrote {OUTPUT} ({len(document['crates'])} crates) and {PAGE}'s crate-graph section.")
+    problems += check_drawn(REPO_ROOT)
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)
         print(f"Crate data check failed with {len(problems)} problem(s).", file=sys.stderr)
         return 1
     if args.check:
-        print(f"{OUTPUT} and {PAGE}'s crate-graph section match {EDITORIAL} and the workspace manifests.")
-        return 0
-    print(f"Wrote {OUTPUT} ({len(document['crates'])} crates) and {PAGE}'s crate-graph section.")
+        print(
+            f"{OUTPUT}, {PAGE}'s crate-graph section and the hand-drawn dependency diagrams match {EDITORIAL} and "
+            "the workspace manifests."
+        )
     return 0
 
 

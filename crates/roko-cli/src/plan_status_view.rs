@@ -855,6 +855,24 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
         crate::workspace_lock::WorkspaceLockGuard,
         GraphCostLedgerCheckpoint,
     ) {
+        let recorded: Vec<(&str, TaskGateVerdict)> = passed
+            .iter()
+            .map(|&task| (task, TaskGateVerdict::Passed))
+            .collect();
+        run_with_verdicts(&recorded, status)
+    }
+
+    /// [`run_with_ledger`], each task in `recorded` settled on one try with
+    /// its verdict.
+    fn run_with_verdicts(
+        recorded: &[(&str, TaskGateVerdict)],
+        status: GraphCheckpointStatus,
+    ) -> (
+        tempfile::TempDir,
+        String,
+        crate::workspace_lock::WorkspaceLockGuard,
+        GraphCostLedgerCheckpoint,
+    ) {
         let workspace = tempfile::tempdir().expect("tempdir");
         let root = workspace.path();
         let dir = root.join("plans/demo");
@@ -867,13 +885,13 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
         };
         let mut checkpoint = start_plan_checkpoint(root, &plan).expect("checkpoint");
         let mut recorder = checkpoint.take_recorder();
-        for task in passed {
+        for &(task, verdict) in recorded {
             let mut output = vec![
                 Signal::builder(Kind::AgentOutput)
                     .body(Body::text("done"))
                     .build(),
             ];
-            TaskGateVerdict::Passed.stamp(&mut output);
+            verdict.stamp(&mut output);
             recorder.record("demo", task, 0, output).expect("record");
         }
         drop(recorder);
@@ -888,13 +906,17 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
             TelemetryWriterConfig::default(),
         )
         .expect("spawn writer");
-        for &task in passed {
+        for &(task, verdict) in recorded {
             let key = AttemptKey::new(run_id.as_str(), "demo", task, 1);
-            let verdict = AttemptVerdictRecord::settle(
-                AttemptIdentity::new(&key),
-                AttemptOutcome::Passed,
-                true,
-            );
+            let outcome = match verdict {
+                TaskGateVerdict::Passed | TaskGateVerdict::PassedWithPreexistingFailures => {
+                    AttemptOutcome::Passed
+                }
+                TaskGateVerdict::AlreadySatisfied => AttemptOutcome::AlreadySatisfied,
+                TaskGateVerdict::Unverified => AttemptOutcome::Unverified,
+                TaskGateVerdict::ForcedAccept => AttemptOutcome::ForcedAccept,
+            };
+            let verdict = AttemptVerdictRecord::settle(AttemptIdentity::new(&key), outcome, true);
             assert!(writer.submit(verdict));
         }
         writer.close();
@@ -1069,6 +1091,145 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
             report.graph_run.as_ref().expect("a run").priced_as,
             ["claude-fable-5-1"]
         );
+    }
+
+    /// What each surface reads as the tasks of plan `demo`'s run, tasks that
+    /// passed of all of them: `roko status` (and `roko show`), `roko plan
+    /// status` (its header and `--json`), `roko diagnose --json`, `roko plan
+    /// list` (whose rows serve's plan list sends), and the run's own view,
+    /// fed the outcome roko publishes for each of `recorded`'s verdicts.
+    async fn tasks_everywhere(
+        root: &Path,
+        recorded: &[(&str, TaskGateVerdict)],
+    ) -> BTreeMap<&'static str, (usize, usize)> {
+        let count = |json: &serde_json::Value| {
+            let field = |name: &str| {
+                usize::try_from(json[name].as_u64().expect("a count")).expect("a small count")
+            };
+            (field("passed"), field("total"))
+        };
+        let listed = crate::status_view::collect(root).await;
+        let status = listed
+            .runs
+            .iter()
+            .find(|run| run.plan_id == "demo")
+            .expect("roko status lists the run")
+            .tasks;
+        let plan_status = status_of(root).await;
+        let header = text_of(&plan_status)
+            .lines()
+            .nth(2)
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|tasks| tasks.split_once('/'))
+            .map(|(passed, total)| {
+                (
+                    passed.parse().expect("a count"),
+                    total.parse().expect("a count"),
+                )
+            })
+            .expect("the readings line");
+        let plan_json = serde_json::to_value(plan_status.report()).expect("plan status --json");
+        let report =
+            crate::commands::diagnose::build_report(root, "demo", false).expect("diagnose report");
+        let diagnose_json = serde_json::to_value(&report).expect("diagnose --json");
+        let listed_plan = crate::plan::summarize_discovered_plans(root)
+            .expect("roko plan list")
+            .into_iter()
+            .find(|plan| plan.id == "demo")
+            .expect("roko plan list lists the plan");
+        let mut view = RunModel::new(
+            RunHeader {
+                plans: vec![PlanTasks {
+                    plan_id: "demo".to_string(),
+                    tasks: plan_status.tasks.clone(),
+                }],
+                parallel: 1,
+                ..RunHeader::default()
+            },
+            Instant::now(),
+        );
+        for &(task, verdict) in recorded {
+            let completed = roko_core::DashboardEvent::TaskCompleted {
+                plan_id: "demo".to_string(),
+                task_id: task.to_string(),
+                outcome: crate::runner::graph_tui_bridge::completed_outcome(Some(verdict))
+                    .to_string(),
+            };
+            view.apply(&completed, Instant::now());
+        }
+        BTreeMap::from([
+            ("roko status", status),
+            ("roko plan status", header),
+            ("roko plan status --json", count(&plan_json["run"]["tasks"])),
+            (
+                "roko diagnose --json",
+                count(&diagnose_json["run"]["tasks"]),
+            ),
+            (
+                "roko plan list",
+                (listed_plan.tasks_done, listed_plan.task_count),
+            ),
+            ("the run view", view.progress()),
+        ])
+    }
+
+    /// bug-d7afee: a run's tasks read the same on every surface, by the one
+    /// rule (TASKS, the design system's §4.8 reading beside TIME, SPENT and
+    /// CHECKS): the plan's tasks whose last verdict passed (a pass, a pass
+    /// over failures the run's base already had, or work that was already
+    /// there) of all of them. A task that finished with no check judging it
+    /// reads not checked and does not count, wherever it shows: here T2,
+    /// beside T1, which passed, and T3, which never ran; then a run whose
+    /// three tasks all finished unchecked. A plan someone revised after its
+    /// run passed has a task that run never ran, which does not count either.
+    #[tokio::test]
+    async fn every_view_counts_a_runs_tasks_alike() {
+        let alike = |read: &BTreeMap<&str, (usize, usize)>, expected: (usize, usize)| {
+            for (surface, tasks) in read {
+                assert_eq!(*tasks, expected, "{surface}: {read:?}");
+            }
+        };
+
+        let recorded = [
+            ("T1", TaskGateVerdict::Passed),
+            ("T2", TaskGateVerdict::Unverified),
+        ];
+        let (workspace, ..) = run_with_verdicts(&recorded, GraphCheckpointStatus::Interrupted);
+        alike(&tasks_everywhere(workspace.path(), &recorded).await, (1, 3));
+
+        let recorded = [
+            ("T1", TaskGateVerdict::Unverified),
+            ("T2", TaskGateVerdict::Unverified),
+            ("T3", TaskGateVerdict::Unverified),
+        ];
+        let (workspace, ..) = run_with_verdicts(&recorded, GraphCheckpointStatus::Unverified);
+        let root = workspace.path();
+        alike(&tasks_everywhere(root, &recorded).await, (0, 3));
+        let text = text_of(&status_of(root).await);
+        for task in ["task 1", "task 2", "task 3"] {
+            let row = text.lines().find(|line| line.contains(task));
+            assert!(
+                row.is_some_and(|row| row.contains("not checked")),
+                "{task}: {text}"
+            );
+        }
+
+        let recorded = [
+            ("T1", TaskGateVerdict::Passed),
+            ("T2", TaskGateVerdict::PassedWithPreexistingFailures),
+            ("T3", TaskGateVerdict::AlreadySatisfied),
+        ];
+        let (workspace, ..) = run_with_verdicts(&recorded, GraphCheckpointStatus::Succeeded);
+        let root = workspace.path();
+        alike(&tasks_everywhere(root, &recorded).await, (3, 3));
+        let tasks = root.join("plans/demo/tasks.toml");
+        let revised = format!(
+            "{TASKS}\n[[task]]\nid = \"T4\"\ntitle = \"Test the parser\"\nrole = \
+             \"implementer\"\nfiles = [\"test_parser.py\"]\ndepends_on = [\"T3\"]\nverify = \
+             [{{ phase = \"test\", command = \"python3 -m pytest -q\" }}]\n"
+        );
+        std::fs::write(&tasks, revised).expect("revise tasks.toml");
+        alike(&tasks_everywhere(root, &recorded).await, (3, 4));
     }
 
     #[tokio::test]

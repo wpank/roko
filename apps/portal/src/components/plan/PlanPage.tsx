@@ -55,7 +55,7 @@ import {
 } from '@/lib/runCard';
 import type { Card, NowLine } from '@/lib/runCard';
 import type { RunState } from '@/lib/runState';
-import { taskKey } from '@/lib/runState';
+import { countsAsPassed, taskKey } from '@/lib/runState';
 import { useNow } from '@/lib/useNow';
 import { clock, count, duration, money, tokens } from '@/lib/words';
 import { confirmDiscard, useDashboardStore } from '@/stores/dashboard';
@@ -421,7 +421,7 @@ function whenText(run: RunState, planId: string, acceptedAtMs: number | null): s
 function sentence(card: Card, run: RunState, planId: string, errors: number, root: string | null): React.ReactNode {
   const total = card.rows.length;
   const n = (id: string) => card.steps.flatMap((s) => s.pads).find((p) => p.id === id)?.n.replace(/^0/, '') ?? id;
-  const passed = card.rows.filter((r) => ['passed', 'already_satisfied', 'passed_with_preexisting_failures'].includes(r.status)).length;
+  const passed = card.rows.filter((r) => countsAsPassed(r.status)).length;
   switch (card.state) {
     case 'ready': {
       // Revised after a run that finished: the tasks it never ran are what is new (gap-a5b2e8).
@@ -483,7 +483,8 @@ function sentence(card: Card, run: RunState, planId: string, errors: number, roo
       return `Task ${n(failed.id)} failed${after}${last ? `: ${becauseOf(last)}` : ''}.`;
     }
     case 'interrupted':
-      return `roko stopped before it finished, with ${passed} of ${count(total, 'task')} passed. Resume runs only what is left.`;
+      // Why it stopped, in roko's words, when roko said (gap-77d076).
+      return `${card.stopped ?? 'roko stopped before it finished'}, with ${passed} of ${count(total, 'task')} passed. Resume runs only what is left.`;
     case 'stopped':
       return `Stopped, with ${passed} of ${count(total, 'task')} passed. Resume carries on from where it stopped.`;
     default:

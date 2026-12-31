@@ -2,16 +2,16 @@
 id = "bug-d7afee"
 kind = "bug"
 title = "A run's tasks reading counts passing verdicts in roko status but every recorded output, unverified ones included, in roko plan status and roko diagnose"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "visibility"
 size = "S"
 subsystem = ["roko-cli/status"]
 created = 2026-12-30
-updated = 2026-12-30
-last_verified = 2026-12-30
-last_verified_rev = "63b9c6480"
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "62efeb146"
 source = "found while unifying the run views' JSON for CLI-01 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-01"
 anchors = ["crates/roko-cli/src/status_view.rs::RunRecord::entry", "crates/roko-cli/src/commands/diagnose.rs::run_tasks"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-d52170"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn every_view_counts_a_runs_tasks_alike' crates/roko-cli/src && cargo test -p roko-cli --lib every_view_counts_a_runs_tasks_alike"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-30T23:54:49Z"
+commit = "62efeb146"
+forced = false
+evidence = "One rule and one function: roko-core dashboard_snapshot::tasks_reading counts the tasks whose last verdict passed (TaskOutcomeClass::passed: passed, passed with pre-existing failures, already satisfied) of all the run tasks. roko-cli CheckpointInspection::tasks_reading replaces passed_tasks and reads each recorded verdict as the outcome roko publishes for it (completed_outcome; a record from before verdicts passes only in a succeeded run, recorded_outcome); roko status and show, plan status, diagnose and their rows, plan list and serve plan rows (PlanSummary::task_ids) count through it; the run view footer and the serve run summary that MCP run_status answers with (passed now counts already satisfied, total is all the run tasks, same fields) count through tasks_reading; the portal run card counts countsAsPassed. Definition in docs/v3/28-CLI.md beside TIME, SPENT and CHECKS. Red then green: every_view_counts_a_runs_tasks_alike (diagnose and plan status read 2/3, status, plan list and the run view 1/3), run_summary_counts_its_tasks_as_every_surface_does (total 3, passed 1), the portal TASKS test (4/4). On a copy of this workspace plans and checkpoints, 02-backend-plan-execution read 0/9 in status and plan list and 7/9 in plan status and diagnose with the installed roko, and 0/9 on all four with this build."
 +++
 
 ## Problem

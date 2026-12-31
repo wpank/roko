@@ -110,10 +110,17 @@ export type WireDashboardEvent =
     }
   | {
       type: 'run_completed';
+      /** The run that ended, when roko says (gap-6f0eca). */
+      run_id?: string;
       outcome: string;
       duration_ms: number;
       cleanup_degraded?: boolean;
       surviving_agent_ids?: string[];
+      /**
+       * Why the run ended so, when its outcome alone does not say: what stopped an `interrupted` run, its roko process
+       * dying or roko serve shutting down (gap-77d076). Absent otherwise, and from an older roko.
+       */
+      reason?: string;
     }
   | { type: 'task_started'; plan_id: string; task_id: string; title?: string; phase: string }
   | { type: 'task_completed'; plan_id: string; task_id: string; outcome: string }

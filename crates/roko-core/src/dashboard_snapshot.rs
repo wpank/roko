@@ -1392,6 +1392,37 @@ impl PlanDisplayState {
         self.carried_usd + self.cost_usd + live
     }
 
+    /// Count one of the plan's tasks that settled in `class`, or, when `add`
+    /// is false, take it back out. A blocked or cancelled task counts as
+    /// neither done nor failed.
+    fn count(&mut self, class: TaskOutcomeClass, add: bool) {
+        let counter = match class {
+            TaskOutcomeClass::Failed => {
+                step(&mut self.tasks_failed, add);
+                return;
+            }
+            TaskOutcomeClass::AcceptedWithFailures => &mut self.tasks_accepted_with_failures,
+            TaskOutcomeClass::Passed => &mut self.tasks_passed,
+            TaskOutcomeClass::AlreadySatisfied => &mut self.tasks_already_satisfied,
+            TaskOutcomeClass::Unverified => &mut self.tasks_unverified,
+            TaskOutcomeClass::Skipped => &mut self.tasks_skipped,
+            TaskOutcomeClass::Blocked | TaskOutcomeClass::Cancelled => return,
+        };
+        step(counter, add);
+        step(&mut self.tasks_done, add);
+    }
+
+    /// Count none of the plan's tasks.
+    fn clear_counts(&mut self) {
+        self.tasks_done = 0;
+        self.tasks_failed = 0;
+        self.tasks_accepted_with_failures = 0;
+        self.tasks_passed = 0;
+        self.tasks_already_satisfied = 0;
+        self.tasks_unverified = 0;
+        self.tasks_skipped = 0;
+    }
+
     /// The `live_tries` key of `task_id`'s running try with the highest
     /// attempt, for a refused call's row that names no try.
     fn latest_live_try(&self, task_id: &str) -> Option<String> {
@@ -1872,12 +1903,9 @@ impl PlanSetState {
     #[must_use]
     pub fn is_complete(&self, plans: &HashMap<String, PlanState>) -> bool {
         self.plans.iter().all(|entry| {
-            plans.get(&entry.plan_id).is_some_and(|plan| {
-                !plan.active
-                    && (is_terminal_phase(&plan.phase)
-                        || plan.phase == "cancelled"
-                        || plan.phase == PLAN_PHASE_INTERRUPTED)
-            })
+            plans
+                .get(&entry.plan_id)
+                .is_some_and(|plan| !plan.active && run_ended(&plan.phase))
         })
     }
 }
@@ -1900,6 +1928,21 @@ fn is_terminal_phase(phase: &str) -> bool {
         phase.trim().to_ascii_lowercase().as_str(),
         "completed" | "complete" | "failed" | "skipped"
     )
+}
+
+/// Whether a plan in `phase` has ended its run, however it ended: its next
+/// start or plan set begins its next run.
+fn run_ended(phase: &str) -> bool {
+    is_terminal_phase(phase) || phase == "cancelled" || phase == PLAN_PHASE_INTERRUPTED
+}
+
+/// Add one to `count`, or, when `add` is false, take one away.
+fn step(count: &mut usize, add: bool) {
+    *count = if add {
+        count.saturating_add(1)
+    } else {
+        count.saturating_sub(1)
+    };
 }
 
 /// A single task's live state.
@@ -2522,6 +2565,52 @@ pub enum TaskOutcomeClass {
     Cancelled,
 }
 
+impl TaskOutcomeClass {
+    /// Whether a task that ended so passed, as a run's TASKS reading counts
+    /// it ([`tasks_reading`]): its verify steps passed, over failures the
+    /// run's base already had too, or its work was already there. A task
+    /// that finished with no check judging it, or went through on a failing
+    /// check, did not pass.
+    #[must_use]
+    pub const fn passed(self) -> bool {
+        matches!(self, Self::Passed | Self::AlreadySatisfied)
+    }
+
+    /// Whether a plan counts a task that ended so as done
+    /// ([`PlanDisplayState::tasks_done`]): nothing failed it, no stop cut it
+    /// off and no failed dependency blocked it. A plan's next run keeps these
+    /// tasks when it resumes ([`DashboardSnapshot::apply_with_ts`],
+    /// bug-12b511).
+    #[must_use]
+    pub const fn counts_done(self) -> bool {
+        !matches!(self, Self::Failed | Self::Blocked | Self::Cancelled)
+    }
+}
+
+/// TASKS, the run reading beside TIME, SPENT and CHECKS (the design system's
+/// §4.8, bug-d7afee): how many of a run's tasks passed, and how many tasks
+/// the run has. `ended` holds how each of its tasks that has ended so far
+/// ended, and `total` is how many tasks it has, its plans' as they stand
+/// now: a task a plan gained after the run is one of them, and did not pass.
+/// A task passed when its last verdict did ([`TaskOutcomeClass::passed`]): a
+/// pass, a pass over failures the run's base already had, or work that was
+/// already there. Every surface counts it here, so one run reads the same on each:
+/// the terminal's run view, `roko status`, `roko plan status` and `roko
+/// diagnose` (from the plan's checkpoint, each recorded verdict read as the
+/// outcome roko reports for it), and roko serve's run summary, which MCP's
+/// `run_status` answers with. The portal counts its run card's alike
+/// (`countsAsPassed` in apps/portal/src/lib/runState/tasks.ts).
+#[must_use]
+pub fn tasks_reading(
+    ended: impl IntoIterator<Item = TaskOutcomeClass>,
+    total: usize,
+) -> (usize, usize) {
+    let (passed, ended) = ended.into_iter().fold((0, 0), |(passed, ended), class| {
+        (passed + usize::from(class.passed()), ended + 1)
+    });
+    (passed, total.max(ended))
+}
+
 /// Classify a `TaskCompleted` outcome string.
 ///
 /// Only an outcome that names a pass (`passed`,
@@ -2883,59 +2972,66 @@ impl DashboardSnapshot {
     /// skipped can turn out to be blocked (gap-f59fe9). A blocked task counts
     /// as neither done nor failed.
     fn count_settled(&mut self, plan_id: &str, class: TaskOutcomeClass, add: bool) {
-        let step = |count: &mut usize| {
-            *count = if add {
-                count.saturating_add(1)
-            } else {
-                count.saturating_sub(1)
-            };
-        };
         let stats = &mut self.stats;
-        let plan = self.plans.get_mut(plan_id);
-        match class {
-            TaskOutcomeClass::Failed => {
-                step(&mut stats.tasks_failed);
-                if let Some(plan) = plan {
-                    step(&mut plan.tasks_failed);
-                }
-            }
-            TaskOutcomeClass::AcceptedWithFailures => {
-                step(&mut stats.tasks_accepted_with_failures);
-                if let Some(plan) = plan {
-                    step(&mut plan.tasks_done);
-                    step(&mut plan.tasks_accepted_with_failures);
-                }
-            }
-            TaskOutcomeClass::Passed => {
-                step(&mut stats.tasks_completed);
-                if let Some(plan) = plan {
-                    step(&mut plan.tasks_done);
-                    step(&mut plan.tasks_passed);
-                }
-            }
-            TaskOutcomeClass::AlreadySatisfied => {
-                step(&mut stats.tasks_already_satisfied);
-                if let Some(plan) = plan {
-                    step(&mut plan.tasks_done);
-                    step(&mut plan.tasks_already_satisfied);
-                }
-            }
-            TaskOutcomeClass::Unverified => {
-                step(&mut stats.tasks_unverified);
-                if let Some(plan) = plan {
-                    step(&mut plan.tasks_done);
-                    step(&mut plan.tasks_unverified);
-                }
-            }
-            TaskOutcomeClass::Skipped => {
-                step(&mut stats.tasks_skipped);
-                if let Some(plan) = plan {
-                    step(&mut plan.tasks_done);
-                    step(&mut plan.tasks_skipped);
-                }
-            }
-            TaskOutcomeClass::Blocked | TaskOutcomeClass::Cancelled => {}
+        let count = match class {
+            TaskOutcomeClass::Failed => &mut stats.tasks_failed,
+            TaskOutcomeClass::AcceptedWithFailures => &mut stats.tasks_accepted_with_failures,
+            TaskOutcomeClass::Passed => &mut stats.tasks_completed,
+            TaskOutcomeClass::AlreadySatisfied => &mut stats.tasks_already_satisfied,
+            TaskOutcomeClass::Unverified => &mut stats.tasks_unverified,
+            TaskOutcomeClass::Skipped => &mut stats.tasks_skipped,
+            TaskOutcomeClass::Blocked | TaskOutcomeClass::Cancelled => return,
+        };
+        step(count, add);
+        if let Some(plan) = self.plans.get_mut(plan_id) {
+            plan.count(class, add);
         }
+    }
+
+    /// Begin plan `plan_id`'s next run once its last one has ended
+    /// (bug-12b511): its plan set announces it again, or it starts again. A
+    /// run that completed the plan leaves it to start afresh: none of its
+    /// tasks stay. One that did not (it failed, or a stop or a dying roko
+    /// process cut it off) leaves it to resume: the tasks that ended well
+    /// stay, counted as they were ([`TaskOutcomeClass::counts_done`]), and
+    /// the rest go, since roko runs them again; roko's replay of a kept
+    /// task's verdict then counts nothing more. The portal's fold begins a
+    /// plan's next run alike (`beginNewRun` in
+    /// `apps/portal/src/lib/runState/run.ts`), so the plan reads the same
+    /// live and after a reload. Returns whether it began one: `false` for a
+    /// plan that runs, has not run, or waits in a plan set.
+    fn begin_next_run(&mut self, plan_id: &str) -> bool {
+        let Some(fresh) = self
+            .plans
+            .get(plan_id)
+            .filter(|plan| !plan.active && run_ended(&plan.phase))
+            .map(|plan| matches!(plan.phase.as_str(), "completed" | "complete"))
+        else {
+            return false;
+        };
+        let mut kept = Vec::new();
+        let mut running = 0;
+        self.tasks.retain(|_, task| {
+            if task.plan_id != plan_id {
+                return true;
+            }
+            let class = task.outcome.as_deref().map(classify_task_outcome);
+            let keep = !fresh && class.is_some_and(TaskOutcomeClass::counts_done);
+            match class {
+                Some(class) if keep => kept.push(class),
+                None => running += 1,
+                Some(_) => {}
+            }
+            keep
+        });
+        self.stats.tasks_active = self.stats.tasks_active.saturating_sub(running);
+        if let Some(plan) = self.plans.get_mut(plan_id) {
+            plan.clear_counts();
+            for class in kept {
+                plan.count(class, true);
+            }
+        }
+        true
     }
 
     /// Whether an announced plan set has every member in a terminal phase.
@@ -2985,6 +3081,9 @@ impl DashboardSnapshot {
                 self.run_outcome = None;
                 self.run_cleanup_degraded = false;
                 self.surviving_agent_pids.clear();
+                // A plan that ended starts its next run: run again within its
+                // run, its spend counts on (gap-c002bb).
+                let next_run = self.begin_next_run(plan_id);
                 let plan = self
                     .plans
                     .entry(plan_id.clone())
@@ -3001,7 +3100,11 @@ impl DashboardSnapshot {
                     plan.plan_checks.clear();
                 }
                 plan.phase = "started".into();
-                plan.tasks_total = plan.tasks_total.max(*tasks_total);
+                plan.tasks_total = if next_run {
+                    *tasks_total
+                } else {
+                    plan.tasks_total.max(*tasks_total)
+                };
                 plan.active = true;
             }
             DashboardEvent::PlanSetLoaded { plans } => {
@@ -3012,6 +3115,9 @@ impl DashboardSnapshot {
                 self.run_cleanup_degraded = false;
                 self.surviving_agent_pids.clear();
                 for entry in plans {
+                    // A plan that ended begins its next run: afresh, or a
+                    // resume that keeps what ended well.
+                    let next_run = self.begin_next_run(&entry.plan_id);
                     let plan =
                         self.plans
                             .entry(entry.plan_id.clone())
@@ -3025,13 +3131,9 @@ impl DashboardSnapshot {
                     }
                     plan.phase = PLAN_SET_PENDING_PHASE.into();
                     plan.tasks_total = entry.tasks_total;
-                    plan.tasks_done = 0;
-                    plan.tasks_failed = 0;
-                    plan.tasks_accepted_with_failures = 0;
-                    plan.tasks_passed = 0;
-                    plan.tasks_already_satisfied = 0;
-                    plan.tasks_unverified = 0;
-                    plan.tasks_skipped = 0;
+                    if !next_run {
+                        plan.clear_counts();
+                    }
                     plan.started_at_ms = None;
                     plan.finished_at_ms = None;
                     plan.cost_usd = 0.0;
@@ -3159,6 +3261,17 @@ impl DashboardSnapshot {
                     .filter(|task| task.outcome.is_none())
                     .and_then(|task| task.started_at_ms)
                     .unwrap_or(ts);
+                // A task that ended and starts again, such as one a resume
+                // kept and roko runs again, leaves its plan's count until it
+                // ends again (bug-12b511). The hub's lifetime stats keep it.
+                let ended = self
+                    .tasks
+                    .get(&key)
+                    .and_then(|task| task.outcome.as_deref())
+                    .map(classify_task_outcome);
+                if let (Some(class), Some(plan)) = (ended, self.plans.get_mut(plan_id)) {
+                    plan.count(class, false);
+                }
                 self.tasks.insert(
                     key,
                     TaskState {
@@ -5700,6 +5813,120 @@ mod tests {
         snap.apply_with_ts(&completed(true), 11_000);
         snap.apply_with_ts(&finished(1, true), 12_000);
         assert_eq!(snap.plans["p1"].plan_checks, [result(1, true)]);
+    }
+
+    /// bug-12b511: a plan's next run, which its plan set announces again or
+    /// its start after it ended begins, reads as the portal's fold reads it,
+    /// so it reads the same live and after a reload. After a run that did
+    /// not complete it resumes: the tasks that ended well stay, counted, and
+    /// the rest go, as roko runs them again. roko's replay of a kept task's
+    /// verdict counts nothing more, and a kept task roko runs again leaves
+    /// its count until it ends again. Run again within its run, a plan that
+    /// failed counts its failed task once. After a run that completed, the
+    /// plan starts afresh: none of its tasks stay.
+    #[test]
+    fn a_plans_next_run_keeps_what_ended_well_or_starts_afresh() {
+        let started = DashboardEvent::PlanStarted {
+            plan_id: "p1".into(),
+            tasks_total: 3,
+        };
+        let task_started = |task_id: &str| DashboardEvent::TaskStarted {
+            plan_id: "p1".into(),
+            task_id: task_id.into(),
+            title: task_id.into(),
+            phase: "implement".into(),
+        };
+        let ended = |task_id: &str, outcome: &str| DashboardEvent::TaskCompleted {
+            plan_id: "p1".into(),
+            task_id: task_id.into(),
+            outcome: outcome.into(),
+        };
+        let plan_ended = |success: bool| DashboardEvent::PlanCompleted {
+            plan_id: "p1".into(),
+            success,
+            outcome: None,
+        };
+        let run_ended = |outcome: &str| DashboardEvent::RunCompleted {
+            run_id: None,
+            outcome: outcome.into(),
+            duration_ms: 1_000,
+            cleanup_degraded: false,
+            surviving_agent_ids: Vec::new(),
+            surviving_agent_pids: Vec::new(),
+            reason: None,
+        };
+        // Done, failed, passed and not checked, and each task's outcome.
+        let read = |snap: &DashboardSnapshot| {
+            let plan = &snap.plans["p1"];
+            let mut tasks: Vec<(String, Option<String>)> = snap
+                .tasks
+                .values()
+                .filter(|task| task.plan_id == "p1")
+                .map(|task| (task.task_id.clone(), task.outcome.clone()))
+                .collect();
+            tasks.sort();
+            (
+                (
+                    plan.tasks_done,
+                    plan.tasks_failed,
+                    plan.tasks_passed,
+                    plan.tasks_unverified,
+                ),
+                tasks,
+            )
+        };
+        let task = |task_id: &str, outcome: &str| (task_id.to_string(), Some(outcome.to_string()));
+
+        // A resume its plan set announces, after a cancelled run: T1 passed,
+        // T2 finished not checked, and the stop cut T3 off.
+        let mut snap = DashboardSnapshot::default();
+        snap.apply(&plan_set_event(&[("p1", 3)]));
+        snap.apply(&started);
+        for (task_id, outcome) in [("T1", "passed"), ("T2", "unverified")] {
+            snap.apply(&task_started(task_id));
+            snap.apply(&ended(task_id, outcome));
+        }
+        snap.apply(&task_started("T3"));
+        snap.apply(&run_ended("cancelled"));
+        snap.apply(&plan_set_event(&[("p1", 3)]));
+        let kept = vec![task("T1", "passed"), task("T2", "unverified")];
+        assert_eq!(read(&snap), ((2, 0, 1, 1), kept.clone()));
+        snap.apply(&started);
+        // roko replays T1's verdict, and runs T2 again: its check refused it.
+        snap.apply(&ended("T1", "passed"));
+        assert_eq!(read(&snap), ((2, 0, 1, 1), kept));
+        snap.apply(&task_started("T2"));
+        assert_eq!(read(&snap).0, (1, 0, 1, 0));
+        for task_id in ["T2", "T3"] {
+            snap.apply(&task_started(task_id));
+            snap.apply(&ended(task_id, "passed"));
+        }
+        assert_eq!(read(&snap).0, (3, 0, 3, 0));
+
+        // Run again within its run, with no plan set before its start
+        // (gap-c002bb): the failed task goes, and counts once when it ends.
+        let mut snap = DashboardSnapshot::default();
+        snap.apply(&started);
+        snap.apply(&task_started("T1"));
+        snap.apply(&ended("T1", "gate_failed"));
+        snap.apply(&plan_ended(false));
+        assert_eq!(read(&snap), ((0, 1, 0, 0), vec![task("T1", "gate_failed")]));
+        snap.apply(&started);
+        assert_eq!(read(&snap), ((0, 0, 0, 0), Vec::new()));
+        snap.apply(&task_started("T1"));
+        snap.apply(&ended("T1", "gate_failed"));
+        assert_eq!(read(&snap).0, (0, 1, 0, 0));
+
+        // A fresh run after a completed one, its plan set first or its start.
+        for next in [plan_set_event(&[("p1", 3)]), started.clone()] {
+            let mut snap = DashboardSnapshot::default();
+            snap.apply(&started);
+            snap.apply(&task_started("T1"));
+            snap.apply(&ended("T1", "passed"));
+            snap.apply(&plan_ended(true));
+            snap.apply(&next);
+            assert_eq!(read(&snap), ((0, 0, 0, 0), Vec::new()), "{next:?}");
+        }
     }
 
     /// gap-8a1fb3: the snapshot stamps when each task started and ended, so a

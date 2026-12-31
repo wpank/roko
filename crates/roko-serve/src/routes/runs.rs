@@ -25,7 +25,7 @@ use roko_core::dashboard_snapshot::{
     FAILOVER_REFUSED_SIDE_CALL, TASK_OUTCOME_ACCEPTED_WITH_FAILURES,
     TASK_OUTCOME_ALREADY_SATISFIED, TASK_OUTCOME_BLOCKED, TASK_OUTCOME_CANCELLED,
     TASK_OUTCOME_PASSED, TASK_OUTCOME_UNVERIFIED, TaskOutcomeClass, classify_task_outcome,
-    side_call_role,
+    side_call_role, tasks_reading,
 };
 use roko_core::obs::LogScrubber;
 use serde::Deserialize;
@@ -2703,9 +2703,33 @@ fn run_summary(
     // said as it resumed (bug-b7f6a8), and how long they ran (gap-2cd0ec).
     let mut carried = BTreeMap::<String, f64>::new();
     let mut carried_ms = BTreeMap::<String, u64>::new();
+    // How many tasks each of the run's plans has, as its plan set or its
+    // start said last: TASKS counts of all of them (bug-d7afee).
+    let mut planned = BTreeMap::<String, usize>::new();
     for (place, item) in events.iter().enumerate() {
         let value = &item.value;
         let kind = event_type(value).unwrap_or_default();
+        if kind == "plan_set_loaded" {
+            for plan in value["plans"].as_array().into_iter().flatten() {
+                if let (Some(plan_id), Some(total)) =
+                    (plan["plan_id"].as_str(), plan["tasks_total"].as_u64())
+                {
+                    planned.insert(
+                        plan_id.to_string(),
+                        usize::try_from(total).unwrap_or(usize::MAX),
+                    );
+                }
+            }
+        }
+        if matches!(kind, "plan_started" | "plan.started")
+            && let Some(plan_id) = event_plan_id(value)
+            && let Some(total) = numeric(value, "tasks_total").filter(|total| *total > 0)
+        {
+            planned.insert(
+                plan_id.to_string(),
+                usize::try_from(total).unwrap_or(usize::MAX),
+            );
+        }
         if kind == "budget_carried"
             && let Some(carried_usd) = decimal(value, "carried_usd")
         {
@@ -2959,9 +2983,20 @@ fn run_summary(
         .map(|(_, entry)| entry)
         .collect::<Vec<_>>();
 
+    // TASKS, as every surface counts it (bug-d7afee): of all the run's tasks,
+    // each plan's as it announced them and at least those of it that ended,
+    // the ones whose verdict passed, work already there included.
+    let mut plan_tasks = BTreeMap::<&str, usize>::new();
+    for (plan_id, _) in tasks.keys() {
+        *plan_tasks.entry(plan_id.as_str()).or_default() += 1;
+    }
+    for (plan_id, total) in &planned {
+        let count = plan_tasks.entry(plan_id.as_str()).or_default();
+        *count = (*count).max(*total);
+    }
+    let (passed, total) = tasks_reading(tasks.values().copied(), plan_tasks.values().sum());
     let count = |class: TaskOutcomeClass| tasks.values().filter(|&&each| each == class).count();
-    let (passed, failed, unverified, cancelled) = (
-        count(TaskOutcomeClass::Passed),
+    let (failed, unverified, cancelled) = (
         count(TaskOutcomeClass::Failed),
         count(TaskOutcomeClass::Unverified),
         count(TaskOutcomeClass::Cancelled),
@@ -3000,13 +3035,14 @@ fn run_summary(
         // resumed none.
         "carried_ms": carried_ms.values().copied().max().unwrap_or(0),
         "tasks": {
-            "total": tasks.len(),
+            "total": total,
             "passed": passed,
             "failed": failed,
             "unverified": unverified,
             // A task a cancel cut off is not a failure (bug-1d09e8).
             "cancelled": cancelled,
-            "other": tasks.len() - passed - failed - unverified - cancelled,
+            // Skipped, blocked, accepted with failures, or not ended yet.
+            "other": total - passed - failed - unverified - cancelled,
         },
         "untrusted_input_boundary": boundaries,
         "milestones": milestones,
@@ -4722,6 +4758,49 @@ mod tests {
         assert_eq!(summary["verdict"], "unverified", "{summary}");
         assert_eq!(summary["tasks"]["unverified"], 1, "{summary}");
         assert_eq!(summary["tasks"]["failed"], 0, "{summary}");
+    }
+
+    /// bug-d7afee: a run's summary, which MCP's `run_status` answers with,
+    /// counts its tasks by the rule every surface shares (TASKS): those whose
+    /// verdict passed, work that was already there included, of all the
+    /// run's tasks, the ones that have not ended too. A task that finished
+    /// with no check judging it is not one of them. The rest are `other`.
+    #[tokio::test]
+    async fn run_summary_counts_its_tasks_as_every_surface_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let deploy_backend = Arc::from(
+            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let state = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                roko_core::config::schema::RokoConfig::default(),
+                deploy_backend,
+            )
+            .expect("AppState::new"),
+        );
+        let index =
+            roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), "r1").unwrap();
+        let ended = |task_id: &str, outcome: &str| json!({"type":"task_completed","run_id":"r1","timestamp_ms":3,"plan_id":"p1","task_id":task_id,"outcome":outcome});
+        write_rows(
+            &index,
+            &[
+                json!({"type":"plan_set_loaded","run_id":"r1","timestamp_ms":1,"plans":[{"plan_id":"p1","title":"P1","tasks_total":4}]}),
+                json!({"type":"plan_started","run_id":"r1","timestamp_ms":2,"plan_id":"p1","tasks_total":4}),
+                ended("t1", "passed"),
+                ended("t2", TASK_OUTCOME_ALREADY_SATISFIED),
+                ended("t3", TASK_OUTCOME_UNVERIFIED),
+            ],
+        );
+        let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path("r1".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            summary["tasks"],
+            json!({"total": 4, "passed": 2, "failed": 0, "unverified": 1, "cancelled": 0, "other": 1}),
+            "{summary}"
+        );
     }
 
     /// bug-b7f6a8: a run that resumed plans says what earlier processes of

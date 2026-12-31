@@ -1064,6 +1064,7 @@ impl TuiState {
                 id: plan.id.clone(),
                 title: plan.name.clone(),
                 task_count: plan.tasks_total,
+                task_ids: Vec::new(),
                 tasks_done: plan.tasks_done,
                 tasks_failed: plan.tasks_failed,
                 completed: plan.status.is_done(),

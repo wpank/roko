@@ -273,11 +273,12 @@ pub struct GraphRunInfo {
     pub updated_at: Option<String>,
     /// Checkpoint manifest, relative to the workspace.
     pub checkpoint: String,
-    /// The plan's tasks the run recorded an output for, and all of them: the
-    /// tasks reading of this report's header and of `roko plan status`.
-    /// `{"passed": .., "total": ..}` in JSON, the keys `roko status --json`
-    /// gives a run's; `roko status` counts passing verdicts only, so a task
-    /// left unverified counts here and not there (bug-d7afee).
+    /// Its TASKS by the one rule
+    /// ([`crate::graph_checkpoint::CheckpointInspection::tasks_reading`],
+    /// bug-d7afee): the plan's tasks whose recorded output passed, and all of
+    /// them, the reading of this report's header and of `roko plan status`.
+    /// `{"passed": .., "total": ..}` in JSON, as `roko status --json` gives a
+    /// run's.
     #[serde(serialize_with = "crate::status_view::serialize_tasks")]
     pub tasks: (usize, usize),
     /// What the run's calls have cost so far, in USD, by the rule every
@@ -1132,7 +1133,7 @@ fn build_graph_report(
     let failed_task = failed_task_info(&tasks);
     let gate_results = unfinished_gate_failures(&tasks, &records);
     let run_state = run_state_summary(&tasks, &records);
-    let task_counts = run_tasks(definition.as_ref(), &tasks);
+    let task_counts = checkpoint.tasks_reading(tasks.iter().map(|task| task.task_id.as_str()));
 
     let running = status == GraphCheckpointStatus::Running;
     let manifest = roko_learn::telemetry::RunProvenanceManifest::load(
@@ -1240,18 +1241,6 @@ fn unfinished_gate_failures(tasks: &[TaskDiagnosis], records: &RunRecords) -> Ve
             classified_errors: classify_recorded_failure(record),
         })
         .collect()
-}
-
-/// The plan's tasks the run recorded an output for, and all of them
-/// ([`GraphRunInfo::tasks`]).
-fn run_tasks(definition: Option<&PlanDefinition>, tasks: &[TaskDiagnosis]) -> (usize, usize) {
-    (
-        tasks
-            .iter()
-            .filter(|task| task.state == TaskState::Completed)
-            .count(),
-        definition.map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
-    )
 }
 
 /// What the run's tasks and calls add up to.
@@ -2427,10 +2416,8 @@ pub fn run_model(report: &DiagnoseReport, now: Instant) -> RunModel {
         ..RunHeader::default()
     };
     let mut model = RunModel::new(header, now);
-    let running = report
-        .graph_run
-        .as_ref()
-        .is_some_and(|run| run.checkpoint_status == GraphCheckpointStatus::Running);
+    let status = report.graph_run.as_ref().map(|run| run.checkpoint_status);
+    let running = status == Some(GraphCheckpointStatus::Running);
     let label = |task_id: &str| {
         report
             .tasks
@@ -2451,10 +2438,14 @@ pub fn run_model(report: &DiagnoseReport, now: Instant) -> RunModel {
     };
     for (row, task) in model.tasks.iter_mut().zip(&report.tasks) {
         let state = match task.state {
-            TaskState::Completed if task.gate_verdict == Some(TaskGateVerdict::Unverified) => {
-                RowState::NotChecked
-            }
-            TaskState::Completed => RowState::Passed,
+            // As the live view shows the outcome roko reported for its
+            // verdict: passed only when the verdict passed (bug-d7afee).
+            TaskState::Completed => RowState::from_outcome(match status {
+                Some(status) => {
+                    crate::graph_checkpoint::recorded_outcome(task.gate_verdict, status)
+                }
+                None => crate::runner::graph_tui_bridge::completed_outcome(task.gate_verdict),
+            }),
             TaskState::Failed => RowState::Failed,
             TaskState::Incomplete if running => RowState::Running,
             TaskState::Incomplete => RowState::Stopped,

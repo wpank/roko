@@ -13,15 +13,16 @@
 //! - `dashboard-snapshot.json`: the snapshot those events fold into, the
 //!   `state` of `GET /api/statehub/snapshot`.
 //!
-//! It scripts a second record for SPENT (design system §4.8), whose parts
-//! move around a resume: a run that stops and resumes, a fresh run after it,
-//! and that run's plan run again before it ends.
+//! It scripts a second record of a plan's next runs, around which SPENT's
+//! parts move (design system §4.8): a run that stops and resumes, a fresh run
+//! after it, and that run's plan run again before it ends.
 //!
 //! - `resume-events.jsonl`: its events, framed as above;
-//! - `resume-spent.jsonl`: one line per event, what the hub's snapshot holds
-//!   after it: its `plans` (each plan's spend parts: `cost_usd`,
-//!   `carried_usd`, `live_tries`; and the run time its earlier parts carried,
-//!   `carried_ms`, which TIME adds) and its
+//! - `resume-states.jsonl`: one line per event, what a reloading portal reads
+//!   of the hub's snapshot after it, as for the stops below (its plans, with
+//!   their spend parts, `cost_usd`, `carried_usd` and `live_tries`, and the
+//!   run time their earlier parts carried, `carried_ms`, which TIME adds; its
+//!   plan set, tasks and agents, and how the run ended), with its
 //!   [`DashboardSnapshot::run_spent_usd`], the SPENT that roko serve, the TUI
 //!   and Hermes read.
 //!
@@ -41,10 +42,11 @@
 //! The tests fail when the shapes or the figures no longer match those
 //! files. The portal's `src/test/wire.test.ts` folds the same files and
 //! checks the run card's readings, live and after a reload, its SPENT
-//! against the hub's after every event of the resume, and its whole picture
-//! of the stops (each task's status, each plan's phase, counts, times, plan
-//! check and SPENT, each agent's activity, the run's end) against the hub's
-//! after every event, so both sides read one record. After a deliberate
+//! against the hub's after every event of the resume, live and from a reload
+//! at any event, and its whole picture of the resume and of the stops (each
+//! task's status, each plan's phase, counts, times, plan check and SPENT,
+//! each agent's activity, the run's end) against the hub's after every
+//! event, so both sides read one record. After a deliberate
 //! change to these shapes or to the hub's fold, rewrite the files with
 //! `ROKO_UPDATE_PORTAL_WIRE=1 cargo test -p roko-core --test portal_wire`,
 //! then run the portal's tests (`npx vitest run src/test/wire.test.ts` in
@@ -377,7 +379,9 @@ const RESUMED_RUN: &str = "5f0e8a43-9a1c-4f6b-8d2e-2b7c1a9e4d10";
 ///    try runs; that try never settles.
 /// 2. A second process resumes the run. roko says what the first one spent
 ///    and how long it ran (`budget_carried`, the 3 750 ms its `run_completed`
-///    said) between the plan set and the plan's start. T2's try
+///    said) between the plan set and the plan's start, and as the plan
+///    starts it replays the verdict of T1, which the resume keeps
+///    (bug-12b511). T2's try
 ///    has a call its provider refused before the try failed over to another
 ///    model, and a helper call; it passes, and so does the plan.
 /// 3. A fresh run, which carries nothing. T1 fails its check and the plan
@@ -415,6 +419,7 @@ fn resumed_run() -> Vec<(u64, DashboardEvent)> {
         plan_set(),
         carried,
         plan_started(PLAN, 2),
+        task_completed(PLAN, "T1", "passed"),
         task_started(PLAN, "T2", "Add the command-line entry point"),
         agent_spawned(PLAN, "T2", 2),
         // Refused, and billed: the try's calls hold it, and its cost row
@@ -470,8 +475,7 @@ const PARTING: &str = "parting";
 /// Two runs on one long-lived hub, in the order it publishes them, each
 /// event with the time it was published, and neither ending by passing:
 /// [`cancelled_run`], then [`interrupted_run`]. Neither runs a plan the other
-/// ran: how a plan's next run takes over its last run's tasks is where the
-/// hub's fold and the portal's still part (bug-12b511).
+/// ran: a plan's next run is [`resumed_run`]'s.
 fn stopped_runs() -> Vec<(u64, DashboardEvent)> {
     let mut events = cancelled_run();
     events.extend(interrupted_run());
@@ -560,9 +564,10 @@ fn cancelled_run() -> Vec<DashboardEvent> {
 /// `parting`: P1 fails its check, so P2, which waits on it, will not run:
 /// the status poll reports it skipped, then roko says P1 blocked it
 /// (gap-f59fe9). While P3 runs, the run's roko process dies, and roko serve
-/// ends the run `interrupted` (bug-a4b5bd): P3 ends with it, counted failed
-/// (bug-60ccba), and no agent runs any more, F2's from [`cancelled_run`]
-/// included.
+/// ends the run `interrupted` (bug-a4b5bd), saying why in its words
+/// (`INTERRUPTED_REASON` in roko-serve's `interrupted_runs.rs`): P3 ends with
+/// it, counted failed (bug-60ccba), and no agent runs any more, F2's from
+/// [`cancelled_run`] included.
 fn interrupted_run() -> Vec<DashboardEvent> {
     vec![
         DashboardEvent::PlanSetLoaded {
@@ -603,7 +608,7 @@ fn interrupted_run() -> Vec<DashboardEvent> {
             cleanup_degraded: false,
             surviving_agent_ids: Vec::new(),
             surviving_agent_pids: Vec::new(),
-            reason: Some("its roko process stopped".into()),
+            reason: Some("roko stopped while this run was going (machine restart or crash)".into()),
         },
     ]
 }
@@ -712,11 +717,13 @@ fn the_portal_s_golden_run_matches_what_roko_sends() {
     check_golden("dashboard-snapshot.json", &document, json_document);
 }
 
-/// bug-1b238f: the record of SPENT around a resume. After each event of
-/// [`resumed_run`] it keeps what the hub's snapshot says: each plan's spend
-/// parts, which a reloading client reads, and the run's SPENT
+/// bug-1b238f, bug-12b511: the record of a plan's next runs. After each event
+/// of [`resumed_run`] it keeps what a reloading portal reads of the hub's
+/// snapshot ([`reload_state`]), and the run's SPENT
 /// ([`DashboardSnapshot::run_spent_usd`]). The portal folds the same frames
-/// and must read the same SPENT after every event, live and after a reload.
+/// and must read, after every event, what it reads from that snapshot, its
+/// plan's counts and tasks included, and the same SPENT, live and after a
+/// reload.
 #[test]
 #[allow(clippy::float_cmp)] // the figures are binary fractions, so their sums are exact
 fn the_portal_s_golden_resume_matches_what_roko_counts() {
@@ -725,41 +732,59 @@ fn the_portal_s_golden_resume_matches_what_roko_counts() {
 
     let mut snapshot = DashboardSnapshot::default();
     let mut lines = String::new();
-    let mut spent = Vec::new();
+    let mut hub = Vec::new();
     for (ts, event) in &run {
         snapshot.apply_with_ts(event, *ts);
-        let state = serde_json::to_value(&snapshot).expect("serialize the snapshot");
-        let line = serde_json::json!({
-            "plans": state["plans"],
-            "run_spent_usd": snapshot.run_spent_usd(),
-        });
+        let mut line = reload_state(&snapshot);
+        line["run_spent_usd"] = snapshot.run_spent_usd().into();
         lines.push_str(&sorted(line).to_string());
         lines.push('\n');
-        spent.push(snapshot.run_spent_usd());
+        hub.push(snapshot.clone());
     }
 
     // What the record says, in the readings' own terms.
-    let after = |n: usize| spent[n - 1];
+    let after = |n: usize| &hub[n - 1];
+    let spent = |n: usize| after(n).run_spent_usd();
+    let plan = |n: usize| &after(n).plans[PLAN];
+    let tasks = |n: usize| {
+        let mut tasks: Vec<(&str, Option<&str>)> = after(n)
+            .tasks
+            .values()
+            .map(|task| (task.task_id.as_str(), task.outcome.as_deref()))
+            .collect();
+        tasks.sort_unstable();
+        tasks
+    };
     // The stopped process: T1's settled try and T2's try it never settled.
-    assert_eq!(after(14), 0.375, "{spent:?}");
+    assert_eq!(spent(14), 0.375);
     // The resume counts what the stopped process spent from roko's word on
     // it, before the plan starts again.
-    assert_eq!(after(15), 0.0, "{spent:?}");
-    assert_eq!(after(16), 0.375, "{spent:?}");
+    assert_eq!(spent(15), 0.0);
+    assert_eq!(spent(16), 0.375);
+    // It keeps T1, which passed, counted, and drops T2, which the stop cut
+    // off; roko's replay of T1's verdict counts nothing more.
+    assert_eq!(tasks(15), [("T1", Some(TASK_OUTCOME_PASSED))]);
+    assert_eq!((plan(18).tasks_done, plan(18).tasks_passed), (1, 1));
     // The refused call counts once, the helper call too: carried $0.375,
     // refused $0.25, helper $0.125 and the try's own $0.25.
-    assert_eq!(after(23), 1.0, "{spent:?}");
-    assert_eq!(after(30), 1.0, "{spent:?}");
-    // A fresh run carries nothing.
-    assert_eq!(after(31), 0.0, "{spent:?}");
-    assert_eq!(after(32), 0.0, "{spent:?}");
+    assert_eq!(spent(24), 1.0);
+    assert_eq!(spent(31), 1.0);
+    assert_eq!((plan(31).tasks_done, plan(31).tasks_total), (2, 2));
+    // A fresh run carries nothing, and keeps none of the tasks.
+    assert_eq!(spent(32), 0.0);
+    assert_eq!(spent(33), 0.0);
+    assert!(tasks(32).is_empty());
     // Run again within the run, the plan keeps counting the run's spend: T1's
-    // failed try and its next try's call so far.
-    assert_eq!(after(42), 0.125, "{spent:?}");
-    assert_eq!(after(45), 0.375, "{spent:?}");
-    assert_eq!(spent.len(), 45);
+    // failed try and its next try's call so far. Its failed task goes, so it
+    // counts once, when it ends again.
+    assert_eq!(spent(43), 0.125);
+    assert_eq!(plan(42).tasks_failed, 1);
+    assert_eq!(plan(43).tasks_failed, 0);
+    assert_eq!(spent(46), 0.375);
+    assert_eq!(tasks(46), [("T1", None)]);
+    assert_eq!(hub.len(), 46);
 
-    check_golden("resume-spent.jsonl", &lines, json_lines);
+    check_golden("resume-states.jsonl", &lines, json_lines);
 }
 
 /// gap-08decf: the record of runs that end other than by passing. After each

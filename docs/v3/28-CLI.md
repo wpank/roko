@@ -1178,7 +1178,11 @@ phase reads `interrupted`, with that process and the phase it stopped in, and no
 in the workspace, it says so and how to start one, and exits 0 (`--json`: `{"run_id": null}`). With one, it shows:
 - how its last run ended and when;
 - the run's four readings, by the rule every surface shares (the round's design system, §4.8):
-  - its tasks, `3/3 tasks`;
+  - TASKS, `3/3 tasks`: the plan's tasks whose last verdict passed (a pass, a pass over failures the run's base
+    already had, or work that was already there), of all its tasks. A task that finished with no check judging it
+    reads not checked and does not count, nor does one that went through on a failing check or one the plan gained
+    after the run. `roko status`, `roko diagnose`, `roko plan list`, the run view's footer, serve's plan rows and run
+    summary (MCP's `run_status`) and the portal's run card count it so too;
   - TIME, from the run's start, when roko accepted it, in whole seconds rounded down; once the run ended, its own
     `run_completed.duration_ms`;
   - SPENT, what its calls have cost so far, including a try under way (its latest call), with the run's cap when

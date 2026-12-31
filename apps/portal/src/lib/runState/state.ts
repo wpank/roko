@@ -161,7 +161,11 @@ export interface RunState {
   agents: Record<string, AgentRun>;
   transcripts: Record<string, Transcript>;
   errors: { message: string; atMs: number }[];
-  run: { startedAtMs: number | null; durationMs: number | null; outcome: string | null };
+  /**
+   * The run: when it started, and once it ended, roko's own duration and outcome and, when the outcome alone does not
+   * say why it ended so, roko's reason (`run_completed.reason`: what stopped an interrupted run, gap-77d076).
+   */
+  run: { startedAtMs: number | null; durationMs: number | null; outcome: string | null; reason?: string | null };
   /**
    * What a resume carried, by plan, for a plan the page did not know when roko said it (`budget_carried`, just
    * before `plan_started`): the plan takes it as it starts, and a `plan_set_loaded` drops it (gap-c1726f).

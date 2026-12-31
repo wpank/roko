@@ -2,15 +2,16 @@
 id = "bug-12b511"
 kind = "bug"
 title = "A plan's next run reads differently live and after a reload: on a resume or a rerun within the run the hub's fold keeps the last run's task rows and zeroes (plan set) or keeps (rerun) their counts, while the portal's resumes or starts afresh"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "visibility"
 size = "M"
 subsystem = ["apps/portal"]
 created = 2026-12-30
-updated = 2026-12-30
-last_verified = 2026-12-30
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "62efeb146"
 source = "work/r4-portal-fold (refactor round 4, 2026-12-30): found while extending the portal's fold parity check (PORTAL-13)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/portal.md#PORTAL-13"
 anchors = ["crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::apply_with_ts", "apps/portal/src/lib/runState/run.ts::beginNewRun"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["gap-08decf", "bug-1b238f", "
 
 [[verify]]
 command = "grep -q 'resume-states.jsonl' apps/portal/src/test/wire.test.ts && cargo test -p roko-core --test portal_wire && (cd apps/portal && npx vitest run src/test/wire.test.ts)"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-30T23:54:56Z"
+commit = "62efeb146"
+forced = false
+evidence = "Decided by the portal rule, which roko itself follows: a plan next run after a completed run starts afresh; after a failed, cancelled or interrupted one it resumes, keeping and counting the tasks that ended well and dropping the rest, as roko runs them again. roko plan status counts a resumed run so (the kept tasks records), and the terminal run view too (roko replays each kept task verdict as the plan starts). The hub now does the same (DashboardSnapshot::begin_next_run, called by the PlanSetLoaded and PlanStarted arms), and a kept task that starts again leaves its plan count (PlanDisplayState::count, also used by count_settled), so a rerun within the run no longer counts its failed task twice. The golden resume record carries the replayed verdict, and resume-states.jsonl (replacing resume-spent.jsonl) holds what a reload reads after every event; wire.test.ts holds the portal picture to it after every event and live on from a reload at any event, for the resume and stops records. Red: a_plans_next_run_keeps_what_ended_well_or_starts_afresh with the old arms (counts zeroed, every row kept); green with cargo test -p roko-core (2039 passed) and npx vitest run src/test/wire.test.ts (35 passed)."
 +++
 
 ## Problem

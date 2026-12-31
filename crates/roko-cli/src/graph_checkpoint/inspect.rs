@@ -17,25 +17,50 @@ impl CheckpointInspection {
         })
     }
 
-    /// How many tasks the checkpoint committed a passing output for: a pass,
-    /// a pass over failures that were already there, or a task whose work
-    /// was already done (bug-693bb3). A crashed run's manifest has no
-    /// verdict summary yet, so this reads the committed records.
+    /// The run's TASKS, by the rule every surface shares (roko's design
+    /// system §4.8, bug-d7afee; [`roko_core::dashboard_snapshot::tasks_reading`]):
+    /// of `tasks`, the plan's tasks, those whose output the checkpoint
+    /// committed with a passing verdict, and how many tasks there are. Each
+    /// record reads as the outcome roko reports when its task completes
+    /// ([`recorded_outcome`]), so the run counts its tasks here as its live
+    /// view does: a pass, a pass over failures that were already there, or a
+    /// task whose work was already done (bug-693bb3), and not a task no check
+    /// judged. `roko status`, `roko plan status`, `roko diagnose` and `roko
+    /// plan list` read it here. A crashed run's manifest has no verdict
+    /// summary yet, so this reads the committed records.
     #[must_use]
-    pub fn passed_tasks(&self) -> usize {
-        self.recorded
-            .values()
-            .filter(|verdict| {
-                matches!(
-                    verdict,
-                    Some(
-                        TaskGateVerdict::Passed
-                            | TaskGateVerdict::PassedWithPreexistingFailures
-                            | TaskGateVerdict::AlreadySatisfied
-                    )
-                )
-            })
-            .count()
+    pub fn tasks_reading<'a>(&self, tasks: impl IntoIterator<Item = &'a str>) -> (usize, usize) {
+        let tasks: Vec<&str> = tasks.into_iter().collect();
+        let ended = tasks
+            .iter()
+            .filter_map(|task| self.recorded.get(*task))
+            .map(|verdict| {
+                roko_core::dashboard_snapshot::classify_task_outcome(recorded_outcome(
+                    *verdict,
+                    self.manifest.status,
+                ))
+            });
+        roko_core::dashboard_snapshot::tasks_reading(ended, tasks.len())
+    }
+}
+
+/// The outcome roko reports for a task whose output a run that stands at
+/// `run` recorded with gate `verdict`: its verdict's
+/// ([`crate::runner::graph_tui_bridge::completed_outcome`]). A record from
+/// before roko stamped verdicts on task outputs (bug-7e1b6b) says nothing of
+/// its checks, so it passed only in a run that succeeded, which every task
+/// passed. TASKS counts the task by it, and `roko plan status` and `roko
+/// diagnose` show its row by it (bug-d7afee).
+#[must_use]
+pub fn recorded_outcome(
+    verdict: Option<TaskGateVerdict>,
+    run: GraphCheckpointStatus,
+) -> &'static str {
+    match verdict {
+        None if run == GraphCheckpointStatus::Succeeded => {
+            roko_core::dashboard_snapshot::TASK_OUTCOME_PASSED
+        }
+        verdict => crate::runner::graph_tui_bridge::completed_outcome(verdict),
     }
 }
 

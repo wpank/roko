@@ -874,6 +874,7 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
     {
         let mut title = id.clone();
         let mut task_count = 0usize;
+        let mut task_ids = Vec::new();
         let mut tasks_done = 0usize;
         let mut tasks_failed = 0usize;
         if let Ok(tasks_file) = TasksFile::parse(&plan_dir.dir.join("tasks.toml")) {
@@ -881,6 +882,11 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
                 title = tasks_file.meta.plan.clone();
             }
             task_count = tasks_file.tasks.len();
+            task_ids = tasks_file
+                .tasks
+                .iter()
+                .map(|task| task.id.clone())
+                .collect();
             for task in &tasks_file.tasks {
                 if is_task_done_status(&task.status) {
                     tasks_done += 1;
@@ -894,6 +900,7 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
             id: id.clone(),
             title,
             task_count,
+            task_ids,
             tasks_done,
             tasks_failed,
             completed: false,
@@ -2844,9 +2851,27 @@ mod tests {
             fs::create_dir_all(&dir).expect("plan dir");
             fs::write(dir.join("tasks.toml"), tasks).expect("tasks.toml");
         }
-        let checkpoint = root.join(".roko/state/graph/plan-a/checkpoint.json");
-        fs::create_dir_all(checkpoint.parent().expect("checkpoint dir")).expect("graph dir");
-        write_json(&checkpoint, &serde_json::json!({"status": "succeeded"}));
+        // plan-a's run passed its one task.
+        let plan = crate::runner::plan_loader::Plan {
+            id: "plan-a".to_string(),
+            dir: root.join("plans/plan-a"),
+            tasks: TasksFile::parse(&root.join("plans/plan-a/tasks.toml")).expect("tasks.toml"),
+        };
+        let mut checkpoint =
+            crate::graph_checkpoint::start_plan_checkpoint(root, &plan).expect("checkpoint");
+        let mut output = vec![
+            roko_core::Signal::builder(roko_core::Kind::AgentOutput)
+                .body(roko_core::Body::text("done"))
+                .build(),
+        ];
+        roko_graph::cells::task_executor::TaskGateVerdict::Passed.stamp(&mut output);
+        checkpoint
+            .take_recorder()
+            .record("plan-a", "T1", 0, output)
+            .expect("record T1");
+        checkpoint
+            .finish_with_status(crate::graph_checkpoint::GraphCheckpointStatus::Succeeded)
+            .expect("finish");
         write_json(
             &root.join(".roko/state/executor.json"),
             &serde_json::json!({

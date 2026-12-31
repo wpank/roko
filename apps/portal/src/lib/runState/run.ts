@@ -7,11 +7,13 @@
  * held the plan alone has ended.
  *
  * A plan that starts again after it ended begins a new run (`beginNewRun`): afresh after a completed run, or as a
- * resume after a failed or cancelled one, which keeps the tasks that ended well and counts only them. Either way its
- * plan check starts over. Its spend (SPENT's parts, `./spend.ts`) starts over where the server's does: when a
- * `plan_set_loaded` announces the run. A `plan_started` with no plan set before it, a plan run again within its run
- * (gap-c002bb), keeps counting the run's spend; a resume's earlier spend comes back as `carriedUsd`, and its earlier
- * parts' run time, which TIME adds (gap-2cd0ec), as `carriedMs`.
+ * resume after a failed, cancelled or interrupted one, which keeps the tasks that ended well and counts only them, as
+ * the server's snapshot does (`begin_next_run` in crates/roko-core/src/dashboard_snapshot.rs, bug-12b511), so a plan
+ * reads the same live and after a reload. Either way its plan check starts over. Its spend (SPENT's parts,
+ * `./spend.ts`) starts over where the server's does: when a `plan_set_loaded` announces the run. A `plan_started` with
+ * no plan set before it, a plan run again within its run (gap-c002bb), keeps counting the run's spend; a resume's
+ * earlier spend comes back as `carriedUsd`, and its earlier parts' run time, which TIME adds (gap-2cd0ec), as
+ * `carriedMs`.
  */
 
 import { TASK_OUTCOME_BLOCKED } from '@/api/contracts';
@@ -43,7 +45,9 @@ const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancell
  * After 'failed', 'cancelled' or 'interrupted': resume — task records whose status is
  * 'passed', 'passed_with_preexisting_failures', 'already_satisfied',
  * 'unverified', 'skipped' (but not blocked), or 'accepted_with_failures' are
- * kept and counted; every other task record (and its transcript) is removed.
+ * kept and counted; every other task record (and its transcript) is removed,
+ * as roko runs those tasks again. The server's snapshot keeps the same tasks
+ * (bug-12b511).
  *
  * The plan's generation is incremented in both cases. Its spend is left as it is: `planSetLoaded` starts it over.
  */
@@ -311,14 +315,19 @@ export function planCompleted(state: RunState, event: EventOf<'plan_completed'>,
 }
 
 /**
- * `run_completed`: the run ended, with roko's own duration and outcome; what still ran ends with it, but for the
- * agents whose processes a degraded cleanup left running.
+ * `run_completed`: the run ended, with roko's own duration and outcome, and why when the outcome alone does not say
+ * (gap-77d076); what still ran ends with it, but for the agents whose processes a degraded cleanup left running.
  */
 export function runCompleted(state: RunState, event: EventOf<'run_completed'>, nowMs: number): RunState {
-  // durationMs/outcome set only when durationMs is currently null
+  // The first end stands, as the server's snapshot keeps it: a repeated publication changes nothing.
   const newRun =
     state.run.durationMs === null
-      ? { ...state.run, durationMs: event.duration_ms, outcome: event.outcome }
+      ? {
+          ...state.run,
+          durationMs: event.duration_ms,
+          outcome: event.outcome,
+          ...(event.reason ? { reason: event.reason } : {}),
+        }
       : state.run;
 
   // A task still running when the run ends did not finish: it ends with

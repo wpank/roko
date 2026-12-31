@@ -928,8 +928,9 @@ How the SystemPromptBuilder assembles the 9 layers into a single prompt.
     Source: roko.toml [conventions] + workspace CLAUDE.md
          |
   Layer 3: DOMAIN CONTEXT                              [Cache tier: SESSION]
-    Crate map, project structure, key types, dependency graph.
-    Source: workspace analysis + config
+    Crate map, project structure, key types, dependency graph; on a plan
+    task, its matching knowledge entries and playbooks.
+    Source: workspace analysis + config; knowledge store, PlaybookStore
          |
   Layer 3c: ACTIVE SIGNALS                             [Cache tier: SESSION]
     Active pheromone/stigmergic guidance signals from the substrate.
@@ -954,13 +955,9 @@ How the SystemPromptBuilder assembles the 9 layers into a single prompt.
      Bash (run shell command), Search (grep codebase), ..."
     Source: tool registry (roko-std StaticToolRegistry)
          |
-  Layer 6: PLAYBOOKS                                   [Cache tier: TASK]
-    "When implementing HTTP middleware:
-     1. Create the middleware struct in src/middleware/
-     2. Implement tower::Layer and tower::Service
-     3. Add integration test in tests/
-     4. Register in the router builder"
-    Source: PlaybookStore (roko-learn) top matches for task shape
+  Layer 6: TOOL HINTS                                  [Cache tier: TASK]
+    "Read a file before you edit it."
+    Source: tool usage hints from learned profiles (with_tool_hints)
          |
   Layer 7: ANTI-PATTERNS                               [Cache tier: TASK]
     "Known mistakes to avoid:

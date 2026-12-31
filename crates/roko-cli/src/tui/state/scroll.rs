@@ -25,7 +25,6 @@ impl TuiState {
     pub fn reset_scrolls(&mut self) {
         self.agent_scroll = None;
         self.diff_scroll = 0;
-        self.procs_scroll = 0;
         self.inbox_scroll = 0;
         self.git_detail_scroll = 0;
         self.log_detail_scroll = 0;
@@ -122,11 +121,6 @@ impl TuiState {
     /// Clamp the learning detail scroll offset to the current rendered maximum.
     pub fn clamp_learning_detail_scroll(&mut self, max: usize) {
         self.learning_detail_scroll = self.learning_detail_scroll.min(max);
-    }
-
-    /// Clamp the procs scroll offset to the current rendered maximum.
-    pub fn clamp_procs_scroll(&mut self, max: usize) {
-        self.procs_scroll = self.procs_scroll.min(max);
     }
 
     /// Clamp the log detail scroll offset to the current rendered maximum.

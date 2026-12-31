@@ -56,9 +56,8 @@ pub use disk::{
 pub use file_substrate::FileSubstrate;
 pub use layout::{LayoutVersion, RokoLayout};
 pub use observability::{
-    CorrelationQuery, CorrelationResult, FsObservabilitySinks, MAX_METRIC_CARDINALITY,
-    RetentionPolicy, RunScrubber, SinkTelemetry, SinkTelemetrySnapshot, validate_cardinality,
-    validate_metric_key,
+    CorrelationQuery, CorrelationResult, FsObservabilitySinks, MAX_METRIC_CARDINALITY, RunScrubber,
+    validate_cardinality, validate_metric_key,
 };
 pub use target_cleanup::{
     CacheCandidateKind, CacheCleanupCandidate, CacheCleanupPolicy, CacheCleanupReport,

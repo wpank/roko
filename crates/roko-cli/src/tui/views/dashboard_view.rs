@@ -1,8 +1,8 @@
-//! F1 Dashboard view -- master-detail layout with 8 sub-tabs.
+//! F1 Dashboard view -- master-detail layout with 9 sub-tabs.
 //!
 //! Left panel (38%): plan tree + phase compact + task progress.
 //! Right panel (62%): sub-tabbed detail view (Agents, Output, Diff,
-//! Verify, Git, Context/MCP, Learning, Processes).
+//! Verify, Git, Context/MCP, Learning, Conductor, Inbox).
 //! The Agents detail keeps its token/system strip local to the right pane so
 //! unrelated detail tabs retain the full vertical canvas.
 //!
@@ -40,7 +40,6 @@ const SUB_TAB_LABELS: &[(&str, &str)] = &[
     ("g", "Git"),
     ("m", "MCP"),
     ("L", "Learning"),
-    ("P", "Procs"),
     ("C", "Cond"),
     ("I", "Inbox"),
 ];
@@ -616,9 +615,8 @@ fn render_right_panel_content(
         4 => render_sub_git(frame, area, tui_state, theme),
         5 => render_sub_mcp(frame, area, data, tui_state, theme),
         6 => render_sub_learning(frame, area, data, tui_state, focused, theme),
-        7 => render_sub_processes(frame, area, data, tui_state, focused, theme),
-        8 => render_sub_conductor(frame, area, tui_state, focused, theme),
-        9 => render_sub_inbox(frame, area, tui_state, focused, theme),
+        7 => render_sub_conductor(frame, area, tui_state, focused, theme),
+        8 => render_sub_inbox(frame, area, tui_state, focused, theme),
         _ => {}
     }
 }
@@ -1764,137 +1762,6 @@ fn render_sub_mcp(
 }
 
 // ---------------------------------------------------------------------------
-// Sub-tab: Processes -- process table + sys metrics
-// ---------------------------------------------------------------------------
-
-fn render_sub_processes(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    _data: &DashboardData,
-    tui_state: &TuiState,
-    focused: bool,
-    theme: &Theme,
-) {
-    let border = if focused {
-        Theme::focused_border_style()
-    } else {
-        theme.muted()
-    };
-    let title_style = if focused {
-        Theme::focused_title_style()
-    } else {
-        theme.muted()
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Span::styled(" Processes ", title_style))
-        .border_style(border);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let mut process_rows: Vec<_> = tui_state.process_metrics.iter().collect();
-    process_rows.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.pid.cmp(&b.pid)));
-
-    if process_rows.is_empty() {
-        empty_state::render_pane_empty_compact(frame, inner, "No processes running", theme);
-        return;
-    }
-
-    let inner_width = inner.width as usize;
-    let role_width = if inner_width < 72 {
-        10
-    } else if inner_width < 96 {
-        14
-    } else {
-        18
-    };
-    let uptime_width = if inner_width < 72 { 9 } else { 12 };
-    let trend_width: usize = if inner_width < 72 {
-        12
-    } else if inner_width < 96 {
-        18
-    } else {
-        22
-    };
-    let spark_width = trend_width.saturating_sub(10).max(4);
-
-    let rows: Vec<Row<'_>> = process_rows
-        .into_iter()
-        .map(|proc| {
-            let cpu_style = if proc.cpu_pct >= 50.0 {
-                theme.warning()
-            } else {
-                theme.info()
-            };
-            let state_style = match proc.state.as_str() {
-                "running" => theme.info(),
-                "sleeping" => theme.muted(),
-                "stopped" => theme.danger(),
-                _ => theme.muted(),
-            };
-
-            let cpu_history: Vec<f32> = proc.cpu_history.iter().copied().collect();
-            let mem_history: Vec<u64> = proc.mem_history.iter().copied().collect();
-
-            let mut trend_spans = vec![Span::styled("c ", theme.muted())];
-            trend_spans.extend(braille::braille_spans_f32(
-                &cpu_history,
-                100.0,
-                spark_width,
-                theme.info,
-            ));
-            trend_spans.push(Span::styled(" m ", theme.muted()));
-            trend_spans.extend(braille::braille_spans_u64(
-                &mem_history,
-                spark_width,
-                theme.warning,
-            ));
-
-            Row::new(vec![
-                Cell::from(Span::styled(proc.pid.to_string(), theme.text())),
-                Cell::from(Span::styled(truncate(&proc.role, role_width), theme.text())),
-                Cell::from(Span::styled(format!("{:>5.1}%", proc.cpu_pct), cpu_style)),
-                Cell::from(Span::styled(
-                    format_mem_bytes(proc.mem_bytes),
-                    theme.warning(),
-                )),
-                Cell::from(Span::styled(truncate(&proc.state, 9), state_style)),
-                Cell::from(Span::styled(format_uptime(proc.uptime_secs), theme.text())),
-                Cell::from(Line::from(trend_spans)),
-            ])
-        })
-        .collect();
-    let visible_rows = inner.height.saturating_sub(2) as usize;
-    let max_scroll = rows.len().saturating_sub(visible_rows.max(1));
-    let scroll = tui_state.procs_scroll.min(max_scroll);
-    let rows = rows
-        .into_iter()
-        .skip(scroll)
-        .take(visible_rows.max(1))
-        .collect::<Vec<_>>();
-
-    let widths = [
-        Constraint::Length(7),
-        Constraint::Min(role_width as u16),
-        Constraint::Length(7),
-        Constraint::Length(10),
-        Constraint::Length(10),
-        Constraint::Length(uptime_width as u16),
-        Constraint::Min(trend_width as u16),
-    ];
-
-    frame.render_widget(
-        Table::new(rows, widths)
-            .header(
-                Row::new(["PID", "Role", "CPU%", "MEM", "State", "Uptime", "Trend"])
-                    .style(theme.accent().add_modifier(Modifier::BOLD)),
-            )
-            .column_spacing(1),
-        inner,
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Sub-tab: Conductor -- watcher health, interventions, thresholds
 // ---------------------------------------------------------------------------
 
@@ -2967,37 +2834,6 @@ fn cfactor_trend_title(trends: &LearningTrends, tui_state: &TuiState) -> String 
     match latest {
         Some(score) => format!(" C-Factor / hr (%) {:>3.0} ", score * 100.0),
         None => String::from(" C-Factor / hr (%) "),
-    }
-}
-
-fn format_mem_bytes(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes >= GB {
-        format!("{:.1} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.1} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn format_uptime(uptime_secs: f64) -> String {
-    let total = uptime_secs.max(0.0).round() as u64;
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-
-    if hours > 0 {
-        format!("{hours}h {minutes}m")
-    } else if minutes > 0 {
-        format!("{minutes}m {seconds}s")
-    } else {
-        format!("{seconds}s")
     }
 }
 

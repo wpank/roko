@@ -16,7 +16,7 @@
 //! | 4. Task context | Current task details | Task (volatile) |
 //! | 4b. Gate feedback | Prior verification failure digest | Dynamic |
 //! | 5. Tool instructions | Available tools and usage | System (stable) |
-//! | 6. Relevant techniques | Learned playbooks and skills | Task (volatile) |
+//! | 6. Tool hints | Tool usage hints from learned profiles | Task (volatile) |
 //! | 7. Anti-patterns | What NOT to do | Task (volatile) |
 //! | 8. Affect guidance | Emotional tone and focus | Dynamic |
 //!
@@ -34,7 +34,6 @@
 //! Anti-pattern #8: **no `std::fs`**. All content arrives via builder methods.
 
 use crate::budget::PromptBudget;
-use crate::prompt::estimate_tokens;
 use crate::prompt::{
     AttentionBidder, CacheLayer, Placement, PromptComposer, PromptSection, SectionPriority,
 };
@@ -43,9 +42,7 @@ use crate::{ContextChunk, GateFeedback, PadState};
 use roko_core::tool::ToolDef;
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{Budget, Compose, Context, Result, Signal};
-use roko_learn::playbook::Playbook;
 use roko_learn::section_effect::{PriorityChange, SectionEffectivenessRegistry};
-use roko_learn::skill_library::Skill;
 
 /// A composable system prompt built from 9 layers.
 ///
@@ -79,11 +76,7 @@ pub struct SystemPromptBuilder {
     gate_feedback: Vec<String>,
     /// Layer 5: Tool instructions — available tools and how to use them.
     tools: Option<String>,
-    /// Layer 6: Relevant skills — learned techniques to prefer for this task.
-    relevant_skills: Vec<Skill>,
-    /// Layer 6: Relevant playbooks — reusable prior task sequences.
-    relevant_playbooks: Vec<Playbook>,
-    /// Layer 6b: Tool usage hints from learned profiles (LEARN-12).
+    /// Layer 6: Tool usage hints from learned profiles (LEARN-12).
     tool_hints: Option<String>,
     /// Layer 7: Anti-patterns — things the agent must NOT do.
     anti_patterns: Vec<String>,
@@ -152,8 +145,6 @@ impl SystemPromptBuilder {
             task: None,
             gate_feedback: Vec::new(),
             tools: None,
-            relevant_skills: Vec::new(),
-            relevant_playbooks: Vec::new(),
             tool_hints: None,
             anti_patterns: Vec::new(),
             affect_state: None,
@@ -252,24 +243,10 @@ impl SystemPromptBuilder {
         self
     }
 
-    /// Set layer 6: relevant skills (learned techniques to inject).
-    #[must_use]
-    pub fn with_skills(mut self, skills: &[Skill]) -> Self {
-        self.relevant_skills = skills.to_vec();
-        self
-    }
-
-    /// Set layer 6: relevant playbooks for this task.
-    #[must_use]
-    pub fn with_playbooks(mut self, playbooks: &[Playbook]) -> Self {
-        self.relevant_playbooks = playbooks.to_vec();
-        self
-    }
-
-    /// Set layer 6b: tool usage hints from learned profiles (LEARN-12).
+    /// Set layer 6: tool usage hints from learned profiles (LEARN-12).
     ///
-    /// These hints are injected between Skills and Anti-patterns to guide
-    /// the agent toward effective tool sequences for the current task type.
+    /// These hints are injected before the anti-patterns to guide the agent
+    /// toward effective tool sequences for the current task type.
     #[must_use]
     pub fn with_tool_hints(mut self, hints: impl Into<String>) -> Self {
         let hints = normalize_owned(hints);
@@ -651,12 +628,7 @@ impl SystemPromptBuilder {
             }
         }
 
-        // Layer 6: Relevant Techniques
-        if let Some(skills) = self.relevant_techniques_section() {
-            sections.push(skills);
-        }
-
-        // Layer 6b: Tool Usage Hints (LEARN-12)
+        // Layer 6: Tool Usage Hints (LEARN-12)
         if let Some(ref hints) = self.tool_hints
             && let Some(section) = self.apply_budget_profile(
                 PromptSection::new("tool_hints", hints.clone())
@@ -729,9 +701,6 @@ impl SystemPromptBuilder {
             count += 1;
         }
         if self.tools.as_ref().is_some_and(|s| !s.is_empty()) {
-            count += 1;
-        }
-        if !self.relevant_skills.is_empty() || !self.relevant_playbooks.is_empty() {
             count += 1;
         }
         if !self.anti_patterns.is_empty() {
@@ -831,81 +800,6 @@ impl SystemPromptBuilder {
             .unwrap_or(1.0)
     }
 
-    fn relevant_techniques_section(&self) -> Option<PromptSection> {
-        if self.relevant_skills.is_empty() && self.relevant_playbooks.is_empty() {
-            return None;
-        }
-
-        // Derive the token budget from the budget profile (skills field, char-to-token
-        // approximation) instead of the old hardcoded 500-token constant.
-        let skill_token_budget = self.budget_profile.map(|b| b.skills / 4).unwrap_or(500);
-        if skill_token_budget == 0 {
-            return None;
-        }
-
-        let mut rendered = String::from("## Relevant Techniques");
-        let mut kept_playbooks = 0usize;
-        let mut kept_skills = 0usize;
-        let mut total_tokens = estimate_tokens(&rendered);
-
-        for playbook in self.relevant_playbooks.iter().take(3) {
-            let block = render_playbook(playbook);
-            let candidate = format!("{rendered}\n\n{block}");
-            let candidate_tokens = estimate_tokens(&candidate);
-            if candidate_tokens > skill_token_budget {
-                break;
-            }
-            rendered = candidate;
-            kept_playbooks += 1;
-            total_tokens = candidate_tokens;
-        }
-
-        for skill in &self.relevant_skills {
-            let block = render_skill(skill);
-            let candidate = format!("{rendered}\n\n{block}");
-            let candidate_tokens = estimate_tokens(&candidate);
-            if candidate_tokens > skill_token_budget {
-                break;
-            }
-            rendered = candidate;
-            kept_skills += 1;
-            total_tokens = candidate_tokens;
-        }
-
-        if kept_playbooks < self.relevant_playbooks.len().min(3)
-            || kept_skills < self.relevant_skills.len()
-        {
-            tracing::info!(
-                kept_playbooks,
-                dropped_playbooks = self.relevant_playbooks.len().min(3) - kept_playbooks,
-                kept_skills,
-                dropped_skills = self.relevant_skills.len() - kept_skills,
-                token_budget = skill_token_budget,
-                used_tokens = total_tokens,
-                "trimmed relevant techniques to fit the prompt budget"
-            );
-        } else {
-            tracing::debug!(
-                kept_playbooks,
-                kept_skills,
-                token_budget = skill_token_budget,
-                used_tokens = total_tokens,
-                "included relevant techniques in the prompt"
-            );
-        }
-
-        // No longer apply_budget_profile here -- the greedy loop already respects
-        // the skills budget. The hard_cap is set to skill_token_budget directly.
-        Some(
-            PromptSection::new("relevant_techniques", rendered)
-                .with_priority(SectionPriority::High)
-                .with_cache_layer(CacheLayer::Plan)
-                .with_placement(Placement::End)
-                .with_bidder(AttentionBidder::PlaybookRules)
-                .with_hard_cap(skill_token_budget),
-        )
-    }
-
     fn apply_budget_profile(&self, mut section: PromptSection) -> Option<PromptSection> {
         let Some(cap) = self.section_budget_cap(&section.name) else {
             return Some(section);
@@ -927,7 +821,7 @@ impl SystemPromptBuilder {
             "domain_context" | "pheromone_signals" => Some(budget.context),
             "context_layer" | "gate_feedback" => Some(budget.runner_context),
             "file_context" => Some(budget.file_context),
-            "relevant_techniques" | "tool_hints" => Some(budget.skills),
+            "tool_hints" => Some(budget.skills),
             "role_identity" | "agents_instructions" => {
                 Some(budget.plan.max(budget.instructions).min(8_000))
             }
@@ -1072,63 +966,6 @@ impl SystemPromptBuilder {
             );
         }
     }
-}
-
-fn render_skill(skill: &Skill) -> String {
-    let title = if skill.name.is_empty() {
-        "Unnamed skill"
-    } else {
-        skill.name.as_str()
-    };
-    let when_to_use = skill
-        .precondition
-        .trim()
-        .strip_prefix("Apply for ")
-        .map_or_else(
-            || {
-                if skill.precondition.trim().is_empty() {
-                    skill.summary.trim()
-                } else {
-                    skill.precondition.trim()
-                }
-            },
-            |rest| rest.trim_end_matches(" tasks.").trim(),
-        );
-    let how_to_apply = if skill.procedure.trim().is_empty() {
-        skill.prompt_template.trim()
-    } else {
-        skill.procedure.trim()
-    };
-
-    format!(
-        "### {title}\n\nWhen to use: {when_to_use}\nHow to apply: {how_to_apply}\nSuccess rate: {:.0}%\n",
-        (skill.success_rate.clamp(0.0, 1.0) * 100.0)
-    )
-}
-
-fn render_playbook(playbook: &Playbook) -> String {
-    let title = if playbook.name.is_empty() {
-        playbook.id.as_str()
-    } else {
-        playbook.name.as_str()
-    };
-
-    let mut rendered = format!(
-        "### Playbook: {title} ({})\n\nGoal: {}\nSuccess rate: {:.0}%\n",
-        playbook.id,
-        playbook.goal,
-        playbook.success_rate().unwrap_or(0.0).clamp(0.0, 1.0) * 100.0
-    );
-
-    if !playbook.steps.is_empty() {
-        rendered.push_str("Steps:");
-        for step in &playbook.steps {
-            rendered.push_str(&format!("\n- [{}] {}", step.action_kind, step.description));
-        }
-        rendered.push('\n');
-    }
-
-    rendered
 }
 
 #[derive(Clone)]
@@ -1382,11 +1219,6 @@ const SECTION_SPECS: &[SectionSpec] = &[
         heading: None,
     }, // self-prefixed check
     SectionSpec {
-        name: "relevant_techniques",
-        order_rank: 8,
-        heading: None,
-    },
-    SectionSpec {
         name: "anti_patterns",
         order_rank: 9,
         heading: Some("## Anti-Patterns"),
@@ -1497,9 +1329,7 @@ mod tests {
     use super::*;
     use roko_core::tool::{ToolCategory, ToolPermission};
     use roko_core::{AgentRole, Budget, Context, Kind, Score};
-    use roko_learn::playbook::{Playbook, PlaybookStep};
     use roko_learn::section_effect::SectionEffectivenessRegistry;
-    use roko_learn::skill_library::Skill;
 
     struct ConstScorer;
 
@@ -1792,7 +1622,6 @@ mod tests {
         assert_eq!(sections[5].cache_layer, CacheLayer::Plan);
         assert_eq!(sections[5].placement, Placement::End);
 
-        // Layer 6: relevant_techniques is absent in this test.
         // Layer 7: anti_patterns
         assert_eq!(sections[6].name, "anti_patterns");
         assert_eq!(sections[6].cache_layer, CacheLayer::Plan);
@@ -2169,60 +1998,6 @@ mod tests {
             tools.map(|section| section.priority),
             Some(SectionPriority::Normal)
         );
-    }
-
-    #[test]
-    fn relevant_skills_section_is_injected_and_budgeted() {
-        let mut skill = Skill::new(
-            "git_fixup",
-            "Use git fixup workflow for targeted rewrites.",
-            "Rebase or fix up the last commit when the patch is focused.",
-        );
-        skill.precondition = "Apply for focused refactor tasks.".to_string();
-        skill.procedure =
-            "Use `git commit --fixup` and autosquash to preserve history.".to_string();
-        skill.success_rate = 0.92;
-
-        let prompt = SystemPromptBuilder::new("Role")
-            .with_task("Task")
-            .with_skills(&[skill])
-            .build();
-
-        assert!(prompt.contains("## Relevant Techniques"));
-        assert!(prompt.contains("When to use: focused refactor"));
-        assert!(prompt.contains("How to apply: Use `git commit --fixup`"));
-    }
-
-    #[test]
-    fn relevant_playbooks_are_injected_and_capped() {
-        let mut api = Playbook::new("pb1", "Implement REST API");
-        api.name = "implement-api".to_string();
-        api.steps.push(PlaybookStep::new(
-            0,
-            "Wire the route handler",
-            "edit_file",
-            vec!["compile_ok".to_string()],
-        ));
-
-        let mut docs = Playbook::new("pb2", "Review docs");
-        docs.name = "review-docs".to_string();
-
-        let mut auth = Playbook::new("pb3", "Implement auth");
-        auth.name = "implement-auth".to_string();
-
-        let mut cache = Playbook::new("pb4", "Implement cache");
-        cache.name = "implement-cache".to_string();
-
-        let prompt = SystemPromptBuilder::new("Role")
-            .with_task("Implement REST API")
-            .with_playbooks(&[api, docs, auth, cache])
-            .build();
-
-        assert!(prompt.contains("## Relevant Techniques"));
-        assert!(prompt.contains("Playbook: implement-api (pb1)"));
-        assert!(prompt.contains("Playbook: review-docs (pb2)"));
-        assert!(prompt.contains("Playbook: implement-auth (pb3)"));
-        assert!(!prompt.contains("Playbook: implement-cache (pb4)"));
     }
 
     #[test]

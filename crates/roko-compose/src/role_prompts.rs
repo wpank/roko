@@ -5,8 +5,8 @@
 //! The spec drives [`SystemPromptBuilder`] layer by layer: the role's identity
 //! ([`crate::role_identity`]), the project conventions, the tool allowlist, the
 //! anti-patterns, the task's domain, context, files and task text, a retry's
-//! gate feedback, and the learned extras (skills, playbooks, pheromones,
-//! affect guidance). [`RoleSystemPromptSpec::compose_build_with_budget`] and
+//! gate feedback, and the learned extras (pheromones, affect guidance).
+//! [`RoleSystemPromptSpec::compose_build_with_budget`] and
 //! its variants then fit the sections to a token budget with
 //! [`PromptComposer`]. roko-cli's `dispatch/prompt_builder.rs` builds the spec
 //! for every plan task; roko-acp's `AcpSession::build_system_prompt` and
@@ -31,8 +31,6 @@ use roko_core::error::Result;
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{AgentRole, Budget, Compose, Context, ManifestError};
 use roko_core::{PolicyProvenance, PromptPolicy, PromptSectionSource, RolePolicyManifest};
-use roko_learn::playbook::Playbook;
-use roko_learn::skill_library::Skill;
 
 /// Default conventions appended to every constructed system prompt.
 pub const DEFAULT_CONVENTIONS_SUFFIX: &str = "\
@@ -64,12 +62,11 @@ pub const PINNED_SECTIONS: [&str; 6] = [
 /// The canonical sections the section bandit may leave out of a prompt (S02
 /// L9): those the builder puts in the High, Normal or Low band, less the
 /// pinned ones. A section in neither list is never left out.
-pub const DROPPABLE_SECTIONS: [&str; 7] = [
+pub const DROPPABLE_SECTIONS: [&str; 6] = [
     "conventions",
     "model_format",
     "domain_context",
     "pheromone_signals",
-    "relevant_techniques",
     "tool_hints",
     "affect_guidance",
 ];
@@ -330,10 +327,6 @@ pub struct RoleSystemPromptSpec {
     pub extra_conventions: Option<String>,
     /// Optional extra anti-patterns appended after defaults.
     pub extra_anti_patterns: Vec<String>,
-    /// Optional relevant skills injected into the system prompt.
-    pub relevant_skills: Vec<Skill>,
-    /// Optional relevant playbooks injected into the system prompt.
-    pub relevant_playbooks: Vec<Playbook>,
     /// Optional pheromone / active-signal chunks injected into the prompt.
     pub pheromones: Vec<ContextChunk>,
     /// Optional affect state used to tune tone and focus.
@@ -366,8 +359,6 @@ impl RoleSystemPromptSpec {
             model_hint: None,
             extra_conventions: None,
             extra_anti_patterns: Vec::new(),
-            relevant_skills: Vec::new(),
-            relevant_playbooks: Vec::new(),
             pheromones: Vec::new(),
             affect_state: None,
             gate_feedback: Vec::new(),
@@ -412,20 +403,6 @@ impl RoleSystemPromptSpec {
     #[must_use]
     pub fn add_anti_pattern(mut self, rule: impl Into<String>) -> Self {
         self.extra_anti_patterns.push(rule.into());
-        self
-    }
-
-    /// Attach relevant learned skills to the prompt.
-    #[must_use]
-    pub fn with_relevant_skills(mut self, skills: &[Skill]) -> Self {
-        self.relevant_skills = skills.to_vec();
-        self
-    }
-
-    /// Attach relevant playbooks to the prompt.
-    #[must_use]
-    pub fn with_relevant_playbooks(mut self, playbooks: &[Playbook]) -> Self {
-        self.relevant_playbooks = playbooks.to_vec();
         self
     }
 
@@ -539,12 +516,6 @@ impl RoleSystemPromptSpec {
             builder = builder.with_model_hint(hint);
         }
 
-        if !self.relevant_skills.is_empty() {
-            builder = builder.with_skills(&self.relevant_skills);
-        }
-        if !self.relevant_playbooks.is_empty() {
-            builder = builder.with_playbooks(&self.relevant_playbooks);
-        }
         if !self.pheromones.is_empty() {
             builder = builder.with_pheromones(&self.pheromones);
         }
@@ -694,7 +665,6 @@ impl RoleSystemPromptSpec {
             } else {
                 ContextStrategy::Retry
             })
-            .with_playbook_hits(self.relevant_playbooks.len())
             .with_section_counts(sections_kept, sections_dropped);
         if let Some(manifest) = manifest {
             build = build.with_composition_manifest(manifest);
@@ -886,8 +856,6 @@ pub fn builtin_role_policy_manifest_for(
 mod tests {
     use super::*;
     use crate::prompt::SectionPriority;
-    use roko_learn::playbook::Playbook;
-    use roko_learn::skill_library::Skill;
     use std::collections::HashSet;
 
     fn surface_prompt(surface: PromptSurface, role: AgentRole, tools: &str) -> String {
@@ -1189,37 +1157,6 @@ mod tests {
     }
 
     #[test]
-    fn relevant_skills_are_forwarded_into_the_prompt_builder() {
-        let ctx = TaskContext::new("Implement skill injection");
-        let skill = Skill::new(
-            "git_fixup",
-            "Use fixup commits for focused rewrites.",
-            "Use fixup commits and autosquash to keep history tidy.",
-        );
-
-        let prompt = RoleSystemPromptSpec::new(AgentRole::Implementer, ctx, "Read,Edit")
-            .with_relevant_skills(&[skill])
-            .build();
-
-        assert!(prompt.contains("## Relevant Techniques"));
-        assert!(prompt.contains("Use fixup commits"));
-    }
-
-    #[test]
-    fn relevant_playbooks_are_forwarded_into_the_prompt_builder() {
-        let ctx = TaskContext::new("Implement REST API");
-        let mut playbook = Playbook::new("pb-implement-api", "Implement REST API");
-        playbook.name = "implement-api".to_string();
-
-        let prompt = RoleSystemPromptSpec::new(AgentRole::Implementer, ctx, "Read,Edit")
-            .with_relevant_playbooks(&[playbook])
-            .build();
-
-        assert!(prompt.contains("## Relevant Techniques"));
-        assert!(prompt.contains("Playbook: implement-api (pb-implement-api)"));
-    }
-
-    #[test]
     fn compose_with_budget_keeps_critical_sections() {
         let ctx = TaskContext::new("Implement prompt wiring")
             .with_plan_id("123")
@@ -1422,7 +1359,6 @@ mod tests {
             .with_pheromones(&[chunk])
             .with_task("Implement feature X")
             .with_raw_gate_feedback(raw, 3)
-            .with_playbooks(&[Playbook::new("pb-feature", "Implement feature X")])
             .with_tool_hints("Read a file before you edit it")
             .add_anti_pattern("Do not push branches directly.")
             .with_affect_state(Some(PadState::new(0.0, 0.8, 0.0)))

@@ -2408,14 +2408,6 @@ fn clamp_learning_detail_scroll_clamps_to_max() {
 }
 
 #[test]
-fn clamp_procs_scroll_clamps_to_max() {
-    let mut state = TuiState::default();
-    state.procs_scroll = 40;
-    state.clamp_procs_scroll(15);
-    assert_eq!(state.procs_scroll, 15);
-}
-
-#[test]
 fn clamp_config_scroll_offset_clamps_to_max() {
     let mut state = TuiState::default();
     state.config_scroll_offset = 90;
@@ -2446,7 +2438,6 @@ fn reset_scrolls_includes_all_detail_fields() {
     state.config_values_scroll = 20;
     state.inspect_detail_scroll = 30;
     state.learning_detail_scroll = 40;
-    state.procs_scroll = 50;
     state.log_detail_scroll = 60;
     state.marketplace_detail_scroll = 70;
 
@@ -2456,7 +2447,6 @@ fn reset_scrolls_includes_all_detail_fields() {
     assert_eq!(state.config_values_scroll, 0);
     assert_eq!(state.inspect_detail_scroll, 0);
     assert_eq!(state.learning_detail_scroll, 0);
-    assert_eq!(state.procs_scroll, 0);
     assert_eq!(state.log_detail_scroll, 0);
     assert_eq!(state.marketplace_detail_scroll, 0);
 }

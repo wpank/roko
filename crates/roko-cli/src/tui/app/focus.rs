@@ -97,10 +97,6 @@ impl App {
                 let current = self.tui_state.diff_scroll as i32;
                 self.tui_state.diff_scroll = (current + delta).max(0) as usize;
             }
-            ScrollTarget::Procs => {
-                let current = self.tui_state.procs_scroll as i32;
-                self.tui_state.procs_scroll = (current + delta).max(0) as usize;
-            }
             ScrollTarget::GitDetail => {
                 let current = self.tui_state.git_detail_scroll as i32;
                 self.tui_state.git_detail_scroll = (current + delta).max(0) as usize;
@@ -182,13 +178,8 @@ impl App {
                 let current = self.tui_state.command_output_scroll as i32;
                 self.tui_state.command_output_scroll = (current + delta).max(0) as usize;
             }
-            // Dashboard RightPanel: route to procs_scroll when on the Procs sub-tab.
-            (Tab::Dashboard, FocusZone::RightPanel) if self.tui_state.plan_detail_tab == 7 => {
-                let current = self.tui_state.procs_scroll as i32;
-                self.tui_state.procs_scroll = (current + delta).max(0) as usize;
-            }
             // Dashboard RightPanel: route to inbox_scroll when on the Inbox sub-tab.
-            (Tab::Dashboard, FocusZone::RightPanel) if self.tui_state.plan_detail_tab == 9 => {
+            (Tab::Dashboard, FocusZone::RightPanel) if self.tui_state.plan_detail_tab == 8 => {
                 let current = self.tui_state.inbox_scroll as i32;
                 self.tui_state.inbox_scroll = (current + delta).max(0) as usize;
             }
@@ -323,12 +314,8 @@ impl App {
             (_, FocusZone::CommandOutput) => {
                 self.tui_state.command_output_scroll = offset;
             }
-            // Dashboard RightPanel: route to procs_scroll when on the Procs sub-tab.
-            (Tab::Dashboard, FocusZone::RightPanel) if self.tui_state.plan_detail_tab == 7 => {
-                self.tui_state.procs_scroll = offset;
-            }
             // Dashboard RightPanel: route to inbox_scroll when on the Inbox sub-tab.
-            (Tab::Dashboard, FocusZone::RightPanel) if self.tui_state.plan_detail_tab == 9 => {
+            (Tab::Dashboard, FocusZone::RightPanel) if self.tui_state.plan_detail_tab == 8 => {
                 self.tui_state.inbox_scroll = offset;
             }
             (_, FocusZone::RightPanel) => {

@@ -1,8 +1,9 @@
 # EvoSkills -- Self-Evolving Verification Skills
 
 > Depth file for [07-GATES.md](../../07-GATES.md) section 13.
-> Source: `crates/roko-learn/src/skill_library.rs`,
-> `crates/roko-learn/src/pattern_discovery.rs`
+> Source: `crates/roko-learn/src/pattern_discovery.rs`. The skill library this
+> page builds on was deleted on 2026-12-30 (find-2630b0, find-f00e2a); its parts
+> here are target design.
 
 > **Citation**: Wang et al. "Voyager: An Open-Ended Embodied Agent with Large
 > Language Models" (arXiv:2305.16291, 2023) -- open-ended skill library with

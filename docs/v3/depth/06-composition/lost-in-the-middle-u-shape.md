@@ -170,44 +170,27 @@ contain the most critical information.
 
 ---
 
-## 6. Position-Aware Scoring
+## 6. Position-Aware Scoring (target design)
 
-### Attention Multiplier Model
+No code scores a section by its position. The design: an attention multiplier
+for each normalized position, a primacy term that decays from the start, a
+recency term that decays from the end and a constant baseline,
 
-```rust
-pub struct PositionAttentionModel {
-    pub primacy_weight: f64,   // default: 0.35
-    pub primacy_decay: f64,    // default: 0.15
-    pub recency_weight: f64,   // default: 0.30
-    pub recency_decay: f64,    // default: 0.20
-    pub baseline: f64,         // default: 0.35
-}
-
-impl PositionAttentionModel {
-    pub fn attention_at(&self, normalized_pos: f64) -> f64 {
-        let primacy = self.primacy_weight
-            * (-self.primacy_decay * normalized_pos).exp();
-        let recency = self.recency_weight
-            * (-self.recency_decay * (1.0 - normalized_pos)).exp();
-        (primacy + recency + self.baseline).min(1.0)
-    }
-}
+```text
+attention(pos) = primacy_weight * exp(-primacy_decay * pos)
+               + recency_weight * exp(-recency_decay * (1 - pos))
+               + baseline
 ```
 
-### Placement-Adjusted Scoring
+with a section's effective score its base score times the multiplier of the
+zone it lands in (about 1.0 at Start, 0.95 at End, 0.70 in the Middle), so a
+Medium-priority section at Start would outscore a High-priority one in the
+Middle. A curve would be fitted per model from placement experiments.
 
-```rust
-pub fn placement_adjusted_score(base_score: f64, placement: Placement) -> f64 {
-    match placement {
-        Placement::Start  => base_score * 1.0,   // primacy: full value
-        Placement::End    => base_score * 0.95,   // recency: ~95% value
-        Placement::Middle => base_score * 0.70,   // degradation: ~70% value
-    }
-}
-```
-
-A Medium-priority section at Start is effectively scored higher than a
-High-priority section in Middle.
+What runs today is `dynamic_placement` (`crates/roko-compose/src/attention.rs`),
+which roko-cli's prompt assembly applies to a plan task's sections: every
+section but the Critical ones is ranked by an information-density score against
+the task description, and the top third goes to Start, the bottom third to End.
 
 ---
 
@@ -252,8 +235,8 @@ High-priority section in Middle.
 | Section-to-Placement mapping | **Shipped** |
 | U-shape ordering in PromptComposer | **Shipped** |
 | Constraints at both edges | **Shipped** |
-| Position attention model | **Designed** |
-| Dynamic placement from density scoring | **Designed** |
+| Position attention model | **Designed** (section 6; no code) |
+| Dynamic placement from density scoring | **Shipped** (`dynamic_placement`) |
 | Per-model attention curves | **Not yet** |
 
 ---

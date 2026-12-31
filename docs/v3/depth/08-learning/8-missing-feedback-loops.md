@@ -16,9 +16,8 @@ Beer's Viable System Model (Beer 1972), Good Regulator Theorem
 
 **Source:** `crates/roko-learn/src/cascade_router.rs` (loops 1, 2, 6, 7),
 `crates/roko-learn/src/efficiency.rs` (loop 3),
-`crates/roko-cli/src/runner/` (loop 4),
-`crates/roko-learn/src/skill_library.rs` (loop 5),
-`crates/roko-learn/src/prompt_experiment.rs` (loop 8)
+`crates/roko-cli/src/runner/` (loop 4), none for loop 5 (its skill library
+was deleted, find-2630b0), `crates/roko-learn/src/prompt_experiment.rs` (loop 8)
 
 ---
 
@@ -401,9 +400,12 @@ fn failure_to_replan_transform(seq: &FailureSequence) -> FailureAnalysis {
 **Mechanism:** When a new task matches a skill's trigger pattern (file paths,
 task category, tags), inject the skill's prompt template into the agent's
 system prompt.
-**Status:** Not wired. The prompt builder renders the skills a caller hands
-it (`relevant_techniques`), but no dispatch path hands it any, and the
-`SkillLibrary` store below had no caller and was deleted on 2026-12-30 (find-2630b0).
+**Status:** Not wired. Nothing learns skills or matches them to a task: the
+`SkillLibrary` store below had no caller and was deleted on 2026-12-30
+(find-2630b0), and so was the system prompt's skills section, which no dispatch
+path ever handed a skill (find-f00e2a). A plan task can still name skills that a
+person wrote to `.roko/learn/skills.json`; its prompt carries their summaries
+(`## Skills`).
 
 ### 7.1 Data Flow
 

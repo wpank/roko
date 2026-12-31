@@ -1117,27 +1117,6 @@ pub struct RouteMetrics {
     pub focus_score: f64,
 }
 
-/// Live system metrics for a supervised agent process.
-#[derive(Debug, Clone, Default)]
-pub struct ProcessMetrics {
-    /// OS process identifier.
-    pub pid: u32,
-    /// Human-readable process role or label.
-    pub role: String,
-    /// Current CPU usage percentage.
-    pub cpu_pct: f32,
-    /// Resident memory in bytes.
-    pub mem_bytes: u64,
-    /// Compact state label such as `running`, `sleeping`, or `stopped`.
-    pub state: String,
-    /// Process uptime in seconds.
-    pub uptime_secs: f64,
-    /// Rolling CPU samples used for inline sparklines.
-    pub cpu_history: VecDeque<f32>,
-    /// Rolling memory samples used for inline sparklines.
-    pub mem_history: VecDeque<u64>,
-}
-
 /// Resolve a model slug to its known context window in tokens.
 #[must_use]
 pub fn model_context_limit(model: &str) -> u64 {
@@ -2122,8 +2101,6 @@ pub struct TuiState {
     pub agent_scroll: Option<usize>,
     /// Diff panel scroll offset.
     pub diff_scroll: usize,
-    /// Procs sub-tab scroll offset (independent from diff_scroll).
-    pub procs_scroll: usize,
     /// Per-tab detail-pane scroll offsets (independent from diff_scroll).
     pub git_detail_scroll: usize,
     /// Log detail pane scroll offset.
@@ -2228,8 +2205,6 @@ pub struct TuiState {
     pub token_rate_per_min: f64,
     /// Projected total cost based on current burn rate. `None` when not yet computed.
     pub projected_cost: Option<f64>,
-    /// Per-process metrics for the dashboard Procs sub-tab.
-    pub process_metrics: Vec<ProcessMetrics>,
 
     // -- system metrics --
     /// System resource metrics snapshot.
@@ -2543,7 +2518,6 @@ impl Default for TuiState {
 
             agent_scroll: None,
             diff_scroll: 0,
-            procs_scroll: 0,
             git_detail_scroll: 0,
             log_detail_scroll: 0,
             config_values_scroll: 0,
@@ -2596,7 +2570,6 @@ impl Default for TuiState {
             cost_dollars: 0.0,
             token_rate_per_min: 0.0,
             projected_cost: None,
-            process_metrics: Vec::new(),
 
             sys: SysMetrics::default(),
 

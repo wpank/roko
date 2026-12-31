@@ -1046,27 +1046,13 @@ impl CascadeRouter {
     /// signal reduced confidence. When every provider is unavailable the router
     /// falls back to the plain unfiltered route so dispatch never hard-fails
     /// due to health data alone.
-    ///
-    /// `latency_threshold_ms` is an optional per-provider p95 latency ceiling.
-    /// When a provider's tracked p95 latency exceeds this threshold its models
-    /// are demoted to the next-cheaper tier before selection.  Pass `None` to
-    /// skip latency-based demotion.
     pub fn route_with_health_scored(
         &self,
         ctx: &RoutingContext,
         health: &ProviderHealthRegistry,
         model_providers: &HashMap<String, String>,
-        latency_registry: Option<&crate::latency::LatencyRegistry>,
-        latency_threshold_ms: Option<f64>,
     ) -> CascadeModel {
-        let route = self.health_scored_among(
-            ctx,
-            &self.model_slugs,
-            health,
-            model_providers,
-            latency_registry,
-            latency_threshold_ms,
-        );
+        let route = self.health_scored_among(ctx, &self.model_slugs, health, model_providers);
         route.unwrap_or_else(|| {
             // All providers are circuit-open — route anyway so we don't stall.
             tracing::warn!("all known providers are circuit-open; routing without health filter");
@@ -1086,26 +1072,11 @@ impl CascadeRouter {
         eligible: &[String],
         health: &ProviderHealthRegistry,
         model_providers: &HashMap<String, String>,
-        latency_registry: Option<&crate::latency::LatencyRegistry>,
-        latency_threshold_ms: Option<f64>,
     ) -> CascadeModel {
         if eligible.is_empty() {
-            return self.route_with_health_scored(
-                ctx,
-                health,
-                model_providers,
-                latency_registry,
-                latency_threshold_ms,
-            );
+            return self.route_with_health_scored(ctx, health, model_providers);
         }
-        let route = self.health_scored_among(
-            ctx,
-            eligible,
-            health,
-            model_providers,
-            latency_registry,
-            latency_threshold_ms,
-        );
+        let route = self.health_scored_among(ctx, eligible, health, model_providers);
         route.unwrap_or_else(|| {
             tracing::warn!(
                 "every eligible model's provider is circuit-open; routing among them without \
@@ -1116,16 +1087,14 @@ impl CascadeRouter {
     }
 
     /// The health-scored route among `models`: `Open` providers excluded,
-    /// `HalfOpen` and slow ones demoted. `None` when no provider of `models`
-    /// is available.
+    /// `HalfOpen` ones demoted. `None` when no provider of `models` is
+    /// available.
     fn health_scored_among(
         &self,
         ctx: &RoutingContext,
         models: &[String],
         health: &ProviderHealthRegistry,
         model_providers: &HashMap<String, String>,
-        latency_registry: Option<&crate::latency::LatencyRegistry>,
-        latency_threshold_ms: Option<f64>,
     ) -> Option<CascadeModel> {
         // Partition candidates into available (Closed/HalfOpen) and
         // unavailable (Open / hard-down), excluding disabled providers.
@@ -1149,49 +1118,11 @@ impl CascadeRouter {
         // DP4: leave out the models audits keep finding false greens from.
         let available = self.filter_untrusted(&available, ctx.complexity);
 
-        // Apply latency-based demotion: collect slugs whose provider p95
-        // exceeds the threshold so we can filter them out of the preferred
-        // set and fall back to the full available list.
-        let latency_degraded: std::collections::HashSet<String> =
-            if let (Some(registry), Some(threshold)) = (latency_registry, latency_threshold_ms) {
-                available
-                    .iter()
-                    .filter(|slug| {
-                        let provider = model_providers
-                            .get(slug.as_str())
-                            .map_or(slug.as_str(), String::as_str);
-                        let stats = registry.get_all_for_provider(provider);
-                        stats.observations >= 5 && stats.p95_ms() > threshold
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                std::collections::HashSet::new()
-            };
-
-        // Prefer candidates whose provider is fast; fall back to all available
-        // when latency demotion would remove everyone.
-        let preferred: Vec<String> = available
-            .iter()
-            .filter(|slug| !latency_degraded.contains(slug.as_str()))
-            .cloned()
-            .collect();
-
-        let candidates = if preferred.is_empty() {
-            tracing::debug!(
-                demoted = latency_degraded.len(),
-                "all available providers exceed latency threshold; using full available set"
-            );
-            &available
-        } else {
-            &preferred
-        };
-
         // Route within the healthy candidate set.
         let mut route = match self.current_stage() {
-            CascadeStage::Static => self.route_static_filtered(ctx, candidates),
-            CascadeStage::Confidence => self.route_confidence_filtered(ctx, candidates),
-            CascadeStage::Ucb => self.route_ucb_filtered(ctx, candidates),
+            CascadeStage::Static => self.route_static_filtered(ctx, &available),
+            CascadeStage::Confidence => self.route_confidence_filtered(ctx, &available),
+            CascadeStage::Ucb => self.route_ucb_filtered(ctx, &available),
         };
 
         // When the chosen provider is HalfOpen (recovering), widen the latency
@@ -1209,20 +1140,6 @@ impl CascadeRouter {
                 "selected HalfOpen provider — latency SLA doubled as recovery signal"
             );
         }
-
-        // Extend the fallback chain with any still-available candidates that
-        // weren't in the preferred set (latency-degraded but reachable).
-        let existing_slugs: std::collections::HashSet<&str> = route
-            .fallback_chain
-            .iter()
-            .map(|m| m.slug.as_str())
-            .collect();
-        let extra_fallbacks: Vec<roko_core::agent::ModelSpec> = latency_degraded
-            .into_iter()
-            .filter(|slug| !existing_slugs.contains(slug.as_str()))
-            .map(|slug| roko_core::agent::ModelSpec::from_slug(&slug))
-            .collect();
-        route.fallback_chain.extend(extra_fallbacks);
 
         Some(route)
     }
@@ -4083,7 +4000,7 @@ mod cascade_router_tests {
         health.record_failure("anthropic", ErrorClass::RateLimit);
 
         let model_providers = two_provider_map();
-        let route = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route = router.route_with_health_scored(&ctx, &health, &model_providers);
 
         assert_eq!(
             route.primary.slug, "gemini-2.5-flash",
@@ -4109,7 +4026,7 @@ mod cascade_router_tests {
 
         let model_providers = two_provider_map();
         // Should not panic and must return a valid slug.
-        let route = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert!(
             !route.primary.slug.is_empty(),
             "fallback route must return a non-empty slug"
@@ -4182,7 +4099,7 @@ mod cascade_router_tests {
         let ctx = health_routing_ctx();
         let model_providers = two_provider_map();
         let health = crate::provider_health::ProviderHealthRegistry::new();
-        let unmasked = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let unmasked = router.route_with_health_scored(&ctx, &health, &model_providers);
         let other = if unmasked.primary.slug == "gemini-2.5-flash" {
             "claude-sonnet-4-5"
         } else {
@@ -4190,14 +4107,7 @@ mod cascade_router_tests {
         };
         let eligible = vec![other.to_string()];
         let route = |health: &crate::provider_health::ProviderHealthRegistry| {
-            router.route_with_health_scored_among(
-                &ctx,
-                &eligible,
-                health,
-                &model_providers,
-                None,
-                None,
-            )
+            router.route_with_health_scored_among(&ctx, &eligible, health, &model_providers)
         };
         assert_eq!(route(&health).primary.slug, other);
 
@@ -4206,9 +4116,8 @@ mod cascade_router_tests {
         }
         assert_eq!(route(&health).primary.slug, other, "an open circuit");
 
-        let all =
-            router.route_with_health_scored_among(&ctx, &[], &health, &model_providers, None, None);
-        let full = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let all = router.route_with_health_scored_among(&ctx, &[], &health, &model_providers);
+        let full = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_eq!(all.primary.slug, full.primary.slug);
     }
 
@@ -4316,8 +4225,7 @@ mod cascade_router_tests {
         );
 
         // Verify gemini is chosen when anthropic is Open.
-        let route_during_outage =
-            router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route_during_outage = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_eq!(
             route_during_outage.primary.slug, "gemini-2.5-flash",
             "gemini must be selected while anthropic is Open"
@@ -4964,7 +4872,7 @@ mod cost_control_integration_tests {
         );
 
         // Step 2: route with health — should pick gemini (the only healthy model).
-        let route = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_eq!(
             route.primary.slug, "gemini-2.5-flash",
             "must route to the healthy provider"
@@ -5079,7 +4987,7 @@ mod cost_control_integration_tests {
         let ctx = RoutingContext::default();
 
         // Baseline: all healthy → route may pick any model.
-        let baseline = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let baseline = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert!(
             !baseline.primary.slug.is_empty(),
             "baseline route must return a valid slug"
@@ -5092,8 +5000,7 @@ mod cost_control_integration_tests {
         assert!(!health.is_healthy("google"));
 
         // Route must now exclude gemini (the only google model).
-        let route_no_google =
-            router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route_no_google = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_ne!(
             route_no_google.primary.slug, "gemini-2.5-flash",
             "gemini must be excluded when google is Open"

@@ -2280,10 +2280,10 @@ impl PromptAssembler {
             .with_strategy(self.composition_strategy)
             .with_foraging(default_forager());
         let mut canonical_sections = spec.build_sections();
-        // P1-20: Apply model-aware attention-curve-driven dynamic placement.
-        // Non-critical sections are reassigned to higher-attention prompt
-        // edges (start/end) based on information density relative to the
-        // task description, mitigating the "lost in the middle" effect.
+        // P1-20: dynamic placement. Non-critical sections are reassigned to
+        // the higher-attention prompt edges (start/end) by their information
+        // density relative to the task description, mitigating the "lost in
+        // the middle" effect.
         let task_query = task.description.as_deref().unwrap_or(&task.title);
         roko_compose::dynamic_placement(&mut canonical_sections, task_query);
 

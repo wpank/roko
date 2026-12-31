@@ -57,65 +57,6 @@ impl Default for AgentCellConfig {
     }
 }
 
-impl AgentCellConfig {
-    /// Parse config from a node's TOML config value.
-    ///
-    /// Expects a TOML table; returns defaults if the value is not a table.
-    pub fn from_node_config(config: &toml::Value) -> Self {
-        let table = match config.as_table() {
-            Some(t) => t,
-            None => return Self::default(),
-        };
-
-        let model = table
-            .get("model")
-            .and_then(|v| v.as_str())
-            .unwrap_or("claude-sonnet-4-20250514")
-            .to_string();
-
-        let provider = table
-            .get("provider")
-            .and_then(|v| v.as_str())
-            .unwrap_or("anthropic")
-            .to_string();
-
-        let system_prompt = table
-            .get("system_prompt")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        let tools = table
-            .get("tools")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let max_response_tokens = table
-            .get("max_response_tokens")
-            .and_then(|v| v.as_integer())
-            .map_or_else(default_max_tokens, |v| v as u32);
-
-        let temperature = table
-            .get("temperature")
-            .and_then(|v| v.as_float())
-            .map_or_else(default_temperature, |v| v as f32);
-
-        Self {
-            model,
-            provider,
-            system_prompt,
-            tools,
-            max_response_tokens,
-            temperature,
-        }
-    }
-}
-
 /// AgentCell: dispatches a prompt to an LLM and returns the response.
 ///
 /// In graph execution, the prompt is constructed from:
@@ -378,19 +319,5 @@ mod tests {
 
         cell.execute("agent-1", &inputs).await;
         assert_eq!(*captured.lock().unwrap(), "Please implement the feature");
-    }
-
-    #[test]
-    fn config_from_node() {
-        let mut table = toml::map::Map::new();
-        table.insert("model".into(), toml::Value::String("gpt-4o".into()));
-        table.insert("provider".into(), toml::Value::String("openai".into()));
-        table.insert("temperature".into(), toml::Value::Float(0.5));
-        let config = toml::Value::Table(table);
-
-        let parsed = AgentCellConfig::from_node_config(&config);
-        assert_eq!(parsed.model, "gpt-4o");
-        assert_eq!(parsed.provider, "openai");
-        assert!((parsed.temperature - 0.5).abs() < f32::EPSILON);
     }
 }

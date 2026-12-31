@@ -124,16 +124,15 @@ pub use gemini::{
 };
 pub use harness::{
     AcpError, AcpEvent, AcpInitResponse, AcpNotification, AcpPromptPayload, AcpPromptResult,
-    AcpStdioClient, AcpStdioConfig, BearerAuth, CancelMode, CapabilityMismatch, ChildProcessRunner,
-    CliOutput, EventParser, HarnessAdapter, HarnessCapabilities, HarnessError, HarnessEvent,
-    HarnessProbe, HarnessService, HarnessTaskRequirements, HealthReport, McpMode, NewSessionOpts,
-    OneShotMode, ProbeError, ScrubbedEnv, ServiceEndpoint, ServiceStatus, SessionId,
-    SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
+    AcpStdioClient, AcpStdioConfig, CancelMode, CapabilityMismatch, ChildProcessRunner, CliOutput,
+    EventParser, HarnessAdapter, HarnessCapabilities, HarnessError, HarnessEvent, HarnessProbe,
+    HarnessTaskRequirements, McpMode, NewSessionOpts, OneShotMode, ProbeError, ScrubbedEnv,
+    SessionId, SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
     harness_events_to_agent_result, validate_for_task,
 };
 pub use hermes::{
-    CrashRecoveryConfig, HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesFlavor,
-    HermesGatewayService, HermesHttpAgent, HermesOneShotAgent, HermesOneShotConfig, probe_hermes,
+    HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesFlavor, HermesHttpAgent,
+    HermesOneShotAgent, HermesOneShotConfig, probe_hermes,
 };
 pub use http::{HttpPoster, ReqwestPoster, shared_http_client};
 pub use immune_boundary::{
@@ -152,8 +151,8 @@ pub use observer::{InferenceObserver, NoopInferenceObserver};
 pub use openai_compat_backend::OpenAiCompatLlmBackend;
 pub use openclaw::{
     ConfigError as OpenClawConfigError, InferEnvelope, InferError, InferEventParser, InferOutput,
-    OpenClawAcpAgent, OpenClawAcpConfig, OpenClawGatewayService, OpenClawInferAgent,
-    OpenClawInferConfig, TransportHint, probe_openclaw_infer,
+    OpenClawAcpAgent, OpenClawAcpConfig, OpenClawInferAgent, OpenClawInferConfig, TransportHint,
+    probe_openclaw_infer,
 };
 pub use parity_matrix::{
     Capability as ParityCapability, CapabilityState, ProviderCapabilityMatrix,

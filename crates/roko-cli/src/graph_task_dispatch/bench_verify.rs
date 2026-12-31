@@ -2,8 +2,8 @@
 //! (find-49ec18, P0-01).
 //!
 //! A `[[task.verify]]` step with `phase = "bench"` runs like any other step,
-//! for example `cargo bench -p roko-core -- --message-format json`, the
-//! command the gate itself runs. Once it passes,
+//! for example `cargo bench -p roko-core -- --message-format json`, which
+//! prints Criterion's results as JSON lines. Once it passes,
 //! [`BenchmarkRegressionGate::judge_output`] judges its Criterion JSON output
 //! against the task's baseline in the main workspace,
 //! `.roko/bench/baselines/<plan>-<task>.json`, not in the task's worktree,

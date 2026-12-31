@@ -26,7 +26,7 @@
 | Unified loader | `crates/roko-core/src/config/loader.rs` | `load_config_unified`, `load_config_validated`, `LoadOptions`, `ConfigMigrator` |
 | Provenance tracking | `crates/roko-core/src/config/provenance.rs` | `ConfigSource`, `ConfigProvenance`, `FieldProvenance`, `MergeContext`, `ValidatedConfig` |
 | Seven invariants | `crates/roko-core/src/config/validation.rs` | `validate_invariants`, `validate_provider_semantics`, `validate_strict_config_toml` |
-| Hot reload | `crates/roko-core/src/config/hot_reload.rs` | `config_diff`, `apply_hot_reload`, `try_reload`, `ConfigFreshness` |
+| Hot reload | `crates/roko-core/src/config/hot_reload.rs` | `config_diff`, `apply_hot_reload`, `ConfigFreshness` |
 | Named presets | `crates/roko-core/src/config/presets.rs` | `Preset::Minimal`, `Preset::Balanced`, `Preset::Thorough` |
 | Env registry | `crates/roko-core/src/config/env_registry.rs` | `EnvVarSpec`, sensitivity, stability, deprecation warnings |
 | Legacy compat | `crates/roko-core/src/config/compat.rs` | `from_mori_toml` one-way Mori->Roko conversion |
@@ -332,28 +332,24 @@ Sections are classified as hot-reloadable or restart-required:
 
 ### 6.1 Reload Protocol
 
-```rust
-pub fn try_reload(current: &mut RokoConfig, workdir: &Path) -> Result<HotReloadResult, String> {
-    let new_config = load_config_unified(workdir)?;  // Full migration + merge + validation
-    let changes = config_diff(current, &new_config);
-    Ok(apply_hot_reload(current, &new_config, &changes))
-}
-```
+A reload loads the config through the complete unified pipeline (migration, global
+merge, env overrides, invariant validation), diffs it against the running config
+(`config_diff`) and applies the difference (`apply_hot_reload`). If validation
+fails, the running config is left unchanged and the reload reports the error. On
+success:
 
-`try_reload` loads through the complete unified pipeline (migration, global merge,
-env overrides, invariant validation). If invariant validation fails, the current
-config is left unchanged and an error is returned. On success:
-
-- Hot-reloadable sections are atomically swapped into `current`.
-- Non-hot-reloadable changes are included in `HotReloadResult::needs_restart`.
+- Hot-reloadable sections are swapped into the running config.
+- Non-hot-reloadable changes are listed in `HotReloadResult::needs_restart`.
 
 ### 6.2 Who Reloads
 
 `roko serve` reloads on `POST /api/config/reload` (`reload_config_from_disk` in
 `crates/roko-serve/src/routes/config.rs`): it loads `roko.toml` through the unified
 pipeline, diffs it against the running config (`config_diff`), swaps in the
-hot-reloadable sections (`apply_hot_reload`) and journals the change. `roko-core`
-watches no file; it does not depend on `notify`.
+hot-reloadable sections (`apply_hot_reload`) and journals the change. An editor
+session (`roko acp`) watches its config files and reads the config through
+`ConfigCache` (`crates/roko-core/src/config/cache.rs`), which reloads the whole
+config when `roko.toml` or the global config changes.
 
 ### 6.3 Config Journal
 

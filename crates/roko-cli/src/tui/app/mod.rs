@@ -36,8 +36,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
 
-use roko_runtime::process::ProcessSupervisor;
-use sysinfo::{Disks, Networks, Pid, ProcessStatus, ProcessesToUpdate, System};
+use sysinfo::{Disks, Networks, Pid, ProcessesToUpdate, System};
 use tokio::sync::watch;
 
 use super::dashboard::{DashboardData, Theme};
@@ -123,8 +122,6 @@ pub struct App {
     theme: Theme,
     /// Debounced git watcher for repo metadata refreshes.
     git_watch: Option<GitWatchHandle>,
-    /// Optional live process supervisor used for per-agent process sampling.
-    process_supervisor: Option<Arc<ProcessSupervisor>>,
     /// The hub the TUI shows, its one source of run state: an in-process
     /// one fed by `event_log` for a standalone dashboard, the caller's for a
     /// connected TUI.
@@ -205,30 +202,11 @@ struct GitBgData {
     age: String,
 }
 
-/// Combined host + process metrics snapshot emitted by the background sampler.
+/// Host metrics snapshot emitted by the background sampler.
 #[derive(Debug, Clone, Default)]
 struct SysSnapshot {
     /// Host-level system metrics.
     sys: super::state::SysMetrics,
-    /// Per-process point-in-time samples.
-    process_metrics: Vec<ProcessMetricSample>,
-}
-
-/// One sampled process row before history is merged into `TuiState`.
-#[derive(Debug, Clone)]
-struct ProcessMetricSample {
-    /// OS process identifier.
-    pid: u32,
-    /// Human-readable role or label.
-    role: String,
-    /// Current CPU usage percentage.
-    cpu_pct: f32,
-    /// Resident memory in bytes.
-    mem_bytes: u64,
-    /// Compact process state label.
-    state: String,
-    /// Process uptime in seconds.
-    uptime_secs: f64,
 }
 
 enum AgentTopologyFetchResult {
@@ -681,10 +659,7 @@ fn cycle_field_value(
 // ---------------------------------------------------------------------------
 
 /// Collect system metrics on a background thread using `sysinfo`.
-fn collect_sys_metrics_bg(
-    tx: watch::Sender<SysSnapshot>,
-    process_supervisor: Option<Arc<ProcessSupervisor>>,
-) {
+fn collect_sys_metrics_bg(tx: watch::Sender<SysSnapshot>) {
     let mut sys = System::new_all();
     let mut networks = Networks::new_with_refreshed_list();
     let mut disks = Disks::new_with_refreshed_list();
@@ -735,7 +710,6 @@ fn collect_sys_metrics_bg(
                 disk_total_bytes: disk_total,
                 ..Default::default()
             },
-            process_metrics: collect_process_metrics(&mut sys, process_supervisor.as_deref()),
         };
 
         if tx.send(snapshot).is_err() {
@@ -744,71 +718,6 @@ fn collect_sys_metrics_bg(
 
         std::thread::sleep(Duration::from_secs(SAMPLE_SECS));
     }
-}
-
-fn collect_process_metrics(
-    sys: &mut System,
-    process_supervisor: Option<&ProcessSupervisor>,
-) -> Vec<ProcessMetricSample> {
-    let Some(process_supervisor) = process_supervisor else {
-        return Vec::new();
-    };
-
-    // `active_pids()` is async (parking_lot::Mutex only), safe to call via
-    // a current-thread runtime on this dedicated background thread.
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() else {
-        return Vec::new();
-    };
-    let active_pids = rt.block_on(process_supervisor.active_pids());
-    if active_pids.is_empty() {
-        return Vec::new();
-    }
-
-    let pids: Vec<Pid> = active_pids
-        .iter()
-        .map(|(pid, _)| Pid::from_u32(*pid))
-        .collect();
-    sys.refresh_processes(ProcessesToUpdate::Some(&pids), true);
-
-    active_pids
-        .into_iter()
-        .filter_map(|(pid, role)| {
-            let proc = sys.process(Pid::from_u32(pid))?;
-            Some(ProcessMetricSample {
-                pid,
-                role,
-                cpu_pct: proc.cpu_usage(),
-                mem_bytes: proc.memory(),
-                state: process_state_label(proc.status()).to_string(),
-                uptime_secs: proc.run_time() as f64,
-            })
-        })
-        .collect()
-}
-
-fn process_state_label(status: ProcessStatus) -> &'static str {
-    match status {
-        ProcessStatus::Run => "running",
-        ProcessStatus::Sleep
-        | ProcessStatus::Idle
-        | ProcessStatus::Waking
-        | ProcessStatus::Parked => "sleeping",
-        ProcessStatus::Stop
-        | ProcessStatus::Tracing
-        | ProcessStatus::Dead
-        | ProcessStatus::Wakekill
-        | ProcessStatus::LockBlocked
-        | ProcessStatus::UninterruptibleDiskSleep
-        | ProcessStatus::Zombie => "stopped",
-        ProcessStatus::Unknown(_) => "unknown",
-    }
-}
-
-fn push_bounded_history<T>(history: &mut VecDeque<T>, value: T, max_len: usize) {
-    if history.len() >= max_len {
-        history.pop_front();
-    }
-    history.push_back(value);
 }
 
 /// The tab that shows `page`, a page of the text view that
@@ -1079,7 +988,6 @@ impl App {
             fs_watch: None,
             theme: Theme::from_env(),
             git_watch: None,
-            process_supervisor: None,
             state_hub,
             shutdown_rx: None,
             exit_on_plan_completion: false,
@@ -1324,11 +1232,6 @@ impl App {
             .collect();
         self.tui_state.active_tab = previous_tab;
         rendered
-    }
-
-    /// Install a live process supervisor used for per-agent process metrics.
-    pub fn set_process_supervisor(&mut self, supervisor: Arc<ProcessSupervisor>) {
-        self.process_supervisor = Some(supervisor);
     }
 
     fn enter_terminal(&self) -> Result<TuiTerminal> {

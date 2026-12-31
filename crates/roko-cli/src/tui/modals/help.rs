@@ -126,7 +126,6 @@ fn help_lines(theme: &Theme) -> Vec<Line<'static>> {
     lines.push(kb("g", "Git panel", theme));
     lines.push(kb("m", "MCP / Context panel", theme));
     lines.push(kb("L", "Learning panel", theme));
-    lines.push(kb("P", "Processes panel", theme));
     lines.push(kb("C", "Conductor panel", theme));
     lines.push(kb("I", "Inbox panel", theme));
     lines.push(Line::from(""));

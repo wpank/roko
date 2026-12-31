@@ -1410,8 +1410,6 @@ pub struct PromptBuild {
     pub context_strategy: ContextStrategy,
     /// Whether the prefix cache hit (estimated from stable prefix size).
     pub cache_hit: bool,
-    /// Number of playbook episodes retrieved and injected.
-    pub playbook_hits: usize,
     /// Estimated token count of the final prompt.
     pub tokens: usize,
     /// Number of sections that survived budget pressure.
@@ -1436,7 +1434,6 @@ impl PromptBuild {
             prompt,
             context_strategy: ContextStrategy::default(),
             cache_hit: false,
-            playbook_hits: 0,
             tokens,
             sections_kept: 0,
             sections_dropped: 0,
@@ -1456,13 +1453,6 @@ impl PromptBuild {
     #[must_use]
     pub const fn with_cache_hit(mut self, hit: bool) -> Self {
         self.cache_hit = hit;
-        self
-    }
-
-    /// Record how many playbook episodes were injected.
-    #[must_use]
-    pub const fn with_playbook_hits(mut self, n: usize) -> Self {
-        self.playbook_hits = n;
         self
     }
 
@@ -2153,11 +2143,9 @@ mod tests {
         let pb = PromptBuild::new("hello world")
             .with_strategy(ContextStrategy::Trimmed)
             .with_cache_hit(true)
-            .with_playbook_hits(3)
             .with_section_counts(7, 2);
         assert_eq!(pb.context_strategy, ContextStrategy::Trimmed);
         assert!(pb.cache_hit);
-        assert_eq!(pb.playbook_hits, 3);
         assert_eq!(pb.sections_kept, 7);
         assert_eq!(pb.sections_dropped, 2);
         assert_eq!(pb.tokens, estimate_tokens("hello world"));

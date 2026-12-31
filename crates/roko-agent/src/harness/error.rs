@@ -3,9 +3,8 @@
 use std::fmt;
 use std::time::Duration;
 
-/// Errors from harness operations.
-///
-/// Covers subprocess lifecycle (PR-1) and service lifecycle (PR-3).
+/// Errors from harness operations: a harness process's lifecycle, its
+/// protocol and its configuration.
 #[derive(Debug)]
 pub enum HarnessError {
     // ---- Subprocess lifecycle (PR-1) ----
@@ -46,16 +45,6 @@ pub enum HarnessError {
     RuntimeVersion(String),
     /// Configuration error.
     Config(String),
-    // ---- Service lifecycle (PR-3) ----
-    /// Service start timed out.
-    ServiceStartTimeout {
-        /// How long the startup probe ran before giving up.
-        elapsed: Duration,
-        /// The configured startup-timeout limit that was exceeded.
-        configured: Duration,
-    },
-    /// Healthcheck failed.
-    ServiceUnhealthy(String),
     /// Authentication error.
     Auth(String),
 }
@@ -84,16 +73,6 @@ impl fmt::Display for HarnessError {
             Self::Protocol(msg) => write!(f, "protocol error: {msg}"),
             Self::RuntimeVersion(msg) => write!(f, "runtime version: {msg}"),
             Self::Config(msg) => write!(f, "config: {msg}"),
-            Self::ServiceStartTimeout {
-                elapsed,
-                configured,
-            } => {
-                write!(
-                    f,
-                    "service start timed out after {elapsed:?} (configured: {configured:?})"
-                )
-            }
-            Self::ServiceUnhealthy(msg) => write!(f, "healthcheck failed: {msg}"),
             Self::Auth(msg) => write!(f, "auth: {msg}"),
         }
     }
@@ -170,19 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn harness_error_display_service_variants() {
-        assert_eq!(
-            HarnessError::ServiceStartTimeout {
-                elapsed: Duration::from_secs(5),
-                configured: Duration::from_secs(30),
-            }
-            .to_string(),
-            "service start timed out after 5s (configured: 30s)"
-        );
-        assert_eq!(
-            HarnessError::ServiceUnhealthy("connection refused".to_string()).to_string(),
-            "healthcheck failed: connection refused"
-        );
+    fn harness_error_display_auth() {
         assert_eq!(
             HarnessError::Auth("bad token".to_string()).to_string(),
             "auth: bad token"
@@ -252,17 +219,6 @@ mod tests {
         let err = HarnessError::Config("missing api_key_env".to_string());
         assert!(err.to_string().contains("config"));
         assert!(err.to_string().contains("missing api_key_env"));
-
-        // ServiceStartTimeout
-        let err = HarnessError::ServiceStartTimeout {
-            elapsed: Duration::from_secs(30),
-            configured: Duration::from_secs(30),
-        };
-        assert!(err.to_string().contains("service start timed out"));
-
-        // ServiceUnhealthy
-        let err = HarnessError::ServiceUnhealthy("port 8642 refused".to_string());
-        assert!(err.to_string().contains("healthcheck failed"));
 
         // Auth
         let err = HarnessError::Auth("expired token".to_string());

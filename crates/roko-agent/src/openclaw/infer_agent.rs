@@ -23,18 +23,15 @@
 
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::agent::{Agent, AgentResult, derived_output};
 use crate::harness::capability::*;
 use crate::harness::child_process_runner::ChildProcessRunner;
 use crate::harness::events::HarnessEvent;
-use crate::harness::service::HarnessService;
 use crate::harness::{HarnessAdapter, HarnessCapabilities, ProbeError, TransportFlavor};
 use roko_core::{Body, Context, Kind, Signal};
 
 use super::config::OpenClawInferConfig;
-use super::gateway_service::OpenClawGatewayService;
 use super::infer_envelope::InferEventParser;
 use super::probe;
 
@@ -56,7 +53,6 @@ use super::probe;
 pub struct OpenClawInferAgent {
     runner: ChildProcessRunner,
     config: OpenClawInferConfig,
-    service: Option<Arc<OpenClawGatewayService>>,
     capabilities: HarnessCapabilities,
     name: String,
     /// Cached state_dir path so `state_dir()` can return `Option<&Path>`.
@@ -102,22 +98,11 @@ impl OpenClawInferAgent {
         Ok(Self {
             runner,
             config,
-            service: None,
             capabilities,
             name: "openclaw-infer".to_string(),
             state_dir_path,
             safety: crate::safety::SafetyLayer::with_defaults(),
         })
-    }
-
-    /// Attach an optional gateway service for lifecycle management.
-    ///
-    /// When set, `service()` returns a reference to this service,
-    /// allowing the orchestrator to start/stop the OpenClaw gateway
-    /// on demand.
-    pub fn with_service(mut self, service: Arc<OpenClawGatewayService>) -> Self {
-        self.service = Some(service);
-        self
     }
 
     /// Extract the prompt text from an input signal.
@@ -273,12 +258,6 @@ impl HarnessAdapter for OpenClawInferAgent {
 
     fn state_dir(&self) -> Option<&Path> {
         self.state_dir_path.as_deref()
-    }
-
-    fn service(&self) -> Option<&dyn HarnessService> {
-        self.service
-            .as_ref()
-            .map(|s| s.as_ref() as &dyn HarnessService)
     }
 }
 

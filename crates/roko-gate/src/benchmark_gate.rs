@@ -1,15 +1,17 @@
-//! `BenchmarkRegressionGate` — detects benchmark regressions.
+//! `BenchmarkRegressionGate`: judges benchmark output against a baseline.
 //!
-//! Compares current Criterion benchmark results against a stored baseline
-//! to detect performance regressions.  The gate runs `cargo bench` with
-//! `--message-format json` and parses the `benchmark-complete` JSON lines
-//! that Criterion emits.  Baselines are stored under
-//! `.roko/bench/baselines/<name>.json` (benchmark name → nanosecond mean).
+//! A plan task's `bench` verify step runs the benchmark itself, in the task's
+//! worktree (for example `cargo bench -- --message-format json`), and hands
+//! its output to [`BenchmarkRegressionGate::judge_output`] with the task's
+//! baseline file. The gate parses the `benchmark-complete` JSON lines that
+//! Criterion emits and compares each benchmark's time with the baseline's.
+//! Baselines are stored under `.roko/bench/baselines/<name>.json` (benchmark
+//! name → nanosecond mean).
 //!
 //! # Baseline lifecycle
 //!
-//! - **No baseline file**: run benchmarks, write results as the new baseline,
-//!   return `Verdict::pass` with a note that the baseline was just established.
+//! - **No baseline file**: the output becomes the new baseline, and the
+//!   verdict passes with a note that the baseline was just established.
 //! - **Baseline exists**: compare each benchmark's mean against the stored
 //!   value.  Fail if any benchmark regresses beyond `threshold_pct`.
 //!
@@ -31,22 +33,14 @@
 //! All non-matching lines (compiler messages, `group-complete`, etc.) are
 //! silently ignored.
 
-use crate::gate_env::inherit_gate_env;
-use async_trait::async_trait;
-use roko_core::{Context, Signal, Verdict, Verify};
+use roko_core::Verdict;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use tokio::process::Command;
-use tokio::time::timeout;
+use std::path::Path;
 
 /// Threshold for regression detection (percentage slowdown allowed).
 const DEFAULT_REGRESSION_THRESHOLD_PCT: f64 = 10.0;
-
-/// Default timeout for running cargo bench (10 minutes).
-const DEFAULT_BENCH_TIMEOUT_MS: u64 = 600_000;
 
 // ─── Criterion JSON types ────────────────────────────────────────────────────
 
@@ -87,18 +81,11 @@ pub struct BenchmarkComparison {
     pub change_pct: f64,
 }
 
-/// A gate that detects benchmark regressions.
+/// A gate that detects benchmark regressions in output its caller produced.
 pub struct BenchmarkRegressionGate {
     name: String,
     /// Maximum allowed slowdown percentage before failing.
     threshold_pct: f64,
-    /// Optional explicit cargo bench args (e.g. `["--bench", "hdc_bench"]`).
-    bench_args: Vec<String>,
-    /// Override for the baseline directory.  Defaults to
-    /// `.roko/bench/baselines/` relative to the working directory.
-    baseline_dir: Option<PathBuf>,
-    /// Timeout for the `cargo bench` invocation.
-    timeout_ms: u64,
 }
 
 impl BenchmarkRegressionGate {
@@ -108,24 +95,7 @@ impl BenchmarkRegressionGate {
         Self {
             name: "benchmark_regression".to_string(),
             threshold_pct: DEFAULT_REGRESSION_THRESHOLD_PCT,
-            bench_args: Vec::new(),
-            baseline_dir: None,
-            timeout_ms: DEFAULT_BENCH_TIMEOUT_MS,
         }
-    }
-
-    /// Override the regression threshold percentage.
-    #[must_use]
-    pub fn with_threshold_pct(mut self, pct: f64) -> Self {
-        self.threshold_pct = pct;
-        self
-    }
-
-    /// Override the timeout in milliseconds (default: 10 minutes).
-    #[must_use]
-    pub fn with_timeout_ms(mut self, ms: u64) -> Self {
-        self.timeout_ms = ms;
-        self
     }
 
     /// Judge Criterion JSON `output` that the caller has already produced
@@ -133,11 +103,6 @@ impl BenchmarkRegressionGate {
     /// becomes the baseline and passes; otherwise any benchmark slower than
     /// its baseline by more than the threshold fails. Output with no
     /// `benchmark-complete` line is skipped.
-    ///
-    /// [`Verify::verify`] runs `cargo bench` itself, in the process's working
-    /// directory. A caller that runs the benchmark itself, as a plan task's
-    /// `bench` verify step does in the task's worktree, judges its output
-    /// here, so the threshold and the baseline format stay this gate's.
     #[must_use]
     pub fn judge_output(&self, output: &str, baseline_path: &Path) -> Verdict {
         // Parse Criterion JSON output → benchmark name → nanosecond mean.
@@ -189,65 +154,11 @@ impl BenchmarkRegressionGate {
             }
         }
     }
-
-    /// Resolve the baseline file path for a given gate name.
-    fn baseline_path(&self, working_dir: &Path) -> PathBuf {
-        let dir = self.baseline_dir.clone().unwrap_or_else(|| {
-            roko_core::layout::RokoLayout::for_project(working_dir).bench_baselines_dir()
-        });
-        // Sanitize the gate name to make it safe as a filename.
-        let safe_name = self.name.replace(['/', '\\', ':', ' '], "_");
-        dir.join(format!("{safe_name}.json"))
-    }
 }
 
 impl Default for BenchmarkRegressionGate {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl roko_core::Cell for BenchmarkRegressionGate {
-    fn cell_id(&self) -> &str {
-        "benchmark-gate"
-    }
-    fn cell_name(&self) -> &str {
-        "BenchmarkRegressionGate"
-    }
-    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
-        vec![roko_core::ProtocolId::Verify]
-    }
-}
-
-#[async_trait]
-impl Verify for BenchmarkRegressionGate {
-    async fn verify(&self, _signal: &Signal, _ctx: &Context) -> Verdict {
-        let started = Instant::now();
-        let elapsed_ms = || {
-            #[allow(clippy::cast_possible_truncation)]
-            let ms = started.elapsed().as_millis() as u64;
-            ms
-        };
-
-        let working_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let baseline_path = self.baseline_path(&working_dir);
-
-        // Run `cargo bench -- --message-format json`
-        let bench_output = run_cargo_bench(&self.bench_args, &working_dir, self.timeout_ms).await;
-        let bench_output = match bench_output {
-            Ok(out) => out,
-            Err(e) => {
-                return Verdict::fail(&self.name, format!("cargo bench failed: {e}"))
-                    .with_duration(elapsed_ms());
-            }
-        };
-
-        self.judge_output(&bench_output, &baseline_path)
-            .with_duration(elapsed_ms())
-    }
-
-    fn name(&self) -> &str {
-        &self.name
     }
 }
 
@@ -396,66 +307,6 @@ fn format_comparison_summary(comparisons: &[BenchmarkComparison], threshold_pct:
         ));
     }
     lines.join("\n")
-}
-
-// ─── Subprocess runner ────────────────────────────────────────────────────────
-
-/// Run `cargo bench -- --message-format json` and return combined stdout+stderr.
-///
-/// Criterion writes `benchmark-complete` lines to **stdout**; compiler messages
-/// go to stderr.  We capture both and concatenate them because some Criterion
-/// versions mix output streams.
-async fn run_cargo_bench(
-    extra_args: &[String],
-    working_dir: &Path,
-    timeout_ms: u64,
-) -> Result<String, String> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("bench");
-    for arg in extra_args {
-        cmd.arg(arg);
-    }
-    // Pass Criterion-specific flags after the `--` separator.
-    cmd.arg("--");
-    cmd.arg("--message-format");
-    cmd.arg("json");
-
-    cmd.current_dir(working_dir);
-    inherit_gate_env(&mut cmd, &[]).map_err(|error| crate::gate_env::check_env_error(&error))?;
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-
-    let fut = async {
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| format!("spawn failed: {e}"))?;
-
-        let stdout = crate::output_text::output_text(&output.stdout);
-        let stderr = crate::output_text::output_text(&output.stderr);
-
-        if !output.status.success() {
-            let code = output
-                .status
-                .code()
-                .map_or_else(|| "signal".to_string(), |c| c.to_string());
-            return Err(format!("exit code {code}\n--- stderr ---\n{stderr}"));
-        }
-
-        // Concatenate both streams — Criterion JSON appears on stdout but
-        // some build output may contain JSON-like lines on stderr.
-        let combined = if stderr.is_empty() {
-            stdout
-        } else {
-            format!("{stdout}\n{stderr}")
-        };
-        Ok(combined)
-    };
-
-    timeout(Duration::from_millis(timeout_ms), fut)
-        .await
-        .map_err(|_| format!("cargo bench timed out after {timeout_ms} ms"))?
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -659,20 +510,6 @@ not json at all
         assert!((loaded["bench_b"] - 567.8).abs() < 1e-6);
     }
 
-    // ── gate metadata ────────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn benchmark_gate_default() {
-        let gate = BenchmarkRegressionGate::default();
-        assert_eq!(gate.name(), "benchmark_regression");
-    }
-
-    #[test]
-    fn custom_threshold_stored() {
-        let gate = BenchmarkRegressionGate::new().with_threshold_pct(5.0);
-        assert!((gate.threshold_pct - 5.0).abs() < 1e-10);
-    }
-
     // ── format helpers ───────────────────────────────────────────────────────
 
     #[test]
@@ -714,7 +551,7 @@ not json at all
 
     // ── end-to-end logic (no real cargo bench invocation) ────────────────────
 
-    /// Simulate what verify() does internally without running cargo bench.
+    /// The comparison `judge_output` makes, without a baseline file.
     #[test]
     fn end_to_end_regression_detection() {
         let baseline: HashMap<String, f64> = [("my_fn".to_string(), 100.0)].into_iter().collect();

@@ -120,8 +120,8 @@ impl App {
                     self.tui_state.set_sub_tab_for(Tab::Dashboard, idx);
                 }
                 // Move focus to the right panel so subsequent Up/Down/j/k
-                // keys scroll the detail pane (e.g. procs_scroll for the
-                // Processes sub-tab) instead of the plan tree (P6.5/P7.3).
+                // keys scroll the detail pane (e.g. inbox_scroll for the
+                // Inbox sub-tab) instead of the plan tree (P6.5/P7.3).
                 if matches!(self.tui_state.active_tab, Tab::Dashboard | Tab::Plans) {
                     self.tui_state.focus = FocusZone::RightPanel;
                 }

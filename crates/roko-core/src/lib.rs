@@ -285,7 +285,7 @@ pub use feed::{
 pub use feed_bus_bridge::{FeedBusBridge, FeedRouteStats};
 pub use feed_cell::{
     ConnectorOps, FeedCell, FeedCellConfig, FeedPulse, FeedStatus, FeedTrigger, FeedTriggerOps,
-    MemoryFeedStore, NoopConnector, StoreOps, UnavailableTrigger,
+    MemoryFeedStore, NoopConnector, StoreOps,
 };
 pub use feed_runtime::{FeedHandle, ReconnectPolicy, RuntimeRegistry};
 pub use feeds::{
@@ -387,8 +387,8 @@ pub use dashboard_snapshot::{
 };
 pub use job::{
     CreateJobRequest, FileJobStore, JobError, JobExecutionMode, JobExecutionService, JobFilter,
-    JobPriority, JobProgressEntry, JobStats, JobStatus, JobTransitionReceipt, JobType,
-    LegacyMigrationDiagnostic, MalformedJobFile, MarketplaceJob,
+    JobProgressEntry, JobStats, JobStatus, JobTransitionReceipt, LegacyMigrationDiagnostic,
+    MalformedJobFile, MarketplaceJob,
 };
 pub use lens_registry::{LensConfig, LensRegistration, LensRegistry, parse_scope};
 pub use namespace::{

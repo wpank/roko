@@ -5,12 +5,10 @@
 //!
 //! - Hermes-specific SSE event inspection (`hermes.tool.progress`).
 //! - Default model name (`hermes-agent` or the active profile name).
-//! - Optional pointer to a [`HermesGatewayService`] for lifecycle.
 //! - Hermes-specific request metadata (`source` tag).
 //! - 3-level token accounting fallback.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -20,8 +18,8 @@ use tokio::sync::mpsc;
 
 use crate::agent::{Agent, AgentResult};
 use crate::harness::{
-    CancelMode, HarnessAdapter, HarnessCapabilities, HarnessService, McpMode, OneShotMode,
-    ProbeError, SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
+    CancelMode, HarnessAdapter, HarnessCapabilities, McpMode, OneShotMode, ProbeError,
+    SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
 };
 use crate::http::ReqwestPoster;
 use crate::openai_compat_backend::OpenAiCompatLlmBackend;
@@ -31,7 +29,6 @@ use crate::usage::Usage;
 use roko_core::{Body, Context, Kind, Provenance, Signal};
 
 use super::config::HermesConfig;
-use super::gateway_service::HermesGatewayService;
 
 /// Why a Hermes turn whose reply stopped at the output token limit fails:
 /// a cut-off reply is not an answer (gap-fd0c0b).
@@ -45,14 +42,11 @@ const TRUNCATED_REPLY: &str =
 /// work; this struct adds:
 ///
 /// 1. Hermes-specific defaults (base URL, model name, source tag).
-/// 2. Optional `HermesGatewayService` for daemon lifecycle.
-/// 3. `HarnessAdapter` implementation for capability negotiation.
-/// 4. 3-level token accounting fallback.
+/// 2. `HarnessAdapter` implementation for capability negotiation.
+/// 3. 3-level token accounting fallback.
 pub struct HermesHttpAgent {
     /// The underlying OpenAI-compat backend, fully configured for Hermes.
     backend: OpenAiCompatLlmBackend,
-    /// Optional lifecycle service for the Hermes gateway daemon.
-    service: Option<Arc<HermesGatewayService>>,
     /// Config snapshot for probe() and capability queries.
     config: HermesConfig,
     /// Human-readable name (e.g., `"hermes-http"`).
@@ -114,7 +108,6 @@ impl HermesHttpAgent {
 
         Self {
             backend,
-            service: None,
             http: crate::provider::shared_http_client(),
             state_dir,
             capabilities,
@@ -130,24 +123,6 @@ impl HermesHttpAgent {
     pub fn with_system_prompt(mut self, prompt: String) -> Self {
         self.system_prompt = Some(prompt);
         self
-    }
-
-    /// Attach a lifecycle service for the Hermes gateway daemon.
-    ///
-    /// If attached, the adapter reports the service via
-    /// `HarnessAdapter::service()` and crash recovery can attempt
-    /// a gateway restart on mid-turn disconnects.
-    #[must_use]
-    pub fn with_service(mut self, service: Arc<HermesGatewayService>) -> Self {
-        self.service = Some(service);
-        self
-    }
-
-    /// Returns `true` if the gateway is managed by this adapter
-    /// (i.e., a `HermesGatewayService` is attached).
-    #[must_use]
-    pub fn is_managed(&self) -> bool {
-        self.service.is_some()
     }
 
     /// Build the Hermes-specific capability set.
@@ -517,12 +492,6 @@ impl HarnessAdapter for HermesHttpAgent {
     fn state_dir(&self) -> Option<&Path> {
         Some(&self.state_dir)
     }
-
-    fn service(&self) -> Option<&dyn HarnessService> {
-        self.service
-            .as_ref()
-            .map(|s| s.as_ref() as &dyn HarnessService)
-    }
 }
 
 #[cfg(test)]
@@ -699,14 +668,6 @@ mod tests {
         assert!(agent.supports_streaming());
         assert_eq!(agent.harness_id(), "hermes");
         assert_eq!(agent.transport(), TransportFlavor::HttpOpenAi);
-    }
-
-    #[test]
-    fn service_is_none_by_default() {
-        let config = HermesConfig::default();
-        let agent = HermesHttpAgent::new(config);
-        assert!(agent.service().is_none());
-        assert!(!agent.is_managed());
     }
 
     #[test]

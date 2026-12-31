@@ -29,7 +29,7 @@ pub struct HermesConfig {
     #[serde(default)]
     pub api_key_env: Option<String>,
 
-    /// State directory for crash recovery, session persistence.
+    /// State directory (default `.roko/state/hermes/`).
     #[serde(default)]
     pub state_dir: Option<PathBuf>,
 
@@ -41,40 +41,9 @@ pub struct HermesConfig {
     )]
     pub timeout: Duration,
 
-    /// Gateway port (default: 8642).
-    #[serde(default = "default_gateway_port")]
-    pub gateway_port: u16,
-
-    /// Whether to auto-start the gateway service.
-    #[serde(default)]
-    pub auto_start_gateway: bool,
-
-    /// Crash recovery settings.
-    #[serde(default)]
-    pub crash_recovery: CrashRecoveryConfig,
     /// Optional OS-enforced limits for managed Hermes subprocesses.
     #[serde(default)]
     pub resource_limits: Option<ResourceLimits>,
-}
-
-/// Crash recovery configuration for the Hermes gateway.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CrashRecoveryConfig {
-    /// Enable automatic crash recovery (restart + retry).
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-
-    /// Maximum restarts before giving up.
-    #[serde(default = "default_max_restarts")]
-    pub max_restarts: u32,
-
-    /// Time to wait for gateway to become healthy after restart.
-    #[serde(
-        default = "default_health_timeout_ms",
-        serialize_with = "serialize_duration_ms",
-        deserialize_with = "deserialize_duration_ms"
-    )]
-    pub health_timeout: Duration,
 }
 
 // ---- Default functions --------------------------------------------------------
@@ -89,22 +58,6 @@ fn default_endpoint() -> String {
 
 fn default_timeout_ms() -> Duration {
     Duration::from_millis(90_000)
-}
-
-fn default_gateway_port() -> u16 {
-    8642
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_max_restarts() -> u32 {
-    3
-}
-
-fn default_health_timeout_ms() -> Duration {
-    Duration::from_millis(30_000)
 }
 
 // ---- Serde helpers ------------------------------------------------------------
@@ -137,20 +90,7 @@ impl Default for HermesConfig {
             api_key_env: None,
             state_dir: None,
             timeout: default_timeout_ms(),
-            gateway_port: default_gateway_port(),
-            auto_start_gateway: false,
-            crash_recovery: CrashRecoveryConfig::default(),
             resource_limits: None,
-        }
-    }
-}
-
-impl Default for CrashRecoveryConfig {
-    fn default() -> Self {
-        Self {
-            enabled: default_true(),
-            max_restarts: default_max_restarts(),
-            health_timeout: default_health_timeout_ms(),
         }
     }
 }
@@ -202,22 +142,6 @@ impl HermesConfig {
             .clone()
             .unwrap_or_else(|| PathBuf::from(".roko").join("state").join("hermes"))
     }
-
-    /// Build the full gateway URL (endpoint + port).
-    #[must_use]
-    pub fn gateway_url(&self) -> String {
-        // If the endpoint already contains a port, return as-is.
-        // Otherwise, append the configured port.
-        if self.endpoint.contains(&format!(":{}", self.gateway_port)) {
-            self.endpoint.clone()
-        } else {
-            format!(
-                "{}:{}",
-                self.endpoint.trim_end_matches('/'),
-                self.gateway_port
-            )
-        }
-    }
 }
 
 #[cfg(test)]
@@ -233,16 +157,6 @@ mod tests {
         assert_eq!(cfg.api_key_env, None);
         assert_eq!(cfg.state_dir, None);
         assert_eq!(cfg.timeout, Duration::from_millis(90_000));
-        assert_eq!(cfg.gateway_port, 8642);
-        assert!(!cfg.auto_start_gateway);
-    }
-
-    #[test]
-    fn default_crash_recovery_config() {
-        let cfg = CrashRecoveryConfig::default();
-        assert!(cfg.enabled);
-        assert_eq!(cfg.max_restarts, 3);
-        assert_eq!(cfg.health_timeout, Duration::from_millis(30_000));
     }
 
     #[test]
@@ -254,13 +168,6 @@ mod tests {
             api_key_env: Some("MY_KEY".to_string()),
             state_dir: Some(PathBuf::from("/tmp/hermes-state")),
             timeout: Duration::from_millis(60_000),
-            gateway_port: 9999,
-            auto_start_gateway: true,
-            crash_recovery: CrashRecoveryConfig {
-                enabled: false,
-                max_restarts: 5,
-                health_timeout: Duration::from_millis(10_000),
-            },
             resource_limits: None,
         };
 
@@ -271,10 +178,7 @@ mod tests {
         assert_eq!(back.endpoint, "http://10.0.0.1:9999");
         assert_eq!(back.model, Some("gpt-4".to_string()));
         assert_eq!(back.api_key_env, Some("MY_KEY".to_string()));
-        assert_eq!(back.gateway_port, 9999);
-        assert!(back.auto_start_gateway);
-        assert!(!back.crash_recovery.enabled);
-        assert_eq!(back.crash_recovery.max_restarts, 5);
+        assert_eq!(back.timeout, Duration::from_millis(60_000));
     }
 
     /// Helper to build a minimal `ProviderConfig` for tests.
@@ -358,13 +262,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(cfg.effective_state_dir(), PathBuf::from("/custom/state"));
-    }
-
-    #[test]
-    fn gateway_url_with_default_port() {
-        let cfg = HermesConfig::default();
-        // Default endpoint already contains :8642
-        let url = cfg.gateway_url();
-        assert!(url.contains("8642"));
     }
 }

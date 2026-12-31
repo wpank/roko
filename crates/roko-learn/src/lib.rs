@@ -40,7 +40,7 @@
 //!
 //! Other crates: [`conductor`] (roko-conductor),
 //! [`pattern_discovery`] (roko-dreams, roko-neuro),
-//! [`hdc_clustering`] (roko-neuro), [`skill_library`] (roko-compose's prompt builders, the TUI).
+//! [`hdc_clustering`] (roko-neuro).
 //!
 //! Internal helpers: [`bandits`] (the EWC regularizer LinUCB's arms carry),
 //! [`bayesian_confidence`], [`calibration_policy`], [`pareto`], [`verdict_scorer`],
@@ -70,7 +70,8 @@
 //! | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
 //! | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
 //! | `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` ([`runtime_feedback::refresh_cfactor_snapshot`]) | a snapshot appended on request |
-//! | `skills.json`, `playbook-rules.toml`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
+//! | `skills.json` | none: a person writes it, and a plan task that names skills (`skills = [...]`) gets their summaries in its prompt (roko-cli `dispatch/prompt_builder.rs`) | nothing learns skills (find-2630b0, find-f00e2a) |
+//! | `latency-stats.json` | none: `roko config providers health`, `roko config models route --explain` and the dashboard read it | learned state that no Graph-path learner writes |
 
 #![deny(missing_docs)]
 // Learning crate: numerics/telemetry-heavy with many trait impls returning literal &str,
@@ -181,7 +182,6 @@ pub mod section_effect;
 pub mod section_outcome;
 /// M3: the calibrated self-model that forecasts each arm's pass, false-green, cost and latency.
 pub mod self_model;
-pub mod skill_library;
 pub mod spend_ceilings;
 /// Cost and time estimates for plan tasks on the model ladder, from similar tasks' recent attempts.
 pub mod task_estimate;

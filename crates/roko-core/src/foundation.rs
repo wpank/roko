@@ -960,7 +960,6 @@ impl Default for DispatchModulation {
 /// Policy trait for behavioral affect modulation in workflow execution.
 ///
 /// The canonical implementation is `DaimonPolicy` in `roko-daimon`.
-/// When affect is disabled, use `NoOpAffectPolicy` which returns neutral defaults.
 #[async_trait]
 pub trait AffectPolicy: Send + Sync {
     /// Called before dispatching a task. Returns an affect context snapshot.
@@ -980,43 +979,6 @@ pub trait AffectPolicy: Send + Sync {
 
     /// Persist affect state to disk.
     async fn persist(&self) -> Result<()>;
-}
-
-/// No-op implementation of `AffectPolicy` for when affect modulation is disabled.
-///
-/// All methods return neutral defaults. No state is tracked or persisted.
-pub struct NoOpAffectPolicy;
-
-#[async_trait]
-impl AffectPolicy for NoOpAffectPolicy {
-    fn pre_dispatch(&self, _task_id: &str, _role: &str) -> AffectContext {
-        AffectContext {
-            behavioral_state: crate::BehavioralState::Engaged,
-            pad: [0.0, 0.0, 0.0],
-            emotional_tag: None,
-        }
-    }
-
-    fn on_task_outcome(
-        &mut self,
-        _task_id: &str,
-        _succeeded: bool,
-        _tokens_used: u64,
-        _cost_usd: f64,
-    ) {
-    }
-
-    fn on_gate_result(&mut self, _gate_name: &str, _passed: bool, _rung: u8, _confidence: f64) {}
-
-    fn modulate_dispatch(&self, _role: &str, _params: &mut DispatchModulation) {}
-
-    fn behavioral_state(&self) -> crate::BehavioralState {
-        crate::BehavioralState::Engaged
-    }
-
-    async fn persist(&self) -> Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

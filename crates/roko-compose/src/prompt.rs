@@ -158,13 +158,6 @@ impl PromptSection {
         }
     }
 
-    /// Override the stable section id.
-    #[must_use]
-    pub fn with_section_id(mut self, section_id: impl Into<String>) -> Self {
-        self.section_id = section_id.into();
-        self
-    }
-
     /// Set the priority.
     #[must_use]
     pub const fn with_priority(mut self, p: SectionPriority) -> Self {
@@ -220,13 +213,6 @@ impl PromptSection {
                 self.source_id.as_deref(),
             );
         }
-        self
-    }
-
-    /// Attach compact provenance metadata.
-    #[must_use]
-    pub fn with_provenance(mut self, provenance: impl Into<String>) -> Self {
-        self.provenance = Some(provenance.into());
         self
     }
 
@@ -600,10 +586,6 @@ pub struct PromptComposer {
     /// optional candidates that cannot fit the remaining budget before the
     /// auction. The forager's gain curves are not used yet.
     foraging: Option<MultiPatchForager>,
-    /// COMP-04: HDC dedup similarity threshold. When > 0.0 and the `hdc`
-    /// feature is enabled, candidates with content similarity above this
-    /// threshold are deduplicated before the auction.
-    hdc_dedup_threshold: f64,
 }
 
 impl Default for PromptComposer {
@@ -621,7 +603,6 @@ impl PromptComposer {
             include_headers: true,
             composition_strategy: CompositionStrategy::Auto,
             foraging: None,
-            hdc_dedup_threshold: 0.0,
         }
     }
 
@@ -656,20 +637,6 @@ impl PromptComposer {
     #[must_use]
     pub fn with_foraging(mut self, forager: MultiPatchForager) -> Self {
         self.foraging = Some(forager);
-        self
-    }
-
-    // ── COMP-04: HDC dedup ──────────────────────────────────────────
-
-    /// Enable HDC-based deduplication of candidates before the auction.
-    ///
-    /// Candidates with content similarity above `threshold` (range 0.0..1.0)
-    /// are deduplicated, keeping the higher-scoring one. The spec recommends
-    /// 0.85. Requires the `hdc` feature to be enabled at compile time;
-    /// otherwise this is a no-op.
-    #[must_use]
-    pub fn with_hdc_dedup(mut self, threshold: f64) -> Self {
-        self.hdc_dedup_threshold = threshold.clamp(0.0, 1.0);
         self
     }
 }
@@ -767,12 +734,6 @@ impl Compose for PromptComposer {
                 }
             })
             .collect::<Vec<_>>();
-
-        // COMP-04: HDC-based deduplication before the auction.
-        #[cfg(feature = "hdc")]
-        if self.hdc_dedup_threshold > 0.0 {
-            optional = hdc_dedup_candidates(optional, self.hdc_dedup_threshold);
-        }
 
         // COMP-03: the foraging pre-pass sets aside candidates that cannot
         // fit the remaining budget; the manifest lists them as dropped.
@@ -1416,48 +1377,6 @@ fn foraging_prepass(
         .partition(|candidate| candidate.section.estimated_tokens() <= remaining_tokens)
 }
 
-// ─── COMP-04: HDC-based deduplication ───────────────────────────────────
-
-/// Remove near-duplicate candidates using HDC fingerprint similarity.
-///
-/// For each candidate in bid-density order, computes an HDC fingerprint from
-/// its content, then compares against all accepted candidates. If similarity
-/// exceeds `threshold` (typically 0.85), the candidate is rejected as a
-/// near-duplicate.
-#[cfg(feature = "hdc")]
-fn hdc_dedup_candidates(
-    candidates: Vec<AuctionCandidate<'_>>,
-    threshold: f64,
-) -> Vec<AuctionCandidate<'_>> {
-    use roko_primitives::HdcVector;
-
-    if candidates.is_empty() || threshold <= 0.0 {
-        return candidates;
-    }
-
-    // Compute HDC fingerprints for all candidates.
-    let fingerprints: Vec<HdcVector> = candidates
-        .iter()
-        .map(|c| HdcVector::from_seed(c.section.content.as_bytes()))
-        .collect();
-
-    let mut kept = Vec::with_capacity(candidates.len());
-    let mut kept_fingerprints = Vec::with_capacity(candidates.len());
-
-    for (candidate, fingerprint) in candidates.into_iter().zip(fingerprints) {
-        let is_duplicate = kept_fingerprints
-            .iter()
-            .any(|accepted: &HdcVector| f64::from(fingerprint.similarity(accepted)) > threshold);
-
-        if !is_duplicate {
-            kept_fingerprints.push(fingerprint);
-            kept.push(candidate);
-        }
-    }
-
-    kept
-}
-
 /// Context-gathering strategy used to produce a prompt.
 ///
 /// Mirrors Mori's `context_strategy` field on `PromptBuild` — a recorded
@@ -1491,8 +1410,6 @@ pub struct PromptBuild {
     pub context_strategy: ContextStrategy,
     /// Whether the prefix cache hit (estimated from stable prefix size).
     pub cache_hit: bool,
-    /// Number of playbook episodes retrieved and injected.
-    pub playbook_hits: usize,
     /// Estimated token count of the final prompt.
     pub tokens: usize,
     /// Number of sections that survived budget pressure.
@@ -1517,7 +1434,6 @@ impl PromptBuild {
             prompt,
             context_strategy: ContextStrategy::default(),
             cache_hit: false,
-            playbook_hits: 0,
             tokens,
             sections_kept: 0,
             sections_dropped: 0,
@@ -1540,25 +1456,11 @@ impl PromptBuild {
         self
     }
 
-    /// Record how many playbook episodes were injected.
-    #[must_use]
-    pub const fn with_playbook_hits(mut self, n: usize) -> Self {
-        self.playbook_hits = n;
-        self
-    }
-
     /// Record kept/dropped section counts.
     #[must_use]
     pub const fn with_section_counts(mut self, kept: usize, dropped: usize) -> Self {
         self.sections_kept = kept;
         self.sections_dropped = dropped;
-        self
-    }
-
-    /// Record raw-content-free section metadata.
-    #[must_use]
-    pub fn with_section_metadata(mut self, metadata: Vec<PromptSectionAudit>) -> Self {
-        self.section_metadata = metadata;
         self
     }
 
@@ -2241,11 +2143,9 @@ mod tests {
         let pb = PromptBuild::new("hello world")
             .with_strategy(ContextStrategy::Trimmed)
             .with_cache_hit(true)
-            .with_playbook_hits(3)
             .with_section_counts(7, 2);
         assert_eq!(pb.context_strategy, ContextStrategy::Trimmed);
         assert!(pb.cache_hit);
-        assert_eq!(pb.playbook_hits, 3);
         assert_eq!(pb.sections_kept, 7);
         assert_eq!(pb.sections_dropped, 2);
         assert_eq!(pb.tokens, estimate_tokens("hello world"));

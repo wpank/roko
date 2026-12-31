@@ -9,21 +9,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use anyhow::{Context as AnyhowContext, Result, anyhow};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use chrono::Utc;
-use roko_agent::Agent;
-use roko_agent::claude_agent::ClaudeAgent;
 use roko_agent::nl_to_format::NlToFormatConverter;
-use roko_core::{Body, Context as RokoContext, EmotionalTag, Kind, PadVector, Provenance, Signal};
+use roko_core::{EmotionalTag, PadVector};
 use roko_learn::episode_logger::Episode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{EmotionalProvenance, KnowledgeEntry, KnowledgeKind, ValidationArc};
 
-const DEFAULT_MODEL: &str = roko_core::defaults::MODEL_FAST;
-const DEFAULT_MAX_TOKENS: u32 = 2_048;
 const DEFAULT_CONFIDENCE: f64 = 0.75;
 const DISTILLER_SOURCE: &str = "distiller";
 const MAX_DISTILLED_TAGS: usize = 12;
@@ -64,22 +60,6 @@ pub struct Distiller {
 }
 
 impl Distiller {
-    /// Construct a distiller backed by Anthropic Claude Haiku.
-    ///
-    /// The backend uses a small model by default so knowledge extraction
-    /// remains cheaper than a premium reasoning model.
-    #[must_use]
-    pub fn with_claude(api_key: impl Into<String>) -> Self {
-        Self::with_claude_model(api_key, DEFAULT_MODEL)
-    }
-
-    /// Construct a distiller backed by Anthropic Claude using an
-    /// explicit model slug.
-    #[must_use]
-    pub fn with_claude_model(api_key: impl Into<String>, model: impl Into<String>) -> Self {
-        Self::with_backend(Arc::new(ClaudeDistillationBackend::new(api_key, model)))
-    }
-
     /// Construct a distiller from an arbitrary backend.
     #[must_use]
     pub fn with_backend(backend: Arc<dyn DistillationBackend>) -> Self {
@@ -111,54 +91,6 @@ impl Distiller {
             .with_context(|| format!("distillation backend {} failed", self.model()))?;
         let envelope = parse_distillation_response(&response)?;
         Ok(envelope.into_entries(episodes))
-    }
-}
-
-#[derive(Debug)]
-struct ClaudeDistillationBackend {
-    agent: ClaudeAgent,
-    model: String,
-}
-
-impl ClaudeDistillationBackend {
-    fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
-        let model = model.into();
-        let agent = ClaudeAgent::new(api_key, &model)
-            .with_name(format!("roko-neuro:distiller:{model}"))
-            .with_max_tokens(DEFAULT_MAX_TOKENS)
-            .with_system_prompt(distillation_system_prompt());
-        Self { agent, model }
-    }
-}
-
-#[async_trait]
-impl DistillationBackend for ClaudeDistillationBackend {
-    async fn complete(&self, prompt: &str) -> Result<String> {
-        let signal = Signal::builder(Kind::Prompt)
-            .body(Body::text(prompt))
-            .provenance(Provenance::agent("roko-neuro:distiller"))
-            .build();
-        let result = self.agent.run(&signal, &RokoContext::now()).await;
-        if !result.success {
-            let reason = result
-                .output
-                .body
-                .as_text()
-                .map(str::to_owned)
-                .unwrap_or_else(|_| "distillation model returned a non-text failure".to_string());
-            return Err(anyhow!(reason));
-        }
-
-        result
-            .output
-            .body
-            .as_text()
-            .map(str::to_owned)
-            .map_err(|err| anyhow!("distillation response was not text: {err}"))
-    }
-
-    fn model(&self) -> &str {
-        &self.model
     }
 }
 
@@ -289,6 +221,7 @@ impl DistillationCandidate {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -428,26 +361,6 @@ fn build_prompt(episodes: &[Episode]) -> Result<String> {
          - strategy_fragment: a reusable approach or recipe that solved a task\n\
          Prefer concise content strings with concrete wording.\n"
     ))
-}
-
-fn distillation_system_prompt() -> String {
-    let schema = distillation_schema();
-    let extractor = NlToFormatConverter::new();
-    format!(
-        "You are Roko's knowledge distiller.\n\
-         Read the episode corpus and synthesize durable knowledge.\n\
-         Merge duplicate ideas across episodes.\n\
-         Insights should be direct observations.\n\
-         Heuristics should only appear when the episodes show a recurring pattern.\n\
-         Warnings should capture recurring failures, guardrails, or things to avoid.\n\
-         Causal links should state what caused what when the evidence is strong enough.\n\
-         Strategy fragments should describe a reusable fix, recipe, or approach.\n\
-         For heuristics and strategy fragments, set source_model plus a low model_generality only when the guidance depends on one model's behavior, formatting, or tool syntax.\n\
-         Use model_generality near 1.0 for heuristics that work across models and omit source_model for those general rules.\n\
-         Avoid legacy category names like fact, procedure, playbook, or constraint in the output.\n\n\
-         {}\n",
-        extractor.extraction_prompt(&schema)
-    )
 }
 
 fn distillation_schema() -> Value {
@@ -1034,12 +947,5 @@ mod tests {
         assert_eq!(provenance.validation_arc, Some(ValidationArc::Redemptive));
         assert!((provenance.emotional_diversity - 1.0).abs() < 0.001);
         assert!((provenance.average_pad.pleasure + 0.05).abs() < 0.001);
-    }
-
-    #[test]
-    fn system_prompt_requests_crane_delimiters() {
-        let prompt = distillation_system_prompt();
-        assert!(prompt.contains("<|json|>"));
-        assert!(prompt.contains("entries"));
     }
 }

@@ -55,7 +55,6 @@ use roko_core::config::routing::LadderConfig;
 use roko_core::config::schema::{ModelProfile, RokoConfig};
 use roko_core::task::{TaskCategory, TaskTier};
 use roko_learn::cascade_router::{CascadeModel, CascadeRouter, ExploredRoute, explore_route};
-use roko_learn::latency::LatencyRegistry;
 use roko_learn::loop_audit::arm_set::ArmSet;
 use roko_learn::loop_audit::assign::{NestedPick, RouteDecision, RouteDraw, route_propensity};
 use roko_learn::loop_audit::faults::{self, FaultKind};
@@ -335,15 +334,6 @@ impl ModelChoice {
     }
 }
 
-// Compatibility shorthand expected by [`super::RunnerDispatchPlan`].
-impl ModelChoice {
-    /// Reuse the public `forced` flag exposed via the dispatcher facade.
-    #[must_use]
-    pub fn is_forced(&self) -> bool {
-        self.forced()
-    }
-}
-
 // ─── Router ────────────────────────────────────────────────────────────
 
 /// Thin facade over [`CascadeRouter`] that applies the override / hint /
@@ -372,13 +362,6 @@ pub struct ModelRouter {
     /// `"anthropic"`).  Required for health-aware routing; without it
     /// health filtering is skipped.
     model_providers: HashMap<String, String>,
-    /// Optional latency registry used to demote high-latency providers.
-    /// When `latency_threshold_ms` is `None`, no latency demotion occurs.
-    latency_registry: Option<Arc<LatencyRegistry>>,
-    /// p95 latency ceiling in milliseconds.  Providers whose tracked p95
-    /// exceeds this are demoted to secondary candidates during health-aware
-    /// routing.  Has no effect when `latency_registry` is `None`.
-    latency_threshold_ms: Option<f64>,
     /// Set of model slugs that have a configured, credential-ready provider
     /// in the current workspace.  When non-empty, the cascade router picks
     /// among these models (S02.P1-2), and its pick falls back to
@@ -421,11 +404,6 @@ impl std::fmt::Debug for ModelRouter {
             .field("default_slug", &self.default_slug)
             .field("health", &self.health.as_ref().map(|_| ".."))
             .field("model_providers", &self.model_providers.len())
-            .field(
-                "latency_registry",
-                &self.latency_registry.as_ref().map(|_| ".."),
-            )
-            .field("latency_threshold_ms", &self.latency_threshold_ms)
             .field("configured_models", &self.configured_models.len())
             .field("disabled_providers", &self.disabled_providers.len())
             .field("models_without_tools", &self.models_without_tools.len())
@@ -445,8 +423,6 @@ impl ModelRouter {
             default_slug: roko_core::defaults::MODEL_FOCUSED.to_string(),
             health: None,
             model_providers: HashMap::new(),
-            latency_registry: None,
-            latency_threshold_ms: None,
             configured_models: HashSet::new(),
             disabled_providers: HashSet::new(),
             models_without_tools: HashSet::new(),
@@ -555,22 +531,6 @@ impl ModelRouter {
         self.health.as_ref()
     }
 
-    /// Attach a latency registry and ceiling.
-    ///
-    /// Providers whose tracked p95 latency exceeds `threshold_ms` are
-    /// treated as secondary candidates when health-aware routing is active.
-    /// Has no effect unless [`Self::with_provider_health`] is also called.
-    #[must_use]
-    pub fn with_latency_demotion(
-        mut self,
-        registry: Arc<LatencyRegistry>,
-        threshold_ms: f64,
-    ) -> Self {
-        self.latency_registry = Some(registry);
-        self.latency_threshold_ms = Some(threshold_ms);
-        self
-    }
-
     /// Restrict cascade router results to models that have a configured,
     /// credential-ready provider in the current workspace.
     ///
@@ -616,8 +576,8 @@ impl ModelRouter {
     /// When a [`ProviderHealthRegistry`] is attached via
     /// [`Self::with_provider_health`], the cascade stage calls
     /// [`CascadeRouter::route_with_health_scored`] which filters `Open`-circuit
-    /// providers and demotes `HalfOpen` / high-latency ones, ensuring the
-    /// selected model has a healthy provider.
+    /// providers and demotes `HalfOpen` ones, ensuring the selected model has
+    /// a healthy provider.
     ///
     /// [`Self::decide`] returns the same choice with its decision row.
     pub fn route(&self, inputs: &RoutingInputs) -> Result<ModelChoice, RunnerDispatchError> {
@@ -1163,17 +1123,8 @@ impl ModelRouter {
         let eligible = self.eligible_models(router, ctx);
 
         let route = if let Some(health) = &self.health {
-            // Health-aware path: filters Open providers, demotes HalfOpen
-            // and optionally high-latency providers.
-            let latency_ref = self.latency_registry.as_deref();
-            router.route_with_health_scored_among(
-                ctx,
-                &eligible,
-                health,
-                &self.model_providers,
-                latency_ref,
-                self.latency_threshold_ms,
-            )
+            // Health-aware path: filters Open providers, demotes HalfOpen ones.
+            router.route_with_health_scored_among(ctx, &eligible, health, &self.model_providers)
         } else if !eligible.is_empty() {
             router.route_with_cfactor_among(ctx, &eligible, None, None)
         } else {

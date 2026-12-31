@@ -3,8 +3,7 @@
 //! The canonical error enum lives in [`crate::types::GraphError`].
 //! This module re-exports it and provides a convenience `Result` alias.
 //!
-//! [`CellError`] is a sibling enum for per-Cell execution errors, convertible
-//! to [`GraphError::NodeFailed`] for graph-level reporting.
+//! [`CellError`] is a sibling enum for per-Cell execution errors.
 
 pub use crate::types::GraphError;
 
@@ -45,9 +44,6 @@ pub enum ErrorRecovery {
 /// These are the typed failure modes a [`crate::cell::Cell`] can report. The
 /// graph engine uses [`CellError::suggested_recovery`] to select a default
 /// recovery strategy, which callers can override.
-///
-/// Convert to [`GraphError::NodeFailed`] for graph-level reporting via
-/// [`CellError::into_node_failed`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CellError {
     /// Transient failure — retry with backoff.
@@ -134,16 +130,6 @@ impl CellError {
             Self::BudgetExceeded { message, .. } => ErrorRecovery::Skip {
                 reason: message.clone(),
             },
-        }
-    }
-
-    /// Convert this [`CellError`] into a [`GraphError::NodeFailed`] for
-    /// graph-level error reporting.
-    #[must_use]
-    pub fn into_node_failed(self, node_id: impl Into<String>) -> GraphError {
-        GraphError::NodeFailed {
-            node_id: node_id.into(),
-            reason: self.to_string(),
         }
     }
 }

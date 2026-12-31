@@ -11,7 +11,7 @@ import type { Problem } from '@/lib/planProblems';
 import { queuePosition } from '@/lib/planSet';
 import { runClock, runSpentUsd } from '@/lib/runReadings';
 import type { CheckRun, PlanCheckRun, PlanRun, RunState, TaskRun, TryRun } from '@/lib/runState';
-import { taskKey } from '@/lib/runState';
+import { countsAsPassed, taskKey } from '@/lib/runState';
 import type { ToolStep } from '@/lib/streamRecord';
 import { buildTaskRows } from '@/lib/taskRows';
 import type { TaskRowModel } from '@/lib/taskRows';
@@ -102,6 +102,11 @@ export interface Card {
   now: NowLine[];
   /** The task rows the card was drawn from, in plan order. */
   rows: TaskRowModel[];
+  /**
+   * Why an interrupted run stopped, in roko's words (`run_completed.reason`, gap-77d076): its roko process died, or
+   * roko serve shut down. Null for any other card, and when roko did not say.
+   */
+  stopped: string | null;
 }
 
 export interface CardInput {
@@ -268,6 +273,28 @@ const hhmm = (ms: number) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
+/**
+ * `card` with its SPENT marked as holding estimates (gap-fc9855): some of the run's calls were on a model roko has no
+ * price for, counted at the rates of `pricedAs` (the run summary's `cost_priced_as`, roko's fallback rate). The number
+ * stays as it is, SPENT's one definition (§4.8): only its note and its label say so.
+ */
+export function withSpendEstimate(card: Card, pricedAs: readonly string[]): Card {
+  if (pricedAs.length === 0) return card;
+  const spent = card.readings.spent;
+  const rates = pricedAs.join(' and ');
+  return {
+    ...card,
+    readings: {
+      ...card.readings,
+      spent: {
+        ...spent,
+        note: spent.note ? `${spent.note} · estimate` : 'estimate',
+        label: `${spent.label}, with estimates: calls on a model with no price, counted at the rates of ${rates}`,
+      },
+    },
+  };
+}
+
 export function buildCard(input: CardInput): Card {
   const { plan, tasks, run, rungs, capUsd, nowMs } = input;
   const live = run.plans[plan.id];
@@ -321,11 +348,13 @@ export function buildCard(input: CardInput): Card {
 
   // ── Readings
   const tone = progressTone(state);
-  const passedPads = rows.filter((r) => ['pass', 'still'].includes(pads.get(r.id)!.state)).length;
+  // TASKS: the tasks whose verdict passed, of all of them, as every surface counts them (bug-d7afee). A task that
+  // finished unchecked, or that its plan file marks done with no run record, did not pass: its pad is still, unlit.
+  const passed = rows.filter((r) => countsAsPassed(r.status)).length;
   const taskPips = rows.map((r) => padSignal(pads.get(r.id)!.state));
   const tasksReading: Reading = {
-    text: `${passedPads}/${rows.length}`,
-    label: `${passedPads} of ${count(rows.length, 'task')} done`,
+    text: `${passed}/${rows.length}`,
+    label: `${passed} of ${count(rows.length, 'task')} done`,
     tone,
     note: '',
     pips: taskPips,
@@ -416,11 +445,13 @@ export function buildCard(input: CardInput): Card {
     edges,
     now,
     rows,
+    stopped: state === 'interrupted' ? run.run.reason?.trim().replace(/\.$/, '') || null : null,
   };
 }
 
 function padSignal(state: PadState): Signal {
-  if (state === 'pass' || state === 'still') return 'pass';
+  if (state === 'pass') return 'pass';
+  if (state === 'still') return 'still';
   if (state === 'fail') return 'fail';
   if (state === 'live') return 'live';
   if (state === 'you') return 'you';

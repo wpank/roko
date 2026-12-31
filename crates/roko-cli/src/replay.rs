@@ -7,6 +7,7 @@
 //! The traversal is separated from I/O so that it can be tested with
 //! in-memory fixtures.
 
+use crate::cli_output::CommandFailure;
 use roko_core::{ContentHash, Signal};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -91,12 +92,11 @@ pub struct ReplayRecord {
 }
 
 /// Structured error from replay traversal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayError {
     pub code: &'static str,
     pub message: String,
     pub hash: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub referenced_by: Option<String>,
 }
 
@@ -131,16 +131,23 @@ impl ReplayError {
             _ => REPLAY_EXIT_ROOT_NOT_FOUND,
         }
     }
+}
 
-    /// Render as a JSON error object.
-    pub fn to_json(&self) -> String {
-        let obj = serde_json::json!({"error": self});
-        serde_json::to_string(&obj).unwrap_or_default()
-    }
-
-    /// Render as a stderr text error.
-    pub fn to_text(&self) -> String {
-        format!("error: {}", self.message)
+/// `roko replay`'s failure, reported as every command's is: a root that is
+/// not there exits 1, ancestry with a missing parent (a corrupt signal log)
+/// exits 2, and the error's code and hashes go into the JSON document.
+impl From<ReplayError> for CommandFailure {
+    fn from(error: ReplayError) -> Self {
+        let details = serde_json::json!({
+            "hash": error.hash,
+            "referenced_by": error.referenced_by,
+        });
+        let failure = if error.exit_code() == REPLAY_EXIT_ROOT_NOT_FOUND {
+            CommandFailure::new(error.message)
+        } else {
+            CommandFailure::system(error.message)
+        };
+        failure.with_code(error.code).with_details(details)
     }
 }
 
@@ -556,51 +563,37 @@ mod tests {
         }
     }
 
+    /// CLI-09: `roko replay` printed a missing root only to the log. The
+    /// error is the command's failure: a missing root exits 1, a missing
+    /// ancestor (corrupt ancestry) exits 2, each with its code and hashes.
     #[test]
-    fn missing_root_json_shape() {
+    fn replay_errors_are_command_failures() {
         let hash = "aaaa".repeat(16);
-        let err = ReplayError::root_not_found(&hash);
-        let json_str = err.to_json();
-        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(parsed["error"]["code"], "replay_root_not_found");
+        let root = CommandFailure::from(ReplayError::root_not_found(&hash));
+        assert_eq!(root.to_string(), format!("replay root not found: {hash}"));
+        assert_eq!(root.exit_code(), crate::exit_codes::EXIT_FAILURE);
         assert_eq!(
-            parsed["error"]["message"],
-            format!("replay root not found: {hash}")
+            root,
+            CommandFailure::new(format!("replay root not found: {hash}"))
+                .with_code("replay_root_not_found")
+                .with_details(serde_json::json!({ "hash": hash, "referenced_by": null }))
         );
-        assert_eq!(parsed["error"]["hash"], hash);
-        assert!(parsed["error"]["referenced_by"].is_null());
-    }
 
-    #[test]
-    fn missing_ancestor_json_shape() {
         let parent = "bbbb".repeat(16);
         let child = "cccc".repeat(16);
-        let err = ReplayError::ancestor_not_found(&parent, &child);
-        let json_str = err.to_json();
-        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(parsed["error"]["code"], "replay_ancestor_not_found");
-        assert_eq!(parsed["error"]["hash"], parent);
-        assert_eq!(parsed["error"]["referenced_by"], child);
-    }
-
-    #[test]
-    fn missing_root_text_shape() {
-        let hash = "aaaa".repeat(16);
-        let err = ReplayError::root_not_found(&hash);
+        let ancestor = CommandFailure::from(ReplayError::ancestor_not_found(&parent, &child));
         assert_eq!(
-            err.to_text(),
-            format!("error: replay root not found: {hash}")
+            ancestor.to_string(),
+            format!("replay ancestor not found: {parent} (referenced by {child})")
         );
-    }
-
-    #[test]
-    fn missing_ancestor_text_shape() {
-        let parent = "bbbb".repeat(16);
-        let child = "cccc".repeat(16);
-        let err = ReplayError::ancestor_not_found(&parent, &child);
+        assert_eq!(ancestor.exit_code(), crate::exit_codes::EXIT_SYSTEM_ERROR);
         assert_eq!(
-            err.to_text(),
-            format!("error: replay ancestor not found: {parent} (referenced by {child})")
+            ancestor,
+            CommandFailure::system(format!(
+                "replay ancestor not found: {parent} (referenced by {child})"
+            ))
+            .with_code("replay_ancestor_not_found")
+            .with_details(serde_json::json!({ "hash": parent, "referenced_by": child }))
         );
     }
 

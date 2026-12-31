@@ -70,27 +70,11 @@ Emotional contagion fires on specific shared events:
 
 ### Application
 
-```rust
-impl DaimonState {
-    pub fn apply_contagion(&mut self, event: ContagionEvent) {
-        let source = event.source_pad;
-
-        // Attenuate: P and A at 30%, D at 0%
-        let p_delta = source.pleasure * 0.3;
-        let a_delta = (source.arousal * 0.3).min(0.3); // cap
-
-        let now = Utc::now();
-        self.state.apply_delta(p_delta, a_delta, 0.0, 0.0, now);
-
-        self.borrowed_affect.push(BorrowedAffect {
-            source: event.source,
-            p_delta,
-            a_delta,
-            applied_at: now,
-        });
-    }
-}
-```
+Nothing applies a contagion event to a `DaimonState`: `apply_contagion` and its
+`ContagionEvent` and `ContagionTrigger` types, which nothing called, were deleted
+(find-29396b). `DaimonState::borrowed_affect`, which it appended to, stays in the
+persisted state with nothing writing it. `contagion()` computes the attenuated PAD
+of a set of peer states; only tests call it.
 
 ---
 

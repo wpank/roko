@@ -31,7 +31,7 @@ pub use edit::cmd_edit;
 pub use migrate::cmd_migrate;
 pub use set::{StoredSecret, cmd_set, set_config_key, set_secret_config_key};
 pub use show::{cmd_path, cmd_show, cmd_show_effective, cmd_show_section};
-pub use validate::{check_config_text, cmd_validate};
+pub use validate::{ConfigValidation, check_config_text, cmd_validate, validate_config};
 pub use wizard::{WizardInputs, run_init_wizard};
 pub use write::{add_detected_providers, append_checked_config, write_checked_config};
 

@@ -459,6 +459,14 @@ falls back to the shared tree (`batch::resolve_worktree_per_task`). With worktre
    (`plan_handback.rs`, find-5bcba7).
 5. The run's summary says how to take the batch. `--promote <branch>` merges the batch into that branch and tags the
    run `roko/run/<run-id>`.
+6. A run that dies mid-way resumes on the batch it had (bug-f6d1a3). Each plan's checkpoint names the run's batch
+   (`roko.batch@1`) before the plan's work starts, and each step its delivery takes is in the checkpoint
+   (`roko.delivery@1`) before the next one starts (`DeliveryJournal` in `delivery.rs`). A run that does not start
+   its plans over (`--fresh`) continues that batch, and continues the delivery at its first unproved step: a check
+   the crash cut short runs again, a checked merge the batch already moved to is not checked again. A run that fails
+   before its close removes the batch branch it made when it left no work there, and never one it continued. The
+   attempt checkouts a later run set aside are removed once nothing touched them for `[resources]
+   worktree_max_age_secs`, clean ones only, each branch kept when it holds work no other branch has.
 
 A plan without `[meta] verify` in a Cargo workspace checks formatting, lints and tests over the crates it affects:
 the crates its tasks write, and every workspace crate that depends on them. That default never runs
@@ -498,11 +506,12 @@ checkpoints `interrupted` through their open commit point (bug-4641e3).
 | `.roko/immune/tool-controls.json` | roko-agent `tool_immune.rs` | Durable per-tool controls |
 | `.roko/signals.jsonl` | roko-fs `FileSubstrate`, opened by roko serve | The kernel signal log. Plan runs do not write it; `roko status` and `roko replay` read it |
 | `.roko/runtime/` | `workspace_lock.rs`, `serve_lifecycle.rs`, `state_hub_ipc.rs` | `roko.lock`, `roko.runner.lock`, `serve.json`, `hub.sock` |
-| `.roko/roko.log` | the binary's tracing (`main.rs`) | Logs. They reach stderr only with `-v`, `ROKO_LOG` or `RUST_LOG` |
+| `.roko/roko.log.<date>` | the binary's tracing (`main.rs`, `file_log.rs`) | Logs, one file a day, opened on the first line logged; the newest 14 are kept. They reach stderr only with `-v`, `ROKO_LOG` or `RUST_LOG` |
 
 `RokoLayout` (`crates/roko-core/src/layout.rs`, re-exported as `roko_fs::layout`) is the catalogue of these paths. Plan state is not kept in `tasks.toml`.
-`roko plan status` and `roko plan list` read the checkpoint, so a failed task reads as failed whatever `tasks.toml`
-says (`overlay_graph_checkpoint_status` in `crates/roko-cli/src/plan.rs`, `plan_status_view.rs`).
+`roko plan status` (its text and its `--json`) and `roko plan list` read the checkpoint, so a failed task reads as
+failed whatever `tasks.toml` says (`overlay_graph_checkpoint_status` in `crates/roko-cli/src/plan.rs`,
+`plan_status_view.rs`).
 
 ### 2.8 Feedback and learning
 
@@ -551,7 +560,7 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
   - affect (`[daimon] enabled`), held by Will under dec-e70592;
   - dreams (offline consolidation), which run only when asked (`roko knowledge dream run`); nothing starts one when a
     plan completes. A dream writes only what its review model distilled, and prompts keep a dream's knowledge out
-    until a run's lesson confirms it (L-dream's default policy, bug-7e0556);
+    until a run's lesson confirms it (L-dream's default policy, bug-7e0556); it saves no playbook (bug-d97983);
   - the conductor's `Nudge` and `ForceAdvance` interventions (gap-ebd656, held).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
@@ -692,8 +701,11 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 **Signals.** A CLI plan run claims SIGINT, SIGTERM and SIGHUP for its lifetime (`install_plan_run_signal_handlers` in
 `plan_runner.rs`; `cli_signals.rs`).
 
-- The first signal cancels the graph and sends SIGTERM to in-flight agents. Running checkpoints are finalized as
-  `interrupted`. Agents that ignored SIGTERM are killed once the graph has ended.
+- The first signal cancels the graph and sends SIGTERM to in-flight agents. From then on no try launches an agent:
+  it checks before it is admitted, once its checkout is ready and before each provider call
+  (`GraphTaskDispatcher::stopped_before_launch`), and an agent that started just as the stop came gets its SIGTERM
+  on the next tick of the drain (`AgentStops` in `plan_runner.rs`, spec-3cb55d). Running checkpoints are finalized
+  as `interrupted`. Agents that ignored SIGTERM are killed once the graph has ended.
 - A second signal, or `FORCED_EXIT_GRACE` after the first, forces the exit from a plain thread, so a wedged async
   runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks the checkpoints the process
   has open `interrupted` through their commit points (bug-4641e3, `mark_open_checkpoints_interrupted` in

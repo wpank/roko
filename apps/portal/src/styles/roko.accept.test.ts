@@ -78,18 +78,6 @@ function isElementSelector(selector: string): boolean {
   return selector.split(',').some((s) => !/[.#]/.test(s.trim()) && !s.trim().startsWith(':root'));
 }
 
-function componentRule(selector: string): Rule | undefined {
-  return rules.find((r) => inLayer(r, 'components') && r.selector.split(',').map((s) => s.trim()).includes(selector));
-}
-
-function declares(rule: Rule | undefined, property: string, value: RegExp): boolean {
-  if (!rule) return false;
-  return rule.body
-    .split(';')
-    .map((d) => d.split(':'))
-    .some(([p, ...v]) => p?.trim() === property && value.test(v.join(':').trim()));
-}
-
 // ── Tailwind colour utilities used by components ────────────────────────────────
 
 const NOT_COLOUR: Record<string, RegExp> = {

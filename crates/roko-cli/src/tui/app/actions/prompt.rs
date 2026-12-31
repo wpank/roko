@@ -92,6 +92,7 @@ impl App {
                     });
                     std::fs::OpenOptions::new()
                         .create(true)
+                        .read(true)
                         .append(true)
                         .open(&signal_path)
                         .inspect_err(|err| {
@@ -103,15 +104,18 @@ impl App {
                         })
                         .ok()
                         .and_then(|mut f| {
-                            roko_core::io::write_jsonl_line(&mut f, &entry.to_string())
-                                .inspect_err(|err| {
-                                    tracing::warn!(
-                                        error = %err,
-                                        path = %signal_path.display(),
-                                        "failed to append confirm signal"
-                                    );
-                                })
-                                .ok()
+                            roko_core::io::append_jsonl_rows(
+                                &mut f,
+                                format!("{entry}\n").as_bytes(),
+                            )
+                            .inspect_err(|err| {
+                                tracing::warn!(
+                                    error = %err,
+                                    path = %signal_path.display(),
+                                    "failed to append confirm signal"
+                                );
+                            })
+                            .ok()
                         });
                     self.notifications
                         .push_back(crate::tui::modals::Notification::info(format!(

@@ -9,7 +9,7 @@ goal = "cybernetic"
 size = "S"
 subsystem = ["roko-serve", "roko-gateway", "roko-agent/model_call_service"]
 created = 2026-09-29
-updated = 2026-09-29
+updated = 2026-12-30
 last_verified = 2026-09-29
 last_verified_rev = "607d9a1fc"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,8 @@ links = { depends_on = ["bug-605a8a"], blocks = [], related = ["bug-605a8a", "bu
 
 [[verify]]
 command = "grep -rqw 'fn a_gateway_call_is_observed_once_on_the_shared_router' crates/roko-serve/src/ && cargo test -p roko-serve --lib a_gateway_call_is_observed_once_on_the_shared_router"
+superseded = "2026-12-30: c99e07aa4 deleted the inference gateway routes, with this test"
+superseded_by = "c99e07aa4"
 
 [closed]
 at = 2026-09-29

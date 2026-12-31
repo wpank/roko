@@ -25,8 +25,6 @@ pub use roko_learn::cfactor::{CFactor, CFactorComponents};
 use roko_learn::efficiency::AgentEfficiencyEvent;
 use roko_learn::episode_logger::Episode;
 use roko_learn::prompt_experiment::ExperimentStore;
-#[cfg(test)]
-use roko_learn::skill_library::Skill;
 
 use super::cursors::{EpisodeCursor, SignalCursor};
 use super::display_utils::truncate as truncate_str;
@@ -65,7 +63,6 @@ pub(super) const EFFICIENCY_FILE: &str = "efficiency.jsonl";
 pub(super) const EXPERIMENTS_FILE: &str = "experiments.json";
 pub(super) const GATE_THRESHOLDS_FILE: &str = "gate-thresholds.json";
 pub(super) const CASCADE_ROUTER_FILE: &str = "cascade-router.json";
-pub(super) const SKILLS_FILE: &str = "skills.json";
 pub(super) const PROVIDER_HEALTH_FILE: &str = "provider-health.json";
 pub(super) const LATENCY_STATS_FILE: &str = "latency-stats.json";
 pub(super) const NEURO_DIR: &str = ".roko/neuro";
@@ -257,20 +254,6 @@ impl DashboardScaffold {
     pub fn render_trends_page_text(&self) -> String {
         self.render_page_text(PageId::Trends)
             .unwrap_or_else(|| String::from("<missing trends page>"))
-    }
-
-    /// Render the provider health page as plain text.
-    #[must_use]
-    pub fn render_provider_health_page_text(&self) -> String {
-        self.render_page_text(PageId::ProviderHealth)
-            .unwrap_or_else(|| String::from("<missing provider health page>"))
-    }
-
-    /// Render the model comparison page as plain text.
-    #[must_use]
-    pub fn render_model_comparison_page_text(&self) -> String {
-        self.render_page_text(PageId::ModelComparison)
-            .unwrap_or_else(|| String::from("<missing model comparison page>"))
     }
 }
 
@@ -891,6 +874,7 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
     {
         let mut title = id.clone();
         let mut task_count = 0usize;
+        let mut task_ids = Vec::new();
         let mut tasks_done = 0usize;
         let mut tasks_failed = 0usize;
         if let Ok(tasks_file) = TasksFile::parse(&plan_dir.dir.join("tasks.toml")) {
@@ -898,6 +882,11 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
                 title = tasks_file.meta.plan.clone();
             }
             task_count = tasks_file.tasks.len();
+            task_ids = tasks_file
+                .tasks
+                .iter()
+                .map(|task| task.id.clone())
+                .collect();
             for task in &tasks_file.tasks {
                 if is_task_done_status(&task.status) {
                     tasks_done += 1;
@@ -911,6 +900,7 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
             id: id.clone(),
             title,
             task_count,
+            task_ids,
             tasks_done,
             tasks_failed,
             completed: false,
@@ -2516,10 +2506,6 @@ mod tests {
         });
         write_json(&learn_dir.join(EXPERIMENTS_FILE), &experiment_store);
 
-        let mut skill = Skill::new("route_fix", "Route a fix", "template");
-        skill.first_seen = Some(Utc::now());
-        write_json(&learn_dir.join(SKILLS_FILE), &vec![skill]);
-
         let provider_health = serde_json::json!({
             "providers": {
                 "anthropic": {
@@ -2549,7 +2535,8 @@ mod tests {
         assert!(rendered.contains("CascadeRouter"));
         assert!(rendered.contains("GateThresholds"));
         assert!(rendered.contains("Experiments"));
-        assert!(rendered.contains("SkillLibrary"));
+        // No store holds skills, so the status names no skill library.
+        assert!(!rendered.contains("SkillLibrary"));
         assert!(rendered.contains("MetaPatterns"));
         assert!(!rendered.contains("PatternMiner"));
         assert!(rendered.contains("ProviderHealth"));
@@ -2864,9 +2851,27 @@ mod tests {
             fs::create_dir_all(&dir).expect("plan dir");
             fs::write(dir.join("tasks.toml"), tasks).expect("tasks.toml");
         }
-        let checkpoint = root.join(".roko/state/graph/plan-a/checkpoint.json");
-        fs::create_dir_all(checkpoint.parent().expect("checkpoint dir")).expect("graph dir");
-        write_json(&checkpoint, &serde_json::json!({"status": "succeeded"}));
+        // plan-a's run passed its one task.
+        let plan = crate::runner::plan_loader::Plan {
+            id: "plan-a".to_string(),
+            dir: root.join("plans/plan-a"),
+            tasks: TasksFile::parse(&root.join("plans/plan-a/tasks.toml")).expect("tasks.toml"),
+        };
+        let mut checkpoint =
+            crate::graph_checkpoint::start_plan_checkpoint(root, &plan).expect("checkpoint");
+        let mut output = vec![
+            roko_core::Signal::builder(roko_core::Kind::AgentOutput)
+                .body(roko_core::Body::text("done"))
+                .build(),
+        ];
+        roko_graph::cells::task_executor::TaskGateVerdict::Passed.stamp(&mut output);
+        checkpoint
+            .take_recorder()
+            .record("plan-a", "T1", 0, output)
+            .expect("record T1");
+        checkpoint
+            .finish_with_status(crate::graph_checkpoint::GraphCheckpointStatus::Succeeded)
+            .expect("finish");
         write_json(
             &root.join(".roko/state/executor.json"),
             &serde_json::json!({

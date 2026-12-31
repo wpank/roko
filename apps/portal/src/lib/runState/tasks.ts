@@ -2,8 +2,9 @@
  * Tasks: each task's status and phase, and its plan's counts of them, which TASKS reads (done of total). A task that
  * starts again after it ended is a retry when its plan's current run saw it end, and a fresh first attempt when it
  * ended in an earlier run (its generation is older); either way its old status leaves the plan's counts first. A
- * blocked task never ran and counted nothing. Outcomes are classified as the server classifies them
- * (`classify_task_outcome` in crates/roko-core/src/dashboard_snapshot.rs).
+ * blocked task never ran and counted nothing, and a cancelled one, which a stop cut off, counts nothing either.
+ * Outcomes are classified as the server classifies them (`classify_task_outcome` in
+ * crates/roko-core/src/dashboard_snapshot.rs).
  */
 
 import {
@@ -39,7 +40,10 @@ const TERMINAL: Set<TaskStatus> = new Set([
  * counts as passed but is shown apart), and any outcome it does not recognise
  * is 'unverified'. The accepted_with_failures, already_satisfied and
  * passed_with_preexisting_failures checks run first: two of them contain
- * "fail". An interrupted task is a failure with its own status.
+ * "fail". An interrupted task is a failure with its own status. A task a stop
+ * cut off (bug-1d09e8) is 'cancelled', neither done nor failed; the cancel
+ * check runs before the failure words, as the server's does.
+ * src/test/wire.test.ts checks this against the server's own table.
  */
 export function classifyOutcome(outcome: string): TaskStatus {
   const lo = outcome.toLowerCase();
@@ -50,13 +54,25 @@ export function classifyOutcome(outcome: string): TaskStatus {
   if (lo.includes('skipped') || lo === 'unknown' || lo === TASK_OUTCOME_BLOCKED) return 'skipped';
   if (lo === 'passed' || lo === 'succeeded' || lo.startsWith('success')) return 'passed';
   if (lo === TASK_OUTCOME_INTERRUPTED) return 'interrupted';
-  if (['fail', 'error', 'cancel', 'halt', 'interrupt'].some((word) => lo.includes(word))) return 'failed';
+  if (lo.includes('cancel')) return 'cancelled';
+  if (['fail', 'error', 'halt', 'interrupt'].some((word) => lo.includes(word))) return 'failed';
   return TASK_OUTCOME_UNVERIFIED;
 }
 
 /** Whether a status counts in its plan's tasksFailed: a failure, an interrupted task included. */
 export function countsAsFailed(status: TaskStatus | null): boolean {
   return status === 'failed' || status === 'interrupted';
+}
+
+/**
+ * Whether a task that ended with `status` counts in TASKS, the run reading beside TIME, SPENT and CHECKS (design
+ * system §4.8): its verdict passed. That is a pass, a pass over failures its run's base already had, or work that was
+ * already there; a task that finished with no check judging it, or went through on a failing check, did not pass.
+ * roko counts it so on every surface (`TaskOutcomeClass::passed` in crates/roko-core/src/dashboard_snapshot.rs,
+ * bug-d7afee).
+ */
+export function countsAsPassed(status: TaskStatus | 'pending' | 'marked_done' | null): boolean {
+  return status === 'passed' || status === 'passed_with_preexisting_failures' || status === 'already_satisfied';
 }
 
 /** `task_started`: a task begins, begins again (a retry or a new run's first attempt), or changes phase. */
@@ -183,9 +199,9 @@ export function taskStarted(state: RunState, event: EventOf<'task_started'>, now
         tasksUnverified = Math.max(0, tasksUnverified - 1);
       } else if (countsAsFailed(existing!.status)) {
         tasksFailed = Math.max(0, tasksFailed - 1);
-      } else {
+      } else if (existing!.status !== 'cancelled') {
         // passed (with or without pre-existing failures), already
-        // satisfied or skipped
+        // satisfied or skipped; a cancelled task counted nothing
         tasksDone = Math.max(0, tasksDone - 1);
       }
     }
@@ -279,10 +295,10 @@ export function taskCompleted(state: RunState, event: EventOf<'task_completed'>,
       tasksUnverified += 1;
     } else if (countsAsFailed(status)) {
       tasksFailed += 1;
-    } else if (event.outcome.toLowerCase() !== TASK_OUTCOME_BLOCKED) {
+    } else if (status !== 'cancelled' && event.outcome.toLowerCase() !== TASK_OUTCOME_BLOCKED) {
       // passed (with or without pre-existing failures), already satisfied
-      // and skipped all count as done; blocked counts as neither done nor
-      // failed
+      // and skipped all count as done; blocked and cancelled count as
+      // neither done nor failed
       tasksDone += 1;
     }
     // A task first seen here can raise the plan's total, as in task_started.

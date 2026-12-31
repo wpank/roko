@@ -179,12 +179,6 @@ impl BayesianConfidenceUpdater {
         self.beta = 1.0;
         self.observations = 0;
     }
-
-    /// Effective sample size (total pseudo-observations).
-    #[must_use]
-    pub fn effective_sample_size(&self) -> f64 {
-        self.alpha + self.beta
-    }
 }
 
 #[cfg(test)]

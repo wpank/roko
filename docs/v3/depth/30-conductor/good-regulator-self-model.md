@@ -33,8 +33,8 @@ Each watcher threshold encodes an expectation about normal behavior:
 | Threshold | Expectation |
 |-----------|------------|
 | `MAX_GHOST_TURNS = 3` | Healthy agent produces meaningful output every turn |
-| `MAX_COMPILE_FAIL_REPEAT = 3` | Healthy agent does not repeat same compile error |
-| `MAX_ITERATION_LOOP = 3` | Healthy task's verify runs do not fail 3 times in a row |
+| `MAX_IDENTICAL_COMPILE_FAILURES = 3` | Healthy agent does not repeat same compile error |
+| `MAX_IMPLEMENTER_ATTEMPTS = 3` | Healthy task's verify runs do not fail 3 times in a row |
 | `MIN_FAILURE_INCREASE = 1` | Healthy agent does not increase test failures |
 | `MAX_PLAN_FAILURES = 2` | Recoverable plan succeeds within 2 attempts |
 
@@ -76,7 +76,7 @@ The self-model's accuracy determines the Conductor's effectiveness.
 
 The model considers healthy behavior to be pathological:
 - `MAX_GHOST_TURNS = 1` would kill agents taking one turn to read context
-- `MAX_COMPILE_FAIL_REPEAT = 1` would flag every compile error, even the first
+- `MAX_IDENTICAL_COMPILE_FAILURES = 1` would flag every compile error, even the first
 
 False positives waste resources -- healthy agents killed unnecessarily.
 
@@ -84,7 +84,7 @@ False positives waste resources -- healthy agents killed unnecessarily.
 
 The model considers pathological behavior to be healthy:
 - `MAX_GHOST_TURNS = 10` would let a stuck agent burn tokens for 10 turns
-- `MAX_ITERATION_LOOP = 10` would stay silent through 9 failed verify runs in a row
+- `MAX_IMPLEMENTER_ATTEMPTS = 10` would stay silent through 9 failed verify runs in a row
 
 False negatives waste resources -- pathological agents run unchecked.
 

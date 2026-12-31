@@ -519,12 +519,12 @@ mod tests {
         assert!(classify_benign_stderr("").is_none());
     }
 
+    /// A line over 180 characters is no source snippet, though a short one
+    /// of the same shape is.
     #[test]
     fn very_long_line_is_not_snippet() {
-        let long = "x".repeat(200);
-        // Should not match source snippet (>180 chars), may or may not match other patterns.
-        let result = classify_benign_stderr(&long);
-        // Just verify it doesn't panic.
-        let _ = result;
+        let key = |line: &str| classify_benign_stderr(line).map(|benign| benign.key);
+        assert_eq!(key("// x"), Some("codex-source-snippet"));
+        assert_eq!(key(&format!("// {}", "x".repeat(200))), None);
     }
 }

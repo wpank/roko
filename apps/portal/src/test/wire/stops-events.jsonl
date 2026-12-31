@@ -1,0 +1,39 @@
+{"plans":[{"conflicts_with":[],"depends_on":[],"plan_id":"greeting","tasks_total":1,"title":"Say hello from the command line","wave":0},{"conflicts_with":[],"depends_on":["greeting"],"plan_id":"farewell","tasks_total":2,"title":"Say goodbye on the way out","wave":1}],"ts_millis":1780000000000,"type":"plan_set_loaded"}
+{"plan_id":"greeting","tasks_total":1,"ts_millis":1780000000250,"type":"plan_started"}
+{"phase":"implement","plan_id":"greeting","task_id":"T1","title":"Write the greeting module","ts_millis":1780000000500,"type":"task_started"}
+{"agent_id":"greeting/T1","attempt":1,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","role":"implementer","task_id":"T1","ts_millis":1780000000750,"type":"agent_spawned"}
+{"attempt":1,"attempt_cost_usd":0.25,"cache_read_tokens":0,"call":1,"cost_usd":0.25,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"greeting","reasoning_tokens":0,"task_id":"T1","ts_millis":1780000001000,"type":"call_cost","wall_ms":900}
+{"agent_id":"greeting/T1","attempt":1,"plan_id":"greeting","task_id":"T1","ts_millis":1780000001250,"type":"agent_completed"}
+{"gate":"verify[0:test]","output_text":"test greets ... ok","passed":true,"plan_id":"greeting","task_id":"T1","ts_millis":1780000001500,"type":"gate_result"}
+{"attempt":1,"metric":"cost_usd","plan_id":"greeting","task_id":"T1","ts_millis":1780000001750,"type":"efficiency_event","value":0.25}
+{"attempt":1,"blame":"","climbed":false,"cost_usd":0.25,"duration_ms":1500,"escalations":0,"exhausted":false,"failures_on_rung":0,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","reason":"","rung":null,"task_id":"T1","ts_millis":1780000002000,"type":"attempt_settled","usage":{"cache_read":null,"in":null,"out":null,"reasoning":null},"verdict":"passed"}
+{"outcome":"passed","plan_id":"greeting","task_id":"T1","ts_millis":1780000002250,"type":"task_completed"}
+{"command":"cargo build --workspace","name":"cargo build","plan_id":"greeting","scope":"workspace","source":"authored","stage":"in_place","step":1,"steps":2,"ts_millis":1780000002500,"type":"plan_check_started"}
+{"elapsed_ms":500,"exit_code":0,"name":"cargo build","passed":true,"plan_id":"greeting","scope":"workspace","stage":"in_place","step":1,"steps":2,"ts_millis":1780000002750,"type":"plan_check_finished"}
+{"plan_id":"greeting","tasks_total":1,"ts_millis":1780000003000,"type":"plan_started"}
+{"command":"cargo test --workspace","name":"cargo test","plan_id":"greeting","scope":"workspace","source":"authored","stage":"in_place","step":2,"steps":2,"ts_millis":1780000003250,"type":"plan_check_started"}
+{"elapsed_ms":500,"exit_code":0,"name":"cargo test","passed":true,"plan_id":"greeting","scope":"workspace","stage":"in_place","step":2,"steps":2,"ts_millis":1780000003500,"type":"plan_check_finished"}
+{"outcome":"succeeded","plan_id":"greeting","success":true,"ts_millis":1780000003750,"type":"plan_completed"}
+{"plan_id":"farewell","tasks_total":2,"ts_millis":1780000004000,"type":"plan_started"}
+{"phase":"implement","plan_id":"farewell","task_id":"F1","title":"Write the farewell module","ts_millis":1780000004250,"type":"task_started"}
+{"agent_id":"farewell/F1","attempt":1,"model":"glm-4.7","plan_id":"farewell","provider":"fake-model","role":"implementer","task_id":"F1","ts_millis":1780000004500,"type":"agent_spawned"}
+{"phase":"implement","plan_id":"farewell","task_id":"F2","title":"Print it on exit","ts_millis":1780000004750,"type":"task_started"}
+{"agent_id":"farewell/F2","attempt":1,"model":"glm-4.7","plan_id":"farewell","provider":"fake-model","role":"implementer","task_id":"F2","ts_millis":1780000005000,"type":"agent_spawned"}
+{"attempt":1,"attempt_cost_usd":0.125,"cache_read_tokens":0,"call":1,"cost_usd":0.125,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"farewell","reasoning_tokens":0,"task_id":"F2","ts_millis":1780000005250,"type":"call_cost","wall_ms":900}
+{"outcome":"cancelled","plan_id":"farewell","task_id":"F1","ts_millis":1780000005500,"type":"task_completed"}
+{"outcome":"cancelled","plan_id":"farewell","task_id":"F2","ts_millis":1780000005750,"type":"task_completed"}
+{"outcome":"cancelled","plan_id":"farewell","success":false,"ts_millis":1780000006000,"type":"plan_completed"}
+{"cleanup_degraded":true,"duration_ms":6250,"outcome":"cancelled","run_id":"8c2d6f1e-3b7a-4e95-a0d4-6f1c2e9b7a35","surviving_agent_ids":["farewell/F2"],"surviving_agent_pids":[48213],"ts_millis":1780000006250,"type":"run_completed"}
+{"plans":[{"conflicts_with":[],"depends_on":[],"plan_id":"parting","tasks_total":3,"title":"Part ways cleanly","wave":0}],"ts_millis":1780000006500,"type":"plan_set_loaded"}
+{"plan_id":"parting","tasks_total":3,"ts_millis":1780000006750,"type":"plan_started"}
+{"phase":"implement","plan_id":"parting","task_id":"P1","title":"Close the open files","ts_millis":1780000007000,"type":"task_started"}
+{"agent_id":"parting/P1","attempt":1,"model":"glm-4.7","plan_id":"parting","provider":"fake-model","role":"implementer","task_id":"P1","ts_millis":1780000007250,"type":"agent_spawned"}
+{"phase":"implement","plan_id":"parting","task_id":"P3","title":"Flush the log","ts_millis":1780000007500,"type":"task_started"}
+{"agent_id":"parting/P3","attempt":1,"model":"glm-4.7","plan_id":"parting","provider":"fake-model","role":"implementer","task_id":"P3","ts_millis":1780000007750,"type":"agent_spawned"}
+{"attempt":1,"attempt_cost_usd":0.125,"cache_read_tokens":0,"call":1,"cost_usd":0.125,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"parting","reasoning_tokens":0,"task_id":"P3","ts_millis":1780000008000,"type":"call_cost","wall_ms":900}
+{"agent_id":"parting/P1","attempt":1,"plan_id":"parting","task_id":"P1","ts_millis":1780000008250,"type":"agent_completed"}
+{"gate":"verify[0:test]","output_text":"test closes ... FAILED","passed":false,"plan_id":"parting","task_id":"P1","ts_millis":1780000008500,"type":"gate_result"}
+{"outcome":"failed","plan_id":"parting","task_id":"P1","ts_millis":1780000008750,"type":"task_completed"}
+{"outcome":"skipped","plan_id":"parting","task_id":"P2","ts_millis":1780000009000,"type":"task_completed"}
+{"blocked_by":"P1","plan_id":"parting","reason":"blocked by failed task 'P1'","task_id":"P2","title":"Remove the lock file","ts_millis":1780000009250,"type":"task_blocked"}
+{"cleanup_degraded":false,"duration_ms":3000,"outcome":"interrupted","reason":"roko stopped while this run was going (machine restart or crash)","run_id":"b41e9a07-5c2f-4d8b-9e63-0a7f5d2c8e14","surviving_agent_ids":[],"surviving_agent_pids":[],"ts_millis":1780000009500,"type":"run_completed"}

@@ -36,9 +36,9 @@ function row(rows: ReturnType<typeof buildPlanRows>, id: string): PlanRowModel {
 }
 
 const SET: WirePlanSetEntry[] = [
-  { plan_id: '01-a', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
-  { plan_id: '02-b', tasks_total: 2, wave: 1, depends_on: ['01-a'], conflicts_with: [] },
-  { plan_id: '03-c', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
+  { plan_id: '01-a', title: '01-a', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
+  { plan_id: '02-b', title: '02-b', tasks_total: 2, wave: 1, depends_on: ['01-a'], conflicts_with: [] },
+  { plan_id: '03-c', title: '03-c', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
 ];
 const DISKS = [disk('01-a'), disk('02-b'), disk('03-c')];
 

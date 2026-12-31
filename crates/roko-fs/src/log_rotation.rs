@@ -1,8 +1,12 @@
 //! Size-based JSONL log rotation for `.roko/` data files.
 //!
 //! When episodes.jsonl, signals.jsonl, efficiency.jsonl, or other JSONL files
-//! exceed a configurable size threshold, they are atomically renamed to a
-//! timestamped archive and a fresh empty live file is created.
+//! reach [`ROTATE_AT_MB`], their appenders atomically rename them to a
+//! timestamped archive and create a fresh empty live file.
+//! The retention table ([`crate::retention`]), which `roko serve` and `roko
+//! cache prune` apply, rotates some logs sooner, through the same locked
+//! [`rotate_if_needed_sync`], and deletes their old archives
+//! ([`expired_generations`]).
 //!
 //! # Archive naming
 //!
@@ -16,6 +20,8 @@
 //! Rotation never splits a JSONL record. The rename-then-recreate sequence
 //! is atomic at the filesystem level: the old file is renamed (preserving
 //! all complete lines), and a new empty file is created at the original path.
+//! It runs under the lock every appender takes ([`lock_jsonl`]), so a record
+//! being appended is finished first, in the generation it started in.
 //!
 //! # Secrets
 //!
@@ -32,9 +38,16 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::layout::RokoLayout;
 use fs2::FileExt;
+
+/// The size, in MiB, at which `.roko/`'s JSONL logs rotate.
+///
+/// It is the `max_mb` their appenders pass to [`append_jsonl_line_sync`],
+/// unless a log has a bound of its own.
+pub const ROTATE_AT_MB: u64 = 100;
 
 /// Result of a single log file rotation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,40 +82,25 @@ pub async fn rotate_if_needed(path: &Path, max_mb: u64) -> std::io::Result<Optio
 /// lock used by rotation.
 ///
 /// `line` may omit its trailing newline; one is added when necessary. The
-/// size check, optional rotation, append, flush, and data sync are one locked
+/// size check, optional rotation, append and data sync are one locked
 /// operation, so a record cannot be stranded in an archived generation by a
-/// concurrent lifecycle rotation. The process's secrets are redacted from the
-/// record first (see the module docs).
+/// concurrent lifecycle rotation. The record and its newline are one write,
+/// after a newline when a crash tore the log's last line
+/// ([`roko_core::io::append_jsonl_rows`]), so the record reads. The
+/// process's secrets are redacted from the record first (see the module
+/// docs).
 pub fn append_jsonl_line_sync(
     path: &Path,
     line: &[u8],
     max_mb: u64,
 ) -> std::io::Result<Option<RotationResult>> {
-    let line = scrub_record(line);
-    let line = line.as_ref();
-    if let Some(parent) = path.parent() {
-        roko_core::roko_dir::create_dir_all(parent)?;
-    }
-
-    let _lock = lock_jsonl(path)?;
-    let rotation = rotate_if_needed_unlocked(path, max_mb)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(line)?;
-    if !line.ends_with(b"\n") {
-        file.write_all(b"\n")?;
-    }
-    file.flush()?;
-    file.sync_data()?;
-    Ok(rotation)
+    append_record(path, line, max_mb, Durability::Synced)
 }
 
 /// Append a non-milestone JSONL record without forcing an immediate disk
 /// synchronization.
 ///
-/// The advisory lock and rotation boundary are identical to
+/// The advisory lock, rotation boundary and write are identical to
 /// [`append_jsonl_line_sync`], so records cannot cross generations. The bytes
 /// are written to the kernel before the file closes, but a sudden power loss
 /// may drop the most recent relaxed records. Use this only for replayable,
@@ -113,8 +111,30 @@ pub fn append_jsonl_line_relaxed_sync(
     line: &[u8],
     max_mb: u64,
 ) -> std::io::Result<Option<RotationResult>> {
-    let line = scrub_record(line);
-    let line = line.as_ref();
+    append_record(path, line, max_mb, Durability::Relaxed)
+}
+
+/// Whether an append waits for its record to reach the disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Durability {
+    /// The record's data is synced before the append returns.
+    Synced,
+    /// The record is handed to the kernel only.
+    Relaxed,
+}
+
+/// The appends above: under the log's lock, rotate when due, then append
+/// `line`, scrubbed, as one whole row in one write.
+fn append_record(
+    path: &Path,
+    line: &[u8],
+    max_mb: u64,
+    durability: Durability,
+) -> std::io::Result<Option<RotationResult>> {
+    let mut row = scrub_record(line).into_owned();
+    if !row.ends_with(b"\n") {
+        row.push(b'\n');
+    }
     if let Some(parent) = path.parent() {
         roko_core::roko_dir::create_dir_all(parent)?;
     }
@@ -123,11 +143,12 @@ pub fn append_jsonl_line_relaxed_sync(
     let rotation = rotate_if_needed_unlocked(path, max_mb)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)?;
-    file.write_all(line)?;
-    if !line.ends_with(b"\n") {
-        file.write_all(b"\n")?;
+    roko_core::io::append_jsonl_rows(&mut file, &row)?;
+    if durability == Durability::Synced {
+        file.sync_data()?;
     }
     Ok(rotation)
 }
@@ -181,40 +202,16 @@ pub fn compact_jsonl_to_latest_sync(path: &Path, max_lines: usize) -> std::io::R
     Ok(removed)
 }
 
-/// Replace the live JSONL file with `contents` and remove its timestamped
-/// archive generations under the canonical lock.
+/// [`rotate_if_needed`], on the calling thread.
 ///
-/// This is used after a reader compacts across all generations: leaving the
-/// prior archives in place would make those records reappear on the next
-/// archive-aware read.
-pub fn replace_jsonl_generations_sync(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        roko_core::roko_dir::create_dir_all(parent)?;
-    }
-    let _lock = lock_jsonl(path)?;
-    let tmp = path.with_extension("jsonl.compacting");
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&tmp)?;
-        file.write_all(contents)?;
-        file.flush()?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)?;
-    for archive in discover_archives_sync(path)? {
-        match std::fs::remove_file(archive) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn rotate_if_needed_sync(path: &Path, max_mb: u64) -> std::io::Result<Option<RotationResult>> {
+/// Under the log's lock, rotate it if it holds `max_mb` MiB or more. Returns
+/// `Ok(None)` when it is smaller or missing.
+///
+/// # Errors
+///
+/// When the lock cannot be taken, or the metadata, rename or file creation
+/// fails.
+pub fn rotate_if_needed_sync(path: &Path, max_mb: u64) -> std::io::Result<Option<RotationResult>> {
     if let Some(parent) = path.parent() {
         roko_core::roko_dir::create_dir_all(parent)?;
     }
@@ -390,6 +387,80 @@ pub fn discover_archives_sync(live_path: &Path) -> std::io::Result<Vec<PathBuf>>
     // Sort by filename — ISO-8601 timestamps sort chronologically.
     archives.sort();
     Ok(archives)
+}
+
+/// One archive generation of a JSONL log, as [`archive_generations_sync`]
+/// lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveGeneration {
+    /// Where it is: `{stem}.{timestamp}.jsonl` beside the live log.
+    pub path: PathBuf,
+    /// When it was last written: just before it was rotated out.
+    pub modified: SystemTime,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+/// `live`'s archive generations that are regular files, oldest written first.
+///
+/// A link or a directory with an archive's name is not one, and a log whose
+/// directory is a link has none: what is listed here may be deleted.
+///
+/// # Errors
+///
+/// When the log's directory cannot be read.
+pub fn archive_generations_sync(live: &Path) -> std::io::Result<Vec<ArchiveGeneration>> {
+    let in_real_directory = live
+        .parent()
+        .and_then(|parent| std::fs::symlink_metadata(parent).ok())
+        .is_some_and(|metadata| metadata.is_dir());
+    if !in_real_directory {
+        return Ok(Vec::new());
+    }
+    let mut generations = Vec::new();
+    for path in discover_archives_sync(live)? {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.is_file() {
+            generations.push(ArchiveGeneration {
+                modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                size: metadata.len(),
+                path,
+            });
+        }
+    }
+    generations
+        .sort_by(|left, right| (left.modified, &left.path).cmp(&(right.modified, &right.path)));
+    Ok(generations)
+}
+
+/// The archive generations a retention of `max_age` lets go at `now`.
+///
+/// `generations` are one log's, oldest written first, as
+/// [`archive_generations_sync`] lists them. Each one last written `max_age` or
+/// longer ago goes, except the newest, which is kept whatever its age so the
+/// records rotated out last stay readable. The retention table
+/// ([`crate::retention`]) deletes these.
+///
+/// An archive is immutable: no appender writes one once its log is rotated,
+/// so deleting it needs no lock.
+#[must_use]
+pub fn expired_generations(
+    generations: &[ArchiveGeneration],
+    max_age: Duration,
+    now: SystemTime,
+) -> &[ArchiveGeneration] {
+    let older = generations
+        .iter()
+        .take_while(|generation| {
+            now.duration_since(generation.modified)
+                .is_ok_and(|age| age >= max_age)
+        })
+        .count();
+    &generations[..older.min(generations.len().saturating_sub(1))]
 }
 
 /// Construct a timestamped archive path from a live JSONL path.
@@ -687,6 +758,33 @@ mod tests {
         crate::run_index::open_run_index_append(&live, "run-1").expect("the run's index opens");
     }
 
+    /// bug-950251: a record appended, durably or relaxed, after a torn last
+    /// line starts a line of its own, so it reads; the torn bytes stay one
+    /// line that readers skip.
+    #[test]
+    fn a_record_appended_after_a_torn_line_reads() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = tmp.path().join("events.jsonl");
+        let crash_tearing = |bytes: &str| {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(bytes.as_bytes()).unwrap();
+        };
+
+        crash_tearing("{\"id\":1}\n{\"id\":2,\"no");
+        append_jsonl_line_sync(&path, br#"{"id":3}"#, 100).unwrap();
+        crash_tearing("{\"id\":4,\"no");
+        append_jsonl_line_relaxed_sync(&path, b"{\"id\":5}\n", 100).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"id\":1}\n{\"id\":2,\"no\n{\"id\":3}\n{\"id\":4,\"no\n{\"id\":5}\n"
+        );
+    }
+
     #[tokio::test]
     async fn rapid_rotations_never_overwrite_an_archive_generation() -> std::io::Result<()> {
         let tmp = TempDir::new().expect("tempdir");
@@ -741,18 +839,49 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn replace_generations_removes_archives_after_consolidation() {
+    /// A retention lets go of the archives last written at least its age ago,
+    /// never the newest, and lists only regular files: a link or a directory
+    /// named like an archive is never deleted.
+    #[cfg(unix)]
+    #[test]
+    fn expired_generations_are_the_old_archives_but_the_newest() {
         let tmp = TempDir::new().expect("tempdir");
         let live = tmp.path().join("episodes.jsonl");
-        let archive = tmp.path().join("episodes.20260101T000000Z.jsonl");
         std::fs::write(&live, "live\n").unwrap();
-        std::fs::write(&archive, "old\n").unwrap();
+        let now = SystemTime::now();
+        let days_ago = |days: u64| now - Duration::from_hours(24 * days);
+        let archive = |stamp: &str, written: SystemTime| {
+            let path = tmp.path().join(format!("episodes.{stamp}.jsonl"));
+            std::fs::write(&path, "{}\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+            path
+        };
+        let oldest = archive("20260101T000000Z", days_ago(30));
+        let old = archive("20260201T000000Z", days_ago(20));
+        let recent = archive("20260301T000000Z", days_ago(1));
+        std::os::unix::fs::symlink(&oldest, tmp.path().join("episodes.20250101T000000Z.jsonl"))
+            .unwrap();
+        std::fs::create_dir(tmp.path().join("episodes.20250201T000000Z.jsonl")).unwrap();
 
-        replace_jsonl_generations_sync(&live, b"consolidated\n").unwrap();
+        let generations = archive_generations_sync(&live).unwrap();
+        let listed: Vec<&Path> = generations.iter().map(|g| g.path.as_path()).collect();
+        assert_eq!(listed, [&oldest, &old, &recent]);
 
-        assert_eq!(std::fs::read_to_string(&live).unwrap(), "consolidated\n");
-        assert!(discover_archives(&live).await.unwrap().is_empty());
+        let week = Duration::from_hours(24 * 7);
+        let expired: Vec<&Path> = expired_generations(&generations, week, now)
+            .iter()
+            .map(|generation| generation.path.as_path())
+            .collect();
+        assert_eq!(expired, [&oldest, &old]);
+        // The newest is kept however old it is.
+        let all_old = &generations[..2];
+        assert_eq!(expired_generations(all_old, week, now).len(), 1);
+        assert!(expired_generations(&[], week, now).is_empty());
     }
 
     #[test]

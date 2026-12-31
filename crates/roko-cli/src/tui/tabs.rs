@@ -122,40 +122,6 @@ impl Tab {
         }
     }
 
-    /// Short label with function key hint, e.g. "F1 Dashboard".
-    #[must_use]
-    pub const fn label_with_key(self) -> &'static str {
-        match self {
-            Self::Dashboard => "F1 Dashboard",
-            Self::Plans => "F2 Plans",
-            Self::Agents => "F3 Agents",
-            Self::Git => "F4 Git",
-            Self::Logs => "F5 Logs",
-            Self::Config => "F6 Config",
-            Self::Inspect => "F7 Inspect",
-            Self::Marketplace => "F8 Marketplace",
-            Self::Learning => "F9 Learning",
-            Self::Providers => "F10 Providers",
-        }
-    }
-
-    /// Short key used in snapshot filenames, e.g. `"f01"`.
-    #[must_use]
-    pub const fn snapshot_key(self) -> &'static str {
-        match self {
-            Self::Dashboard => "f01",
-            Self::Plans => "f02",
-            Self::Agents => "f03",
-            Self::Git => "f04",
-            Self::Logs => "f05",
-            Self::Config => "f06",
-            Self::Inspect => "f07",
-            Self::Marketplace => "f08",
-            Self::Learning => "f09",
-            Self::Providers => "f10",
-        }
-    }
-
     /// Zero-based index in the tab bar.
     #[must_use]
     pub const fn index(self) -> usize {

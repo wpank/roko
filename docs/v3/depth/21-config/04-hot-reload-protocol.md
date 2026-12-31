@@ -117,25 +117,13 @@ ConfigSection::Gates => {
 
 ---
 
-## 4. try_reload: The Safe Reload Path
+## 4. The Safe Reload Path
 
-`try_reload()` is the primary reload entry point. It loads through the complete
-unified pipeline and only mutates `current` on success:
-
-```rust
-pub fn try_reload(
-    current: &mut RokoConfig,
-    workdir: &Path,
-) -> Result<HotReloadResult, String> {
-    let new_config = load_config_unified(workdir).map_err(|e| e.to_string())?;
-    let changes = config_diff(current, &new_config);
-    Ok(apply_hot_reload(current, &new_config, &changes))
-}
-```
-
-If the new config fails invariant validation (e.g., `max_turn_usd >
-max_plan_usd`), `load_config_unified` returns an error and `current` is
-left unchanged.
+A reload loads the new config through the complete unified pipeline
+(`load_config_unified`) before it changes anything. If the new config fails
+invariant validation (e.g., `max_turn_usd > max_plan_usd`), the load returns
+an error and the running config is left unchanged; otherwise `config_diff` and
+`apply_hot_reload` swap in the hot-reloadable sections.
 
 ---
 
@@ -144,8 +132,10 @@ left unchanged.
 `roko serve` reloads on `POST /api/config/reload` (`reload_config_from_disk` in
 `crates/roko-serve/src/routes/config.rs`): it loads `roko.toml` through the unified
 pipeline, diffs it against the running config (`config_diff`), swaps in the
-hot-reloadable sections (`apply_hot_reload`) and journals the change. `roko-core`
-watches no file; it does not depend on `notify`.
+hot-reloadable sections (`apply_hot_reload`) and journals the change. An editor
+session (`roko acp`) watches its config files and reads the config through
+`ConfigCache` (`crates/roko-core/src/config/cache.rs`), which reloads the whole
+config when `roko.toml` or the global config changes.
 
 ---
 

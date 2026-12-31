@@ -1,95 +1,14 @@
-//! Position-aware attention helpers for prompt placement.
+//! Position-aware prompt placement.
+//!
+//! Models attend to the start and the end of their context more than to the
+//! middle ("lost in the middle", Liu et al. 2023). [`dynamic_placement`]
+//! moves the sections that matter most to the task toward those edges.
+//! roko-cli's prompt assembly runs it over a plan task's sections before
+//! composing them.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
-
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use crate::{Placement, PromptSection, SectionPriority};
-
-/// Attention multiplier based on position within a context window.
-///
-/// This is the scaffold-level model described in the composition docs for
-/// approximating the U-shaped "lost in the middle" curve.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PositionAttentionModel {
-    /// Primacy contribution at the beginning of the prompt.
-    pub primacy_weight: f64,
-    /// Decay applied to the primacy contribution as position increases.
-    pub primacy_decay: f64,
-    /// Recency contribution near the end of the prompt.
-    pub recency_weight: f64,
-    /// Decay applied to the recency contribution as position approaches zero.
-    pub recency_decay: f64,
-    /// Baseline attention that remains across the full prompt.
-    pub baseline: f64,
-}
-
-impl Default for PositionAttentionModel {
-    fn default() -> Self {
-        Self {
-            primacy_weight: 0.35,
-            primacy_decay: 3.0,
-            recency_weight: 0.30,
-            recency_decay: 3.0,
-            baseline: 0.35,
-        }
-    }
-}
-
-impl PositionAttentionModel {
-    /// Compute the attention multiplier for a normalized position in `[0.0, 1.0]`.
-    #[must_use]
-    pub fn attention_at(&self, normalized_pos: f64) -> f64 {
-        let pos = normalized_pos.clamp(0.0, 1.0);
-        let primacy = self.primacy_weight * (-self.primacy_decay * pos).exp();
-        let recency = self.recency_weight * (-self.recency_decay * (1.0 - pos)).exp();
-        (primacy + recency + self.baseline).clamp(0.0, 1.0)
-    }
-
-    /// Apply the attention multiplier to a base score.
-    #[must_use]
-    pub fn effective_score(&self, base_score: f64, normalized_pos: f64) -> f64 {
-        base_score * self.attention_at(normalized_pos)
-    }
-}
-
-/// Per-model fitted attention curves derived from prompt-placement experiments.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ModelAttentionCurves {
-    /// Model id to fitted curve mapping.
-    pub curves: HashMap<String, PositionAttentionModel>,
-    /// Fallback curve used when a model-specific fit is unavailable.
-    pub default_curve: PositionAttentionModel,
-}
-
-impl ModelAttentionCurves {
-    /// Return the curve for one model, or the default curve when unknown.
-    #[must_use]
-    pub fn for_model(&self, model_id: &str) -> &PositionAttentionModel {
-        self.curves.get(model_id).unwrap_or(&self.default_curve)
-    }
-
-    /// Persist the fitted curve set as JSON.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the curve set cannot be serialized or written.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, json)
-    }
-}
-
-/// Adjust a score for the prompt placement zone it will occupy.
-#[must_use]
-pub const fn placement_adjusted_score(base_score: f64, placement: Placement) -> f64 {
-    match placement {
-        Placement::Start => base_score,
-        Placement::End => base_score * 0.95,
-        Placement::Middle => base_score * 0.70,
-    }
-}
 
 /// Reassign non-critical sections toward higher-attention prompt edges.
 ///
@@ -146,30 +65,6 @@ fn tokenize(text: &str) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn position_attention_model_has_u_shape() {
-        let model = PositionAttentionModel::default();
-        let start = model.attention_at(0.0);
-        let mid = model.attention_at(0.5);
-        let end = model.attention_at(1.0);
-
-        assert!(start > mid);
-        assert!(end > mid);
-    }
-
-    #[test]
-    fn placement_adjustment_matches_expected_order() {
-        let base = 1.0;
-        assert!(
-            placement_adjusted_score(base, Placement::Start)
-                >= placement_adjusted_score(base, Placement::End)
-        );
-        assert!(
-            placement_adjusted_score(base, Placement::End)
-                > placement_adjusted_score(base, Placement::Middle)
-        );
-    }
 
     #[test]
     fn dynamic_placement_preserves_critical_sections() {

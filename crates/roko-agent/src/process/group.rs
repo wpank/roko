@@ -227,29 +227,47 @@ pub fn kill_process_group(_child: &Child, _signal: i32) -> Vec<u32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn collect_descendants_no_children() {
-        // PID 1 (init/launchd) might have children, but an invalid PID should not.
-        let desc = collect_descendants(u32::MAX - 1);
-        // We cannot assert it is empty on all systems, but it should not panic.
-        let _ = desc;
-    }
-
-    #[test]
-    fn set_process_group_does_not_panic() {
-        let mut cmd = Command::new("echo");
-        set_process_group(&mut cmd);
-    }
-
+    /// A process with no children, and a PID no process holds, have no
+    /// descendants.
     #[cfg(unix)]
-    #[test]
-    fn kill_process_group_with_no_child_pid() {
-        // A child that was already waited on has id() == None.
-        // We simulate via a fresh command that we never spawn.
-        // Just verify the function handles None gracefully.
-        let cmd = Command::new("true");
-        // We cannot get a Child without spawning, so we test the early-return path
-        // indirectly through kill_tree tests.
-        let _ = cmd;
+    #[tokio::test]
+    async fn collect_descendants_no_children() {
+        assert!(collect_descendants(u32::MAX - 1).is_empty());
+        let mut childless = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleep");
+        let pid = childless.id().expect("a running child has a pid");
+        assert_eq!(collect_descendants(pid), Vec::<u32>::new());
+        childless.kill().await.expect("kill sleep");
+    }
+
+    /// A child spawned after [`set_process_group`] leads a process group of
+    /// its own, which a negative-PID signal reaches whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(unsafe_code)]
+    async fn set_process_group_makes_the_child_a_group_leader() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").kill_on_drop(true);
+        set_process_group(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sleep");
+        let pid = child.id().expect("a running child has a pid") as i32;
+        // SAFETY: getpgid reads the process group of a child this test owns.
+        let group = unsafe { libc::getpgid(pid) };
+        assert_eq!(group, pid, "the child leads its own process group");
+        child.kill().await.expect("kill sleep");
+    }
+
+    /// A child that was already waited on has no PID, and signalling its
+    /// group signals nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_process_group_with_no_child_pid() {
+        let mut child = Command::new("true").spawn().expect("spawn true");
+        child.wait().await.expect("wait for true");
+        assert_eq!(child.id(), None);
+        assert_eq!(kill_process_group(&child, libc::SIGKILL), Vec::<u32>::new());
     }
 }

@@ -2127,8 +2127,8 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
     checks.push(legacy_check);
 
     // -- 3. Orphan files ------------------------------------------------------
-    // Files no code writes or reads any more (backlog 2128). Roko never
-    // deletes them.
+    // Files no code writes or reads any more (backlog 2128). Retention deletes
+    // the ones listed here for a release (`roko_fs::retention::ORPHAN_FILES`).
     let orphans = orphan_state_files(&layout);
     let orphan_check = if orphans.is_empty() {
         DoctorCheck {
@@ -2141,11 +2141,27 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
             fix: None,
         }
     } else {
-        let total_bytes: u64 = orphans.iter().map(|(_, bytes)| bytes).sum();
+        let total_bytes: u64 = orphans.iter().map(|(_, bytes, _)| bytes).sum();
         let listed: Vec<String> = orphans
             .iter()
-            .map(|(name, bytes)| format!("{name} ({})", size_label(*bytes)))
+            .map(|(name, bytes, _)| format!("{name} ({})", size_label(*bytes)))
             .collect();
+        let kept: Vec<&str> = orphans
+            .iter()
+            .filter(|(_, _, deleted)| !deleted)
+            .map(|(name, _, _)| name.as_str())
+            .collect();
+        let fix = if kept.is_empty() {
+            "retention deletes them: roko serve's on its own, or `roko cache prune --apply`"
+                .to_string()
+        } else {
+            format!(
+                "retention deletes them (roko serve's on its own, or `roko cache prune --apply`) \
+                 except {}, which it keeps until a later release: delete those by hand if you \
+                 do not need them",
+                kept.join(", ")
+            )
+        };
         DoctorCheck {
             id: "state_orphan_files".to_string(),
             status: DoctorStatus::Warn,
@@ -2157,9 +2173,7 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
             detail: Some(listed.join(", ")),
             path: Some(layout.root().display().to_string()),
             url: None,
-            fix: Some(
-                "delete them by hand if you do not need them; roko never deletes them".to_string(),
-            ),
+            fix: Some(fix),
         }
     };
     checks.push(orphan_check);
@@ -2167,52 +2181,23 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
     checks
 }
 
-/// Files under `.roko/` that no code writes or reads any more, relative to
-/// `.roko/`, each with its size in bytes (backlog 2128): Runner-v2's run
-/// ledger and gate verdict log, the tool metrics and Lens samples nothing
-/// read (backlog 2123, 2124), and files no code names. The per-run taint
-/// graphs under `custody/` count as one entry.
-fn orphan_state_files(layout: &RokoLayout) -> Vec<(String, u64)> {
-    const ORPHANS: &[&str] = &[
-        "state/run-ledger.jsonl",
-        "gate-verdicts.jsonl",
-        "learn/compounding.jsonl",
-        "metrics/tool_metrics.jsonl",
-        "metrics/telemetry-observations.jsonl",
-        "metrics/prometheus.txt",
-        "metrics/registry_snapshot.json",
-    ];
-    let root = layout.root();
-    let mut orphans: Vec<(String, u64)> = ORPHANS
-        .iter()
-        .filter_map(|name| {
-            let metadata = std::fs::metadata(root.join(name)).ok()?;
-            metadata
-                .is_file()
-                .then(|| ((*name).to_string(), metadata.len()))
-        })
-        .collect();
-    let taint_graphs: Vec<u64> = std::fs::read_dir(root.join("custody"))
+/// Files under `.roko/` that no code writes or reads any more
+/// ([`roko_fs::retention::ORPHAN_FILES`]), relative to `.roko/`, each with
+/// its size in bytes and whether retention deletes it. The files a pattern
+/// matches, such as the per-run taint graphs under `custody/`, count as one
+/// entry.
+fn orphan_state_files(layout: &RokoLayout) -> Vec<(String, u64, bool)> {
+    roko_fs::retention::orphan_files(layout.root())
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("taint-graph-run-") && name.ends_with(".json")
+        .map(|orphan| {
+            let name = if orphan.path.contains('*') {
+                format!("{}, {} files", orphan.path, orphan.files)
+            } else {
+                orphan.path.to_string()
+            };
+            (name, orphan.bytes, orphan.deleted)
         })
-        .filter_map(|entry| entry.metadata().ok().map(|metadata| metadata.len()))
-        .collect();
-    if !taint_graphs.is_empty() {
-        orphans.push((
-            format!(
-                "custody/taint-graph-run-*.json, {} files",
-                taint_graphs.len()
-            ),
-            taint_graphs.iter().sum(),
-        ));
-    }
-    orphans
+        .collect()
 }
 
 /// `bytes` in KB, or in MB from 1 MB up.
@@ -2571,7 +2556,7 @@ pub struct DiskHealthReport {
     /// Directories found under `.roko/worktrees/` that look orphaned
     /// (i.e. not tracked by any running plan).
     pub orphaned_worktree_dirs: Vec<String>,
-    /// Live JSONL files at or above `ResourcesConfig.log_rotation_max_mb`.
+    /// Live JSONL files at or above [`Self::log_rotation_max_mb`].
     pub large_jsonl_files: Vec<String>,
     /// Stale target directories selected by the configured age policy.
     pub stale_target_dirs: Vec<DiskTargetFinding>,
@@ -2583,7 +2568,8 @@ pub struct DiskHealthReport {
     pub worktree_count: usize,
     /// Aggregate size of checkout directories under `.roko/worktrees/` in MB.
     pub worktree_total_mb: u64,
-    /// Effective configured JSONL rotation threshold in MB.
+    /// The size in MB at which JSONL logs rotate
+    /// (`roko_fs::log_rotation::ROTATE_AT_MB`).
     pub log_rotation_max_mb: u64,
 }
 
@@ -2759,7 +2745,7 @@ async fn check_disk_health(
         .collect::<Vec<_>>();
 
     let layout = RokoLayout::for_project(workdir);
-    let large_threshold = resources.log_rotation_max_mb.saturating_mul(1024 * 1024);
+    let large_threshold = roko_fs::log_rotation::ROTATE_AT_MB.saturating_mul(1024 * 1024);
     let large_jsonl = roko_fs::log_rotation::rotatable_jsonl_paths(&layout)
         .into_iter()
         .filter(|path| {
@@ -2800,7 +2786,7 @@ async fn check_disk_health(
         roko_dir_mb,
         worktree_count: checkout_dirs.len(),
         worktree_total_mb,
-        log_rotation_max_mb: resources.log_rotation_max_mb,
+        log_rotation_max_mb: roko_fs::log_rotation::ROTATE_AT_MB,
     };
 
     // Determine overall status.
@@ -2835,7 +2821,7 @@ async fn check_disk_health(
             "{} JSONL file{} at/over {} MB",
             large_jsonl.len(),
             if large_jsonl.len() == 1 { "" } else { "s" },
-            resources.log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB,
         ));
     }
     if !stale_targets.is_empty() {
@@ -4121,7 +4107,13 @@ mod tests {
         let layout = RokoLayout::for_project(temp.path());
         layout.ensure_dirs().await.unwrap();
         let learning_log = layout.learn_dir().join("provider-outcomes.jsonl");
-        tokio::fs::write(&learning_log, "{}\n").await.unwrap();
+        // A sparse file the size at which logs rotate costs no disk.
+        std::fs::File::create(&learning_log)
+            .unwrap()
+            .set_len(roko_fs::log_rotation::ROTATE_AT_MB * 1024 * 1024)
+            .unwrap();
+        let small_log = layout.learn_dir().join("run-metrics.jsonl");
+        tokio::fs::write(&small_log, "{}\n").await.unwrap();
         let target = temp.path().join(".roko/worktrees/plan-a/target");
         tokio::fs::create_dir_all(&target).await.unwrap();
         tokio::fs::write(target.join("artifact"), b"data")
@@ -4130,18 +4122,19 @@ mod tests {
         let canonical_target = std::fs::canonicalize(&target).unwrap();
 
         let resources = roko_core::config::ResourcesConfig {
-            log_rotation_max_mb: 0,
             target_max_age_days: 0,
             ..Default::default()
         };
         let (check, report) = check_disk_health(temp.path(), &resources).await;
 
         assert_eq!(check.status, DoctorStatus::Warn);
-        assert_eq!(report.log_rotation_max_mb, 0);
-        assert!(
-            report
-                .large_jsonl_files
-                .contains(&learning_log.display().to_string())
+        assert_eq!(
+            report.log_rotation_max_mb,
+            roko_fs::log_rotation::ROTATE_AT_MB
+        );
+        assert_eq!(
+            report.large_jsonl_files,
+            [learning_log.display().to_string()]
         );
         assert_eq!(report.worktree_count, 1);
         assert!(
@@ -4692,7 +4685,8 @@ mod tests {
     }
 
     /// backlog 2128: the doctor lists the state files no code writes or reads
-    /// any more, with their sizes, as a warning, and deletes none of them.
+    /// any more, with their sizes, as a warning, and deletes none of them;
+    /// its hint names the ones retention keeps for now (gap-e35f2b).
     #[tokio::test]
     async fn state_layout_audit_lists_orphan_files() {
         let temp = tempdir().unwrap();
@@ -4707,6 +4701,7 @@ mod tests {
         };
         let ledger = write("state/run-ledger.jsonl", 2 * 1024 * 1024);
         let verdicts = write("gate-verdicts.jsonl", 100);
+        write("roko.old", 3 * 1024);
         write("custody/taint-graph-run-1.json", 1024);
         write("custody/taint-graph-run-2.json", 1024);
         write("custody/other.json", 1024);
@@ -4719,7 +4714,7 @@ mod tests {
 
         assert_eq!(orphan_check.status, DoctorStatus::Warn);
         assert!(
-            orphan_check.message.starts_with("3 orphan state file(s)"),
+            orphan_check.message.starts_with("4 orphan state file(s)"),
             "{}",
             orphan_check.message
         );
@@ -4727,14 +4722,20 @@ mod tests {
         for listed in [
             "state/run-ledger.jsonl (2.0 MB)",
             "gate-verdicts.jsonl (1 KB)",
+            "roko.old (3 KB)",
             "custody/taint-graph-run-*.json, 2 files (2 KB)",
         ] {
             assert!(detail.contains(listed), "{listed}: {detail}");
         }
         assert!(!detail.contains("other.json"), "{detail}");
+        let fix = orphan_check.fix.as_deref().unwrap_or_default();
+        assert!(
+            fix.contains("roko cache prune --apply") && fix.contains("except roko.old,"),
+            "{fix}"
+        );
         assert!(
             ledger.exists() && verdicts.exists(),
-            "roko deletes no orphan"
+            "the doctor deletes no orphan"
         );
     }
 

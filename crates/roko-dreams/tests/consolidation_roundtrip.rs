@@ -11,7 +11,6 @@ use async_trait::async_trait;
 use roko_core::{Body, Context as RokoContext, Kind, Signal};
 use roko_dreams::cycle::{AgentDispatcher, DreamCycle};
 use roko_learn::episode_logger::{Episode, EpisodeLogger};
-use roko_learn::playbook::PlaybookStore;
 use roko_neuro::KnowledgeStore;
 
 /// Fake dispatcher that returns a fixed review string without calling a model.
@@ -39,11 +38,9 @@ async fn dream_cycle_produces_report_from_episodes() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let episodes_path = tmp.path().join("episodes.jsonl");
     let knowledge_path = tmp.path().join("knowledge.jsonl");
-    let playbooks_path = tmp.path().join("playbooks");
 
     let logger = Arc::new(EpisodeLogger::new(&episodes_path));
     let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-    let playbook_store = Arc::new(PlaybookStore::new(&playbooks_path));
     let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(FakeDispatcher);
 
     // Write several episodes so the cycle has data to process.
@@ -55,7 +52,6 @@ async fn dream_cycle_produces_report_from_episodes() {
     let mut cycle = DreamCycle::new(
         Arc::clone(&logger),
         Arc::clone(&knowledge_store),
-        Arc::clone(&playbook_store),
         dispatcher,
     );
 
@@ -74,14 +70,12 @@ async fn dream_cycle_with_empty_episodes_produces_zero_report() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let episodes_path = tmp.path().join("episodes.jsonl");
     let knowledge_path = tmp.path().join("knowledge.jsonl");
-    let playbooks_path = tmp.path().join("playbooks");
 
     let logger = Arc::new(EpisodeLogger::new(&episodes_path));
     let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-    let playbook_store = Arc::new(PlaybookStore::new(&playbooks_path));
     let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(FakeDispatcher);
 
-    let mut cycle = DreamCycle::new(logger, knowledge_store, playbook_store, dispatcher);
+    let mut cycle = DreamCycle::new(logger, knowledge_store, dispatcher);
 
     let report = cycle.run().await.expect("empty cycle should succeed");
 

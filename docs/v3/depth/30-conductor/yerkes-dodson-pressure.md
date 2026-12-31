@@ -777,9 +777,9 @@ production experience (the 21-failure catalog) and represent good defaults:
 
 - `MAX_GHOST_TURNS = 3`: Too low (1-2) catches legitimate warm-up. Too high (5+)
   wastes tokens on genuinely stuck agents.
-- `MAX_COMPILE_FAIL_REPEAT = 3`: Derived from production observation that agents
+- `MAX_IDENTICAL_COMPILE_FAILURES = 3`: Derived from production observation that agents
   rarely recover after 3 consecutive compile failures on the same error pattern.
-- `MAX_ITERATION_LOOP = 3`: Failed verify runs in a row before `iteration-loop`
+- `MAX_IMPLEMENTER_ATTEMPTS = 3`: Failed verify runs in a row before `iteration-loop`
   calls the task looping. It is no retry limit: on a Graph run it advises, and the
   task's `max_retries` bounds its retries.
 

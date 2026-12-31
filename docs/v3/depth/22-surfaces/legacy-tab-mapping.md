@@ -58,7 +58,6 @@ Each tab has:
 - `fkey()`: the `KeyCode` that activates it
 - `from_key()`: reverse lookup from key to tab
 - `label()`: human-readable name (e.g., "Dashboard")
-- `label_with_key()`: name with key hint (e.g., "F1 Dashboard")
 - `v2_surfaces()`: the compatibility mapping
 
 ---

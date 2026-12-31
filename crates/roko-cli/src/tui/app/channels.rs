@@ -78,7 +78,6 @@ impl App {
                 sys.disk_write_bytes_sec = snap.sys.disk_write_bytes_sec;
                 sys.disk_free_bytes = snap.sys.disk_free_bytes;
                 sys.disk_total_bytes = snap.sys.disk_total_bytes;
-                self.merge_process_metrics(snap.process_metrics);
                 self.render_dirty.insert(RenderDirty::METRICS);
             }
         }
@@ -513,45 +512,5 @@ impl App {
     pub(super) fn apply_state_hub_agent_topology(&self, topology: roko_core::AgentTopology) {
         self.state_hub
             .update_snapshot(|snapshot| snapshot.agent_topology = topology);
-    }
-
-    pub(super) fn merge_process_metrics(&mut self, samples: Vec<ProcessMetricSample>) {
-        const PROCESS_HISTORY_LIMIT: usize = 60;
-
-        let mut existing = std::mem::take(&mut self.tui_state.process_metrics);
-        let mut merged = Vec::with_capacity(samples.len());
-
-        for sample in samples {
-            let mut metric =
-                if let Some(index) = existing.iter().position(|entry| entry.pid == sample.pid) {
-                    existing.swap_remove(index)
-                } else {
-                    super::super::state::ProcessMetrics {
-                        pid: sample.pid,
-                        role: sample.role.clone(),
-                        ..Default::default()
-                    }
-                };
-
-            metric.pid = sample.pid;
-            metric.role = sample.role;
-            metric.cpu_pct = sample.cpu_pct;
-            metric.mem_bytes = sample.mem_bytes;
-            metric.state = sample.state;
-            metric.uptime_secs = sample.uptime_secs;
-            push_bounded_history(
-                &mut metric.cpu_history,
-                sample.cpu_pct,
-                PROCESS_HISTORY_LIMIT,
-            );
-            push_bounded_history(
-                &mut metric.mem_history,
-                sample.mem_bytes,
-                PROCESS_HISTORY_LIMIT,
-            );
-            merged.push(metric);
-        }
-
-        self.tui_state.process_metrics = merged;
     }
 }

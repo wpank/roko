@@ -337,6 +337,7 @@ fn loosened_association(
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,
@@ -403,6 +404,7 @@ fn interrupt_to_insight(
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,
@@ -462,6 +464,7 @@ fn dali_insight(episode: &Episode, created_at: DateTime<Utc>) -> KnowledgeEntry 
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,
@@ -572,6 +575,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -612,6 +616,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -652,6 +657,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,
@@ -692,6 +698,7 @@ mod tests {
                 confirmation_count: 0,
 
                 distinct_contexts: Vec::new(),
+                distinct_context_count: 0,
 
                 deprecated: false,
                 balance: 1.0,

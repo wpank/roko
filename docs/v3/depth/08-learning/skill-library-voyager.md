@@ -5,9 +5,12 @@
 
 **Parent:** [08-LEARNING](../../08-LEARNING.md)
 
-**Source:** `crates/roko-learn/src/skill_library.rs`
+**Source:** none; the page is target design.
 
-**Persistence:** `.roko/learn/skills.json`
+> `SkillLibrary`, the store this page describes, had no production caller and
+> was deleted on 2026-12-30 (find-2630b0). The `Skill` type, `evolve_skills` and
+> the system prompt's skills section, which no dispatch path ever handed a skill,
+> were deleted the same day (find-f00e2a).
 
 **Academic basis:** Wang, G., Xie, Y., Jiang, Y., Mandlekar, A., Xiao, C.,
 Zhu, Y., Fan, L., & Anandkumar, A. (2023). *Voyager: An Open-Ended Embodied
@@ -146,7 +149,6 @@ Task spec (files, category, tags)
     |
     v
 SkillLibrary::search_by_tag(tags)
-SkillLibrary::search_by_files(files)
     |
     v
 Filter: success_rate >= 0.5, usage_count >= 2

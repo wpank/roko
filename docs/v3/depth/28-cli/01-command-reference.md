@@ -211,10 +211,11 @@ roko completions <shell>               Shell completion scripts
 
 | Code | Constant | Meaning |
 |---|---|---|
-| 0 | `EXIT_SUCCESS` | Success |
-| 1 | `EXIT_FAILURE` | General failure |
-| 2 | `EXIT_AGENT_FAILURE` | Agent dispatch failure |
-| 3 | `EXIT_SYSTEM_ERROR` | System-level error |
+| 0 | `EXIT_SUCCESS` | The command did what it was asked, or a view showed what there is |
+| 1 | `EXIT_FAILURE` | The answer is a failure: a run or check failed, what was asked about is not there, or the request was refused |
+| 2 | `EXIT_SYSTEM_ERROR` | Something outside the request stopped the command: I/O, config, infrastructure |
+
+The contract, with the `--json` error document, is in [28-CLI.md](../../28-CLI.md#exit-codes).
 
 ## Source
 

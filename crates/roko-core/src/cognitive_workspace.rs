@@ -93,13 +93,6 @@ impl CognitiveWorkspace {
         }
     }
 
-    /// Attach context policy metadata.
-    #[must_use]
-    pub fn with_context_policy(mut self, policy: Option<ContextPolicyAuditRef>) -> Self {
-        self.context_policy = policy;
-        self
-    }
-
     /// Attach included and rejected context audit rows.
     #[must_use]
     pub fn with_context_audit(
@@ -109,20 +102,6 @@ impl CognitiveWorkspace {
     ) -> Self {
         self.included_context_sections = included;
         self.rejected_context_candidates = rejected;
-        self
-    }
-
-    /// Attach prompt-section audit rows.
-    #[must_use]
-    pub fn with_prompt_section_audit(mut self, sections: Vec<PromptSectionAudit>) -> Self {
-        self.prompt_sections = sections;
-        self
-    }
-
-    /// Attach capability grants.
-    #[must_use]
-    pub fn with_capability_grants(mut self, grants: Vec<CapabilityGrant>) -> Self {
-        self.capability_grants = grants;
         self
     }
 }

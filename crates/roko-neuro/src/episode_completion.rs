@@ -141,10 +141,12 @@ impl DistillationSpend {
             session_id: String::new(),
             // A `ModelCallResponse` does not say where its usage came from.
             cost_source: roko_learn::telemetry::CostSource::Unknown,
-            priced: None,
+            // A call counted at the fallback rate is priced, at an estimate
+            // whose model the row names (SL-02, gap-b8291a).
+            priced: response.priced_as.as_ref().map(|_| true),
             api_equiv_usd: None,
             price_snapshot_id: None,
-            priced_as: None,
+            priced_as: response.priced_as.clone(),
         };
         let efficiency_event = AgentEfficiencyEvent {
             agent_id: format!("{}/{DISTILLATION_ROLE}", self.episode_id),
@@ -209,7 +211,7 @@ impl ModelCaller for DistillationSpend {
 /// the default size.
 async fn append_learn_line(path: &Path, line: serde_json::Result<String>) -> std::io::Result<()> {
     let line = line.map_err(std::io::Error::other)?;
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     let path = path.to_path_buf();
     task::spawn_blocking(move || {
         roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)
@@ -486,6 +488,7 @@ mod tests {
                 usage: TokenUsage::default(),
                 stop_reason: Some("end_turn".to_string()),
                 request_id: None,
+                priced_as: None,
             })
         }
     }
@@ -665,6 +668,51 @@ mod tests {
             .read_all()
             .expect("read");
         assert_eq!(entries.len(), 1, "{entries:#?}");
+    }
+
+    /// gap-b8291a: a distillation call on a model roko has no rate for,
+    /// which its model call service counted at the fallback rate, writes a
+    /// cost row that says so: priced, at an estimate whose model it names.
+    #[tokio::test]
+    async fn a_distillation_row_names_the_rates_that_estimated_its_call() {
+        struct Estimated;
+
+        #[async_trait]
+        impl ModelCaller for Estimated {
+            async fn call(&self, _req: ModelCallRequest) -> roko_core::Result<ModelCallResponse> {
+                Ok(ModelCallResponse {
+                    content: r#"{"entries": []}"#.to_string(),
+                    model: "house-model".to_string(),
+                    usage: TokenUsage {
+                        input_tokens: 700,
+                        output_tokens: 30,
+                        total_tokens: 730,
+                        cost_usd: 0.0085,
+                    },
+                    stop_reason: Some("end_turn".to_string()),
+                    request_id: None,
+                    priced_as: Some("claude-fable-5-1".to_string()),
+                })
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let spend = DistillationSpend::new(
+            temp.path(),
+            &episode("ep-estimated", true, &[true]),
+            Arc::new(Estimated),
+        );
+        spend
+            .call(ModelCallRequest::default())
+            .await
+            .expect("the distillation call");
+
+        let layout = roko_fs::RokoLayout::for_project(temp.path());
+        let costs = std::fs::read_to_string(layout.costs_path()).expect("the cost row");
+        let row: serde_json::Value =
+            serde_json::from_str(costs.lines().next().expect("a row")).expect("a cost row");
+        assert_eq!(row["priced_as"], "claude-fable-5-1", "{row}");
+        assert_eq!(row["priced"], true, "{row}");
     }
 
     /// bug-f8655e: with `guarded_commit = "off"`, an episode that passed its

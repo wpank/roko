@@ -412,13 +412,6 @@ impl RoutingLogger {
         self
     }
 
-    /// Seed the logger with explicit candidate disqualification reasons.
-    #[must_use]
-    pub fn with_disqualifications(mut self, disqualifications: HashMap<String, String>) -> Self {
-        self.disqualifications = disqualifications;
-        self
-    }
-
     /// Return the backing store so callers can append completion records later.
     #[must_use]
     pub fn store(&self) -> RoutingDecisionLogStore {

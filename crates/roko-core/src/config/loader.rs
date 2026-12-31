@@ -1724,6 +1724,12 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "resources.max_plan_disk_mb was removed because no plan run read it",
     ),
     (
+        "resources.log_rotation_max_mb",
+        "resources.log_rotation_max_mb was removed because no log's appender read it: \
+         every .roko JSONL log rotates at 100 MB, and roko serve's retention rotates \
+         its observability logs sooner",
+    ),
+    (
         "resources.gc_on_plan_start",
         "resources.gc_on_plan_start was removed because no plan run read it",
     ),
@@ -2201,6 +2207,7 @@ fn build_schema_tree() -> toml::Value {
     auth.privy_allowed_roles = vec![String::new()];
     auth.privy_allowed_users = vec![String::new()];
     config.server.auth_token = Some(String::new());
+    config.server.allowed_hosts = vec![String::new()];
     let deploy = &mut config.deploy;
     deploy.railway_api_token = Some(String::new());
     deploy.project_id = Some(String::new());
@@ -5144,6 +5151,7 @@ vcg_warmup_observations = 10
 
 [resources]
 min_free_disk_mb = 1024
+log_rotation_max_mb = 50
 per_plan_disk_budget_mb = 100
 max_plan_disk_mb = 0
 gc_on_plan_start = true
@@ -5191,6 +5199,7 @@ workspace_gc_interval_secs = 300
             "learning.warning_max_entries",
             "prompt.vcg_warmup_observations",
             "resources.per_plan_disk_budget_mb",
+            "resources.log_rotation_max_mb",
             "resources.max_plan_disk_mb",
             "resources.gc_on_plan_start",
             "resources.gc_on_plan_end",

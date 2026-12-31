@@ -43,13 +43,25 @@ const seed = (plans: WirePlanSummary[]) => [
   [queryKeys.plans, plans] as const,
   [queryKeys.workspace, WORKSPACE] as const,
   ...plans.flatMap((p) => [
-    [queryKeys.planTasks(p.id), { plan_id: p.id, task_count: 0, tasks: [] } satisfies WirePlanTasks] as const,
+    [
+      queryKeys.planTasks(p.id),
+      {
+        plan_id: p.id,
+        task_count: 0,
+        tasks: [],
+        title: null,
+        max_parallel: 1,
+        plan_checks: [],
+        workspace_rungs: true,
+        workspace_rung_names: [],
+      } satisfies WirePlanTasks,
+    ] as const,
     [queryKeys.validation(p.id), VALID] as const,
   ]),
 ];
 
 const RUNNING: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: GREETING.title, tasks_total: 3 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: GREETING.title, tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'greeting', tasks_total: 3 },
   { type: 'task_started', plan_id: 'greeting', task_id: 'T1', phase: 'implement' },
 ];

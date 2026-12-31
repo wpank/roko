@@ -836,11 +836,12 @@ fn a_run_without_a_manifest_runs_while_the_runner_lock_is_held() {
     assert!(running_checkpoint_has_stopped(dir.path(), "starting"));
 }
 
-/// bug-693bb3: a checkpoint counts each task it committed a pass for
-/// once, though a resume ran it again and recorded it a second time, and
-/// a forced accept is not a pass.
+/// bug-693bb3, bug-d7afee: a checkpoint's TASKS counts each task it
+/// committed a pass for once, though a resume ran it again and recorded it a
+/// second time; a forced accept is not a pass, and the plan's tasks are all
+/// of them.
 #[test]
-fn passed_tasks_count_a_task_once_across_a_resume() {
+fn the_tasks_reading_counts_a_task_once_across_a_resume() {
     let dir = tempdir().expect("tempdir");
     let plan = write_plan(dir.path(), PLAN_TOML);
     let graph = plan_graph(&plan, &ResumeOptions::default());
@@ -867,7 +868,7 @@ fn passed_tasks_count_a_task_once_across_a_resume() {
     let inspection = inspect_canonical_checkpoint(dir.path(), "p")
         .expect("inspect")
         .expect("a checkpoint");
-    assert_eq!(inspection.passed_tasks(), 1);
+    assert_eq!(inspection.tasks_reading(["T1", "T2"]), (1, 2));
 }
 
 #[test]
@@ -2386,21 +2387,11 @@ const FAILED_RECORD_CHILD: &str = "ROKO_CHECKPOINT_FAILED_RECORD_CHILD";
 #[cfg(unix)]
 #[test]
 fn a_failed_activity_record_keeps_the_checkpoint_resumable() {
-    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "graph_checkpoint::tests::failed_activity_record_child",
-            "--nocapture",
-        ])
-        .env(FAILED_RECORD_CHILD, "1")
-        .output()
-        .expect("run the child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("1 passed"),
-        "the child test did not run: {stdout}"
+    crate::test_child::run(
+        "graph_checkpoint::tests::failed_activity_record_child",
+        |child| {
+            child.env(FAILED_RECORD_CHILD, "1");
+        },
     );
 }
 

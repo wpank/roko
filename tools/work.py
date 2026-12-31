@@ -40,7 +40,8 @@ Keeping the graph current (work/README.md, "Keeping the graph current"):
   work.py sync [--dry-run]                   # close items from `Closes: <id>` commit trailers and passed plan tasks with closes=[…]
   work.py drift [--json]                     # open items whose evidence may be out of date
   work.py touched [--rev REV|A..B]           # open items a commit (or range) touched or mentioned
-  work.py verify [<id>…] [--closed-since DATE] [--static-only]   # run [[verify]] commands (a retired one prints RETIRED)
+  work.py verify [<id>…] [--closed-since DATE] [--static-only]   # run [[verify]] commands (a retired one prints RETIRED;
+        # a cargo test step that names no test, or runs none, fails)
   work.py retire-verify <id> --index N --reason "…" [--by REV|ID] [--static-only]   # a done item's verify that a later
         # change made unrunnable stays as the record, marked superseded; refused unless the item is done and it fails now
   work.py apply-verdicts --snapshot drift.json <verdicts.jsonl>… [--dry-run]   # apply a sweep's agent verdicts
@@ -166,7 +167,24 @@ def parse(path: Path):
     return meta, m.group(2)
 
 
-def load(root_key: str):
+# The top-level `status = "…"` line work.py writes. `load(open_only=True)` trusts it when it is the front matter's one
+# line that sets a `status` key; any other front matter is parsed and judged by its TOML.
+STATUS_KEY = re.compile(r"""^\s*["']?status["']?\s*=.*$""", re.M)
+STATUS_LINE = re.compile(r'status = "([a-z_]+)"')
+
+
+def may_be_open(text: str) -> bool:
+    """False only for an item file whose front matter's one `status` line names a status that is not open."""
+    m = re.match(r"\+\+\+\n(.*?)\n\+\+\+", text, re.S)
+    keys = STATUS_KEY.findall(m.group(1)) if m else []
+    s = STATUS_LINE.fullmatch(keys[0]) if len(keys) == 1 else None
+    return not s or s.group(1) in OPEN
+
+
+def load(root_key: str, open_only: bool = False):
+    """(the items of a root, the files that do not parse). `open_only` returns only the open items, wherever they
+    lie, and leaves the TOML of every file `may_be_open` rules out unparsed: claim and next need nothing else, and
+    parsing all ~3,000 item files cost them most of a second (PERF-03)."""
     items, errors = [], []
     for sub in ITEM_DIRS:
         d = ROOTS[root_key] / sub
@@ -176,9 +194,13 @@ def load(root_key: str):
             if p.name.startswith("_"):
                 continue
             try:
+                if open_only and not may_be_open(p.read_text()):
+                    continue
                 meta, body = parse(p)
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{p.relative_to(REPO)}: {e}")
+                continue
+            if open_only and str(meta.get("status")) not in OPEN:
                 continue
             meta["_path"] = p
             meta["_body"] = body
@@ -323,6 +345,87 @@ def run_shell(cmd: str, timeout: int = 120) -> int:
         return 124
 
 
+# libtest exits 0 when its filter matches no test, so a `cargo test` step whose test was renamed, deleted, moved to
+# another target, put behind a feature or a platform, or `#[ignore]`d passes without checking anything (bug-19ced9). A
+# whole verify run therefore puts this `cargo` first on PATH. It prints a marker line before each cargo invocation the
+# verify itself makes, on the stdout the test binaries write their summaries to, so a redirection or pipe that hides
+# one hides the other; the cargo it runs marks nothing, and neither does one whose environment was cleared (no
+# WORK_VERIFY_MARK). It is written for each run and deleted after it: CI refuses a tracked file named `cargo`.
+CARGO_SHIM = """#!/bin/sh
+if [ -n "${WORK_VERIFY_MARK:-}" ] && [ -z "${WORK_VERIFY_NESTED:-}" ]; then
+  printf '\\n%s %s\\n' "$WORK_VERIFY_MARK" "$*"
+fi
+WORK_VERIFY_NESTED=1
+export WORK_VERIFY_NESTED
+exec @REAL_CARGO@ "$@"
+"""
+LIBTEST_RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed", re.M)
+NEXTEST_SUMMARY = re.compile(r"\bSummary \[[^\]\n]*\]\s+(\d+) tests? run\b")
+# What a test step is exempt for: `--no-run` builds the tests without running them and `--doc` runs doc tests, which a
+# crate may have none of, both on purpose; `--list` and `--help` run no test either.
+NOT_A_TEST_RUN = {"--no-run", "--doc", "--list", "--help", "-h"}
+
+
+def counted_test_step(args: str) -> bool:
+    """Whether a cargo invocation, given by its arguments, is a test run that must run at least one test: `cargo test`
+    or `cargo nextest run`, without `--no-run`, `--doc`, `--list` or `--help`."""
+    words = args.split()
+    sub, i = [], 0
+    while i < len(words) and len(sub) < 2:
+        w = words[i]
+        if w in ("-Z", "-C", "--config", "--color"):  # cargo's own options that take a value, before the subcommand
+            i += 2
+            continue
+        if not w.startswith(("-", "+")):
+            sub.append(w)
+        i += 1
+    if not sub or not (sub[0] in ("test", "t") or sub[:2] in (["nextest", "run"], ["nextest", "r"])):
+        return False
+    return not NOT_A_TEST_RUN & set(words)
+
+
+def tests_run_by_step(output: str, mark: str) -> list[tuple[str, int | None]]:
+    """(arguments, tests run) for each counted cargo test step whose output reached the verify's, in order. A step
+    runs passed + failed tests by its libtest summaries (or its nextest summary); None when no summary reached the
+    output (a pipe or redirection took it, or the target has its own harness)."""
+    steps = []
+    for seg in output.split(mark)[1:]:
+        args, _, rest = seg.partition("\n")
+        if counted_test_step(args):
+            ran = [int(p) + int(f) for p, f in LIBTEST_RESULT.findall(rest)]
+            ran += [int(n) for n in NEXTEST_SUMMARY.findall(rest)]
+            steps.append((args.strip(), sum(ran) if ran else None))
+    return steps
+
+
+def run_verify(cmd: str, timeout: int = 3600) -> tuple[int, str]:
+    """Run a whole verify command: (its exit code, ""), or (1, why) when it exits 0 although one of its cargo test steps
+    ran no test, which a filter that matches nothing does."""
+    import shlex, shutil, tempfile
+    real = shutil.which("cargo")
+    if not real:
+        return run_shell(cmd, timeout), ""
+    mark = f"@@work-verify-cargo-{os.getpid()}-{time.monotonic_ns()}@@"
+    with tempfile.TemporaryDirectory(prefix="work-verify-") as d:
+        fd = os.open(Path(d) / "cargo", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+        with os.fdopen(fd, "w") as f:
+            f.write(CARGO_SHIM.replace("@REAL_CARGO@", shlex.quote(real)))
+        env = {k: v for k, v in os.environ.items() if k != "WORK_VERIFY_NESTED"}
+        env.update(PATH=f"{d}{os.pathsep}{env.get('PATH', '')}", WORK_VERIFY_MARK=mark)
+        try:
+            p = subprocess.run(cmd, shell=True, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, f"timed out after {timeout}s"
+    if p.returncode != 0:
+        return p.returncode, ""
+    empty = [args for args, ran in tests_run_by_step(p.stdout, mark) if ran == 0]
+    if empty:
+        return 1, "a cargo test step ran no test (its filter matches none, or only ignored ones): " + \
+            "; ".join(f"cargo {args}" for args in empty)
+    return 0, ""
+
+
 def static_verify_state(it) -> str:
     """'green' if every verify command's static prefix passes, 'red' if any fails, 'none' if there is nothing static."""
     prefixes = [static_prefix(v.get("command", "")) for v in it.get("verify") or []]
@@ -375,51 +478,462 @@ def check_retired(it, v, ids) -> list[str]:
 
 def verify_fails_now(cmd: str, static_only: bool = False) -> bool | None:
     """Whether a verify command fails now. A failing static part settles it without running the cargo/npm/network
-    steps after it; otherwise the whole command runs, or with `static_only` the answer is None (cannot tell)."""
+    steps after it, and so does a cargo test step that names no test (`stale_cargo_steps`); otherwise the whole command
+    runs, and a cargo test step in it that runs no test fails it, or with `static_only` the answer is None."""
     static = static_prefix(cmd)
     if static and run_shell(static) != 0:
+        return True
+    if stale_cargo_steps(cmd):
         return True
     if len(split_and(static)) == len(split_and(cmd)):  # nothing but static parts, and they passed
         return False
     if static_only:
         return None
-    return run_shell(cmd, timeout=3600) != 0
+    return run_verify(cmd)[0] != 0
 
 
-def _test_filter_exists(crate: str, filt: str) -> bool:
-    """True if a cargo test filter names an existing test fn or module in the crate."""
-    name = filt.split("::")[-1]
-    where = ["--", f"crates/{crate}/"]
-    return (git_ok("grep", "-q", "-w", f"fn {name}", *where) or git_ok("grep", "-q", "-w", f"mod {name}", *where)
-            or bool(git("ls-files", f"crates/{crate}/**/{name}.rs", f"crates/{crate}/tests/{name}.rs").strip()))
+# ---------------------------------------------------------------- the tests a verify names, read statically
+
+# A verify's cargo test steps are checked against the tests the source declares, without building anything: the
+# packages of the repository's cargo workspaces (Cargo.toml and chain/Cargo.toml) and, in each package's .rs files,
+# the names of the fns with a test attribute (#[test], #[tokio::test], #[rstest], …) and of the modules. The reading is
+# lenient on purpose, because `check` and `close` refuse a step that matches nothing: a filter matches if each of its
+# `::` segments names part of a test or a module of the package, wherever they are. `lint_verify` reads targets too.
+TEST_FN_RE = re.compile(r"#\[\s*(?:\w+::)*(?:test|rstest|test_case)\b(?:[^\[\]]|\[[^\]]*\])*\]"
+                        r"(?:\s*(?://[^\n]*|#\[(?:[^\[\]]|\[[^\]]*\])*\]))*"
+                        r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+(\w+)")
+MOD_RE = re.compile(r"mod\s+(?:r#)?(\w+)")  # no \b: it would cost the scan its literal prefix; rust_files checks it
+CARGO_TEST_RE = re.compile(r"(?<![\w./-])cargo(?:\s+\+\S+)?\s+(?:test|nextest\s+run)(?![\w-])")
+# The options that take a value: cargo's, before `--`, and the test binary's, after it.
+CARGO_TAKES = {"-p", "--package", "--bin", "--test", "--example", "--bench", "-F", "--features", "--manifest-path",
+               "--profile", "-j", "--jobs", "--target-dir", "--target", "--color", "--message-format", "-Z", "--config",
+               "--exclude", "-E"}
+LIBTEST_TAKES = {"--test-threads", "--skip", "--format", "--logfile", "--color", "-Z", "--shuffle-seed"}
+
+
+@functools.lru_cache(maxsize=None)
+def _packages(repo: str) -> dict:
+    out = {}
+    for manifest in ("Cargo.toml", "chain/Cargo.toml"):
+        path = Path(repo) / manifest
+        try:
+            members = tomllib.loads(path.read_text()).get("workspace", {}).get("members", [])
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for member in members:
+            for d in (sorted(path.parent.glob(member)) if any(c in member for c in "*?[") else [path.parent / member]):
+                try:
+                    out.setdefault(tomllib.loads((d / "Cargo.toml").read_text())["package"]["name"], d.resolve())
+                except (OSError, KeyError, tomllib.TOMLDecodeError):
+                    continue
+    return out
+
+
+def packages() -> dict:
+    """{package name: directory} for the members of the repository's cargo workspaces."""
+    return _packages(str(REPO))
+
+
+@functools.lru_cache(maxsize=None)
+def rust_files(pkg_dir: str) -> dict:
+    """{path: (test fn names, module names)} for the .rs files under a package directory."""
+    out = {}
+    for root, dirs, files in os.walk(pkg_dir):
+        dirs[:] = [d for d in dirs if d != "target" and not d.startswith(".")]
+        for f in files:
+            if f.endswith(".rs"):
+                path = os.path.join(root, f)
+                with open(path, errors="replace") as fh:
+                    text = fh.read()
+                mods = (m.group(1) for m in MOD_RE.finditer(text) if not text[m.start() - 1:m.start()].isidentifier())
+                out[path] = (frozenset(TEST_FN_RE.findall(text)), frozenset(mods))
+    return out
+
+
+def names_in(files) -> tuple:
+    """(test fn names, module names, both joined by newlines) of some of a package's `rust_files` entries."""
+    tests = frozenset().union(*(t for t, _ in files))
+    mods = frozenset().union(*(m for _, m in files))
+    return tests, mods, "\n".join(sorted(tests | mods))
+
+
+@functools.lru_cache(maxsize=None)
+def package_names(pkg_dir: str) -> tuple:
+    return names_in(rust_files(pkg_dir).values())
+
+
+def filter_matches(pkg_dir, filt: str, exact: bool = False, names=None) -> bool:
+    """Whether a cargo test filter can match a test of the package in `pkg_dir` (or of `names`, from `names_in`).
+    libtest matches a test's path (`module::…::name`) by substring, or whole with --exact: so the filter's first
+    segment may end a name and its last begin one, and the segments between are whole module names."""
+    tests, mods, joined = names or package_names(str(pkg_dir))
+    segs = filt.split("::")
+    if exact:
+        return segs[-1] in tests and all(s in mods for s in segs[:-1])
+    if len(segs) == 1:
+        return filt in joined
+    return segs[0] in joined and all(s in mods for s in segs[1:-1]) and segs[-1] in joined
+
+
+def parse_cargo_test(words: list[str]) -> dict:
+    """A `cargo test` (or `cargo nextest run`) invocation's words → its packages, targets, filters and flags."""
+    a = {"pkgs": [], "lib": False, "bins": [], "tests": [], "workspace": False, "no_run": False, "doc": False,
+         "manifest": None, "filters": [], "exact": False}
+    i, post = 1, False
+    while i < len(words) and (words[i].startswith("+") or words[i] in ("test", "nextest", "run")):
+        i += 1
+    while i < len(words):
+        w, i = words[i], i + 1
+        if re.match(r"(?:\d|&)?[<>]", w):  # a redirection: the arguments end here
+            break
+        if w == "--" and not post:
+            post = True
+            continue
+        name, eq, value = w.partition("=") if w.startswith("--") else (w, "", "")
+        if not eq and name in (LIBTEST_TAKES if post else CARGO_TAKES):
+            value, i = (words[i] if i < len(words) else ""), i + 1
+        if not name.startswith("-"):
+            a["filters"].append(w)
+        elif post:
+            a["exact"] = a["exact"] or name == "--exact"
+        elif name in ("-p", "--package") or (name.startswith("-p") and not name.startswith("--")):
+            a["pkgs"].append((value or name[2:]).split("@")[0])
+        elif name == "--bin":
+            a["bins"].append(value)
+        elif name == "--test":
+            a["tests"].append(value)
+        elif name == "--manifest-path":
+            a["manifest"] = value
+        elif name in ("--lib", "--workspace", "--no-run", "--doc"):
+            a[name[2:].replace("-", "_")] = True
+        elif name == "--all":
+            a["workspace"] = True
+    return a
+
+
+def cargo_test_steps(cmd: str) -> list[dict]:
+    """The `cargo test` and `cargo nextest run` invocations of a verify command wherever its shell runs them (behind
+    `VAR=value` or `env`, in a subshell or a loop; not inside a quoted string), each parsed by `parse_cargo_test`, with
+    its own text and `before`, the command's text in front of it (where its guards are)."""
+    import shlex
+    masked = QUOTED.sub(lambda m: "Q" * len(m.group(0)), cmd)
+    steps = []
+    for m in CARGO_TEST_RE.finditer(masked):
+        end = re.search(r"&&|\|\||[;|)\n]", masked[m.end():])
+        text = cmd[m.start():m.end() + end.start() if end else len(cmd)].strip()
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = text.split()
+        steps.append({**parse_cargo_test(words), "text": text, "before": cmd[:m.start()]})
+    return steps
+
+
+def test_target_exists(pkg_dir, name: str) -> bool:
+    """Whether a package has the integration test target `name`: tests/<name>.rs, tests/<name>/main.rs, or a [[test]]."""
+    d = Path(pkg_dir)
+    if (d / "tests" / f"{name}.rs").is_file() or (d / "tests" / name / "main.rs").is_file():
+        return True
+    try:
+        return any(t.get("name") == name for t in tomllib.loads((d / "Cargo.toml").read_text()).get("test", []))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+
+
+def stale_cargo_steps(cmd: str) -> list[str]:
+    """Why a verify command's cargo test steps check nothing that they name, read statically: a package or `--test`
+    target that does not exist, or a filter that matches no test of its packages. A step that only builds (`--no-run`)
+    or runs doc tests (`--doc`) names no test, and one whose packages cannot be told (no -p) is not judged."""
+    pkgs, probs = packages(), []
+    for s in cargo_test_steps(cmd):
+        if s["no_run"] or s["doc"] or s["manifest"] not in (None, "Cargo.toml", "chain/Cargo.toml"):
+            continue
+        dirs = list(pkgs.values()) if s["workspace"] and not s["pkgs"] else []
+        for p in s["pkgs"]:
+            if p in pkgs:
+                dirs.append(pkgs[p])
+            else:
+                probs.append(f"`{s['text'][:100]}` names package {p}, which does not exist")
+        for t in s["tests"]:
+            if dirs and not any(test_target_exists(d, t) for d in dirs):
+                probs.append(f"`{s['text'][:100]}` names test target {t}, which does not exist")
+        for f in s["filters"]:
+            if dirs and not any(filter_matches(d, f, s["exact"]) for d in dirs):
+                probs.append(f"`{s['text'][:100]}` names `{f}`, which matches no test")
+    return probs
+
+
+def stale_done_verifies(items) -> list[str]:
+    """`check`: the live [[verify]] entries of done items whose cargo test steps check nothing now, because the test,
+    test target or package they name is gone (bug-19ced9). Retiring the entry, and naming the test that covers the fix
+    now if one does, is the fix: the regression sweep would otherwise pass it, or fail it as if the fix had broken."""
+    probs = []
+    for it in (i for i in items if i.get("status") == "done"):
+        for n, v in enumerate(it.get("verify") or [], 1):
+            if is_retired(it, v):
+                continue
+            probs += [f"{it['_path'].relative_to(REPO)}: [[verify]] {n} checks nothing now: {p}; if the test was renamed "
+                      f"or moved, add a [[verify]] that names it, and retire this one: work.py retire-verify {it['id']} "
+                      f"--index {n} --reason \"…\" --by <the commit that removed it>"
+                      for p in stale_cargo_steps(v.get("command", ""))]
+    return probs
+
+
+MOD_DECL_RE = re.compile(r"mod\s+(?:r#)?(\w+)\s*;")
+INCLUDE_RE = re.compile(r'include!\s*\((?:\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,)?\s*"([^"]+)"')
+OS_CFG_RE = re.compile(r'#!?\[cfg\(\s*target_os\s*=\s*"(\w+)"\s*\)\]')
+THIS_OS = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
+
+
+@functools.lru_cache(maxsize=None)
+def crate_targets(pkg_dir: str) -> dict:
+    """{target ("lib", "bin:<name>", "test:<name>"): {file: the only OS it is built for, or None}}, by walking each
+    target's modules from its root file: `mod x;` (or its `#[path]`, or inside an inline `mod a { … }`) and `include!`,
+    with a plain `#[cfg(target_os = …)]` on a declaration or at the top of a file."""
+    d = Path(pkg_dir)
+    try:
+        manifest = tomllib.loads((d / "Cargo.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    name, roots = manifest.get("package", {}).get("name", d.name), {}
+    if (d / manifest.get("lib", {}).get("path", "src/lib.rs")).is_file():
+        roots["lib"] = d / manifest.get("lib", {}).get("path", "src/lib.rs")
+    for b in manifest.get("bin", []):
+        roots[f"bin:{b['name']}"] = d / b.get("path", "src/main.rs" if b["name"] == name else f"src/bin/{b['name']}.rs")
+    if (d / "src" / "main.rs").is_file() and d / "src" / "main.rs" not in roots.values():
+        roots[f"bin:{name}"] = d / "src" / "main.rs"
+    for p in sorted((d / "src" / "bin").glob("*.rs")):
+        roots.setdefault(f"bin:{p.stem}", p)
+    for t in manifest.get("test", []):
+        roots[f"test:{t['name']}"] = d / t.get("path", f"tests/{t['name']}.rs")
+    for p in sorted((d / "tests").glob("*.rs")) + sorted((d / "tests").glob("*/main.rs")):
+        roots.setdefault(f"test:{p.parent.name if p.name == 'main.rs' else p.stem}", p)
+    out = {}
+    for target, root in roots.items():
+        files, todo = out.setdefault(target, {}), [(os.path.normpath(root), True, None)]
+        while todo:
+            path, is_root, only = todo.pop()
+            if path in files or not os.path.isfile(path):
+                continue
+            file_os, children = module_children(pkg_dir, path, is_root)
+            files[path] = only = only or file_os
+            todo += [(child, child_is_root, only or child_os) for child, child_is_root, child_os in children]
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def module_children(pkg_dir: str, path: str, is_root: bool) -> tuple:
+    """(the OS a file's own `#![cfg(target_os = …)]` limits it to, or None; [(file, whether it is a module root, the OS
+    its declaration limits it to)] for the files it declares with `mod x;` or splices in with `include!`)."""
+    import bisect
+    text = Path(path).read_text(errors="replace")
+    lines, starts, pos = text.split("\n"), [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    here = os.path.dirname(path)
+    base = here if is_root or path.endswith("/mod.rs") else os.path.splitext(path)[0]
+    children = []
+    for m in MOD_DECL_RE.finditer(text):
+        if text[m.start() - 1:m.start()].isidentifier():
+            continue
+        n = bisect.bisect_right(starts, m.start()) - 1
+        own = text[starts[n]:m.start()]  # the declaration's line up to `mod`
+        attrs, indent, inline = [own], len(own) - len(own.lstrip()), []
+        for k in range(n - 1, -1, -1):  # the attribute and comment lines right above it
+            if not lines[k].lstrip().startswith(("#[", "//")):
+                break
+            attrs.append(lines[k])
+        for k in range(n - 1, -1, -1):  # the inline `mod a {` blocks around it, by rustfmt's indentation
+            if indent == 0:
+                break
+            if lines[k].strip() and len(lines[k]) - len(lines[k].lstrip()) < indent:
+                indent = len(lines[k]) - len(lines[k].lstrip())
+                im = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*\{", lines[k])
+                inline = [im.group(1)] + inline if im else inline
+        attrs, mod, where = "\n".join(attrs), m.group(1), os.path.join(base, *inline)
+        at = re.search(r'#\[path\s*=\s*"([^"]+)"\]', attrs)
+        child = os.path.join(here, *inline, at.group(1)) if at else next(
+            (c for c in (os.path.join(where, f"{mod}.rs"), os.path.join(where, mod, "mod.rs")) if os.path.isfile(c)), "")
+        os_cfg = OS_CFG_RE.search(attrs)
+        children.append((os.path.normpath(child), False, os_cfg.group(1) if os_cfg else None))
+    for m in INCLUDE_RE.finditer(text):
+        rel = m.group(1)
+        children.append((os.path.normpath(os.path.join(pkg_dir, rel.lstrip("/")) if "CARGO_MANIFEST_DIR" in m.group(0)
+                                          else os.path.join(here, rel)), True, None))
+    inner = re.search(r'^#!\[cfg\(\s*target_os\s*=\s*"(\w+)"\s*\)\]', text, re.M)
+    return inner.group(1) if inner else None, children
+
+
+def simple_commands(cmd: str) -> list[tuple[list[str], bool]]:
+    """The simple commands of a shell command line, split at `&&`, `||`, `;`, `|`, newlines, parentheses and command
+    substitutions outside quotes, each as (its words after any `VAR=value`, whether `!` negates it). The commands after
+    a `cd` are left out: their paths are relative to another directory."""
+    import shlex
+    masked = QUOTED.sub(lambda m: "Q" * len(m.group(0)), cmd)
+    out, start = [], 0
+    for a, b in [m.span() for m in re.finditer(r"&&|\|\||\$\(|[;|\n()`]", masked)] + [(len(cmd), len(cmd))]:
+        chunk, start = cmd[start:a].strip(), b
+        try:
+            words = shlex.split(chunk.removeprefix("!"))
+        except ValueError:
+            continue
+        while words and (re.match(r"[A-Za-z_]\w*=", words[0]) or words[0] in ("{", "}")):
+            words = words[1:]
+        if words and words[0] == "cd":
+            break
+        if words:
+            out.append((words, chunk.startswith("!")))
+    return out
+
+
+GREP_TAKES = {"--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories",
+              "--devices", "--include", "--exclude", "--exclude-dir", "--label"}
+
+
+def grep_args(words: list[str]) -> tuple[bool, list[str], list[str]]:
+    """A grep command's words → (whether it recurses, its patterns, the paths it reads)."""
+    recursive, patterns, given, positional, i = False, [], False, [], 1
+    while i < len(words):
+        w, i = words[i], i + 1
+        if w == "--":
+            positional += words[i:]
+            break
+        if w.startswith("--"):
+            name, eq, value = w.partition("=")
+            if name in GREP_TAKES and not eq:
+                value, i = (words[i] if i < len(words) else ""), i + 1
+            recursive |= name in ("--recursive", "--dereference-recursive")
+            recursive |= (name, value) == ("--directories", "recurse")
+            if name in ("--regexp", "--file"):
+                given = True
+                patterns.append(value)
+        elif w.startswith("-") and len(w) > 1:
+            for k, c in enumerate(w[1:], 2):
+                recursive |= c in "rR"
+                if c in "efmABCdD":  # takes a value: the rest of the word, or the next one
+                    value, i = (w[k:], i) if w[k:] else ((words[i] if i < len(words) else ""), i + 1)
+                    recursive |= (c, value) == ("d", "recurse")
+                    if c in "ef":
+                        given = True
+                        patterns.append(value)
+                    break
+        else:
+            positional.append(w)
+    if not given and positional:
+        patterns.append(positional.pop(0))
+    return recursive, patterns, positional
+
+
+def lint_paths(words: list[str], negated: bool) -> list[str]:
+    """gap-de8fdc: grep over a directory without -r exits 2, so it can never pass; `! grep` over a missing path exits 2,
+    which `!` turns into success, and `! test -e` of a missing path passes already, so neither can fail."""
+    import glob
+
+    def missing(p):
+        return not (glob.glob(str(REPO / p)) if any(c in p for c in "*?[") else (REPO / p).exists())
+
+    def judged(p):  # a path in the checkout: one with a variable, or outside it, depends on where it runs
+        return "$" not in p and not os.path.isabs(p) and not os.path.normpath(p).startswith("..")
+
+    prog, warns = os.path.basename(words[0]), []
+    if prog in ("grep", "egrep", "fgrep"):
+        recursive, _, paths = grep_args(words)
+        for p in filter(judged, paths):
+            if not recursive and (REPO / p).is_dir():
+                warns.append(f"greps the directory {p} without -r, which exits 2, so it can never pass")
+            elif negated and missing(p):
+                warns.append(f"runs `! grep` over {p}, which does not exist: grep exits 2 on it and `!` turns that into "
+                             f"success, so it checks nothing in {p}")
+    elif prog in ("test", "["):
+        args = [w for w in words[1:] if w != "]"]
+        inner = args[:1] == ["!"]
+        op, path = args[inner:] if len(args) == 2 + inner else ("", "")
+        if negated != inner and op in ("-e", "-f", "-d", "-s", "-L") and judged(path) and missing(path):
+            warns.append(f"`{'! ' if negated else ''}{' '.join(words)}` passes already: {path} does not exist")
+    return warns
+
+
+def lint_cargo_step(s: dict) -> list[str]:
+    """gap-de8fdc: what makes one cargo test step check nothing: no filter; a filter that matches no test, with no guard
+    that names it (a guard whose name starts with a prefix filter counts); --exact with a bare name; a test, or the place
+    its guard greps, that the targets it selects (--lib, --bin, --test) do not compile; a test built only on another OS;
+    and a `--test` target that does not exist, which makes cargo fail whatever is fixed."""
+    if s["no_run"] or s["doc"] or s["manifest"] not in (None, "Cargo.toml", "chain/Cargo.toml"):
+        return []
+    step, pkgs, warns = f"`{s['text'][:90]}`", packages(), []
+    if not s["filters"] and not (s["bins"] or s["tests"]):
+        return [f"{step} runs the whole {', '.join(s['pkgs']) or 'workspace'} test suite, which passes while the bug "
+                "is present"]
+    dirs = [pkgs[p] for p in s["pkgs"] if p in pkgs] or (list(pkgs.values()) if s["workspace"] else [])
+    guards = []  # (the test names a grep before the step waits for, the paths it greps)
+    for words, negated in simple_commands(s["before"]):
+        if not negated and os.path.basename(words[0]) in ("grep", "egrep", "fgrep"):
+            _, patterns, paths = grep_args(words)
+            guards.append(([n for p in patterns for n in re.findall(r"\bfn\s+(\w+)", p)], paths))
+    for t in s["tests"]:
+        guarded = re.search(rf"\btest -f \S*tests/{re.escape(t)}(?:\.rs|/main\.rs)", s["before"])
+        if not guarded and not any(test_target_exists(d, t) for d in dirs):
+            warns.append(f"{step} names test target {t}, which does not exist, so cargo fails; if the fix adds it, "
+                         f"guard it with `test -f <crate>/tests/{t}.rs &&`")
+    targets = (["lib"] if s["lib"] else []) + [f"bin:{b}" for b in s["bins"]] + [f"test:{t}" for t in s["tests"]]
+    root = os.path.realpath(REPO)
+    for f in s["filters"]:
+        name = f.split("::")[-1]
+        mine = [paths for names, paths in guards if any(n == name or n.startswith(name) for n in names)]
+        exists = any(filter_matches(d, f, s["exact"]) for d in dirs)
+        if not exists and not mine:
+            warns.append(f"{step} names test `{f}`, which does not exist yet, and a cargo test filter that matches no "
+                         f"test exits 0; guard it with `grep -rqw 'fn {name}' <crate>/ &&`")
+        if s["exact"] and "::" not in f and not s["tests"]:
+            warns.append(f"{step} runs `--exact {f}`, a bare name: --exact matches a test's whole path "
+                         f"(`module::tests::{name}`), so it matches only a test at the root of an integration test target")
+        for d in dirs:
+            ct, files = crate_targets(str(d)), rust_files(str(d))
+            sel = {fp: only for t in (targets or ct) for fp, only in ct.get(t, {}).items()}
+
+            def matches_in(fs):
+                return filter_matches(d, f, s["exact"], names_in([files[fp] for fp in fs if fp in files]))
+
+            def elsewhere(fps):  # files all built only on another OS
+                return fps and all(sel[fp] not in (None, THIS_OS) for fp in fps)
+
+            for gp in {p for paths in mine for p in paths if "$" not in p}:
+                full = os.path.normpath(os.path.join(root, gp))
+                inside = [fp for fp in sel if fp == full or fp.startswith(full + os.sep)]
+                if os.path.exists(full) and not inside:
+                    warns.append(f"{step}: its guard greps {gp}, which {', '.join(targets) or d.name} does not compile, "
+                                 "so the test it waits for would not run")
+                elif elsewhere(inside):
+                    warns.append(f"{step}: its guard greps {gp}, which is built only on {sel[inside[0]]}, so on "
+                                 f"{THIS_OS} the step runs no test")
+            if exists and targets and not matches_in(sel):
+                where = ", ".join(t for t, fs in ct.items() if matches_in(fs)) or "no target"
+                warns.append(f"{step} names `{f}`, whose test is compiled into {where}, not {', '.join(targets)}, so it "
+                             "runs no test")
+            having = [fp for fp in sel if any(name == t or (not s["exact"] and name in t) for t in files.get(fp, ((), ()))[0])]
+            if elsewhere(having):
+                warns.append(f"{step} names `{f}`, whose test is built only on {sel[having[0]]}, so on {THIS_OS} it "
+                             "runs no test")
+    return warns
 
 
 def lint_verify(cmd: str) -> list[str]:
-    """Patterns that make a verify command pass while the problem still exists."""
+    """Patterns that make a verify command pass while the problem still exists, or never pass at all (work/README.md,
+    "Verify commands"; gap-de8fdc)."""
+    masked = QUOTED.sub(lambda m: "Q" * len(m.group(0)), cmd)
     warns = []
+    if re.search(r"[(){}`<>'\"]|\b(?:if|then|fi|for|do|done|while|until|case|esac)\b", masked) and \
+            subprocess.run(["bash", "-n", "-c", cmd], capture_output=True).returncode != 0:
+        warns.append("is not valid shell (`bash -n` refuses it), so it can never pass")
     for part in split_and(cmd):
         if re.search(r"\|\s*head\b", part) and not re.search(r"\|\s*grep -q", part.split("| head")[-1]):
             warns.append("pipes into `head`, so it exits 0 whatever grep finds")
-        m = re.match(r"^cargo test -p (\S+)(.*)$", part)
-        if m:
-            args = m.group(2).split()
-            target = any(a in ("--test", "--bin", "--example") for a in args)
-            takes_value = {"--test", "--bin", "--example", "--bench", "--features", "--test-threads", "--skip", "-F"}
-            filters, skip = [], False
-            for x in args:
-                if skip:
-                    skip = False
-                    continue
-                if x in takes_value:
-                    skip = True
-                elif not x.startswith("-"):
-                    filters.append(x)
-            guarded = re.search(r"grep\b[^&]*\bfn |test -f ", cmd)
-            if not filters and not target:
-                warns.append(f"runs the whole `{m.group(1)}` test suite, which passes while the bug is present")
-            elif filters and not guarded and not _test_filter_exists(m.group(1), filters[-1]):
-                warns.append(f"names test `{filters[-1]}`, which does not exist yet, and a cargo test filter that matches no test "
-                             "exits 0; guard it with `grep -rqw 'fn <test>' crates/<crate>/ &&`")
+    if re.search(r"paperlint\.py\b[^|&;\n]*\s--report\b(?![^&;\n]*\|)", masked):
+        warns.append("runs paperlint with --report, which exits 0 whatever it finds")
+    warns += [w for words, negated in simple_commands(cmd) for w in lint_paths(words, negated)]
+    for s in cargo_test_steps(cmd):
+        warns += lint_cargo_step(s)
     return warns
 
 
@@ -895,64 +1409,184 @@ WORKTREE_SKIP = re.compile(r"^work/|(?:^|/)(?:target|node_modules)(?:/|$)")
 # How long one worktree's `git status` may take (bug-54880c): after the 2026-10-26 reboot, git blocked for minutes on
 # a stale fsmonitor socket in other sessions' worktrees, and every `next` and `claim` waited for it.
 WORKTREE_STATUS_TIMEOUT_S = float(os.environ.get("WORK_GIT_STATUS_TIMEOUT_S") or 10)
+# `next` asks the worktrees about the files of this many candidates at a time, or of 4 × --n when that is more
+# (PERF-01): each path in a pathspec slows every worktree's git status down (all ~400 candidate paths at once cost more
+# than no pathspec), and each further round costs a git call per worktree again.
+SCAN_AHEAD = 16
 
 
-def worktree_status(path: Path, timeout: float | None = None) -> list[str] | None:
-    """The uncommitted and untracked files of the worktree at `path`, or None when git does not answer within
-    `timeout` seconds (default WORKTREE_STATUS_TIMEOUT_S; the stuck git is killed). Read-only: git takes none of its
-    optional locks, so it writes no index, and asks no fsmonitor daemon."""
+def scan_git(path: Path, *args: str, timeout: float | None = None, **kw) -> subprocess.CompletedProcess:
+    """Run git in the worktree at `path`, read-only: it takes none of its optional locks, so it writes no index, and
+    asks no fsmonitor daemon, and it reads every pathspec as a literal path. A stuck git is killed after `timeout`
+    seconds (default WORKTREE_STATUS_TIMEOUT_S), raising TimeoutExpired."""
+    return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(path), *args],
+                          env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"}, text=True,
+                          timeout=WORKTREE_STATUS_TIMEOUT_S if timeout is None else timeout, **kw)
+
+
+def worktree_status(path: Path, timeout: float | None = None, pathspec: list | None = None) -> list[str] | None:
+    """The changed and untracked files of the worktree at `path` (those `pathspec` matches, when given) as `git
+    status --porcelain` writes them, "XY path" with X the index's letter, or None when git does not answer in time."""
+    if pathspec is not None and not pathspec:
+        return []  # git would take no pathspec for every file
     try:
-        status = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(path),
-                                 "status", "--porcelain", "-z", "--no-renames"], capture_output=True, text=True,
-                                timeout=WORKTREE_STATUS_TIMEOUT_S if timeout is None else timeout).stdout
+        status = scan_git(path, "status", "--porcelain", "-z", "--no-renames", *(["--", *pathspec] if pathspec else []),
+                          timeout=timeout, capture_output=True).stdout
     except subprocess.TimeoutExpired:
         return None
-    return [e[3:].rstrip("/") for e in status.split("\0") if len(e) > 3]
+    return [e for e in status.split("\0") if len(e) > 3]
 
 
-def worktree_changes(unknown: list | None = None) -> dict[str, str]:
-    """{path: "<worktree> (<branch>)"} for the files the repo's other worktrees are changing (gap-d1f787): each
+def path_dirs(path: str) -> tuple[list[str], bool]:
+    """The directories above `path` that git can be asked about, shallowest first, and whether `path` itself can be.
+    Git names only paths inside the repo with no empty, `.` or `..` part, so for `../x` or `a/../b` only the
+    directories before such a part can be an entry that `overlaps()` matches, and git refuses `../x` outright."""
+    parts = path.split("/")
+    ok = next((i for i, part in enumerate(parts) if part in ("", ".", "..")), len(parts))
+    return ["/".join(parts[:k]) for k in range(1, min(ok, len(parts) - 1) + 1)], ok == len(parts)
+
+
+def dir_or_absent(path: Path) -> bool:
+    """Whether a directory, or nothing, is at `path` (not following a symlink: git reads one as a file)."""
+    return not os.path.lexists(path) or (os.path.isdir(path) and not os.path.islink(path))
+
+
+def scan_pathspec(paths, plain, head) -> list[str]:
+    """The pathspec with which a worktree's `git status` names, at, under and above each of `paths`, what a full
+    status names there. A plain directory (`plain`) is never an entry, and git walks through it alike with a pathspec
+    or without. Any other directory above a path can be an entry itself (`newdir/` for an untracked directory) or
+    change the walk: given a path below an untracked directory, git looks inside and names only what matches, so a
+    path not created yet would look free. So the shallowest such directory takes the path's place, whole. A path git
+    cannot be asked about (`path_dirs`) is asked about through the deepest directory above it that git can, and an
+    item the worktree's HEAD has nothing at (`head`) gives way to its directory, so that each item holds a file from
+    HEAD for worktree_files to see deleted. An item inside another is left out."""
+    spec = set()
+    for p in paths:
+        dirs, whole = path_dirs(p)
+        top = next((d for d in dirs if d not in plain), p if whole else (dirs[-1] if dirs else None))
+        if top and top not in head and "/" in top:
+            top = top.rsplit("/", 1)[0]
+        if top:
+            spec.add(top)
+    return sorted(s for s in spec if not any(s.startswith(o + "/") for o in spec))
+
+
+def worktree_files(path: Path, paths=None, head=None) -> list[str] | None:
+    """What a full `git status` of the worktree at `path` names at, under or above one of `paths` (everything when
+    `paths` is None), or None when git does not answer in time. `head` holds the type, in the worktree's HEAD, of each
+    of `paths` and the directories above them (head_paths). A directory is plain where HEAD has a tree and the disk a
+    directory or nothing, unless the index has dropped every file in it, and then each HEAD file under it is a staged
+    deletion: so a staged deletion in the answer sends the worktree a full status, slower but never different."""
+    if paths is None:
+        entries = worktree_status(path)
+    else:
+        head = head or {}
+        dirs = {d for p in paths for d in path_dirs(p)[0]}
+        plain = {d for d in dirs if head.get(d) == "tree" and dir_or_absent(path / d)}
+        entries = worktree_status(path, pathspec=scan_pathspec(paths, plain, head))
+        if entries and any(e.startswith("D") for e in entries):
+            entries = worktree_status(path)
+    return None if entries is None else [e[3:].rstrip("/") for e in entries]
+
+
+def head_paths(commits, paths) -> dict[str, dict[str, str]]:
+    """{commit: {path: "tree", "blob" or "commit"}} for those of `paths` in each commit, from one `git cat-file
+    --batch-check` in this checkout (the worktrees share its object store). A path git does not answer about counts
+    as absent, which only widens a pathspec."""
+    pairs = [(c, p) for c in sorted(commits) for p in paths]
+    out = subprocess.run(["git", "cat-file", "--batch-check=%(objecttype)", "--buffer"], cwd=REPO, capture_output=True,
+                         text=True, input="".join(f"{c}:{p}\n" for c, p in pairs)).stdout.splitlines()
+    found = defaultdict(dict)
+    for (c, p), kind in zip(pairs, out):
+        if kind in ("tree", "blob", "commit"):
+            found[c][p] = kind
+    return found
+
+
+class WorktreeScan:
+    """The files the repo's other worktrees are changing (gap-d1f787), as {path: "<worktree> (<branch>)"}: each
     worktree's commits since its merge-base with this checkout's HEAD, plus its uncommitted and untracked files. The
     main checkout's commits are the trunk, so only its uncommitted files count. Files under work/ (items and views)
-    and build output are left out. Read-only: it runs git diff and status in each worktree, several at a time.
+    and build output are left out. Read-only: git diff and cat-file here, git status in each worktree, several
+    worktrees at a time.
 
-    A worktree whose `git status` times out (bug-54880c) still counts its commits, but its uncommitted files are
-    unknown, not clean: it is named on stderr, and its label is appended to `unknown` when given."""
-    from concurrent.futures import ThreadPoolExecutor
+    A full status of every worktree cost 11 of a claim's 12 s (PERF-01), so `changes(paths)` asks each worktree only
+    about the paths its caller will test, and keeps what it found; the caller may ask about more later (`covers`).
+    For every path asked about, the files at, under or above it are the full scan's (`changes()`), with the same
+    labels in the same order, which is all `overlaps()` and the callers read (worktree_files).
 
-    me, main, head = REPO.resolve(), main_root().resolve(), git("rev-parse", "HEAD").strip()
-    # One call finds the branches with commits this checkout lacks; only their worktrees need a diff.
-    unmerged = set(git("for-each-ref", f"--no-merged={head}", "--format=%(refname)", "refs/heads").split()) if head else set()
-    entries = []
-    for block in git("worktree", "list", "--porcelain").strip().split("\n\n"):
-        w = dict(ln.partition(" ")[::2] for ln in block.splitlines())
-        if w.get("worktree"):
-            entries.append(w)
+    A worktree whose git does not answer within WORKTREE_STATUS_TIMEOUT_S (bug-54880c) still counts its commits, but
+    its uncommitted files are unknown, not clean: it is named on stderr, its label is appended to `unknown`, and it is
+    not asked again."""
 
-    def scan(w):
-        path = Path(w["worktree"])
-        if not path.is_dir() or path.resolve() == me:
-            return w, set(), True
-        files = set()
-        if path.resolve() != main and head and w.get("HEAD") and (w.get("branch") in unmerged or "detached" in w):
-            files.update(git("diff", "--name-only", f"{head}...{w['HEAD']}").splitlines())  # since the merge-base
-        status = worktree_status(path)
-        files.update(status or ())
-        return w, {f for f in files if f and not WORKTREE_SKIP.search(f)}, status is not None
+    def __init__(self, unknown: list | None = None):
+        me, main, self.head = REPO.resolve(), main_root().resolve(), git("rev-parse", "HEAD").strip()
+        # One call finds the branches with commits this checkout lacks; only their worktrees need a diff.
+        unmerged = set(git("for-each-ref", f"--no-merged={self.head}", "--format=%(refname)",
+                           "refs/heads").split()) if self.head else set()
+        self.worktrees = []  # (path, label, HEAD, whether its commits since the merge-base count)
+        for block in git("worktree", "list", "--porcelain").strip().split("\n\n"):
+            w = dict(ln.partition(" ")[::2] for ln in block.splitlines())
+            path = Path(w.get("worktree") or "")
+            if not w.get("worktree") or not path.is_dir() or path.resolve() == me:
+                continue
+            label = f"{path.name} ({w.get('branch', '').removeprefix('refs/heads/') or 'detached'})"
+            ahead = bool(path.resolve() != main and self.head and w.get("HEAD")
+                         and (w.get("branch") in unmerged or "detached" in w))
+            self.worktrees.append((path, label, w.get("HEAD"), ahead))
+        self.unknown, self.found, self.lost = unknown, [set() for _ in self.worktrees], set()
+        self.asked, self.everything, self.busy = set(), False, None
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        scanned = list(pool.map(scan, entries))
-    busy = {}
-    for w, files, checked in scanned:
-        label = f"{Path(w['worktree']).name} ({w.get('branch', '').removeprefix('refs/heads/') or 'detached'})"
-        if not checked:
-            print(f"worktree {label} at {w['worktree']}: unknown (git status timed out after "
-                  f"{WORKTREE_STATUS_TIMEOUT_S:g}s); its uncommitted files are not checked", file=sys.stderr)
-            if unknown is not None:
-                unknown.append(label)
-        for f in sorted(files):
-            busy.setdefault(f, label)
-    return busy
+    def covers(self, paths) -> bool:
+        """Whether every worktree has been asked about all of `paths`."""
+        return self.everything or set(paths) <= self.asked
+
+    def changes(self, paths=None) -> dict[str, str]:
+        """Ask each worktree about those of `paths` it has not been asked about (about everything when None; the first
+        call also reads the branches' commits), and return every file found so far."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        if self.busy is not None and (self.everything or (paths is not None and self.covers(paths))):
+            return self.busy
+        new = None if paths is None else sorted(set(paths) - self.asked)
+        first = self.busy is None
+        # What each worktree's HEAD has at the new paths and the directories above them (what git can be asked about).
+        known = set()
+        for p in new or ():
+            dirs, whole = path_dirs(p)
+            known.update(dirs, [p] if whole else [])
+        heads = head_paths({h for _, _, h, _ in self.worktrees if h}, sorted(known)) if known else {}
+
+        def scan(k):
+            path, _, head, ahead = self.worktrees[k]
+            # Its commits since the merge-base, read once.
+            files = git("diff", "--name-only", f"{self.head}...{head}").splitlines() if first and ahead else []
+            return files, [] if k in self.lost else worktree_files(path, new, heads.get(head, {}))
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            scanned = list(pool.map(scan, range(len(self.worktrees))))
+        for k, (files, status) in enumerate(scanned):
+            path, label, _, _ = self.worktrees[k]
+            if status is None:
+                self.lost.add(k)
+                print(f"worktree {label} at {path}: unknown (git status timed out after "
+                      f"{WORKTREE_STATUS_TIMEOUT_S:g}s); its uncommitted files are not checked", file=sys.stderr)
+                if self.unknown is not None:
+                    self.unknown.append(label)
+            self.found[k].update(f for f in [*files, *(status or ())] if f and not WORKTREE_SKIP.search(f))
+        self.everything = self.everything or paths is None
+        self.asked.update(new or ())
+        self.busy = {}
+        for (_, label, _, _), files in zip(self.worktrees, self.found):
+            for f in sorted(files):
+                self.busy.setdefault(f, label)
+        return self.busy
+
+
+def worktree_changes(unknown: list | None = None, paths=None) -> dict[str, str]:
+    """WorktreeScan(unknown).changes(paths): every file the other worktrees are changing, or, when `paths` is given,
+    at least those at, under or above one of them ({} without asking git when `paths` is empty)."""
+    return WorktreeScan(unknown).changes(paths) if paths is None or paths else {}
 
 
 def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None = None, claims=None, worktrees=None,
@@ -961,15 +1595,16 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
 
     Skips: claimed items (live claims), items on hold, unverified items, decisions/questions (they need a human), items whose
     depends_on are still open, items larger than max_size, items whose footprint overlaps a claimed item or an
-    item already picked, and items anchored on a file another worktree is changing (`worktrees`, from
-    worktree_changes() unless given; {} turns it off). Returns (picked, skipped_reasons); `details`, when given,
-    receives one dict per item skipped for a worktree.
+    item already picked, and items anchored on a file another worktree is changing (`worktrees`, as from
+    worktree_changes(); {} turns it off, and when it is None a WorktreeScan asks the worktrees about the candidates'
+    files as the loop reaches them, a batch at a time: SCAN_AHEAD). Returns (picked, skipped_reasons); `details`,
+    when given, receives one dict per item skipped for a worktree.
 
     `lane` picks only that lane, and `mix` ({lane: quota}) fills each lane's quota in priority order. In both, a lane
     takes no more than its `max` in work/lanes.toml, nor its pool more than the pool's cap, counting live claims.
     `among` (a set of ids) limits the candidates; dependencies are still judged on all of `items`."""
     claims = load_claims() if claims is None else claims
-    worktrees = worktree_changes() if worktrees is None else worktrees
+    scan, worktrees = (WorktreeScan(), {}) if worktrees is None else (None, worktrees)
     by_id = {i["id"]: i for i in items}
     # A claim on an item that has since closed holds nothing back (next no longer prunes it; `claims --prune` does).
     live = {k: c for k, c in claims.items() if not c["stale"] and by_id.get(k, {}).get("status") in OPEN}
@@ -988,7 +1623,8 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
              and (goal is None or i.get("goal") == goal) and (quota is None or item_lane(i) in quota)
              and (among is None or i["id"] in among)]
     picked, skipped = [], Counter()
-    for it in sorted(cands, key=lambda i: pick_key(i, order, tuple(lanes.get("milestones") or ()))):
+    ranked = sorted(cands, key=lambda i: pick_key(i, order, tuple(lanes.get("milestones") or ())))
+    for pos, it in enumerate(ranked):
         if len(picked) >= n:
             break
         if quota:
@@ -1013,6 +1649,8 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
         if fp and overlaps(fp, busy):
             skipped["touches files of a claimed or already-picked item"] += 1
             continue
+        if scan and fp and not scan.covers(fp):
+            worktrees = scan.changes(set().union(*map(footprint, ranked[pos:pos + max(SCAN_AHEAD, 4 * n)])))
         hit = next((f for f in worktrees if overlaps(fp, {f})), None) if fp else None
         if hit:
             skipped[f"touches files changed in worktree {worktrees[hit]}"] += 1
@@ -1029,7 +1667,7 @@ def pick_next(items, n: int = 1, goal: str | None = None, max_size: str | None =
 
 
 def cmd_next(a):
-    items = [i for i in load("work")[0]]  # read-only: `claims --prune` is the one place that drops claims
+    items = load("work", open_only=True)[0]  # read-only: `claims --prune` is the one place that drops claims
     details = []
     try:
         mix = parse_mix(a.mix) if a.mix else None
@@ -1059,17 +1697,21 @@ def cmd_next(a):
 
 
 def cmd_claim(a):
-    idx = index()
+    idx = index(open_only=True)  # only an open item can be claimed, conflict or be waited on
     d = claims_dir()
     session = session_name(a.session, a.by)
+    # The worktree scan runs before the claims lock, which every claim, renewal and release waits for (PERF-02). The
+    # lock never kept the scan's answer current: a worktree may start changing a file the moment its git status ends.
+    # What the lock guards, that no two live claims overlap, is checked under it against the claims as they are then.
+    unchecked = []  # worktrees whose git status timed out (bug-54880c): their uncommitted files are unknown
+    worktrees = {} if a.renew or a.ignore_worktrees else worktree_changes(
+        unchecked, set().union(*(footprint(idx[i]) for i in a.ids if i in idx)))
     with claims_lock():
         claims = load_claims()
         if a.renew:
             renew_claims(a, claims, session)
             return
         live = {k: c for k, c in claims.items() if not c["stale"]}
-        unchecked = []  # worktrees whose git status timed out (bug-54880c): their uncommitted files are unknown
-        worktrees = {} if a.ignore_worktrees else worktree_changes(unchecked)
         refused = []  # every claimable item is claimed; the refused ones are listed at the end
         for iid in a.ids:
             it = idx.get(iid)
@@ -1590,8 +2232,8 @@ def tomlstr(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
-def index():
-    return {it["id"]: it for key in ROOTS for it in load(key)[0]}
+def index(open_only: bool = False):
+    return {it["id"]: it for key in ROOTS for it in load(key, open_only)[0]}
 
 
 def edit_front(path: Path, fn) -> str:
@@ -1743,6 +2385,11 @@ def cmd_close(a):
         state = static_verify_state(it)
         if state == "red":
             sys.exit(f"{a.id}: the static part of its [[verify]] fails; fix it or pass --force with a reason in --evidence")
+        stale = [f"[[verify]] {n}: {p}" for n, v in enumerate(it.get("verify") or [], 1)
+                 for p in stale_cargo_steps(v.get("command", ""))]
+        if stale:
+            sys.exit(f"{a.id}: its [[verify]] checks nothing, because a cargo test filter that matches no test passes:\n  "
+                     + "\n  ".join(stale) + "\nname the test that proves the fix, or pass --force with a reason in --evidence")
     if a.status == "superseded" and not (a.duplicate_of or a.evidence):
         sys.exit("superseded needs --duplicate-of or --evidence")
     claim = item_claim(a.id)
@@ -1797,6 +2444,10 @@ def cmd_sync(a, quiet=False):
         where = f"commit {det[0]} ({det[1][:70]})" if kind == "commit" else f"plan task {det[0]}#{det[1]} (run {det[2]})"
         if state == "red":
             conflicts.append(f"{it['id']}: {where} says it closes it, but the static part of its [[verify]] fails")
+            continue
+        stale = [p for v in it.get("verify") or [] for p in stale_cargo_steps(v.get("command", ""))]
+        if stale:  # a commit can rename the very test its trailer's item names (bug-0b7201)
+            conflicts.append(f"{it['id']}: {where} says it closes it, but its [[verify]] checks nothing: {stale[0]}")
             continue
         if not a.dry_run:
             if kind == "commit":
@@ -1892,12 +2543,19 @@ def cmd_verify(a):
                       f" [by {v.get('superseded_by')}]")
                 continue
             live += 1
+            stale = stale_cargo_steps(v["command"])
             cmd = static_prefix(v["command"]) if a.static_only else v["command"]
-            if not cmd:
+            if not cmd and not stale:
                 continue
-            rc = run_shell(cmd, timeout=3600)
+            if stale:  # a cargo test step that names no test fails without being run
+                rc, why = 1, "; ".join(stale)
+            elif a.static_only:
+                rc, why = run_shell(cmd, timeout=3600), ""
+            else:  # and a whole run fails a cargo test step that ran no test
+                rc, why = run_verify(cmd)
             bad += rc != 0
-            print(f"{'PASS' if rc == 0 else 'FAIL'} {it['id']} ({it['status']}): {cmd[:140]}")
+            print(f"{'PASS' if rc == 0 else 'FAIL'} {it['id']} ({it['status']}): {(cmd or v['command'])[:140]}"
+                  + (f"\n    {why}" if why else ""))
         if not it.get("verify"):
             print(f"NONE {it['id']} ({it['status']}): no [[verify]] command")
         elif not live:
@@ -2416,6 +3074,7 @@ def main():
         for key in ROOTS:
             items, errs = load(key)
             errs += validate(items)
+            errs += stale_done_verifies(items) if a.cmd == "check" else []
             all_errs += errs
             total += len(items)
             for it in items if a.cmd == "check" and (getattr(a, "lint", False) or getattr(a, "strict", False)) else []:

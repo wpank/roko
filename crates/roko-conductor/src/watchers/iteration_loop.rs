@@ -17,8 +17,6 @@ use roko_core::{Body, Context, Kind, React, Signal};
 
 /// Failed verify runs in a row before the watcher fires.
 pub const MAX_IMPLEMENTER_ATTEMPTS: usize = 3;
-/// Docs-compatible alias for [`MAX_IMPLEMENTER_ATTEMPTS`].
-pub const MAX_ITERATION_LOOP: usize = MAX_IMPLEMENTER_ATTEMPTS;
 
 /// Tag key marking signals from this watcher.
 pub const WATCHER_NAME: &str = "iteration-loop";

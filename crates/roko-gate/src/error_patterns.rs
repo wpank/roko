@@ -7,7 +7,6 @@
 use std::collections::HashSet;
 
 use crate::compile_errors::{CompileError, GateFailureClassification};
-use crate::review_verdict::ParsedReviewVerdict;
 
 const MAX_DIGEST_ERRORS: usize = 10;
 const MAX_DIGEST_CHARS: usize = 200;
@@ -76,32 +75,6 @@ pub fn records_from_classification(
         digest,
         suggestion: None,
     }]
-}
-
-/// Build failure records from a parsed reviewer verdict.
-#[must_use]
-pub fn records_from_parsed_review_verdict(
-    parsed: &ParsedReviewVerdict,
-) -> Vec<FailurePatternRecord> {
-    parsed
-        .evidence
-        .blocking_findings
-        .iter()
-        .map(|finding| {
-            let digest = truncate_chars(&collapse_whitespace(finding), MAX_DIGEST_CHARS);
-            let status = format!("{:?}", parsed.evidence.status).to_ascii_lowercase();
-            FailurePatternRecord {
-                key: format!(
-                    "review::{}::{}::{digest}",
-                    parsed.evidence.reviewer_role_id, status
-                ),
-                gate: format!("review:{}", parsed.evidence.reviewer_role_id),
-                classification: status,
-                digest,
-                suggestion: Some(format!("{:?}", parsed.evidence.required_next_action)),
-            }
-        })
-        .collect()
 }
 
 /// Extract a compact, de-duplicated digest from cargo/test output.

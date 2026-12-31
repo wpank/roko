@@ -23,8 +23,13 @@
 //! treated as a client-side route and falls back to the UI's `index.html`.
 //! A request for a path *with* a file extension that is not found returns a
 //! plain `404` — never an HTML page.
+//!
+//! **Content security policy**: each UI's answers carry its own policy
+//! (`routes::browser`): a portal HTML document allows the hashes of the
+//! inline scripts it carries, worked out from the document as it is served,
+//! so a rebuilt export never needs a matching serve change.
 
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -258,7 +263,28 @@ fn read_from_embedded_demo(rel_path: &str) -> Option<(Vec<u8>, String)> {
 
 // ── Response builder ──────────────────────────────────────────────────────────
 
-fn build_response(result: Option<(Vec<u8>, String)>) -> Response {
+/// The UI an answer belongs to, which picks its content security policy.
+#[derive(Clone, Copy)]
+enum Ui {
+    Portal,
+    Demo,
+}
+
+impl Ui {
+    /// The policy for `body`, served as `mime`, or `None` to leave the default
+    /// (`routes::browser::DEFAULT_CSP`): only a document runs scripts, so a
+    /// portal asset needs none of its own.
+    fn content_security_policy(self, body: &[u8], mime: &str) -> Option<String> {
+        match self {
+            Self::Portal => mime
+                .starts_with("text/html")
+                .then(|| crate::routes::browser::portal_csp(body)),
+            Self::Demo => Some(crate::routes::browser::DEMO_CSP.to_string()),
+        }
+    }
+}
+
+fn build_response(result: Option<(Vec<u8>, String)>, ui: Ui) -> Response {
     let Some((body, served_path)) = result else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
@@ -266,7 +292,10 @@ fn build_response(result: Option<(Vec<u8>, String)>) -> Response {
         .first_or_octet_stream()
         .to_string();
     let cache = cache_header(&served_path);
-    (
+    let policy = ui
+        .content_security_policy(&body, &mime)
+        .and_then(|policy| HeaderValue::from_str(&policy).ok());
+    let mut response = (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, mime),
@@ -274,7 +303,13 @@ fn build_response(result: Option<(Vec<u8>, String)>) -> Response {
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    if let Some(policy) = policy {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    response
 }
 
 // ── Axum handlers ─────────────────────────────────────────────────────────────
@@ -286,7 +321,7 @@ async fn serve_portal(req: axum::extract::Request) -> Response {
     let result = disk_portal_dir()
         .and_then(|dir| read_from_disk_root(dir, rel))
         .or_else(|| read_from_embedded_portal(rel));
-    build_response(result)
+    build_response(result, Ui::Portal)
 }
 
 /// Serve the demo app for the given request (`/demo` and `/demo/*`).
@@ -296,7 +331,7 @@ async fn serve_demo(req: axum::extract::Request) -> Response {
     let result = disk_demo_dir()
         .and_then(|dir| read_from_disk_root(dir, rel))
         .or_else(|| read_from_embedded_demo(rel));
-    build_response(result)
+    build_response(result, Ui::Demo)
 }
 
 /// Axum fallback handler: routes to the portal or the demo app by path prefix.
@@ -320,7 +355,7 @@ pub async fn serve_portal_index() -> Response {
     let result = disk_portal_dir()
         .and_then(|dir| read_from_disk_root(dir, ""))
         .or_else(|| read_from_embedded_portal(""));
-    build_response(result)
+    build_response(result, Ui::Portal)
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────

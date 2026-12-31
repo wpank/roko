@@ -2401,6 +2401,7 @@ mod tests {
     ///
     /// Requires `OPENAI_API_KEY` in the environment. Skipped otherwise.
     #[tokio::test]
+    #[ignore = "live: a paid OpenAI call; requires OPENAI_API_KEY; run with --ignored"]
     async fn live_openai_gpt4o_accepts_request() {
         let Ok(api_key) = std::env::var("OPENAI_API_KEY") else {
             eprintln!("skipping: OPENAI_API_KEY not set");

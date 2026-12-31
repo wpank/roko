@@ -101,12 +101,14 @@ impl TemporalIndex {
 Entries below `DEFAULT_GC_MIN_CONFIDENCE` (0.05) are removed.
 AntiKnowledge entries are exempt below their 0.3 floor.
 
-### Balance-based GC
+### Freeze before delete
 
-Entries below `BALANCE_GC_FLOOR` (0.05) are frozen rather than deleted:
+GC with freezing (`gc_with_freeze`, the dream's GC) freezes an entry the first
+time its effective confidence falls below the threshold, rather than deleting it,
+and removes an entry that is already frozen and still below it. No balance floor
+freezes an entry. A thaw restores a starter balance:
 
 ```rust
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 pub const THAW_STARTER_BALANCE: f64 = 0.3;
 ```
 

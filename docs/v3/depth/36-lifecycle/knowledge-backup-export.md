@@ -108,21 +108,13 @@ gate_pass_rate = 0.73
 
 ## 4. Backup Integrity
 
-Every backup includes a BLAKE3 checksum of the entire archive. On restore,
-the checksum is verified before any Signals are loaded. If verification fails,
-the restore is aborted:
-
-```rust
-pub fn verify_backup(path: &Path) -> Result<BackupManifest, BackupError> {
-    let archive = read_archive(path)?;
-    let computed_hash = blake3::hash(&archive.raw_bytes);
-    let expected_hash = read_checksum(path)?;
-    if computed_hash != expected_hash {
-        return Err(BackupError::IntegrityCheckFailed { expected, computed });
-    }
-    parse_manifest(&archive)
-}
-```
+`roko knowledge backup` records the size and SHA-256 of the backup's
+confirmations file in its manifest (`NeuroBackupManifest`), and
+`roko knowledge restore` refuses a backup whose confirmations file does not
+match it (`validate_confirmation_artifact`, both in
+`crates/roko-cli/src/commands/knowledge.rs`). The knowledge entries carry no
+checksum. roko-agent's `verify_backup`, an archive checksum check that no
+command called, was deleted on 2026-12-30 (find-57a76c).
 
 ---
 

@@ -145,13 +145,15 @@ system running 100 tasks/day at ~2 KB/episode, the log grows ~73 MB/year.
 ## 2. Playbook Store
 
 > **Crate:** `roko-learn` -- **Modules:** `playbook.rs`, `playbook_rules.rs`
-> **Persistence:** `.roko/learn/playbooks/` (JSON per playbook), `.roko/learn/playbook-rules.toml`
+> **Persistence:** `.roko/learn/playbooks/` (JSON per playbook)
 > **Cross-references:** [depth/08-learning/playbook-store.md](depth/08-learning/playbook-store.md)
 
 The playbook system captures and reuses procedural knowledge from past
-executions. It has two components: **PlaybookStore** (ordered step sequences)
-and **PlaybookRules** (if-then rules with trigger matching and confidence
-dynamics). Together they implement a structured form of Reflexion (Shinn et al.
+executions. **PlaybookStore** holds ordered step sequences; a playbook **rule**
+(`Rule`: an if-then rule with trigger matching and confidence dynamics) is a
+type with no store. The TOML-backed `PlaybookRules` store had no production
+caller and was deleted on 2026-12-30 (find-2630b0), so sections 2.2-2.4 describe a design that no
+code runs. Together they implement a structured form of Reflexion (Shinn et al.
 2023) and ExpeL (Zhao et al. 2024): instead of free-form natural language
 reflection, Roko extracts typed rules with bounded confidence tracking.
 
@@ -189,7 +191,7 @@ event. `roko bench` writes playbooks from its own runs too.
 +--------------------------------------------------------------+
 ```
 
-### 2.2 PlaybookRules Schema
+### 2.2 Playbook Rule Schema
 
 ```rust
 pub struct Rule {
@@ -197,14 +199,15 @@ pub struct Rule {
     pub title: String,         // <= 80 chars
     pub body: String,          // injected into prompt
     pub triggers: Triggers,
-    pub balance: f64,          // freshness balance (demurrage-governed)
-    pub demurrage_paid: f64,
     pub confidence: f64,       // bounded to [0.0, 0.95]
     pub validations: u32,
     pub contradictions: u32,
     pub last_applied: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub source_episodes: Vec<String>,
+    pub balance: f64,          // attention budget (demurrage-governed)
+    pub demurrage_rate: f64,   // hourly decay of the balance
+    pub last_decay_at_ms: i64,
 }
 
 pub struct Triggers {
@@ -246,12 +249,10 @@ Confidence lifecycle:
 
 ### 2.4 Prompt Injection
 
-When the prompt composer assembles a system prompt, it queries
-`PlaybookRules::select(MatchContext)` and injects the top-N matching rules
-(typically 3, sorted by confidence) as "Lessons from previous builds." Each
-rule consumes ~50-100 tokens -- a trivial cost that prevents multi-thousand-
-token debugging loops where the agent discovers the issue through trial and
-error.
+No prompt carries rules. The design: the prompt composer matches the task
+against the stored rules and injects the top-N (typically 3, sorted by
+confidence) as "Lessons from previous builds", ~50-100 tokens each. The store's
+`select`, which did the matching, was never called and was deleted on 2026-12-30 (find-2630b0).
 
 ### 2.5 Design Upgrade: GRASP-Style Regression-Gated Admission
 
@@ -1135,9 +1136,13 @@ which turned one on, was removed (backlog 4110).
 +-----------------------+     +-------------------------+     +------------------+
 ```
 
-**Status:** Built, not wired. The prompt builder can render a skills section
-(`RoleSystemPromptSpec::with_relevant_skills`), but no dispatch path supplies
-skills, so plan-run prompts carry none (checked at `7c556bc0a`).
+**Status:** Not wired. Nothing learns skills or matches them to a task. The
+`SkillLibrary` store the diagram starts from had no caller and was deleted on
+2026-12-30 (find-2630b0), and so was the system prompt's skills section, which
+no dispatch path ever handed a skill (find-f00e2a). What remains is manual: a
+plan task can name skills (`skills = [...]` in `tasks.toml`), and its prompt then
+carries the summary and prompt of each one a person wrote to
+`.roko/learn/skills.json` (`## Skills`, roko-cli `dispatch/prompt_builder.rs`).
 
 ### Loop 6: Cost -> Routing
 
@@ -1184,8 +1189,9 @@ failure updates only the model's success-rate statistics.
 (`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`); they are the only
 experiments roko runs. A concluded experiment's winner fills its section in every
 later prompt of a Graph run, and reaches no static table: `ExperimentStore`'s
-`apply_winners` and `promote_all_to_config`, and `CascadeRouter`'s
-`load_static_overrides` and `set_static_role_model`, have no production caller.
+`apply_winners_to` and `CascadeRouter`'s `load_static_overrides` and
+`set_static_role_model` have no production caller, and the `apply_winners` and
+`promote_all_to_config` wrappers, which nothing called, were deleted (find-29396b).
 Model experiments, which no dispatch path consulted, were deleted with
 `roko config experiments` (find-2b05a1).
 
@@ -1391,7 +1397,7 @@ registration) that require human approval. Gated by C-Factor and the
 |-----------|-------------|-----------|--------|
 | Episode Logger | `.roko/episodes.jsonl` | Per-turn | Wired |
 | Playbook Store | `.roko/learn/playbooks/` | Per-pattern | Wired |
-| Playbook Rules | `.roko/learn/playbook-rules.toml` | Per-episode | Wired |
+| Playbook Rules | None (the store was deleted on 2026-12-30 (find-2630b0)) | - | Not built |
 | Cascade Router | `.roko/learn/cascade-router.json` | Per-episode | Wired |
 | HDC Clustering | In-memory + episode fingerprints | Per-episode | Wired |
 | Hindsight Adjustments | Append-only adjustment records | Per-session | Partial: written on plan runs, read by nothing |

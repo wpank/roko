@@ -7,8 +7,8 @@
 //! # One appender
 //!
 //! Every writer appends through [`CostsLog`]: one record per line, under the
-//! file's `<file>.lock`, rotated to a timestamped archive at the default
-//! `[resources] log_rotation_max_mb` (`roko_fs::log_rotation::append_jsonl_line_sync`).
+//! file's `<file>.lock`, rotated to a timestamped archive at
+//! `roko_fs::log_rotation::ROTATE_AT_MB` (`append_jsonl_line_sync`).
 //! A writer that appended without the lock could land its row in an archive a
 //! concurrent rotation had just renamed away, and a reader of the live file
 //! would never see it.
@@ -20,7 +20,9 @@
 //! later. [`CostsLog::spend_on`], [`CostsLog::daily_cost`] and [`DayLog`], the
 //! incremental reader behind the daily ceiling, read those, so a rotation
 //! hides no spend from them. [`CostsLog::read_all`] and the totals built on
-//! it read the live file only.
+//! it read the live file only. Retention (`roko_fs::retention`) keeps the
+//! archives last written in the past 35 days, the 31 `roko status` sums and
+//! a margin: a reader of more days than that would miss the older ones.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, Seek as _};
@@ -33,6 +35,64 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::costs_db::CostRecord;
 use crate::telemetry::CostSource;
+
+/// The models whose rates estimated calls of run `run_id`, from the cost
+/// rows at `costs_path` keyed by its attempts (`attempt_key`
+/// `"<run>:<plan>:<task>:<attempt>"`): calls on a model roko has no rate
+/// for, counted at the fallback rate (`priced_as`, SL-02). Each model once,
+/// in the order the rows name them; empty when none of the run's calls was
+/// estimated, or the log cannot be read. A run view marks its SPENT by it
+/// and leaves the number as it is (gap-fc9855).
+#[must_use]
+pub fn run_priced_as(costs_path: &Path, run_id: &str) -> Vec<String> {
+    runs_priced_as(costs_path, &[run_id])
+        .remove(run_id)
+        .unwrap_or_default()
+}
+
+/// [`run_priced_as`] of each of `run_ids`, from one read of the log: a view
+/// that lists many runs (`roko status`) reads the file once, not once per
+/// run (PERF-06). A run none of whose calls was estimated has no entry.
+#[must_use]
+pub fn runs_priced_as(costs_path: &Path, run_ids: &[&str]) -> HashMap<String, Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(default)]
+        attempt_key: Option<String>,
+        #[serde(default)]
+        priced_as: Option<String>,
+    }
+
+    let mut models: HashMap<String, Vec<String>> = HashMap::new();
+    let Ok(file) = std::fs::File::open(costs_path) else {
+        return models;
+    };
+    let prefixes: Vec<(&str, String)> = run_ids
+        .iter()
+        .map(|run_id| (*run_id, format!("{run_id}:")))
+        .collect();
+    for line in io::BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("\"priced_as\"") {
+            continue;
+        }
+        let Ok(Row {
+            attempt_key: Some(key),
+            priced_as: Some(model),
+        }) = serde_json::from_str::<Row>(&line)
+        else {
+            continue;
+        };
+        for (run_id, prefix) in &prefixes {
+            if key.starts_with(prefix.as_str()) {
+                let run = models.entry((*run_id).to_string()).or_default();
+                if !run.contains(&model) {
+                    run.push(model.clone());
+                }
+            }
+        }
+    }
+    models
+}
 
 /// What a [`CostsLog`] recorded on one UTC calendar day.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -229,6 +289,25 @@ impl CostsLog {
         Ok(total.max(0.0))
     }
 
+    /// The part of [`Self::total_cost`] counted at the fallback rate: calls
+    /// on a model roko has no rate for, estimated at the price snapshot's
+    /// priciest model's rates, whose rows name that model (`priced_as`,
+    /// SL-02). Totals show it apart, as an estimate (gap-fc9855).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying log cannot be read.
+    pub async fn fallback_cost(&self) -> io::Result<f64> {
+        let total: f64 = self
+            .read_all()
+            .await?
+            .into_iter()
+            .filter(|record| record.priced_as.is_some() && !is_unpriced(record))
+            .map(|record| record.cost_usd)
+            .sum();
+        Ok(total.max(0.0))
+    }
+
     /// Aggregate recorded cost by model slug.
     ///
     /// # Errors
@@ -297,22 +376,6 @@ impl CostsLog {
         Ok(out)
     }
 
-    /// Return today's total cost in USD (calendar day in UTC).
-    ///
-    /// Convenience wrapper around [`daily_cost(1)`](Self::daily_cost).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying log cannot be read.
-    pub async fn cost_today(&self) -> io::Result<f64> {
-        Ok(self
-            .daily_cost(1)
-            .await?
-            .last()
-            .map(|(_, cost)| *cost)
-            .unwrap_or(0.0))
-    }
-
     /// What the log recorded on `day` (UTC calendar day), rotated archives
     /// included: the priced spend, and how many calls have an unknown cost.
     /// Records whose timestamp does not parse belong to no day.
@@ -359,7 +422,7 @@ fn serialize_row(row: &impl serde::Serialize) -> io::Result<String> {
 /// Append `line` to the log at `path`, the one way a row reaches it (see the
 /// module docs).
 fn append_line(path: &Path, line: &str) -> io::Result<()> {
-    let max_mb = roko_core::config::ResourcesConfig::default().log_rotation_max_mb;
+    let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
     roko_fs::log_rotation::append_jsonl_line_sync(path, line.as_bytes(), max_mb).map(|_| ())
 }
 
@@ -728,6 +791,64 @@ mod tests {
         assert!((daily[0].1 - 1.75).abs() < 1e-9, "{daily:?}");
     }
 
+    /// gap-e35f2b: retention, which roko serve and `roko cache prune` apply
+    /// (`roko_fs::retention`), keeps every archive the 31 days `roko status`
+    /// sums read, so the month's spend reads the same after it, and lets an
+    /// older archive go.
+    #[tokio::test]
+    async fn retention_keeps_the_archives_of_the_month_roko_status_sums() {
+        let tmp = TempDir::new().unwrap();
+        let roko_dir = tmp.path().join(".roko");
+        let path = roko_dir.join("learn/costs.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let now = Utc::now();
+        let today = now.date_naive();
+        let row = |days_ago: i64, cost: f64| {
+            let record = CostRecord {
+                timestamp: (now - ChronoDuration::days(days_ago)).to_rfc3339(),
+                ..record("task", cost)
+            };
+            serde_json::to_string(&record).unwrap() + "\n"
+        };
+        // An archive rotated `days_ago` days ago, holding a row of the day
+        // before, last written when it was rotated.
+        let archive = |days_ago: i64, cost: f64| {
+            let rotated = today - ChronoDuration::days(days_ago);
+            let file =
+                path.with_file_name(format!("costs.{}T000000Z.jsonl", rotated.format("%Y%m%d")));
+            std::fs::write(&file, row(days_ago + 1, cost)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now()
+                        - Duration::from_secs(u64::try_from(days_ago).unwrap() * 86_400),
+                )
+                .unwrap();
+            file
+        };
+        std::fs::write(&path, row(0, 1.0)).unwrap();
+        let last_quarter = archive(40, 4.0);
+        let this_month = archive(20, 2.0);
+        let newest = archive(2, 8.0);
+        let log = CostsLog::at(&path);
+        let month = |days: Vec<(String, f64)>| days.iter().map(|(_, usd)| usd).sum::<f64>();
+        let before = month(log.daily_cost_through(today, 31).await.unwrap());
+        assert!((before - 11.0).abs() < 1e-9, "{before}");
+
+        let policy = roko_fs::retention::default_retention_policies()
+            .into_iter()
+            .find(|policy| policy.artifact == "learn/costs.jsonl")
+            .unwrap();
+        roko_fs::retention::apply_policies(&roko_dir, &[policy], false);
+
+        assert!(!last_quarter.exists(), "older than the month");
+        assert!(this_month.exists() && newest.exists());
+        let after = month(log.daily_cost_through(today, 31).await.unwrap());
+        assert!((after - before).abs() < 1e-9, "{before} then {after}");
+    }
+
     /// A [`DayLog`] reads the rows appended since its last read; a line still
     /// being written waits for its newline, and other days' rows count for
     /// their own day.
@@ -991,5 +1112,50 @@ mod tests {
         );
         assert!((log.total_cost().await.unwrap() - 1.75).abs() < 1e-9);
         assert!((log.estimated_cost().await.unwrap() - 0.25).abs() < 1e-9);
+    }
+
+    /// gap-fc9855: the part of the total counted at the fallback rate, for
+    /// calls on a model with no price, is summed apart from the rest; and a
+    /// run's estimated calls name the rates that priced them, once each,
+    /// whatever another run's rows say.
+    #[tokio::test]
+    async fn the_log_tells_estimates_at_the_fallback_rate_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("costs.jsonl");
+        let row = |key: &str, cost_usd: f64, priced_as: Option<&str>| {
+            let mut row = serde_json::to_value(CostRecord {
+                priced: Some(true),
+                priced_as: priced_as.map(str::to_string),
+                ..record("task", cost_usd)
+            })
+            .unwrap();
+            row.as_object_mut()
+                .unwrap()
+                .insert("attempt_key".into(), key.into());
+            row.to_string()
+        };
+        let rows = [
+            row("run-1:plan:T1:1", 0.035, Some("claude-fable-5-1")),
+            row("run-1:plan:T2:1", 0.5, None),
+            row("run-1:plan:T3:1", 0.015, Some("claude-fable-5-1")),
+            row("run-10:plan:T1:1", 0.2, Some("gpt-5.5")),
+        ];
+        tokio::fs::write(&path, rows.join("\n") + "\n")
+            .await
+            .unwrap();
+
+        let log = CostsLog::at(&path);
+        assert!((log.total_cost().await.unwrap() - 0.75).abs() < 1e-9);
+        assert!((log.fallback_cost().await.unwrap() - 0.25).abs() < 1e-9);
+        assert_eq!(run_priced_as(&path, "run-1"), ["claude-fable-5-1"]);
+        assert_eq!(run_priced_as(&path, "run-10"), ["gpt-5.5"]);
+        assert!(run_priced_as(&path, "run-2").is_empty());
+        assert!(run_priced_as(&dir.path().join("missing.jsonl"), "run-1").is_empty());
+
+        // PERF-06: one read answers for every run, as a read per run would.
+        let runs = runs_priced_as(&path, &["run-1", "run-10", "run-2"]);
+        assert_eq!(runs["run-1"], ["claude-fable-5-1"]);
+        assert_eq!(runs["run-10"], ["gpt-5.5"]);
+        assert!(!runs.contains_key("run-2"), "{runs:?}");
     }
 }

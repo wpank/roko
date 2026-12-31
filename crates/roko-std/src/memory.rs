@@ -37,25 +37,6 @@ impl MemorySubstrate {
             _name: name.into(),
         }
     }
-
-    /// Synchronous put (bypass async — useful for test setup).
-    pub fn put_sync(&self, signal: Signal) -> ContentHash {
-        let id = signal.id;
-        self.store.write().insert(id, signal);
-        id
-    }
-
-    /// Synchronous get.
-    #[must_use]
-    pub fn get_sync(&self, id: &ContentHash) -> Option<Signal> {
-        self.store.read().get(id).cloned()
-    }
-
-    /// Returns the current number of stored signals (sync).
-    #[must_use]
-    pub fn len_sync(&self) -> usize {
-        self.store.read().len()
-    }
 }
 
 impl roko_core::Cell for MemorySubstrate {

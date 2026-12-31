@@ -20,11 +20,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { WirePlanDiff, WirePlanSummary } from '@/api/contracts';
 import {
   queryKeys,
-  usePlanCap,
   usePlanDetail,
   useRunFacts,
   usePlanTasks,
-  useRunResult,
+  useRunSummary,
   useValidation,
   useWorkspace,
 } from '@/api/queries';
@@ -46,10 +45,17 @@ import { digestOutput } from '@/lib/checks';
 import { detailStamp, runFactsStamp, runFinishing, waitReason } from '@/lib/planSet';
 import { planProblems } from '@/lib/planProblems';
 import { failureReason } from '@/lib/reason';
-import { AWAITING_APPROVAL, becauseOf, buildCard, checkWord, planCheckVerdict } from '@/lib/runCard';
+import {
+  AWAITING_APPROVAL,
+  becauseOf,
+  buildCard,
+  checkWord,
+  planCheckVerdict,
+  withSpendEstimate,
+} from '@/lib/runCard';
 import type { Card, NowLine } from '@/lib/runCard';
 import type { RunState } from '@/lib/runState';
-import { taskKey } from '@/lib/runState';
+import { countsAsPassed, taskKey } from '@/lib/runState';
 import { useNow } from '@/lib/useNow';
 import { clock, count, duration, money, tokens } from '@/lib/words';
 import { confirmDiscard, useDashboardStore } from '@/stores/dashboard';
@@ -83,7 +89,6 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
     () => (tasksData?.workspace_rungs === false ? [] : (tasksData?.workspace_rung_names ?? [])),
     [tasksData],
   );
-  const { data: capUsd } = usePlanCap(plan.id);
   const { data: validation } = useValidation(plan.id);
   const problems = validationCounts(validation);
   // The plan's problems in words, one line each (gap-6c4d24).
@@ -93,8 +98,8 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
   );
 
   const running = run.plans[plan.id]?.phase === 'running';
-  // What only the plan's detail names of its run (gap-acfe4b, gap-c1726f): the cap its request set, which SPENT
-  // counts against before the plan's budget, and when roko accepted it, which TIME counts from.
+  // What only the plan's detail names of its run (gap-acfe4b, gap-c1726f, PORTAL-14): the cap SPENT counts against,
+  // its request's else the plan's budget, and when roko accepted it, which TIME counts from.
   const { data: runFacts } = useRunFacts(plan.id, running, runFactsStamp(run, plan.id));
   // The plan ended but its run hasn't: revise and run again wait for it, and the clock ticks so they come back.
   const finishing = runFinishing(run, plan.id, Date.now());
@@ -107,12 +112,12 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
         run,
         rungs,
         planChecks: tasksData?.plan_checks?.length ?? 0,
-        capUsd: runFacts?.capUsd ?? capUsd ?? null,
+        capUsd: runFacts?.capUsd ?? null,
         runStartedMs: runFacts?.startedAtMs ?? null,
         nowMs,
         problems: problemLines,
       }),
-    [plan, tasksData, rungs, run, runFacts, capUsd, nowMs, problemLines],
+    [plan, tasksData, rungs, run, runFacts, nowMs, problemLines],
   );
   const cantRun = card.state === 'cant-run';
   const primary = usePrimaryAction(plan.id, { onError: onRequestError });
@@ -126,7 +131,10 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
   const runId = lastRun?.run_id ?? null;
   const lastPassed = card.state === 'ready' && !run.plans[plan.id] && lastRun?.status === 'succeeded';
   const ranToEnd = card.state === 'passed' || card.state === 'not-checked' || lastPassed;
-  const { data: result } = useRunResult(ranToEnd || card.state === 'failed' ? runId : null, stamp);
+  const { data: summary } = useRunSummary(ranToEnd || card.state === 'failed' ? runId : null, stamp);
+  const result = summary?.result ?? null;
+  // SPENT says when it holds estimates, for calls on a model roko has no price for (gap-fc9855).
+  const readings = withSpendEstimate(card, summary?.cost_priced_as ?? []).readings;
   const { data: workspace } = useWorkspace();
   // A run that ran to its end has one key, the orange review (§4.8): the plan's own keys, revise and run again, wait
   // in the details fold. A merged run has no key; a failed run with delivered work adds a plain review.
@@ -255,7 +263,7 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
               <Problems problems={problemLines} onShow={(id) => onSelectTask(id)} />
             </div>
           ) : (
-            <Readout readings={card.readings} />
+            <Readout readings={readings} />
           )}
           {card.steps.length > 0 && (
             <Sequencer steps={card.steps} edges={card.edges} selectedId={selectedTaskId} onSelect={toggleTask} />
@@ -413,7 +421,7 @@ function whenText(run: RunState, planId: string, acceptedAtMs: number | null): s
 function sentence(card: Card, run: RunState, planId: string, errors: number, root: string | null): React.ReactNode {
   const total = card.rows.length;
   const n = (id: string) => card.steps.flatMap((s) => s.pads).find((p) => p.id === id)?.n.replace(/^0/, '') ?? id;
-  const passed = card.rows.filter((r) => ['passed', 'already_satisfied', 'passed_with_preexisting_failures'].includes(r.status)).length;
+  const passed = card.rows.filter((r) => countsAsPassed(r.status)).length;
   switch (card.state) {
     case 'ready': {
       // Revised after a run that finished: the tasks it never ran are what is new (gap-a5b2e8).
@@ -475,7 +483,8 @@ function sentence(card: Card, run: RunState, planId: string, errors: number, roo
       return `Task ${n(failed.id)} failed${after}${last ? `: ${becauseOf(last)}` : ''}.`;
     }
     case 'interrupted':
-      return `roko stopped before it finished, with ${passed} of ${count(total, 'task')} passed. Resume runs only what is left.`;
+      // Why it stopped, in roko's words, when roko said (gap-77d076).
+      return `${card.stopped ?? 'roko stopped before it finished'}, with ${passed} of ${count(total, 'task')} passed. Resume runs only what is left.`;
     case 'stopped':
       return `Stopped, with ${passed} of ${count(total, 'task')} passed. Resume carries on from where it stopped.`;
     default:

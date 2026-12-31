@@ -203,10 +203,6 @@ impl RegistryStore {
         })
     }
 
-    pub fn resolve_latest(&self, name: &str) -> Result<RegistryPackage, RegistryError> {
-        self.resolve(name, "*")
-    }
-
     /// Resolve the highest version matching a semver requirement whose full
     /// dependency graph is conflict-free.
     pub fn resolve(&self, name: &str, requirement: &str) -> Result<RegistryPackage, RegistryError> {

@@ -85,15 +85,6 @@ pub(crate) fn recency_factor(entry: &KnowledgeEntry, now: DateTime<Utc>) -> f64 
     base_decay * confirmation_adjustment
 }
 
-/// Check if an entry has decayed below the death threshold.
-///
-/// Returns true if the entry's recency factor is below 1% of initial weight,
-/// indicating it should enter the Death stage per the knowledge lifecycle spec.
-pub fn is_dead(entry: &KnowledgeEntry, now: DateTime<Utc>) -> bool {
-    let factor = recency_factor(entry, now);
-    factor < DEATH_THRESHOLD
-}
-
 pub(crate) fn effective_half_life_days(entry: &KnowledgeEntry) -> f64 {
     entry.effective_half_life_days()
 }
@@ -119,9 +110,28 @@ pub(crate) fn confirmation_boost(entry: &KnowledgeEntry) -> f64 {
     }
 }
 
+/// A query's score for one of the store's entries, which it refers to rather
+/// than copies: only the hits a query returns copy theirs
+/// ([`Self::into_hit`]).
+pub(crate) struct ScoredEntry<'a> {
+    pub(crate) entry: &'a KnowledgeEntry,
+    pub(crate) total_score: f64,
+    pub(crate) breakdown: KnowledgeQueryBreakdown,
+}
+
+impl ScoredEntry<'_> {
+    pub(crate) fn into_hit(self) -> KnowledgeQueryHit {
+        KnowledgeQueryHit {
+            entry: self.entry.clone(),
+            total_score: self.total_score,
+            breakdown: self.breakdown,
+        }
+    }
+}
+
 pub(crate) fn compare_hit_scores(
-    left: &KnowledgeQueryHit,
-    right: &KnowledgeQueryHit,
+    left: &ScoredEntry<'_>,
+    right: &ScoredEntry<'_>,
 ) -> std::cmp::Ordering {
     right
         .total_score
@@ -139,24 +149,6 @@ pub(crate) fn compare_hit_scores(
 
 pub(crate) fn emotional_retrieval_boost(entry: &KnowledgeEntry) -> f64 {
     entry.emotional_retrieval_boost()
-}
-
-/// P1-34: Compute PAD affinity between the current affect state and a
-/// knowledge entry's emotional provenance. Returns 0.0 if the entry
-/// has no emotional provenance. Returns a value in [0.0, 1.0] where
-/// 1.0 = identical PAD vectors.
-pub(crate) fn pad_affinity(current: &roko_core::affect::PadVector, entry: &KnowledgeEntry) -> f64 {
-    let Some(provenance) = entry.emotional_provenance.as_ref() else {
-        return 0.0;
-    };
-    let avg = &provenance.average_pad;
-    let dp = current.pleasure - avg.pleasure;
-    let da = current.arousal - avg.arousal;
-    let dd = current.dominance - avg.dominance;
-    let distance = (dp * dp + da * da + dd * dd).sqrt();
-    // Max possible distance is sqrt(12) ~ 3.46 (each dimension in [-1, 1]).
-    // Normalize to [0, 1] where 0 = max distance, 1 = identical.
-    (1.0 - distance / 3.46).clamp(0.0, 1.0)
 }
 
 pub(crate) fn knowledge_kind_label(kind: KnowledgeKind) -> &'static str {
@@ -177,8 +169,10 @@ pub(crate) fn similarity_against_entry(fingerprint: &[u8], entry: &KnowledgeEntr
     Some(1.0 - (differing_bits as f32 / (HDC_VECTOR_BYTES * 8) as f32))
 }
 
+/// `entry`'s HDC similarity to a query's `topic_vec`
+/// ([`KnowledgeHdcEncoder::encode_query`]) above the random baseline, or 0.
 #[cfg(feature = "hdc")]
-pub(crate) fn hdc_similarity(entry: &KnowledgeEntry, topic: &str) -> f64 {
+pub(crate) fn hdc_similarity(entry: &KnowledgeEntry, topic_vec: &HdcVector) -> f64 {
     let Some(vector) = entry.hdc_vector.as_deref() else {
         return 0.0;
     };
@@ -186,7 +180,6 @@ pub(crate) fn hdc_similarity(entry: &KnowledgeEntry, topic: &str) -> f64 {
         return 0.0;
     };
     let entry_vec = HdcVector::from_bytes(&bytes);
-    let topic_vec = KnowledgeHdcEncoder.encode_query(topic);
     let raw_similarity = topic_vec.similarity(&entry_vec) as f64;
     if raw_similarity < HDC_QUERY_RELEVANCE_THRESHOLD {
         return 0.0;
@@ -194,17 +187,36 @@ pub(crate) fn hdc_similarity(entry: &KnowledgeEntry, topic: &str) -> f64 {
     raw_similarity - HDC_SIMILARITY_BASELINE
 }
 
-pub(crate) fn score_entry_for_query(
-    entry: KnowledgeEntry,
-    topic_terms: &[String],
-    topic_norm: &str,
-    _topic: &str,
+/// A query's topic as the scoring of an entry reads it, worked out once per
+/// query rather than once per entry: its terms, its normalized text and,
+/// with `hdc`, its encoding.
+pub(crate) struct QueryTopic {
+    terms: Vec<String>,
+    norm: String,
+    #[cfg(feature = "hdc")]
+    vector: HdcVector,
+}
+
+impl QueryTopic {
+    pub(crate) fn new(topic: &str) -> Self {
+        Self {
+            terms: tokenize(topic),
+            norm: normalize(topic),
+            #[cfg(feature = "hdc")]
+            vector: KnowledgeHdcEncoder.encode_query(topic),
+        }
+    }
+}
+
+pub(crate) fn score_entry_for_query<'a>(
+    entry: &'a KnowledgeEntry,
+    topic: &QueryTopic,
     now: DateTime<Utc>,
-) -> Option<KnowledgeQueryHit> {
-    let keyword = keyword_score(&entry, topic_terms, topic_norm);
-    let recency = recency_factor(&entry, now);
-    let confidence = effective_confidence(&entry);
-    let emotional = emotional_retrieval_boost(&entry);
+) -> Option<ScoredEntry<'a>> {
+    let keyword = keyword_score(entry, &topic.terms, &topic.norm);
+    let recency = recency_factor(entry, now);
+    let confidence = effective_confidence(entry);
+    let emotional = emotional_retrieval_boost(entry);
 
     // NEURO-10: Additive balance/freshness boost so reinforced entries rank above
     // otherwise equivalent zero-balance entries.  Clamped to [0, BALANCE_FRESHNESS_WEIGHT]
@@ -213,7 +225,7 @@ pub(crate) fn score_entry_for_query(
 
     #[cfg(feature = "hdc")]
     let hdc = {
-        let similarity = hdc_similarity(&entry, _topic);
+        let similarity = hdc_similarity(entry, &topic.vector);
         (similarity > 0.0).then_some(similarity)
     };
     #[cfg(feature = "hdc")]
@@ -229,7 +241,7 @@ pub(crate) fn score_entry_for_query(
         return None;
     }
     let total = relevance_score + balance_freshness_boost;
-    Some(KnowledgeQueryHit {
+    Some(ScoredEntry {
         entry,
         total_score: total,
         breakdown: KnowledgeQueryBreakdown {
@@ -363,21 +375,23 @@ fn content_words(text: &str) -> HashSet<String> {
         .collect()
 }
 
+/// The order of a fingerprint query's hits, most similar first, over
+/// `(entry, similarity)` pairs: a query ranks the store's entries before it
+/// copies the ones it returns.
 pub(crate) fn compare_similarity_hits(
-    left: &KnowledgeSimilarityHit,
-    right: &KnowledgeSimilarityHit,
+    (left, left_similarity): (&KnowledgeEntry, f32),
+    (right, right_similarity): (&KnowledgeEntry, f32),
 ) -> std::cmp::Ordering {
-    right
-        .similarity
-        .partial_cmp(&left.similarity)
+    right_similarity
+        .partial_cmp(&left_similarity)
         .unwrap_or(std::cmp::Ordering::Equal)
         .then_with(|| {
-            effective_confidence(&right.entry)
-                .partial_cmp(&effective_confidence(&left.entry))
+            effective_confidence(right)
+                .partial_cmp(&effective_confidence(left))
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
-        .then_with(|| right.entry.created_at.cmp(&left.entry.created_at))
-        .then_with(|| left.entry.id.cmp(&right.entry.id))
+        .then_with(|| right.created_at.cmp(&left.created_at))
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 #[cfg(feature = "hdc")]

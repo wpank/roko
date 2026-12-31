@@ -58,7 +58,8 @@ The full entry struct carries all state needed for the memory economy:
 | `falsifier` | Option\<Falsifier\> | Testable predicate |
 | `hdc_vector` | Option\<Vec\<u8\>\> | 10,240-bit BSC fingerprint |
 | `confirmation_count` | u32 | Successful use count |
-| `distinct_contexts` | Vec\<String\> | Contexts where confirmed |
+| `distinct_contexts` | Vec\<String\> | The newest 32 contexts where confirmed, so one does not count twice |
+| `distinct_context_count` | u32 | How many contexts confirmed it, all told: what promotion counts |
 | `activation_conditions` | Vec\<ActivationCondition\> | Context gates |
 | `catalytic_score` | u32 | How many entries this helped create |
 | `access_count` | u64 | Total access count |
@@ -170,7 +171,6 @@ representatives are preserved.
 
 ```rust
 pub const DEMURRAGE_RATE_PER_HOUR: f64 = 0.005;
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 pub const THAW_STARTER_BALANCE: f64 = 0.3;
 pub const DEFAULT_GC_MIN_CONFIDENCE: f64 = 0.05;
 pub const CONFIRMATION_BOOST: f64 = 1.5;

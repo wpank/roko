@@ -63,6 +63,11 @@ pub mod profile;
 pub mod registry;
 pub mod replay;
 pub mod snapshot;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod topo;
 pub mod topology;
 pub mod types;
@@ -108,9 +113,9 @@ pub use workspace::{
 
 // Re-export approval, control, and cancellation ports (#255).
 pub use control::{
-    ApprovalRequestV1, ApprovalResolution, CONTROL_EXTENSION_NAME, CONTROL_EXTENSION_VERSION,
-    ControlCommandKind, ControlEffect, ControlReceiptV1, ControlSnapshot, ExecutionControlService,
-    FinalizationIntent, ReceiptStatus, build_approval_request,
+    ApprovalRequestV1, ApprovalResolution, ControlCommandKind, ControlEffect, ControlReceiptV1,
+    ControlSnapshot, ExecutionControlService, FinalizationIntent, ReceiptStatus,
+    build_approval_request,
 };
 
 // Re-export graph-layer replan mutation adapter (#252).

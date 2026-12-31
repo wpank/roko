@@ -663,6 +663,75 @@ fn render_handles_a_narrow_area() {
     }
 }
 
+/// The bottom line of `chat`'s viewport, 100 columns wide.
+fn status_line(chat: &ChatSession) -> String {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let theme = crate::tui::Theme::default();
+    let mut terminal = Terminal::new(TestBackend::new(100, 4)).expect("terminal");
+    terminal
+        .draw(|frame| super::render::render_viewport(frame, chat, &theme))
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    let last = buffer.area.height - 1;
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, last)].symbol())
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// bug-2f8bf5: while an in-process reply streams, its status line names the
+/// model the turn answers with and shows the usage the stream has reported,
+/// priced as the turn's usage line will price it; before any usage arrives
+/// it shows no spend and no token counts rather than `$0.0000` and `0 in / 0
+/// out`.
+#[test]
+fn a_streamed_reply_shows_the_usage_it_has_reported() {
+    use roko_agent::AgentRuntimeEvent;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut chat = session_chat(dir.path());
+    if let ChatBackend::Session(agent_session) = &mut chat.backend {
+        agent_session.model_selection.backend_slug = "claude-sonnet-4-6".to_string();
+    }
+    assert_eq!(super::dispatch::answering_model(&chat), "claude-sonnet-4-6");
+    chat.streaming = StreamingState::new(super::dispatch::answering_model(&chat));
+    chat.phase = Phase::Thinking;
+
+    super::event_loop::take_stream_event(
+        &mut chat,
+        &AgentRuntimeEvent::MessageDelta {
+            text: "Hello".to_string(),
+        },
+    );
+    assert_eq!(chat.phase, Phase::Streaming);
+    let before = status_line(&chat);
+    assert!(before.ends_with("·  claude-sonnet-4-6"), "{before}");
+    assert!(
+        !before.contains('$') && !before.contains(" in / "),
+        "{before}"
+    );
+
+    super::event_loop::take_stream_event(
+        &mut chat,
+        &AgentRuntimeEvent::TokenUsage {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+        },
+    );
+    let after = status_line(&chat);
+    // 1200 in at $3 and 300 out at $15 a million tokens.
+    assert!(
+        after.ends_with("$0.0081  ·  1200 in / 300 out  ·  claude-sonnet-4-6"),
+        "{after}"
+    );
+}
+
 // -----------------------------------------------------------------------
 // /model atomic switch tests
 // -----------------------------------------------------------------------
@@ -1448,6 +1517,61 @@ async fn a_chat_session_stops_at_its_session_cap() {
         .expect_err("the session spent its cap");
     assert!(
         refused.to_string().contains("budget.max_session_usd"),
+        "{refused}"
+    );
+    let runs = std::fs::read_to_string(dir.path().join("ran")).expect("the first turn ran");
+    assert_eq!(runs.lines().count(), 1, "{runs}");
+}
+
+/// TQ-10: a Claude CLI chat turn's cost reaches `.roko/learn/costs.jsonl`,
+/// where the daily ceiling reads it, so a turn that spends the day refuses
+/// the next one before its model is called: the next turn of the same
+/// session, and the first turn of a new session, which has spent nothing
+/// itself. (`two_processes_rows_count_once_toward_the_day`, in roko-learn,
+/// has another process's rows count.)
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_turns_own_spend_counts_toward_the_day() {
+    let dir = spend_capped_workspace("max_daily_usd = 0.01", 0.0);
+    let (session, _) =
+        super::session::build_agent_session(dir.path().to_path_buf(), Some("mock"), None)
+            .expect("agent session");
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let mut first = session.clone();
+    first
+        .send_turn_streaming("hi", tx.clone())
+        .await
+        .expect("the first turn runs");
+    let rows = std::fs::read_to_string(dir.path().join(".roko/learn/costs.jsonl"))
+        .expect("the first turn's cost row");
+    let rows: Vec<serde_json::Value> = rows
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a cost row"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["role"], "chat", "{rows:?}");
+    assert!(
+        (rows[0]["cost_usd"].as_f64().unwrap_or_default() - 0.01).abs() < 1e-6,
+        "{rows:?}"
+    );
+
+    let mut second = session.clone();
+    let refused = second
+        .send_turn_streaming("again", tx.clone())
+        .await
+        .expect_err("the first turn spent the day");
+    assert!(
+        refused.to_string().contains("budget.max_daily_usd"),
+        "{refused}"
+    );
+    let (mut other, _) =
+        super::session::build_agent_session(dir.path().to_path_buf(), Some("mock"), None)
+            .expect("another session");
+    let refused = other
+        .send_turn_streaming("hi", tx)
+        .await
+        .expect_err("the other session's turn spent the day");
+    assert!(
+        refused.to_string().contains("budget.max_daily_usd"),
         "{refused}"
     );
     let runs = std::fs::read_to_string(dir.path().join("ran")).expect("the first turn ran");

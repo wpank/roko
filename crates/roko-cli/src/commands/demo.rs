@@ -18,8 +18,12 @@ pub(crate) enum DemoCmd {
     Warm,
 }
 
-/// Run `roko demo <cmd>`.
+/// Run `roko demo <cmd>`. Both print a log of their steps for the person
+/// preparing the demo, so `--json` is refused.
 pub(crate) async fn cmd_demo(cli: &Cli, cmd: DemoCmd) -> Result<i32> {
+    if cli.json {
+        return Err(roko_cli::cli_output::CommandFailure::json_unsupported("demo").into());
+    }
     let workdir = resolve_workdir(cli);
     match cmd {
         DemoCmd::Setup => roko_cli::demo_cmd::cmd_demo_setup(&workdir)?,

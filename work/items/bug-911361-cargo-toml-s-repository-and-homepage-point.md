@@ -14,7 +14,7 @@ last_verified = 2026-12-22
 last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
 discovered_from = "audit:tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
-anchors = ["Cargo.toml:95", "Cargo.toml:96", "chain/Cargo.toml:29", "crates/roko-agent/src/provider/openrouter_meta.rs::HTTP_REFERER", "crates/roko-cli/src/daemon/systemd.rs", "crates/roko-fs/src/observability.rs:673", "Dockerfile", "docker/roko.Dockerfile", "docs/v3/.vitepress/config.ts"]
+anchors = ["Cargo.toml:95", "Cargo.toml:96", "chain/Cargo.toml:29", "examples/roko-openrouter.toml", "crates/roko-cli/src/daemon/systemd.rs", "crates/roko-fs/src/observability.rs:673", "Dockerfile", "docker/roko.Dockerfile", "docs/v3/.vitepress/config.ts"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -142,6 +142,11 @@ measured it as it is. Other owner-like strings are a separate item; see Notes.
 - **Will's calls only.** Do not rename or transfer the GitHub repo, push, tag, or change GitHub settings.
 - **Parallel work.** Safe alongside most items. It touches many files lightly, so it may conflict with work on the
   workspace `Cargo.toml`, the Dockerfiles (`gap-2122bd`) or `docs/v3`.
+- 2026-12-30 (find-57a76c): `crates/roko-agent/src/provider/openrouter_meta.rs` (`fetch_model_metadata`,
+  `HTTP_REFERER`) was deleted: nothing called it. The OpenRouter attribution URL remains in
+  `examples/roko-openrouter.toml:34`, `examples/adding-a-provider.md:64` and
+  `crates/roko-agent/tests/openrouter_integration.rs:74,166`; the anchor now points at the example config, and the
+  plan's `openrouter_meta.rs` lines no longer apply.
 
 ## Original notes
 

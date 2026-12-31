@@ -159,6 +159,11 @@ pub mod spc;
 /// Static spec-quality score for task specs: speclint's `sq-2` rules (S07.7).
 pub mod spec_quality;
 pub mod symbol_gate;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod test_gate;
 pub mod tool_output;
 pub mod verdict_publisher;
@@ -193,7 +198,6 @@ pub use compile_errors::{
 pub use diff_gate::{DiffAnalysis, DiffGate, DiffPayload, analyze_diff};
 pub use error_patterns::{
     FailurePatternRecord, error_key, extract_error_digest, records_from_classification,
-    records_from_parsed_review_verdict,
 };
 pub use fact_check::{FactCheckGate, SearchHit, SearchOracle};
 pub use feedback::{FeedbackItem, GateFeedback, Severity, feedback_for_agent};

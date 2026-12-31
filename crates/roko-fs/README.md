@@ -27,28 +27,43 @@ re-exported by `src/atomic.rs`) are roko-core's.
   lock alone, for a file read and replaced some other way: roko-cli's `set_env_file_var` holds it on a `.env` file.
 - `src/log_rotation.rs`: `append_jsonl_line_sync` appends one line under the file's append lock (`lock_jsonl`) and
   rotates the file to `<stem>.<timestamp>.jsonl` once it passes a size limit; `discover_archives` finds the rotated
-  files. Episodes and efficiency rows append through it, and the knowledge store takes its lock.
+  files. Episodes and efficiency rows append through it, and the knowledge store takes its lock. Retention rotates
+  logs through the same locked `rotate_if_needed_sync` and deletes the archive generations `expired_generations`
+  names: older than their age, the newest kept.
+- `src/retention.rs`: the retention table, one entry per growing `.roko/` store with its rule, which roko serve's
+  retention tick and `roko cache prune --apply` apply (`apply_retention`) and `GET /api/retention` reports
+  (`retention_status`). Each window is its readers': the cost log's archives keep the 31 days `roko status` sums;
+  finished runs' event histories (`events-by-run/`, `runtime-events-by-run/`) go after `[retention]
+  run_history_days`, except the newest `run_history_keep`, a run whose manifest is not closed and a run a checkpoint
+  names, current or set aside; and the orphan files `roko doctor` lists (`ORPHAN_FILES`) go once it has listed them
+  for a release. The runs' own records in `runs/` stay: the learning readers read every run's.
 - `src/run_index.rs`: `run_index_path` and `open_run_index_append` name a run's index beside a global log by the
   SHA-256 of the run id (`.roko/events.jsonl` gets `.roko/events-by-run/`). serve's run routes and roko-cli's event
   log share the rule.
+- `src/jsonl_tail.rs`: `lines_newest_first` reads a JSONL log from its end, newest line first: the live file
+  backwards, a 64 KB block at a time, then each rotated archive, newest first. A reader of a log's last records stops
+  once it has them and never reads the rest: roko-learn's `EpisodeLogger::read_newest` and `read_since`, behind
+  serve's looks at recent episodes.
 - `ToolAuditLog` (`src/tool_audit.rs`) and `FsObservabilitySinks` (`src/observability.rs`): the tool-call audit log
   and the trace sink (`JsonlTraceSink`, `src/trace_sink.rs`) that roko-cli attaches to a plan run's tool dispatcher
   (`attach_tool_observability` in `crates/roko-cli/src/graph_execution/plan_runner.rs`). `RunScrubber` seeds the
   secret scrubber they share.
 - `DiskMonitor` and `available_disk_mb` (`src/disk.rs`): free space for disk admission, `roko doctor` and serve's
   status routes. `scan_target_dirs` and `cleanup_workspace_caches` (`src/target_cleanup.rs`): build-cache scans for
-  `roko doctor` and `roko cache`.
+  `roko doctor` and `roko cache`, which also lists and applies the retention table.
 - `workspace_plans_dir` (`src/workspace_plans.rs`): `plans/`, or `.roko/plans/` in an older workspace that keeps its
   plans there; roko-cli and serve both ask it.
 
 ## Invariants and files
 
 - A crash leaves at most a partial last line in a JSONL log, and readers skip it. Committed lines are never rewritten
-  in place: `compact`, rotation and generation replacement swap in a whole new file.
+  in place: `compact` and rotation swap in a whole new file.
 - A JSON state file that several processes update goes through `with_locked_json_transaction`. A plain load and save
   would lose the other process's update, since roko serve and a plan run can share a workspace.
 - A run id never appears in a path: a run index is named by its digest and opened without following a link, inside
   a `.roko` that `roko_core::roko_dir` created private.
+- Retention never deletes what a reader still reads, nor through a link: a kept run's history is kept whole, and a
+  checkpoint that does not read stops every run history from going.
 - Audit and trace records are scrubbed of secrets before they reach disk.
 
 Files, all at the paths their callers pass:
@@ -90,3 +105,5 @@ cargo test -p roko-fs --no-default-features
   (`551a339e1`, bug-cef888).
 - New plans go in `plans/`, and `.roko/plans/` stays the plans directory only for a workspace that already keeps
   plans there (`1e0073605`).
+- One retention table, here rather than in roko-serve, so a workspace used only from the CLI is bounded by `roko
+  cache prune` with the rules serve applies (gap-e35f2b, audit PERF-12).

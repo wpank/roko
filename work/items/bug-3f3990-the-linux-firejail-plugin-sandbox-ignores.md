@@ -9,7 +9,7 @@ goal = "release"
 size = "M"
 subsystem = ["roko-cli/runner", "roko-plugin"]
 created = 2026-09-29
-updated = 2026-12-22
+updated = 2026-12-30
 last_verified = 2026-12-22
 last_verified_rev = "0fce7fe60"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,7 +20,7 @@ parent = "spec-ba7bea"
 links = { depends_on = [], blocks = [], related = ["find-8cc7ac", "gap-585bd2"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -rqw 'fn firejail_command_enforces_allowed_paths_and_filesystem_write' crates/roko-cli/src/runner/ && cargo test -p roko-cli --lib firejail_command_enforces_allowed_paths_and_filesystem_write"
+command = "grep -q -- '--read-only=' crates/roko-cli/src/runner/extension_loader.rs && grep -rqw 'fn firejail_command_enforces_allowed_paths_and_filesystem_write' crates/roko-cli/src/runner/ && cargo test -p roko-cli --lib firejail_command_enforces_allowed_paths_and_filesystem_write"
 +++
 
 ## Problem
@@ -62,3 +62,7 @@ At ad391f99a the two platforms differ as described. No test covers the firejail 
 Checked 2026-10-27: 2026-10-26 sweep: still open; the two touching commits only changed manifest.rs doc comments and the PRD-pipeline removal, not the firejail launcher.
 
 2026-12-22 sweep (HEAD 0fce7fe60): still open. The firejail arm is now crates/roko-cli/src/runner/extension_loader.rs:297-322 (inside the launcher's command method) and says outright that firejail gets no per-path write rules (`let _ = sandbox;`); the Seatbelt profile is at :332-361 and seatbelt_allowed_roots at :363.
+
+2026-12-30 (bug-51ed38, round 4's test-quality finding TQ-11): the firejail arguments are built inside the launcher's `#[cfg(target_os = "linux")]` arm, so a test of them written there builds only on Linux, and on macOS, where verify runs, the filter would match no test and pass. `work.py verify` now fails a cargo test step that runs no test (bug-19ced9), so `firejail_command_enforces_allowed_paths_and_filesystem_write` must build on every OS: build the argument list in a plain function, as TQ-03 proposes, and test that. The verify also checks that the launcher passes firejail a `--read-only=` rule, which both cases of step 1 of the Plan need.
+
+2026-12-30 (find-a145ad, r4-test-asserts): still open. The firejail arguments are now built by `firejail_args` in extension_loader.rs, compiled on Linux and in tests on every OS, so the `[[verify]]` test can call it and run on macOS; `firejail_args_confine_the_plugin_to_its_worktree` pins today's list, which carries no `allowed_paths` or `filesystem_write` rule. Running the sandbox itself in CI is gap-d7ac85.

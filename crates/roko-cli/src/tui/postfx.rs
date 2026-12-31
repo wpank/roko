@@ -1031,31 +1031,6 @@ pub fn dream_atmosphere(area: Rect, buf: &mut Buffer, elapsed: f64, frame_seed: 
     }
 }
 
-/// Amber/warm color grade: boost red channel, slightly boost blue, reduce green.
-///
-/// `intensity` is how strong the grade is (0.0..1.0).
-pub fn amber_color_grade(area: Rect, buf: &mut Buffer, intensity: f64) {
-    let intensity = intensity.clamp(0.0, 1.0);
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                if let Some((r, g, b)) = cell_fg_rgb(cell) {
-                    let nr = add_channel(r, (20.0 * intensity) as u8);
-                    let ng = scale(g, 1.0 - 0.1 * intensity);
-                    let nb = add_channel(b, (8.0 * intensity) as u8);
-                    cell.set_fg(Color::Rgb(nr, ng, nb));
-                }
-                if let Some((r, g, b)) = cell_bg_rgb(cell) {
-                    let nr = add_channel(r, (10.0 * intensity) as u8);
-                    let ng = scale(g, 1.0 - 0.05 * intensity);
-                    let nb = add_channel(b, (4.0 * intensity) as u8);
-                    cell.set_bg(Color::Rgb(nr, ng, nb));
-                }
-            }
-        }
-    }
-}
-
 /// Drop shadow: paint 1-cell right and bottom edges of `area` with a dark style.
 pub fn drop_shadow(buf: &mut Buffer, area: Rect) {
     let shadow = Theme::SHADOW;

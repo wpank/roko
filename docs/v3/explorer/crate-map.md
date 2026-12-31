@@ -26,6 +26,8 @@ its documentation.
 
 ```mermaid
 graph TB
+    %% tools/docs_integrity/crate_graph.py --check checks these edges against the manifests
+
     %% ── Tier 1: Core Kernel ──────────────────────────────────────
     subgraph T1["Tier 1: Core Kernel"]
         direction LR
@@ -101,7 +103,7 @@ graph TB
         mirage["<b>mirage-rs</b><br/><sub>In-process EVM fork</sub>"]
         watcher["<b>roko-chain-watcher</b><br/><sub>Chain observer agent</sub>"]
         demo["<b>roko-demo</b><br/><sub>Demo scenarios</sub>"]
-        tests["<b>tests</b><br/><sub>E2E integration suite</sub>"]
+        tests["<b>roko-tests</b><br/><sub>E2E integration suite</sub>"]
     end
 
     %% ── Dependency edges (normal dependencies, transitively reduced) ──
@@ -219,7 +221,7 @@ graph TB
 | **T6: Code Intelligence** | roko-index, roko-mcp-code, roko-lang-{rust,typescript,go} | Parsing, symbol graphs, language providers |
 | **T7: MCP and Plugin** | roko-mcp-{github,stdio}, roko-plugin | MCP servers, plugin SDK |
 | **T8: Chain and Economy** | roko-chain | Registry, marketplace, arena, DeFi state machines (parked: a default build leaves it out) |
-| **T9: Apps and Tests** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests |
+| **T9: Apps and Tests** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, roko-tests | Standalone binaries, integration tests |
 
 ## Key Architectural Invariants
 

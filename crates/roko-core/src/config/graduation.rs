@@ -59,13 +59,7 @@ fn default_sample_every() -> usize {
     1
 }
 
-impl GraduationPolicy {
-    /// Does this policy's watch filter match the given topic?
-    #[must_use]
-    pub fn matches_topic(&self, topic: &Topic) -> bool {
-        self.watch.matches(topic)
-    }
-}
+impl GraduationPolicy {}
 
 /// Top-level graduation config section in `roko.toml`.
 ///

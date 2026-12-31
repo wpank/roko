@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-cli/chat", "roko-cli/dispatch-v2"]
 created = 2026-09-29
-updated = 2026-09-30
+updated = 2026-12-30
 last_verified = 2026-09-30
 last_verified_rev = "546d90ae1"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,11 @@ links = { depends_on = ["gap-8be530"], blocks = [], related = ["bug-76dc76", "bu
 
 [[verify]]
 command = "grep -q -- 'setting-sources' crates/roko-cli/src/chat_session.rs && grep -q -- 'setting-sources' crates/roko-cli/src/dispatch_v2.rs && grep -rqw 'fn claude_spawns_carry_the_isolation_flags' crates/roko-cli/src/ && cargo test -p roko-cli --lib claude_spawns_carry_the_isolation_flags"
+superseded = "2026-12-30: 1137b4847 made a chat turn run through ClaudeCliAgent, whose isolation flags every Claude CLI run gets, and replaced claude_spawns_carry_the_isolation_flags with a_chat_turn_runs_as_every_claude_cli_run (dispatch_v2.rs went in ca111eb0c); verify 2 checks the flags there"
+superseded_by = "1137b4847"
+
+[[verify]]
+command = "grep -q -- '--setting-sources' crates/roko-agent/src/claude_cli_agent.rs && grep -rqw 'fn a_chat_turn_runs_as_every_claude_cli_run' crates/roko-cli/src/ && cargo test -p roko-cli --lib chat_session::tests::a_chat_turn_runs_as_every_claude_cli_run"
 
 [closed]
 at = 2026-09-30

@@ -8,8 +8,6 @@ use roko_compose::{
     TaskContext,
 };
 use roko_core::AgentRole;
-use roko_learn::playbook::{Playbook, PlaybookStep};
-use roko_learn::skill_library::Skill;
 
 fn canonical_roles() -> Vec<AgentRole> {
     std::iter::once(AgentRole::Conductor)
@@ -27,54 +25,16 @@ fn fixture_spec(role: AgentRole) -> RoleSystemPromptSpec {
                 "### Workspace Notes\n- Snapshot output groups live prompt sections into six audit buckets.\n- Keep fixtures stable across runs.",
             )
             .with_domain_notes(
-                "Use the real RoleSystemPromptSpec path with fixed skills, playbooks, signals, and policy guidance.",
+                "Use the real RoleSystemPromptSpec path with fixed signals and policy guidance.",
             );
 
     RoleSystemPromptSpec::new(role, task_context, "Read,Edit,Bash")
         .with_extra_conventions("Prefer deterministic fixtures and readable snapshot diffs.")
         .add_anti_pattern("Do not depend on wall-clock time or RNG in snapshot fixtures.")
-        .with_relevant_skills(&[fixture_skill()])
-        .with_relevant_playbooks(&[fixture_playbook()])
         .with_pheromones(&[fixture_pheromone()])
         .with_affect_state(Some(
             PadState::new(-0.4, 0.7, 0.5).with_somatic_hint(-0.6, 0.8),
         ))
-}
-
-fn fixture_skill() -> Skill {
-    let mut skill = Skill::new(
-        "snapshot_guardrails",
-        "Keep snapshot fixtures deterministic and reviewable.",
-        "Render prompts from fixed inputs and prefer readable deltas.",
-    );
-    skill.precondition = "Apply for snapshot tests and prompt-audit tasks.".to_string();
-    skill.procedure =
-        "Populate every prompt layer with fixed literals, then diff the rendered output."
-            .to_string();
-    skill.success_rate = 0.95;
-    skill.created_at = "2026-04-17T00:00:00Z".to_string();
-    skill
-}
-
-fn fixture_playbook() -> Playbook {
-    let mut playbook = Playbook::new("pb-snapshot-prompts", "Audit system prompt rendering");
-    playbook.name = "snapshot-prompts".to_string();
-    playbook.created_at_ms = 1_776_384_000_000;
-    playbook.success_count = 9;
-    playbook.failure_count = 1;
-    playbook.steps.push(PlaybookStep::new(
-        0,
-        "Build the prompt from a fully-populated deterministic spec.",
-        "compose_prompt",
-        vec!["prompt_rendered".to_string()],
-    ));
-    playbook.steps.push(PlaybookStep::new(
-        1,
-        "Review the diff and accept the updated snapshot.",
-        "review_snapshot",
-        vec!["snapshot_accepted".to_string()],
-    ));
-    playbook
 }
 
 fn fixture_pheromone() -> ContextChunk {
@@ -109,7 +69,6 @@ fn assert_prompt_contains_all_section_content(prompt: &str, sections: &[PromptSe
 fn snapshot_bucket(section_name: &str) -> &'static str {
     match section_name {
         "role_identity" => "<!-- ROLE -->",
-        "relevant_techniques" => "<!-- SKILLS -->",
         "tool_instructions" => "<!-- TOOLS -->",
         "domain_context" | "context_layer" | "task_context" => "<!-- CONTEXT -->",
         "code_index" => "<!-- CODE INDEX -->",
@@ -129,7 +88,6 @@ fn render_section(section: &PromptSection) -> String {
         "code_index" => format!("## Code Index Context\n\n{}", section.content),
         "pheromone_signals" => format!("## Active Signals\n\n{}", section.content),
         "task_context" => format!("## Current Task\n\n{}", section.content),
-        "relevant_techniques" => section.content.clone(),
         "anti_patterns" => format!("## Anti-Patterns\n\n{}", section.content),
         "affect_guidance" => format!("## Affect Guidance\n\n{}", section.content),
         other => panic!("unexpected section name in snapshot renderer: {other}"),

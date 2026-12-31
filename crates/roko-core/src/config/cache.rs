@@ -122,12 +122,10 @@ impl ConfigCache {
         }))
     }
 
-    /// Load config without file watching (useful for tests and short-lived CLIs).
-    pub fn new_static(workdir: &Path) -> Result<Arc<Self>, LoadConfigError> {
-        Self::unwatched(workdir, LoadOptions::default())
-    }
-
-    /// [`Self::new_static`], loading with `opts`.
+    /// A cache loaded from `workdir` with `opts` and no file watcher: the
+    /// tests load one with options that leave out the global config and the
+    /// environment, and refresh it with [`Self::force_reload`].
+    #[cfg(test)]
     fn unwatched(workdir: &Path, opts: LoadOptions) -> Result<Arc<Self>, LoadConfigError> {
         let config = load_config_with_options(workdir, &opts)?;
         Ok(Arc::new(Self {

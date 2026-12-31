@@ -320,14 +320,6 @@ impl TopicBus {
         Ok(())
     }
 
-    #[must_use]
-    pub fn acknowledged_cursor(&self, agent_id: &str, room: &str) -> Option<u64> {
-        self.acknowledgements
-            .read()
-            .get(&(agent_id.to_owned(), room.to_owned()))
-            .copied()
-    }
-
     /// Publish a message to a topic.
     ///
     /// Assigns a monotonically increasing sequence number to the envelope,

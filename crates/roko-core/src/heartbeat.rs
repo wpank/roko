@@ -42,15 +42,6 @@ pub struct NetworkStats {
     pub avg_active_tasks: f64,
 }
 
-/// Information about a known heartbeat sender.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SenderInfo {
-    pub sender_id: String,
-    pub first_seen: String,
-    pub last_seen: String,
-    pub total_heartbeats: usize,
-}
-
 /// Endpoint set advertised by an agent. Shared between the agent-server
 /// sidecar (which produces the card) and roko-serve (which stores
 /// discovery records).

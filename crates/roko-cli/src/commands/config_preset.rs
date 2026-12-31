@@ -559,12 +559,15 @@ fn resolve_model_key(workdir: &Path, requested: &str) -> Result<String> {
         return Ok(normalized.to_string());
     }
 
+    // A model the config does not hold is the answer (exit 1, find-d93b6c).
     let mut keys = config.models.keys().cloned().collect::<Vec<_>>();
     keys.sort();
-    bail!(
+    Err(roko_cli::cli_output::CommandFailure::not_found(format!(
         "unknown model '{requested}'. configured models: {}",
         keys.join(", ")
-    )
+    ))
+    .with_hint("run `roko config models list` to see the configured models")
+    .into())
 }
 
 // ── Tests ───────────────────────────────────────────────────────────

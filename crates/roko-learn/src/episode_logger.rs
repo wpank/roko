@@ -2,7 +2,7 @@
 //!
 //! Implements the episode-logger component described in
 //! `tmp/roko-progress/COMPONENTS/learn/episode-logger.md` and parity
-//! checklist §16.1.1–§16.1.3. Each agent turn produces one [`Episode`]
+//! checklist §16.1.1–§16.1.2. Each agent turn produces one [`Episode`]
 //! record that is persisted as a single line of JSON on disk. The log is
 //! append-only: records are never modified in place, and concurrent
 //! writers are serialized through a process-wide [`parking_lot::Mutex`].
@@ -11,6 +11,12 @@
 //! a crash mid-write or of forward-compatible schema changes) are
 //! surfaced through a dedicated error variant rather than corrupting the
 //! whole stream — callers choose whether to stop or continue.
+//!
+//! The log's one growth control is rotation (`roko_fs::log_rotation`):
+//! an append rotates it once it is large, under the lock every appender
+//! takes, and `roko serve`'s retention rotates it sooner and deletes its
+//! oldest archive generations. The readers here read every generation,
+//! oldest first, so a rotation hides no episode from them.
 //!
 //! # Example
 //!
@@ -54,6 +60,10 @@ const METADATA_FINGERPRINT_KEY: &str = "metadata_fingerprint";
 const TEMPLATE_SUGGESTION_MIN_SIMILARITY: f64 = 0.7;
 const TEMPLATE_SUGGESTION_MAX_AGE_DAYS: i64 = 30;
 const TEMPLATE_SUGGESTION_MAX_CANDIDATES: usize = 256;
+/// How far, in hours, [`EpisodeLogger::read_since`] reads on past an episode
+/// older than its window: the most an episode is taken to be appended out of
+/// the order of the episodes' timestamps.
+const OUT_OF_ORDER_HOURS: i64 = 24;
 
 /// Errors that can occur while appending to or reading from an episode
 /// log.
@@ -291,8 +301,10 @@ pub struct Episode {
     /// Optional affect signature captured when the episode completed.
     #[serde(default)]
     pub emotional_tag: Option<EmotionalTag>,
-    /// Mark this episode as a headline — headline episodes are never
-    /// pruned by [`EpisodeLogger::compact`], regardless of age or count.
+    /// Whether this is a headline episode, one a showcase leads with: the
+    /// demo seed marks its passing runs so. Dreams and serve's runtime
+    /// projection carry the mark; retention keeps it no longer than any
+    /// other episode.
     #[serde(default)]
     pub headline: bool,
     /// Snapshot of the prompt composition that produced the agent's system
@@ -576,9 +588,6 @@ impl EpisodePriorityTier {
     }
 }
 
-/// Compatibility alias for the decomposed importance score components.
-pub type ImportanceComponents = EpisodeImportanceComponents;
-
 /// Aggregate importance record for one episode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EpisodeImportance {
@@ -604,69 +613,6 @@ impl EpisodeImportance {
             tier: importance_tier(episode, history),
         }
     }
-}
-
-/// Configuration for future hot/warm/cold episode compaction tiers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EpisodeStorageConfig {
-    /// Days to keep episodes in the hot JSONL tier.
-    pub hot_retention_days: u32,
-    /// Days to keep episodes in the warm compressed tier.
-    pub warm_retention_days: u32,
-    /// Compression level for the warm tier.
-    pub zstd_level: i32,
-    /// Maximum cold-tier summaries per slice.
-    pub cold_max_summaries: usize,
-}
-
-/// Cold-tier summary of many compressed episodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CompressedEpisodeSummary {
-    /// HDC superposition across the summarized episodes.
-    pub hdc_superposition: HdcVector,
-    /// Number of merged episodes.
-    pub episode_count: u32,
-    /// Aggregate pass rate.
-    pub pass_rate: f64,
-    /// Average cost in USD across summarized episodes.
-    pub avg_cost_usd: f64,
-    /// Average duration in milliseconds across summarized episodes.
-    pub avg_duration_ms: f64,
-}
-
-/// Configuration for future cluster-level consolidation of episodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EpisodeClusterConfig {
-    /// Minimum similarity required to join a cluster.
-    pub min_similarity: f64,
-    /// Minimum number of members before surfacing a cluster.
-    pub min_cluster_size: usize,
-}
-
-/// Cluster of structurally similar episodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EpisodeCluster {
-    /// Stable cluster identifier.
-    pub cluster_id: String,
-    /// Episode ids assigned to the cluster.
-    pub episode_ids: Vec<String>,
-    /// Medoid fingerprint representing the cluster.
-    pub medoid: Option<HdcVector>,
-    /// Aggregate pass rate for cluster members.
-    pub pass_rate: f64,
-}
-
-/// Summary of how an episode cluster changed over time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClusterEvolution {
-    /// Cluster identifier.
-    pub cluster_id: String,
-    /// Number of members in the prior snapshot.
-    pub previous_size: usize,
-    /// Number of members in the new snapshot.
-    pub current_size: usize,
-    /// Whether the cluster remained active.
-    pub still_active: bool,
 }
 
 /// Derive a stable episode id by hashing `(agent_id, task_id, timestamp)`.
@@ -1101,10 +1047,7 @@ impl EpisodeLogger {
     /// on first `append`.
     #[must_use]
     pub fn new(path: impl AsRef<Path>) -> Self {
-        Self::with_rotation_max_mb(
-            path,
-            roko_core::config::ResourcesConfig::default().log_rotation_max_mb,
-        )
+        Self::with_rotation_max_mb(path, roko_fs::log_rotation::ROTATE_AT_MB)
     }
 
     /// Create a logger with an explicit E47 rotation threshold.
@@ -1124,13 +1067,6 @@ impl EpisodeLogger {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.inner.path
-    }
-
-    /// Number of episodes successfully appended through this logger
-    /// instance. Safe to call from any thread.
-    #[must_use]
-    pub fn write_count(&self) -> u64 {
-        *self.inner.writes.lock()
     }
 
     /// Append a single episode to the log. The write is held under a
@@ -1235,12 +1171,93 @@ impl EpisodeLogger {
         Ok(out)
     }
 
+    /// The newest `count` well-formed episodes of the log at `path`, rotated
+    /// archives included, in write order. The log is read from its end
+    /// ([`roko_fs::jsonl_tail`]), so what lies before them is never read
+    /// (PERF-09). A line that does not parse is skipped, as
+    /// [`Self::read_all_lossy`] skips it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoggerError::Io`] if the log cannot be read.
+    pub async fn read_newest(
+        path: impl AsRef<Path>,
+        count: usize,
+    ) -> Result<Vec<Episode>, LoggerError> {
+        Self::read_from_end(path.as_ref(), count, None).await
+    }
+
+    /// The well-formed episodes of the log at `path` whose `timestamp` is
+    /// `since` or later, rotated archives included, in write order.
+    ///
+    /// The log is read from its end ([`roko_fs::jsonl_tail`]), not whole
+    /// (PERF-09). Episodes are appended as their attempts end, so the log runs
+    /// in the order of their timestamps but for attempts that overlap: the
+    /// read goes on past an episode older than `since` and stops at the first
+    /// one more than a day older (`OUT_OF_ORDER_HOURS`). A line that does not
+    /// parse is skipped, as [`Self::read_all_lossy`] skips it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoggerError::Io`] if the log cannot be read.
+    pub async fn read_since(
+        path: impl AsRef<Path>,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<Episode>, LoggerError> {
+        Self::read_from_end(path.as_ref(), usize::MAX, Some(since)).await
+    }
+
+    /// [`Self::read_newest`] and [`Self::read_since`]: at most `count`
+    /// episodes from the log's end, and with `since`, only those of its
+    /// window.
+    async fn read_from_end(
+        path: &Path,
+        count: usize,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Episode>, LoggerError> {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || -> Result<Vec<Episode>, LoggerError> {
+            let stop = since.and_then(|since| {
+                since.checked_sub_signed(chrono::Duration::hours(OUT_OF_ORDER_HOURS))
+            });
+            let mut newest_first = Vec::new();
+            for line in roko_fs::jsonl_tail::lines_newest_first(&path)? {
+                if newest_first.len() >= count {
+                    break;
+                }
+                let line = line?;
+                let Ok(episode) = serde_json::from_str::<Episode>(&String::from_utf8_lossy(&line))
+                else {
+                    continue;
+                };
+                if stop.is_some_and(|stop| episode.timestamp < stop) {
+                    break;
+                }
+                if since.is_some_and(|since| episode.timestamp < since) {
+                    continue;
+                }
+                newest_first.push(episode);
+            }
+            newest_first.reverse();
+            Ok(newest_first)
+        })
+        .await
+        .map_err(|error| {
+            LoggerError::Io(std::io::Error::other(format!(
+                "episode read task failed: {error}"
+            )))
+        })?
+    }
+
     /// Suggest a template by comparing a signal against recent episode fingerprints.
     ///
     /// Exact subscription resolution happens upstream. This helper is a
-    /// fallback: it reads recent episodes from `path`, fingerprints the
-    /// incoming `signal`, and returns the most similar episode template when
-    /// the HDC similarity exceeds `0.7`.
+    /// fallback: it reads the log's newest episodes from its end
+    /// ([`Self::read_newest`]), which hold the 256 candidates it may suggest
+    /// and the history their importance is scored against, the 256 newest
+    /// episodes, as [`importance_tier`] caps it. It fingerprints the incoming
+    /// `signal` and returns the most similar episode template when the HDC
+    /// similarity exceeds `0.7`.
     ///
     /// # Errors
     ///
@@ -1249,94 +1266,9 @@ impl EpisodeLogger {
         path: impl AsRef<Path>,
         signal: &Signal,
     ) -> Result<Option<String>, LoggerError> {
-        let episodes = Self::read_all_lossy(path).await?;
+        let newest = TEMPLATE_SUGGESTION_MAX_CANDIDATES.max(IMPORTANCE_HISTORY_LIMIT);
+        let episodes = Self::read_newest(path, newest).await?;
         Ok(suggest_template_from_episodes(&episodes, signal))
-    }
-
-    /// Run age-based and size-based retention, pruning oldest episodes
-    /// first while preserving those marked as [`Episode::headline`].
-    ///
-    /// The compaction is atomic: survivors are written to a temporary
-    /// `.compacting` sibling, fsynced, then renamed over the original
-    /// file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LoggerError::Io`] on filesystem failure or
-    /// [`LoggerError::Serde`] if a surviving episode cannot be
-    /// re-serialized.
-    pub async fn compact(
-        &self,
-        now: DateTime<Utc>,
-        policy: &EpisodeRetentionPolicy,
-    ) -> Result<CompactStats, LoggerError> {
-        let _gate = self.inner.write_gate.lock().await;
-
-        let episodes = Self::read_all_lossy(&self.inner.path).await?;
-        let before = episodes.len();
-
-        let age_cutoff = now - chrono::Duration::days(i64::from(policy.max_age_days));
-
-        // Phase 1: age-based pruning — drop episodes older than cutoff
-        // unless they are headlines.
-        let mut survivors: Vec<Episode> = episodes
-            .into_iter()
-            .filter(|ep| ep.headline || ep.timestamp >= age_cutoff)
-            .collect();
-
-        // Phase 2: size-based pruning — if still over max_episodes, drop
-        // the oldest non-headline episodes first.
-        if survivors.len() > policy.max_episodes {
-            // Partition into headlines (always kept) and normals.
-            let (headlines, mut normals): (Vec<Episode>, Vec<Episode>) =
-                survivors.into_iter().partition(|ep| ep.headline);
-
-            // Sort normals by timestamp descending so we can truncate the
-            // tail (oldest).
-            normals.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
-
-            let keep_normals = policy.max_episodes.saturating_sub(headlines.len());
-            normals.truncate(keep_normals);
-
-            // Recombine and sort by timestamp ascending (original write
-            // order) for the rewritten file.
-            survivors = headlines.into_iter().chain(normals).collect();
-            survivors.sort_by_key(|a| a.timestamp);
-        }
-
-        let after = survivors.len();
-        let removed = before.saturating_sub(after);
-
-        let mut replacement = Vec::new();
-        for ep in &survivors {
-            serde_json::to_writer(&mut replacement, ep)?;
-            replacement.push(b'\n');
-        }
-
-        let original_size = episode_generation_paths(&self.inner.path)
-            .await?
-            .into_iter()
-            .filter_map(|path| std::fs::metadata(path).ok())
-            .map(|metadata| metadata.len())
-            .sum::<u64>();
-        let bytes_reclaimed = original_size.saturating_sub(replacement.len() as u64);
-        let path = self.inner.path.clone();
-        tokio::task::spawn_blocking(move || {
-            roko_fs::log_rotation::replace_jsonl_generations_sync(&path, &replacement)
-        })
-        .await
-        .map_err(|error| {
-            LoggerError::Io(std::io::Error::other(format!(
-                "episode compaction task failed: {error}"
-            )))
-        })??;
-
-        Ok(CompactStats {
-            before,
-            after,
-            removed,
-            bytes_reclaimed,
-        })
     }
 }
 
@@ -1346,49 +1278,6 @@ async fn episode_generation_paths(path: &Path) -> Result<Vec<PathBuf>, LoggerErr
         paths.push(path.to_path_buf());
     }
     Ok(paths)
-}
-
-/// Age-based + size-based retention configuration.
-///
-/// Used by [`EpisodeLogger::compact`] to decide which episodes to keep.
-#[derive(Debug, Clone)]
-pub struct EpisodeRetentionPolicy {
-    /// Maximum number of episodes retained after compaction.
-    pub max_episodes: usize,
-    /// Maximum age in days — episodes older than this are pruned (unless
-    /// marked as [`Episode::headline`]).
-    pub max_age_days: u32,
-}
-
-impl Default for EpisodeRetentionPolicy {
-    fn default() -> Self {
-        Self {
-            max_episodes: 200,
-            max_age_days: 90,
-        }
-    }
-}
-
-impl From<roko_core::retention::RetentionPolicy> for EpisodeRetentionPolicy {
-    fn from(p: roko_core::retention::RetentionPolicy) -> Self {
-        Self {
-            max_episodes: p.max_entries,
-            max_age_days: p.max_age_days,
-        }
-    }
-}
-
-/// Statistics returned by [`EpisodeLogger::compact`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactStats {
-    /// Number of episodes before compaction.
-    pub before: usize,
-    /// Number of episodes after compaction.
-    pub after: usize,
-    /// Number of episodes removed.
-    pub removed: usize,
-    /// Approximate bytes reclaimed on disk.
-    pub bytes_reclaimed: u64,
 }
 
 #[cfg(test)]
@@ -1479,6 +1368,65 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].agent_id, "agent-old");
         assert_eq!(all[1].agent_id, "agent-live");
+    }
+
+    /// find-ef7325: the episode log's one growth control is the rotation its
+    /// appenders apply; retention (`roko_fs::retention`, which roko serve
+    /// and `roko cache prune` apply) rotates it the same way, and the
+    /// episode readers read every generation, so no episode a rotation
+    /// moved is hidden from them.
+    #[tokio::test]
+    async fn a_rotated_episode_log_still_reads_every_episode() {
+        use roko_fs::retention::{ActionKind, ArtifactRetentionPolicy, RetentionAction};
+        const MIB: u64 = 1024 * 1024;
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let roko_dir = dir.path().join(".roko");
+        std::fs::create_dir_all(&roko_dir).unwrap();
+        let log = roko_dir.join("episodes.jsonl");
+        let mut seed = String::new();
+        let mut seeded = 0;
+        while (seed.len() as u64) < MIB {
+            let episode = Episode::new("agent", format!("task-{seeded}"));
+            seed.push_str(&serde_json::to_string(&episode).unwrap());
+            seed.push('\n');
+            seeded += 1;
+        }
+        std::fs::write(&log, seed).unwrap();
+        let policy = ArtifactRetentionPolicy {
+            max_size_bytes: MIB,
+            ..roko_fs::retention::default_retention_policies()
+                .into_iter()
+                .find(|policy| policy.artifact == "episodes.jsonl")
+                .unwrap()
+        };
+
+        let actions = roko_fs::retention::apply_policies(&roko_dir, &[policy], false);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [RetentionAction {
+                    action: ActionKind::Rotated,
+                    ..
+                }]
+            ),
+            "{actions:?}"
+        );
+        let logger = EpisodeLogger::new(&log);
+        logger
+            .append(&Episode::new("agent", "after"))
+            .await
+            .unwrap();
+
+        let episodes = EpisodeLogger::read_all(&log).await.unwrap();
+        let tasks: Vec<&str> = episodes
+            .iter()
+            .map(|episode| episode.task_id.as_str())
+            .collect();
+        assert_eq!(tasks.len(), seeded + 1);
+        assert_eq!(tasks.first(), Some(&"task-0"));
+        assert_eq!(tasks.last(), Some(&"after"));
+        let archives = roko_fs::log_rotation::discover_archives_sync(&log).unwrap();
+        assert_eq!(archives.len(), 1);
     }
 
     #[tokio::test]
@@ -1662,6 +1610,123 @@ mod tests {
             .await
             .expect("suggest template");
         assert!(suggestion.is_none());
+    }
+
+    /// PERF-09: a suggestion considers the 256 newest episodes, as it did
+    /// when it read the whole log: a match older than them is not suggested.
+    #[tokio::test]
+    async fn suggest_template_from_recent_episodes_reads_only_the_newest_episodes() {
+        let (_dir, path) = tmp_log();
+        let signal = suggestion_signal(Kind::Task, "implement similarity fallback");
+        // 257 episodes, oldest first. Only the one at `matched` carries a
+        // fingerprint, the signal's, and it is a failed attempt unlike the
+        // rest, so that it is suggested whenever it is a candidate.
+        let lines = |matched: usize| {
+            (0..=TEMPLATE_SUGGESTION_MAX_CANDIDATES)
+                .map(|n| {
+                    let episode = if n == matched {
+                        let mut episode =
+                            episode_for_signal("code-implementer", &signal, Utc::now());
+                        episode.model = "claude-opus-4-6".to_string();
+                        episode.success = false;
+                        episode
+                    } else {
+                        let mut filler = Episode::new("agent-b", "task-filler");
+                        filler.agent_template = "reviewer".to_string();
+                        filler.model = "filler-model".to_string();
+                        filler.success = true;
+                        filler
+                    };
+                    serde_json::to_string(&episode).expect("serialize episode") + "\n"
+                })
+                .collect::<String>()
+        };
+
+        tokio::fs::write(&path, lines(0)).await.expect("write");
+        let suggestion = EpisodeLogger::suggest_template_from_recent_episodes(&path, &signal)
+            .await
+            .expect("suggest template");
+        assert!(suggestion.is_none(), "{suggestion:?}");
+
+        tokio::fs::write(&path, lines(TEMPLATE_SUGGESTION_MAX_CANDIDATES))
+            .await
+            .expect("write");
+        let suggestion = EpisodeLogger::suggest_template_from_recent_episodes(&path, &signal)
+            .await
+            .expect("suggest template");
+        assert_eq!(suggestion.as_deref(), Some("code-implementer"));
+    }
+
+    /// PERF-09: `read_newest` gives the newest episodes in write order,
+    /// across a rotation, skipping lines that do not parse.
+    #[tokio::test]
+    async fn read_newest_reads_the_log_from_its_end() {
+        let (dir, path) = tmp_log();
+        let line = |task: &str| {
+            serde_json::to_string(&Episode::new("agent-a", task)).expect("serialize") + "\n"
+        };
+        let archive = dir.path().join("episodes.20261220T000000000000000Z.jsonl");
+        tokio::fs::write(&archive, line("a1") + &line("a2"))
+            .await
+            .expect("write the archive");
+        tokio::fs::write(&path, line("b1") + "{not an episode\n" + &line("b2"))
+            .await
+            .expect("write the live log");
+
+        let tasks = |episodes: Vec<Episode>| -> Vec<String> {
+            episodes
+                .into_iter()
+                .map(|episode| episode.task_id)
+                .collect()
+        };
+        let newest = EpisodeLogger::read_newest(&path, 3).await.expect("read");
+        assert_eq!(tasks(newest), ["a2", "b1", "b2"]);
+        let all = EpisodeLogger::read_newest(&path, usize::MAX)
+            .await
+            .expect("read");
+        assert_eq!(
+            tasks(all),
+            tasks(EpisodeLogger::read_all_lossy(&path).await.expect("read"))
+        );
+        assert!(
+            EpisodeLogger::read_newest(dir.path().join("none.jsonl"), 5)
+                .await
+                .expect("no log")
+                .is_empty()
+        );
+    }
+
+    /// PERF-09: `read_since` gives the episodes of its window in write order.
+    /// It reads past an episode appended out of order, up to a day older than
+    /// the window, and stops at the first one older than that: what lies
+    /// before it is not read.
+    #[tokio::test]
+    async fn read_since_reads_back_to_a_day_before_its_window() {
+        let (_dir, path) = tmp_log();
+        let now = Utc::now();
+        let line = |task: &str, hours_ago: i64| {
+            let mut episode = Episode::new("agent-a", task);
+            episode.timestamp = now - chrono::Duration::hours(hours_ago);
+            serde_json::to_string(&episode).expect("serialize") + "\n"
+        };
+        let log = [
+            line("before-the-stop", 0),
+            line("stop", 24 * 9),
+            line("in-window", 24 * 6),
+            line("late-append", 24 * 7 + 12),
+            line("newest", 1),
+        ]
+        .concat();
+        tokio::fs::write(&path, log).await.expect("write the log");
+
+        let since = now - chrono::Duration::days(7);
+        let tasks: Vec<String> = EpisodeLogger::read_since(&path, since)
+            .await
+            .expect("read")
+            .into_iter()
+            .map(|episode| episode.task_id)
+            .collect();
+        assert_eq!(tasks, ["in-window", "newest"]);
     }
 
     #[tokio::test]
@@ -1871,254 +1936,6 @@ mod tests {
         assert_ne!(a.id, b.id);
     }
 
-    // ---- Retention / GC tests (§16.1.3) ----
-
-    /// Helper: build an episode with a specific timestamp.
-    fn episode_at(agent: &str, task: &str, ts: DateTime<Utc>) -> Episode {
-        let mut ep = sample(agent, task, true);
-        ep.timestamp = ts;
-        // Re-derive id so it's unique per timestamp.
-        ep.id = format!("ep_{agent}_{task}_{}", ts.timestamp());
-        ep
-    }
-
-    #[tokio::test]
-    async fn compact_size_exactly_n() {
-        // Exactly max_episodes → nothing pruned.
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 5,
-            max_age_days: 365,
-        };
-        for i in 0..5u32 {
-            let ep = episode_at(
-                "a",
-                &format!("t{i}"),
-                now - chrono::Duration::hours(i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        let stats = logger.compact(now, &policy).await.unwrap();
-        assert_eq!(stats.before, 5);
-        assert_eq!(stats.after, 5);
-        assert_eq!(stats.removed, 0);
-        let remaining = EpisodeLogger::read_all(&path).await.unwrap();
-        assert_eq!(remaining.len(), 5);
-    }
-
-    #[tokio::test]
-    async fn compact_size_n_plus_one() {
-        // max_episodes + 1 → oldest one pruned.
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 5,
-            max_age_days: 365,
-        };
-        for i in 0..6u32 {
-            let ep = episode_at(
-                "a",
-                &format!("t{i}"),
-                now - chrono::Duration::hours(i64::from(5 - i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        let stats = logger.compact(now, &policy).await.unwrap();
-        assert_eq!(stats.before, 6);
-        assert_eq!(stats.after, 5);
-        assert_eq!(stats.removed, 1);
-        let remaining = EpisodeLogger::read_all(&path).await.unwrap();
-        assert_eq!(remaining.len(), 5);
-        // The oldest episode (t0, earliest timestamp) should be gone.
-        // Episodes were appended in ascending timestamp order (5-i hours ago),
-        // so t0 is the oldest.
-        assert!(remaining.iter().all(|ep| ep.task_id != "t0"));
-    }
-
-    #[tokio::test]
-    async fn compact_size_n_minus_one() {
-        // max_episodes - 1 → nothing pruned.
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 5,
-            max_age_days: 365,
-        };
-        for i in 0..4u32 {
-            let ep = episode_at(
-                "a",
-                &format!("t{i}"),
-                now - chrono::Duration::hours(i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        let stats = logger.compact(now, &policy).await.unwrap();
-        assert_eq!(stats.before, 4);
-        assert_eq!(stats.after, 4);
-        assert_eq!(stats.removed, 0);
-    }
-
-    #[tokio::test]
-    async fn compact_age_prunes_old_episodes() {
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 1000,
-            max_age_days: 30,
-        };
-        // 3 recent, 2 old (> 30 days).
-        for i in 0..3u32 {
-            let ep = episode_at(
-                "a",
-                &format!("recent-{i}"),
-                now - chrono::Duration::days(i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        for i in 0..2u32 {
-            let ep = episode_at(
-                "a",
-                &format!("old-{i}"),
-                now - chrono::Duration::days(31 + i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        let stats = logger.compact(now, &policy).await.unwrap();
-        assert_eq!(stats.before, 5);
-        assert_eq!(stats.after, 3);
-        assert_eq!(stats.removed, 2);
-        let remaining = EpisodeLogger::read_all(&path).await.unwrap();
-        assert!(remaining.iter().all(|ep| ep.task_id.starts_with("recent-")));
-    }
-
-    #[tokio::test]
-    async fn compact_preserves_headlines() {
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 2,
-            max_age_days: 10,
-        };
-        // 1 headline that is old (would be pruned by age) and 3 normals.
-        let mut headline_ep = episode_at("a", "headline-old", now - chrono::Duration::days(100));
-        headline_ep.headline = true;
-        logger.append(&headline_ep).await.unwrap();
-        for i in 0..3u32 {
-            let ep = episode_at(
-                "a",
-                &format!("normal-{i}"),
-                now - chrono::Duration::hours(i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        let stats = logger.compact(now, &policy).await.unwrap();
-        // Headline survives age and size pruning. max_episodes=2 means
-        // 1 headline + at most 1 normal (the most recent one).
-        assert_eq!(stats.before, 4);
-        assert_eq!(stats.after, 2);
-        let remaining = EpisodeLogger::read_all(&path).await.unwrap();
-        assert_eq!(remaining.len(), 2);
-        assert!(remaining.iter().any(|ep| ep.task_id == "headline-old"));
-        // The kept normal should be the most recent one (normal-0,
-        // which is 0 hours ago).
-        assert!(remaining.iter().any(|ep| ep.task_id == "normal-0"));
-    }
-
-    #[tokio::test]
-    async fn compact_combined_age_and_size() {
-        // Age removes some, then size cap removes more.
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 3,
-            max_age_days: 30,
-        };
-        // 2 old episodes (pruned by age).
-        for i in 0..2u32 {
-            let ep = episode_at(
-                "a",
-                &format!("old-{i}"),
-                now - chrono::Duration::days(60 + i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        // 5 recent episodes → after age pruning only 5 remain, then
-        // size cap prunes to 3.
-        for i in 0..5u32 {
-            let ep = episode_at(
-                "a",
-                &format!("recent-{i}"),
-                now - chrono::Duration::hours(i64::from(i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        let stats = logger.compact(now, &policy).await.unwrap();
-        assert_eq!(stats.before, 7);
-        assert_eq!(stats.after, 3);
-        assert_eq!(stats.removed, 4);
-        let remaining = EpisodeLogger::read_all(&path).await.unwrap();
-        assert_eq!(remaining.len(), 3);
-        // Should have the 3 most-recent episodes.
-        let ids: Vec<&str> = remaining.iter().map(|ep| ep.task_id.as_str()).collect();
-        assert!(ids.contains(&"recent-0"));
-        assert!(ids.contains(&"recent-1"));
-        assert!(ids.contains(&"recent-2"));
-    }
-
-    #[tokio::test]
-    async fn compact_empty_log() {
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy::default();
-        // Compact on a non-existent file should succeed gracefully.
-        let stats = logger.compact(now, &policy).await.unwrap();
-        assert_eq!(stats.before, 0);
-        assert_eq!(stats.after, 0);
-        assert_eq!(stats.removed, 0);
-    }
-
-    #[tokio::test]
-    async fn compact_preserves_write_order() {
-        let (_dir, path) = tmp_log();
-        let logger = EpisodeLogger::new(&path);
-        let now = Utc::now();
-        let policy = EpisodeRetentionPolicy {
-            max_episodes: 3,
-            max_age_days: 365,
-        };
-        // Write 5 episodes with ascending timestamps.
-        for i in 0..5u32 {
-            let ep = episode_at(
-                "a",
-                &format!("t{i}"),
-                now - chrono::Duration::hours(i64::from(4 - i)),
-            );
-            logger.append(&ep).await.unwrap();
-        }
-        logger.compact(now, &policy).await.unwrap();
-        let remaining = EpisodeLogger::read_all(&path).await.unwrap();
-        assert_eq!(remaining.len(), 3);
-        // Should be in ascending timestamp order (most recent 3).
-        for pair in remaining.windows(2) {
-            assert!(pair[0].timestamp <= pair[1].timestamp);
-        }
-    }
-
-    #[tokio::test]
-    async fn retention_policy_defaults() {
-        let policy = EpisodeRetentionPolicy::default();
-        assert_eq!(policy.max_episodes, 200);
-        assert_eq!(policy.max_age_days, 90);
-    }
-
     #[test]
     fn episode_metadata_fingerprint_is_deterministic() {
         let mut ep1 = Episode::new("agent-a", "task-a");
@@ -2303,13 +2120,12 @@ mod tests {
 
     /// gap-eb82c9: episode readers learn from the settled learning label
     /// (S01 §4.1). An unverified success and a provider failure (label
-    /// `null`) teach the skill library and the hindsight relabeler nothing; a
-    /// labelled pass or failure teaches them; an episode written before
-    /// labels existed keeps `success`.
+    /// `null`) teach the hindsight relabeler nothing; a labelled pass or
+    /// failure teaches it; an episode written before labels existed keeps
+    /// `success`.
     #[test]
     fn episode_readers_use_the_learning_label() {
         use crate::hindsight::{AdjustmentKind, HindsightRelabeler};
-        use crate::skill_library::{SkillUpdate, evolve_skills};
 
         let episode = |id: &str, success: bool, label: Option<serde_json::Value>| {
             let mut episode = Episode::new("implementer", "T1");
@@ -2360,16 +2176,6 @@ mod tests {
         assert_eq!(
             learnable,
             ["passed=true", "gate-failed=false", "legacy=true"]
-        );
-
-        // Skill library: an unverified success is no skill, and a provider
-        // failure is no anti-pattern; a pass is a skill.
-        let skills = evolve_skills(&[unverified.clone(), provider_failure], &[]);
-        assert!(skills.is_empty(), "{skills:?}");
-        let skills = evolve_skills(&[passed.clone()], &[]);
-        assert!(
-            matches!(skills.as_slice(), [SkillUpdate::Add { .. }]),
-            "{skills:?}"
         );
 
         // Hindsight: a later gate failure on the same files relabels a

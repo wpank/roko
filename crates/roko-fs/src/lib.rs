@@ -25,12 +25,19 @@ pub mod cold_substrate;
 /// Cross-platform disk space checker and runtime monitor.
 pub mod disk;
 pub mod file_substrate;
+pub mod jsonl_tail;
 /// The `.roko/` layout catalog, which lives in roko-core.
 pub use roko_core::layout;
 pub mod log_rotation;
 pub mod observability;
+pub mod retention;
 pub mod run_index;
 pub mod target_cleanup;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod tool_audit;
 pub mod trace_sink;
 /// Where a workspace keeps its plans: `plans/`, or the legacy `.roko/plans/`.
@@ -49,8 +56,7 @@ pub use disk::{
 pub use file_substrate::FileSubstrate;
 pub use layout::{LayoutVersion, RokoLayout};
 pub use observability::{
-    CorrelationQuery, CorrelationResult, FsObservabilitySinks, MAX_METRIC_CARDINALITY,
-    ObservabilityHealth, RetentionPolicy, RunScrubber, SinkTelemetry, SinkTelemetrySnapshot,
+    CorrelationQuery, CorrelationResult, FsObservabilitySinks, MAX_METRIC_CARDINALITY, RunScrubber,
     validate_cardinality, validate_metric_key,
 };
 pub use target_cleanup::{

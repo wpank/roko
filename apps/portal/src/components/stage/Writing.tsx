@@ -13,7 +13,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
-import type { WireAccepted, WirePlanDiff, WireWriteCancelled } from '@/api/contracts';
+import type { WirePlanDiff, WireWriteAccepted, WireWriteCancelled } from '@/api/contracts';
 import { fetchOperation, planExists, useCancelPlan } from '@/api/queries';
 import { Key } from '@/components/kit/Key';
 import { ReadingCell } from '@/components/plan/Readout';
@@ -29,7 +29,7 @@ export interface WritingProps {
   /** The request, in the person's words. */
   request: string;
   /** The write's start answer: its operation id, its plan's id and its cap; null while the request is on its way. */
-  accepted: WireAccepted | null;
+  accepted: WireWriteAccepted | null;
   /** How long the write had run when this view opened, in ms: a write opened from its row in the plan list. */
   sinceMs?: number;
   /** The plan is written: `diff` is a revision's plan diff, when the server sent one (3229). */
@@ -40,16 +40,13 @@ export interface WritingProps {
   onFailed(err: unknown): void;
 }
 
-/** Why there's no stop key on a roko serve that can't stop a write. */
-export const NO_STOP = 'This roko serve can’t stop a plan write: it ends on its own.';
-
 export function Writing({ mode, workspace, request, accepted, sinceMs = 0, onDone, onStopped, onFailed }: WritingProps) {
   const [elapsedMs, setElapsedMs] = useState(sinceMs);
   const [costUsd, setCostUsd] = useState(0);
   // The cap from the write's progress, for a start answer that didn't give one; undefined until one says.
   const [progressCap, setProgressCap] = useState<number | null | undefined>(undefined);
   const capUsd = accepted?.max_usd !== undefined ? accepted.max_usd : progressCap;
-  const [canStop, setCanStop] = useState(mode === 'generate');
+  const canStop = mode === 'generate';
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const cancelWrite = useCancelPlan();
@@ -125,12 +122,8 @@ export function Writing({ mode, workspace, request, accepted, sinceMs = 0, onDon
         onError: (err) => {
           if (!live.current) return;
           setStopping(false);
-          if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-            // An older roko serve: a write isn't a run it can find.
-            setCanStop(false);
-            setNote(NO_STOP);
-          } else if (!(err instanceof ApiError && err.status === 409)) {
-            setNote(describeRequestError(err, 'stopping the write'));
+          if (!(err instanceof ApiError && err.status === 409)) {
+            setNote(describeRequestError(err));
           }
           // 409: the write had already written its plan, or is saving it; the follow shows it.
         },

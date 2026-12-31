@@ -127,20 +127,6 @@ impl ProviderNervStatus {
         }
     }
 
-    /// Cost per minute (estimated from the timeline).
-    #[must_use]
-    pub fn cost_per_min(&self) -> f64 {
-        if self.total_latency_ms == 0 {
-            return 0.0;
-        }
-        let minutes = self.total_latency_ms as f64 / 60_000.0;
-        if minutes < 0.001 {
-            0.0
-        } else {
-            self.total_cost_usd / minutes
-        }
-    }
-
     /// Health color for this provider in the ROSEDUST palette.
     fn health_color(&self) -> ratatui::style::Color {
         let rate = self.success_rate();

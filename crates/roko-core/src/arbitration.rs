@@ -193,13 +193,6 @@ impl Arbitrator {
         }
     }
 
-    /// Submit multiple guidance entries at once.
-    pub fn submit_all(&mut self, entries: impl IntoIterator<Item = SubsystemGuidance>) {
-        for entry in entries {
-            self.submit(entry);
-        }
-    }
-
     /// Resolve all pending guidance into arbitration outcomes.
     ///
     /// Groups guidance by domain, detects conflicts, and picks the winner

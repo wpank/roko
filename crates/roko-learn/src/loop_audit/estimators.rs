@@ -568,19 +568,6 @@ impl BenefitEstimator {
     pub fn false_green(&self) -> f64 {
         self.pass.estimate().mean - self.dim.estimate().mean
     }
-
-    /// The Unverified share of the learned and the default arm's chains.
-    #[must_use]
-    pub fn unverified_shares(&self) -> (f64, f64) {
-        let share = |(unverified, all): (u64, u64)| {
-            if all == 0 {
-                0.0
-            } else {
-                unverified as f64 / all as f64
-            }
-        };
-        (share(self.unverified[0]), share(self.unverified[1]))
-    }
 }
 
 #[cfg(test)]

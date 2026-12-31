@@ -1486,9 +1486,9 @@ async fn plan_costs_reports_projection_and_budget_status() {
 
     assert_eq!(payload["total_cost_usd"], 0.25);
     assert_eq!(payload["plan_spent"], 0.25);
-    assert_eq!(payload["task_costs"][0]["spent"], 0.25);
-    assert!((payload["task_costs"][0]["budget"].as_f64().unwrap() - 0.2).abs() < 1e-6);
-    assert_eq!(payload["task_costs"][0]["budget_exhausted"], true);
+    assert_eq!(payload["tasks"][0]["spent"], 0.25);
+    assert!((payload["tasks"][0]["budget"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+    assert_eq!(payload["tasks"][0]["budget_exhausted"], true);
     assert_eq!(payload["provider_health"][0]["id"], "anthropic");
     assert_eq!(payload["projection"]["tasks_completed"], 1);
     assert_eq!(payload["projection"]["tasks_remaining"], 1);
@@ -1568,7 +1568,7 @@ async fn plan_costs_counts_generation_spend_in_the_total_but_not_as_a_task() {
         "only T1 is a completed task: {payload}"
     );
     assert_eq!(payload["projection"]["tasks_remaining"], 1);
-    let task_ids = payload["task_costs"]
+    let task_ids = payload["tasks"]
         .as_array()
         .expect("task costs")
         .iter()
@@ -4409,6 +4409,103 @@ async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
     let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
     assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
     check_portal_golden("plan-detail.json", detail);
+}
+
+/// gap-2cd0ec: a resumed run's plan detail says how long the run's earlier
+/// parts ran (`last_run.carried_ms`), as its manifest records them, beside
+/// when serve accepted the part `started_at` names, so a host adds the two
+/// up to the run's TIME (the design system's §4.8). Phase 6's shape: the
+/// run's own first part, then two resumes serve ran under their own ids.
+#[tokio::test]
+async fn a_resumed_runs_last_run_says_what_its_earlier_parts_ran() {
+    use roko_learn::telemetry::RunProvenanceManifest;
+    use roko_learn::telemetry::records::RunInvocation;
+
+    let (_dir, state) = test_state_with_runtime(Arc::new(GoldenPlanRuntime));
+    let run_id = GoldenPlanRuntime::RUN_ID;
+    let mut manifest = RunProvenanceManifest::new(run_id, "plan_run");
+    for (index_run_id, ran) in [
+        (run_id, Some(711_416)),
+        ("serve-2", Some(120_000)),
+        ("serve-3", None),
+    ] {
+        let inv = manifest.begin_invocation(RunInvocation {
+            started_at: "2026-11-12T10:00:00.000Z".to_string(),
+            index_run_id: Some(index_run_id.to_string()),
+            ..RunInvocation::default()
+        });
+        if let Some(ms) = ran {
+            manifest.end_invocation(inv, "2026-11-12T11:00:00.000Z", "failed", ms);
+        }
+    }
+    manifest
+        .store(&state.layout.run_dir(run_id))
+        .expect("store the manifest");
+    let carried = || async {
+        let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+        detail["last_run"]["carried_ms"].clone()
+    };
+    let hold = |id: &str, live: bool| PlanHandle {
+        id: id.to_string(),
+        plan_dir: state.workdir.join("plans/greeting"),
+        members: vec!["greeting".to_string()],
+        status: if live {
+            crate::state::RunStatus::running()
+        } else {
+            crate::state::RunStatus::ended(crate::state::RunState::Failed, None)
+        },
+        handle: tokio::spawn(async move {
+            if live {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        }),
+        cancel: CancelToken::new(),
+        max_usd: None,
+        started_at: chrono::Utc::now(),
+    };
+
+    // Serve holds no run of the plan: the parts before the run's latest.
+    assert_eq!(carried().await, 831_416);
+    // Serve's live run is the third part.
+    let mut runs = state.runs.write().await;
+    runs.insert("greeting".to_string(), Run::Plan(hold("serve-3", true)));
+    drop(runs);
+    assert_eq!(carried().await, 831_416);
+    // Serve holds the second part, which has ended: the first part's.
+    let mut runs = state.runs.write().await;
+    runs.insert("greeting".to_string(), Run::Plan(hold("serve-2", false)));
+    drop(runs);
+    assert_eq!(carried().await, 711_416);
+    // A run of the plan the manifest has no part of yet carries nothing it
+    // could add to its own start.
+    let mut runs = state.runs.write().await;
+    runs.insert("greeting".to_string(), Run::Plan(hold("serve-4", true)));
+    drop(runs);
+    assert_eq!(carried().await, Value::Null);
+}
+
+/// PORTAL-14: `GET /api/plans/{id}` names what a run of the plan may spend
+/// when its request sets no cap, the workspace's `[budget] max_plan_usd`, as
+/// `plan_cap_usd`, so a host measures SPENT against it from the reply that
+/// names the run's own cap; null when the workspace sets none.
+#[tokio::test]
+async fn plan_detail_names_the_workspaces_plan_cap() {
+    let (_dir, state) = test_state_with_runtime(Arc::new(GoldenPlanRuntime));
+    let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+    assert_eq!(
+        detail.get("plan_cap_usd"),
+        Some(&Value::Null),
+        "no plan cap set: {detail}"
+    );
+
+    let mut config = (*state.load_roko_config()).clone();
+    config.budget.max_plan_usd = 3.0;
+    state.roko_config.store(Arc::new(config));
+    let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+    assert_eq!(detail["plan_cap_usd"], 3.0, "{detail}");
 }
 
 // ── Shutdown (ASYNC-01) ──────────────────────────────────────────────

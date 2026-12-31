@@ -139,14 +139,15 @@ bind = "127.0.0.1"
 port = 6677
 rate_limit_per_sec = 100          # global backstop
 rate_limit_per_key_per_sec = 30   # per-caller keyed limit
+cors_origins = []                 # pages elsewhere that may call the API (§5.1)
 unsafe_public_cors = false
+allowed_hosts = []                # names besides localhost and IP addresses serve is reached by (§5.2)
 
 [serve]
 terminal_enabled = false
 terminal_commands = []            # command lines a session may run instead of the login shell
 terminal_max_sessions = 8         # open PTY sessions; 0 lifts the cap
 terminal_session_ttl_secs = 28800 # PTY lifetime (8 h); 0 lifts it
-cors_origins = []
 
 [serve.auth]
 enabled = true            # the default; false turns auth off for local use
@@ -171,7 +172,9 @@ With no key configured, `roko serve` on a loopback address mints a per-run
 launch token and prints a sign-in link, and
 `roko config set serve.auth.api_key <key>` sets a lasting key. For local use
 you can turn auth off with `serve.auth.enabled = false`, and then all routes are
-open; a bind beyond localhost also needs `serve.acknowledge_public_risk = true`.
+open to any client that can reach the port, though a web page elsewhere still
+cannot drive them (the browser guard, §5.2); a bind beyond localhost also needs
+`serve.acknowledge_public_risk = true`.
 With auth on, a bind beyond localhost refuses to start when
 `serve.auth.privy_app_id` is set without a Privy allow-list
 ([24-AUTH](24-AUTH.md) §7.2).
@@ -255,14 +258,72 @@ body:
 
 ---
 
-## 5. CORS Configuration
+## 5. Browser Protections
 
-Configured via `serve.cors_origins` (string array of allowed origins). When
-the list is empty, `CorsLayer::permissive()` is used (allow all origins).
+The API serves the portal, which runs in a browser, so serve also defends against what a
+web page elsewhere could make the visitor's browser do. The code is
+`crates/roko-serve/src/routes/browser.rs` (and `cors_layer` in `routes/middleware.rs`).
 
-When `server.unsafe_public_cors = true`, CORS is permissive regardless of the
-origins list. When auth is enabled and `unsafe_public_cors` is false, only
-listed origins are allowed.
+### 5.1 CORS
+
+`server.cors_origins` lists the origins whose pages may read the API's answers. Empty (the
+default), only this machine's origins may: `localhost`, `127.0.0.1` and `::1`, on any port.
+`server.unsafe_public_cors = true` with no `cors_origins` lets any origin read, and serve logs
+that as critical when auth is off. Serve never sends `Access-Control-Allow-Credentials`, so a
+page elsewhere cannot read an answer to a request that carried the portal's cookie.
+
+### 5.2 The browser guard
+
+CORS only decides who may read an answer. Whether or not auth is on, the browser guard
+decides who may reach `/api`, `/mcp`, the event and terminal sockets, the relay and the
+session exchange at all, against two attacks that need no credential:
+
+- **DNS rebinding**: a page on `evil.example` points its own name at `127.0.0.1`, and the
+  browser then treats serve as `evil.example` itself. The guard refuses a request whose
+  `Host` is not `localhost` (or a name under `.localhost`), an IP address, the bind address,
+  or a name `server.allowed_hosts` lists. A rebinding page always sends its own name.
+- **Cross-site request forgery**: any page can send a form POST or open a WebSocket to
+  `http://127.0.0.1:6677`. On a request that is not GET, HEAD or OPTIONS, and on a WebSocket
+  upgrade, the guard refuses an `Origin` that is not this machine on any port (the portal, a
+  dev server), the request's own origin, a page on a name `allowed_hosts` lists, or one
+  `cors_origins` lists (any origin with `unsafe_public_cors`); `null` never passes. A request
+  with no `Origin` passes: browsers send one on every such request.
+
+A refusal is `403` with `{"code": "forbidden", "message": …}` saying which name or origin
+was refused, and serve logs it. A client outside a browser (the Hermes plugin, `roko login`,
+the CLI) sends no `Origin` and uses the `127.0.0.1` address in `serve.json`, so it passes.
+The probes, webhooks, share links and the portal's files answer any name. `GET /health` says
+which serve answers (`pid`, `workdir`, `instance_id`, `git_sha`, …; on a loopback bind only)
+only to a request whose `Host` passes the guard's rule, so a rebinding page gets the bare
+status.
+
+A serve reached by a name (a reverse proxy, a platform's domain, a machine name on a
+non-loopback bind) must list it, without a port:
+
+```toml
+[server]
+bind = "0.0.0.0"
+allowed_hosts = ["roko.example.com"]
+```
+
+Serve warns at start when it listens beyond loopback and the list is empty. Behind a proxy
+that rewrites `Host` to `127.0.0.1`, the listed name still lets the portal's own pages
+(`Origin: https://roko.example.com`) write. Showcase mode installs no guard: it checks its one
+public origin and a CSRF header itself (S11 §4.3).
+
+### 5.3 Security headers
+
+Every answer carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer` and a `Content-Security-Policy` with
+`frame-ancestors 'none'`: a page on another localhost port is same-site with the portal and
+gets its cookie, so it must not be able to frame a signed-in portal and steal a click on Run
+or Approve. The policy itself depends on the answer:
+
+| Answer | `Content-Security-Policy` |
+|--------|---------------------------|
+| A portal HTML document | `default-src 'self'`; scripts from serve's origin and by the SHA-256 hash of each inline script the document carries (Next.js's hydration data, the theme script), worked out from the document as it is served, never `'unsafe-inline'`; inline styles; `data:` images |
+| The demo app (`/demo`) | `default-src 'self'`; scripts from serve's origin only; stylesheets from serve, Google Fonts (`fonts.googleapis.com`) and Fontshare (`api.fontshare.com`), and inline (components render `<style>` elements); fonts from those two CDNs' font hosts (`fonts.gstatic.com`, `cdn.fontshare.com`); `data:` images |
+| Everything else (JSON, the share page, errors) | `default-src 'none'; style-src 'unsafe-inline'`: a document loads nothing and runs no script |
 
 ---
 
@@ -270,28 +331,32 @@ listed origins are allowed.
 
 The middleware stack is applied in this order (outermost first):
 
-1. **CORS** -- origin validation
-2. **TraceLayer** -- request/response tracing
-3. **Per-caller keyed rate limit** -- checked first
-4. **Global rate limit backstop** -- checked second
-5. **Body limit** -- 4 MiB cap
-6. **Secret scrubber** -- redacts API key patterns from JSON response bodies (up to 16 MiB)
-7. **Auth** (when enabled) -- `require_api_key` -> `require_scope` -> `require_route_permission`
+1. **Security headers** -- on every answer (§5.3)
+2. **CORS** -- which origins may read the answer (§5.1)
+3. **TraceLayer** -- request/response tracing
+4. **Per-caller keyed rate limit** -- checked first
+5. **Global rate limit backstop** -- checked second
+6. **Body limit** -- 4 MiB cap
+7. **Browser guard** -- `Host` and `Origin` on `/api`, `/mcp`, the sockets, the relay, the terminal and the session exchange, auth on or off; not in showcase mode (§5.2)
+8. **Secret scrubber** -- redacts API key patterns from JSON response bodies (up to 16 MiB)
+9. **Auth** (when enabled) -- `require_api_key` -> `require_scope` -> `require_route_permission`
 
 ```mermaid
 block-beta
   columns 1
   block:stack["Inbound Request"]
-    A["1. CORS\n(origin validation)"]
-    B["2. TraceLayer\n(request/response tracing)"]
-    C["3. Per-Caller Rate Limit\n(30 req/s per key/IP)"]
-    D["4. Global Rate Limit\n(100 req/s backstop)"]
-    E["5. Body Limit\n(4 MiB cap)"]
-    F["6. Secret Scrubber\n(redact API key patterns)"]
-    G["7. Auth (on by default)\nAPI Key → Scope → RBAC"]
+    S["1. Security Headers\n(CSP, framing, nosniff, referrer)"]
+    A["2. CORS\n(who may read)"]
+    B["3. TraceLayer\n(request/response tracing)"]
+    C["4. Per-Caller Rate Limit\n(30 req/s per key/IP)"]
+    D["5. Global Rate Limit\n(100 req/s backstop)"]
+    E["6. Body Limit\n(4 MiB cap)"]
+    W["7. Browser Guard\n(Host and Origin)"]
+    F["8. Secret Scrubber\n(redact API key patterns)"]
+    G["9. Auth (on by default)\nAPI Key → Scope → RBAC"]
     H["Route Handler"]
   end
-  A --> B --> C --> D --> E --> F --> G --> H
+  S --> A --> B --> C --> D --> E --> W --> F --> G --> H
 ```
 
 All `/api/*` responses pass through the secret-scrubbing middleware. Binary
@@ -388,7 +453,7 @@ sequenceDiagram
     SH->>SH: Append to ring buffer
 
     par Fan-out via tokio broadcast
-        SH-->>SSE: id: <seq>\ndata: {event JSON}
+        SH-->>SSE: id: <seq><br/>data: {event JSON}
     and
         SH-->>WS: ServerEvent JSON frame
     end
@@ -497,7 +562,7 @@ aliases (both are mounted).
 | GET | `/api/operations/{id}` | Background operation status: `running`, `completed`, `failed`, or `cancelled` for a plan write that was stopped |
 | GET | `/api/relay/health` | Relay connection diagnostics |
 | GET | `/api/parity` | TUI / HTTP / CLI feature coverage matrix |
-| GET | `/api/retention` | Retention policies and violations |
+| GET | `/api/retention` | The retention table (`roko_fs::retention`, under `[retention]`) and what is due under it |
 | GET | `/api/diagnosis/recent` | Recent conductor diagnoses from the StateHub snapshot |
 | GET | `/api/doctor` | Workspace diagnostic report (mirrors `roko doctor`) |
 | GET | `/api/truth_map` | Entity-to-canonical-source registry |
@@ -508,7 +573,7 @@ aliases (both are mounted).
 |--------|------|-------------|
 | GET | `/api/plans` | List all plans: `id`, `title` (its `[meta] title`, else its `plan.md`'s first `# ` heading, else its id), task counts, `status` (its `[meta].status` until the plan has run, then its last run's state), `group` (its plan set) and `fixture`, true for a demo or test plan (`[meta].status = "fixture"`), also once it has run. With `?writing=true` it also lists each plan being written and not yet on disk: `status: "writing"`, no tasks, its request's first line (or given title) as `title`, and `writing`: `run_id` (the write's operation, which `POST /api/plans/{id}/cancel` stops), `stage`, `elapsed_secs`, `calls`, `cost_usd` and `max_usd` |
 | POST | `/api/plans` | Create a new plan |
-| GET | `/api/plans/{id}` | Full plan details, with `last_run` (the run the plan's checkpoint records, or null) and `resumable_run`; `last_run.max_usd` is what the run may spend when its request set a cap (`plan_run`'s `max_usd`), and `last_run.started_at` when roko accepted the run (RFC 3339; TIME counts from it, as `run_completed.duration_ms` does), while serve holds the run |
+| GET | `/api/plans/{id}` | Full plan details, with `last_run` (the run the plan's checkpoint records, or null) and `resumable_run`; `last_run.max_usd` is what the run may spend when its request set a cap (`plan_run`'s `max_usd`), and `last_run.started_at` when roko accepted the run (RFC 3339; TIME counts from it, as `run_completed.duration_ms` does), while serve holds the run; on a resumed run, `last_run.carried_ms` is how long its parts before that one ran, from the run's manifest, which TIME adds (gap-2cd0ec); `plan_cap_usd` is what a run whose request sets no cap may spend, the workspace's `[budget] max_plan_usd`, or null when it sets none |
 | GET | `/api/plans/{id}/tasks` | Tasks for a plan, and its `title` as `GET /api/plans` and the run events give it: its `[meta] title`, else the first `# ` heading of its `plan.md`, else its id. `plan_checks` lists the plan's own checks (`[meta] verify`), `workspace_rungs` says whether its tasks run the workspace's rungs, and `workspace_rung_names` names the rungs each task runs after its own steps (the required `[[gates.rungs]]` that run a command; empty when the plan opts out), so a surface counts every check from the start without reading the config |
 | POST | `/api/plans/{id}/execute` | Execute plan (background, 202 Accepted with the run's `id`; 422 with the validation report in `details` when `roko plan run` would refuse the plan). While another plan run is live the run is queued instead: 202 with `queued: true` and its `position`, started under its `id` when the live run ends; 409 only when the queue's 8 places are taken |
 | POST | `/api/plans/execute` | Execute a plan set, named plans or every plan (body `plans`, `target`, `resume`, `max_parallel_plans`); queued like a single plan |
@@ -518,7 +583,6 @@ aliases (both are mounted).
 | POST | `/api/plans/{id}/cancel` | Cancel a running run, or take a queued one out of the queue; either ends `cancelled`: 200 `{"cancelled": true, "run_id", "state": "cancelled"}`. `{id}` is a plan id or any run's id, a `POST /api/run` run's too: this is the same cancel as `POST /api/run/{id}/cancel` and MCP `run_cancel`, with the same answer. It also stops a plan write, named by its operation `id` or its `plan_id`: 200 `{"cancelled": true, "run_id", "plan_id", "state": "cancelled", "cost_usd"}` (what its settled planner calls cost), and the write leaves no plan; a write that had already written its plan, or failed, is a 409. A run whose roko process stopped while it ran answers `state: "interrupted"`, `already_ended`, `reason` and `ended_at`; a run that already ended is a 409; an unknown id is a 404 |
 | GET | `/api/plans/{id}/gates` | Gate results grouped by task |
 | GET | `/api/plans/{id}/costs` | Retry-inclusive spend, ceilings, projections |
-| GET | `/api/plans/{id}/reviews` | Human reviews |
 | POST | `/api/plans/{id}/tasks/{task_id}/review` | Submit a human review |
 | GET | `/api/plans/{id}/tasks/{task_id}/diff` | Code diff from task agent |
 | POST | `/api/plans/{id}/chat` | Chat in plan context |
@@ -546,7 +610,7 @@ Hashed per-run indexes under `.roko/events-by-run/` and
 |--------|------|-------------|
 | GET | `/api/dashboard/runs` | Bounded summary of hashed per-run indexes |
 | GET | `/api/runs/{run_id}` | Run detail, terminal state, counts, integrity |
-| GET | `/api/runs/{run_id}/summary` | What a host can post: `state` (`queued`, `running`, `succeeded`, `failed`, `unverified`, `cancelled`, the words `GET /api/plans/{id}/status` uses), `verdict` once it ended, `cost_usd` (its tries and its side calls, as its cost rows bill them), `side_call_usd` (the side calls' part, by role, such as `failover_refused`), `provider_exhausted` (the providers the run went on without because they refused a call for want of usage, the latest refusal of each: `provider`, `model`, `billing`, `reason`, `until_ms`, `detail`, `at`), `rungs_skipped` (the rungs the run skipped at plan start because their model failed its tool-use probe, the latest `rung_skipped` of each plan and rung: `plan_id`, `rung`, `model`, `provider`, `reason`, `until_ms`, `billing`, `detail`, `at`), `refused` (why roko did not run its work, when it ended `failed` for that: `stage` `start` or `spec_gate` with its `reason`; or `ladder` with `kind` `all_rungs_skipped`, when every rung failed its probe and roko refused the tasks the ladder routes, its `reason`, and `billing_only`: every skipped rung failed on its provider's billing, so a recharge and a resume fix it, gap-b856d3), `reasoning_cuts` (the replies roko stopped while they only reasoned, as `reasoning_cut` says them: `plan_id`, `task_id`, `attempt`, `model`, `reasoning_tokens`, `secs`, `saved_secs`, `reask`, `detail`, `at`), `checkout_written` (the tries that, running in their own worktree, changed the person's own checkout, through their checks or a command their agent ran, from their verdicts: `plan_id`, `task_id`, `attempt`, `paths`; such a try that changed nothing itself and whose checks passed at the gate while the checkout changed settles `unverified`, bug-b7d9ad, reg-d2deba), `gaming_flagged` (the tasks whose last try the gaming screen left `unverified`: its checks passed, but its change may pass them without doing the task, as its verdict's `pre_verify:gaming` step says: `plan_id`, `task_id`, `attempt`, `reason`, find-2ba86d, gap-0af587), task counts (`passed`, `failed`, `unverified`, `other`), at most five `milestones` from event kinds and ids, `untrusted_input_boundary` per task (`data_llm` or `none`, see 8.41), `finished_at`, `links`, and once the run ended, `result`: where its verified work is (see below) |
+| GET | `/api/runs/{run_id}/summary` | What a host can post: `state` (`queued`, `running`, `succeeded`, `failed`, `unverified`, `cancelled`, the words `GET /api/plans/{id}/status` uses), `verdict` once it ended, `cost_usd` (its tries and its side calls, as its cost rows bill them), `side_call_usd` (the side calls' part, by role, such as `failover_refused`), `cost_priced_as` (the models whose rates estimated some of its calls, on models roko has no price for, counted at the fallback rate: `cost_usd` includes estimates when it names any, and is the same number either way; empty when none was, gap-fc9855), `carried_usd` and `carried_ms` (on a resume, what the run's earlier parts spent and how long they ran, from its `budget_carried` events, which SPENT and TIME add; the most any plan carried for `carried_ms`; 0 when it resumed nothing, gap-2cd0ec), `provider_exhausted` (the providers the run went on without because they refused a call for want of usage, the latest refusal of each: `provider`, `model`, `billing`, `reason`, `until_ms`, `detail`, `at`), `rungs_skipped` (the rungs the run skipped at plan start because their model failed its tool-use probe, the latest `rung_skipped` of each plan and rung: `plan_id`, `rung`, `model`, `provider`, `reason`, `until_ms`, `billing`, `detail`, `at`), `refused` (why roko did not run its work, when it ended `failed` for that: `stage` `start` or `spec_gate` with its `reason`; or `ladder` with `kind` `all_rungs_skipped`, when every rung failed its probe and roko refused the tasks the ladder routes, its `reason`, and `billing_only`: every skipped rung failed on its provider's billing, so a recharge and a resume fix it, gap-b856d3), `reasoning_cuts` (the replies roko stopped while they only reasoned, as `reasoning_cut` says them: `plan_id`, `task_id`, `attempt`, `model`, `reasoning_tokens`, `secs`, `saved_secs`, `reask`, `detail`, `at`), `checkout_written` (the tries that, running in their own worktree, changed the person's own checkout, through their checks or a command their agent ran, from their verdicts: `plan_id`, `task_id`, `attempt`, `paths`; such a try that changed nothing itself and whose checks passed at the gate while the checkout changed settles `unverified`, bug-b7d9ad, reg-d2deba), `gaming_flagged` (the tasks whose last try the gaming screen left `unverified`: its checks passed, but its change may pass them without doing the task, as its verdict's `pre_verify:gaming` step says: `plan_id`, `task_id`, `attempt`, `reason`, find-2ba86d, gap-0af587), `tasks` (its task counts: `total`, all the run's tasks, each plan's announced total and at least as many as ended; `passed`, those whose verdict passed, work already there included, TASKS as every surface counts it, bug-d7afee; `failed`, `unverified` and `cancelled`; and `other`, the rest: skipped, blocked, accepted with failures, and not ended yet), at most five `milestones` from event kinds and ids, `untrusted_input_boundary` per task (`data_llm` or `none`, see 8.41), `finished_at`, `links`, and once the run ended, `result`: where its verified work is (see below) |
 | GET | `/api/runs/{run_id}/diff` | Every change an ended run's verified work makes from the base its batch started at (gap-0d6d21): `branch`, `base`, `commit`, `files` (each with `path`, `status` `added`/`modified`/`deleted`, `additions`, `deletions`, `binary`, `patch`, the unified diff or `null` for a binary file, and `truncated`), `totals` over every file, and `truncated` when files were left out. `?max_files=` (default 200, 1 to 500) and `?max_patch_bytes=` per file (default 65536, 1024 to 262144; a patch is cut on a line boundary). 409 while the run is active, 404 when it has no result |
 | GET | `/api/runs/{run_id}/events` | Cursor-paginated events (`?cursor=&limit=&types=&source=`) |
 | GET | `/api/runs/{run_id}/events/stream` | Run-filtered SSE |
@@ -1009,9 +1073,9 @@ response per request and no SSE stream: `initialize`, `ping`, `tools/list` and
 `tools/call`; a notification such as `notifications/initialized` gets 202 with no
 body, and protocol errors are JSON-RPC errors. With auth on it takes the API's
 key, scope and RBAC checks (`read` scope, `dashboard:view`), and `tools/call`
-checks each tool's own scope. A request whose `Origin` is not this machine is
-refused with 403, so a web page cannot reach it through DNS rebinding; hosts
-call it from outside a browser and send no `Origin`.
+checks each tool's own scope. The browser guard (§5.2) checks its `Host` and
+`Origin` as it does the API's, so a web page cannot reach it through DNS
+rebinding; hosts call it from outside a browser and send no `Origin`.
 
 The tools and their arguments are the contract with hosts. Each returns its
 JSON as text and as `structuredContent`; a tool's own failure, such as an

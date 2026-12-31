@@ -141,32 +141,81 @@ pub(super) async fn get_plan(
         Some(_) => run_facts(&state, &id).await,
         None => None,
     };
+    // What the run's earlier parts ran, from its manifest (gap-2cd0ec).
+    let carried_ms = match &last_run {
+        Some(run) => {
+            let workdir = state.workdir.clone();
+            let run_id = run.run_id.clone();
+            let part = facts.as_ref().map(|facts| facts.run_id.clone());
+            crate::routes::blocking::blocking_io(move || {
+                Ok(earlier_parts_ms(&workdir, &run_id, part.as_deref()))
+            })
+            .await
+            .unwrap_or_default()
+        }
+        None => None,
+    };
     let last_run = last_run.map(|run| LastRunDto {
         run,
-        max_usd: facts.and_then(|(max_usd, _)| max_usd),
-        started_at: facts
-            .map(|(_, started_at)| started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        max_usd: facts.as_ref().and_then(|facts| facts.max_usd),
+        started_at: facts.as_ref().map(|facts| {
+            facts
+                .started_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }),
+        carried_ms,
     });
+    let plan_cap_usd = f64::from(state.load_roko_config().budget.max_plan_usd);
     Ok(Json(PlanDetailDto {
         row: PlanSummaryRow::from(dto),
         resumable_run,
         last_run,
+        plan_cap_usd: (plan_cap_usd > 0.0).then_some(plan_cap_usd),
     }))
 }
 
-/// The cap the request of plan `id`'s live run set, and when the run started,
-/// else those of its newest ended run serve still holds (gap-acfe4b,
-/// gap-c1726f); `None` when serve holds no run of the plan.
-async fn run_facts(
-    state: &AppState,
-    id: &str,
-) -> Option<(Option<f64>, chrono::DateTime<chrono::Utc>)> {
+/// What serve's handle of a plan's run knows of it.
+struct RunFacts {
+    /// The id serve gave the run, under which its events are indexed.
+    run_id: String,
+    /// The cap its request set (gap-acfe4b).
+    max_usd: Option<f64>,
+    /// When serve accepted it (gap-c1726f).
+    started_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// What serve's handle of plan `id`'s live run knows, else its newest ended
+/// run's (gap-acfe4b, gap-c1726f); `None` when serve holds no run of the
+/// plan.
+async fn run_facts(state: &AppState, id: &str) -> Option<RunFacts> {
     let table = state.runs.read().await;
     let key = table
         .live_plan_for(id)
         .or_else(|| table.ended_plan_for(id))?;
     let handle = table.plan(&key)?;
-    Some((handle.max_usd, handle.started_at))
+    Some(RunFacts {
+        run_id: handle.id.clone(),
+        max_usd: handle.max_usd,
+        started_at: handle.started_at,
+    })
+}
+
+/// The run time of run `run_id`'s parts before serve's run `part` (the id
+/// serve gave it), as the run's manifest in `workdir` records them
+/// (gap-2cd0ec), so `last_run.started_at`, which is `part`'s, and this add
+/// up to the run's TIME. With no `part`, the parts before the run's latest.
+/// `None` when that is nothing, when the manifest cannot be read, when
+/// `part` is not one of the run's recorded parts (a run of the plan that has
+/// not reached the plan yet, or another run), and when a part recorded no
+/// run time.
+fn earlier_parts_ms(workdir: &std::path::Path, run_id: &str, part: Option<&str>) -> Option<u64> {
+    let run_dir = roko_fs::RokoLayout::for_project(workdir).run_dir(run_id);
+    let manifest = roko_learn::telemetry::RunProvenanceManifest::load(&run_dir).ok()??;
+    let inv = match part {
+        Some(index_run_id) => manifest.invocation_indexed_as(index_run_id)?.inv,
+        None => manifest.latest_invocation()?.inv,
+    };
+    manifest.run_time_before_ms(inv).filter(|ms| *ms > 0)
 }
 
 /// `GET /api/plans/:id/tasks` — return the task list for a specific plan.
@@ -402,7 +451,6 @@ pub(super) async fn plan_costs(
         "plan_id": id,
         "plan_spent": total_cost,
         "plan_budget": budget_enabled.then_some(budget_limit_usd),
-        "task_costs": tasks,
         "provider_health": provider_health,
         "total_cost_usd": total_cost,
         "total_input_tokens": total_input,

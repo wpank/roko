@@ -1,8 +1,9 @@
 //! Tests below each spin up a throwaway git repo in a
 //! [`tempfile::TempDir`]. Every test that needs `git` first checks
 //! the binary via [`git_available`]; if git isn't on `$PATH`, the
-//! test returns early so `cargo test` still succeeds on machines
-//! without git (for instance minimal CI images).
+//! test says it skipped and returns early, so `cargo test` still
+//! succeeds on a machine without git. Under CI (`CI` set), which
+//! provides git, a missing git fails the test instead of skipping it.
 
 #![allow(clippy::unwrap_used)]
 
@@ -149,12 +150,23 @@ fn workspace_walk_rejects_deleted_and_recreated_directory() {
     assert!(error.to_string().contains("directory changed"), "{error}");
 }
 
+/// Whether `git` is on `PATH`. Without it the calling test is skipped, and
+/// says so, except under CI, where git is expected: there it fails, so a
+/// skipped test never counts as passed.
 fn git_available() -> bool {
-    StdCommand::new("git")
+    let found = StdCommand::new("git")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !found {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "git is not on PATH, and CI provides it"
+        );
+        eprintln!("skipping: git not on PATH");
+    }
+    found
 }
 
 fn init_repo(dir: &Path) {
@@ -212,7 +224,6 @@ fn clear_group_and_world_write(path: &Path) {
 
 fn make_manager() -> Option<(TempDir, WorktreeManager)> {
     if !git_available() {
-        eprintln!("skipping: git not on PATH");
         return None;
     }
     let tmp = TempDir::new().unwrap();
@@ -232,7 +243,6 @@ fn make_manager() -> Option<(TempDir, WorktreeManager)> {
 
 fn make_manager_with_budget(max_live: usize) -> Option<(TempDir, WorktreeManager)> {
     if !git_available() {
-        eprintln!("skipping: git not on PATH");
         return None;
     }
     let tmp = TempDir::new().unwrap();
@@ -1927,6 +1937,24 @@ async fn cross_root_create_serializes_remove() {
     assert!(!removed_path.exists());
 }
 
+/// The child test the repository lock tests run in a process of their own.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const LOCK_HELPER: &str = "orchestrator::worktree::tests::repository_lock_process_helper";
+
+/// A [`LOCK_HELPER`] process, its report read back once it ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lock_helper() -> StdCommand {
+    let mut command = crate::test_child::command(LOCK_HELPER);
+    command.stdout(std::process::Stdio::piped());
+    command
+}
+
+/// Wait for a [`lock_helper`] process to end, and check it ran and passed.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn finish_lock_helper(child: std::process::Child) {
+    crate::test_child::assert_ran(LOCK_HELPER, &child.wait_with_output().unwrap());
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn repository_flock_serializes_a_separate_process() {
@@ -1936,12 +1964,7 @@ fn repository_flock_serializes_a_separate_process() {
     let owner = manager.acquire_repository_mutation_lock().unwrap();
     let started = tmp.path().join("subprocess-lock-started");
     let acquired = tmp.path().join("subprocess-lock-acquired");
-    let mut child = StdCommand::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "orchestrator::worktree::tests::repository_lock_process_helper",
-            "--nocapture",
-        ])
+    let child = lock_helper()
         .env("ROKO_TEST_REPO_ROOT", &manager.config.repo_root)
         .env(
             "ROKO_TEST_WORKTREES_ROOT",
@@ -1956,7 +1979,7 @@ fn repository_flock_serializes_a_separate_process() {
     assert!(!acquired.exists(), "subprocess bypassed repository flock");
     drop(owner);
     wait_for_file_sync(&acquired);
-    assert!(child.wait().unwrap().success());
+    finish_lock_helper(child);
 }
 
 /// bug-53475e: a process kept waiting on another's repository mutation lock
@@ -1969,12 +1992,7 @@ fn a_contended_repository_lock_times_out_naming_its_holder() {
     };
     let _owner = manager.acquire_repository_mutation_lock().unwrap();
     let outcome = tmp.path().join("contender-outcome");
-    let mut child = StdCommand::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "orchestrator::worktree::tests::repository_lock_process_helper",
-            "--nocapture",
-        ])
+    let child = lock_helper()
         .env("ROKO_TEST_REPO_ROOT", &manager.config.repo_root)
         .env(
             "ROKO_TEST_WORKTREES_ROOT",
@@ -1989,7 +2007,7 @@ fn a_contended_repository_lock_times_out_naming_its_holder() {
         .env("ROKO_TEST_LOCK_ACQUIRED", &outcome)
         .spawn()
         .unwrap();
-    assert!(child.wait().unwrap().success());
+    finish_lock_helper(child);
     let error = std::fs::read_to_string(&outcome).unwrap();
     assert!(error.contains("worktree mutations are on hold"), "{error}");
     assert!(
@@ -2020,12 +2038,7 @@ async fn cross_root_create_serializes_a_subprocess_prune() {
             .await
     });
     wait_for_barrier(&create_started).await;
-    let mut child = StdCommand::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "orchestrator::worktree::tests::repository_lock_process_helper",
-            "--nocapture",
-        ])
+    let child = lock_helper()
         .env("ROKO_TEST_REPO_ROOT", &manager.config.repo_root)
         .env(
             "ROKO_TEST_WORKTREES_ROOT",
@@ -2042,7 +2055,7 @@ async fn cross_root_create_serializes_a_subprocess_prune() {
     std::fs::write(&create_release, b"release").unwrap();
     assert!(owner.await.unwrap().unwrap().path.exists());
     wait_for_file_sync(&acquired);
-    assert!(child.wait().unwrap().success());
+    finish_lock_helper(child);
 }
 
 /// bug-7e2251: under umask 002 (Debian's and Ubuntu's default for a user
@@ -2067,22 +2080,17 @@ fn worktree_creation_under_umask_002_accepts_only_a_private_group() {
     let run_child = |stand_in_private: bool| {
         let tmp = TempDir::new().unwrap();
         let report = tmp.path().join("umask-002-report");
-        let mut child = StdCommand::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--exact",
-                "orchestrator::worktree::tests::umask_002_creation_helper",
-                "--nocapture",
-            ])
-            .env("ROKO_TEST_UMASK_002_ROOT", tmp.path())
-            .env("ROKO_TEST_UMASK_002_REPORT", &report)
-            .env_remove("ROKO_TEST_PRIVATE_GID");
-        if stand_in_private {
-            child.env("ROKO_TEST_PRIVATE_GID", primary_gid.to_string());
-        }
-        assert!(
-            child.status().unwrap().success(),
-            "the umask-002 helper failed"
+        crate::test_child::run(
+            "orchestrator::worktree::tests::umask_002_creation_helper",
+            |child| {
+                child
+                    .env("ROKO_TEST_UMASK_002_ROOT", tmp.path())
+                    .env("ROKO_TEST_UMASK_002_REPORT", &report)
+                    .env_remove("ROKO_TEST_PRIVATE_GID");
+                if stand_in_private {
+                    child.env("ROKO_TEST_PRIVATE_GID", primary_gid.to_string());
+                }
+            },
         );
         let report = std::fs::read_to_string(&report).unwrap();
         let (verdict, detail) = report.split_once('\n').unwrap();
@@ -2486,6 +2494,140 @@ async fn a_new_run_sets_aside_the_checkouts_another_run_kept() {
         git_in(&aside, &["symbolic-ref", "--short", "HEAD"]),
         format!("{}-run1", kept.branch)
     );
+}
+
+/// bug-f6d1a3: the attempt checkouts a later run set aside go once nothing
+/// touched them for the maximum age, and only the clean ones of a run that
+/// neither starts now nor is named by a plan's current checkpoint. Each one's
+/// branch goes with it when another branch holds the branch's tip, and stays
+/// when it holds work no other branch has. An attempt's own checkout is
+/// never one of them.
+#[tokio::test]
+async fn set_aside_checkouts_go_once_old_and_clean() {
+    let Some((_tmp, first_run)) = make_manager() else {
+        return;
+    };
+    let worktrees_root = first_run.config.worktrees_root.clone();
+    let repo = first_run.config.repo_root.clone();
+    first_run.begin_plan_run("plan", "run-1").await.unwrap();
+    let tasks = ["clean", "committed", "dirty", "young"];
+    let mut kept = Vec::new();
+    for task in tasks {
+        kept.push(first_run.create_for_attempt("plan", task, 0).await.unwrap());
+    }
+    std::fs::write(kept[1].path.join("work.txt"), "work\n").unwrap();
+    git_in(&kept[1].path, &["add", "work.txt"]);
+    git_in(&kept[1].path, &["commit", "-m", "work no other branch has"]);
+    std::fs::write(kept[2].path.join("unsaved.txt"), "unsaved\n").unwrap();
+    // run-2 starts the plan over and sets run-1's checkouts aside.
+    let second_run = manager_with_worktrees_root(&first_run, worktrees_root.clone());
+    second_run.begin_plan_run("plan", "run-2").await.unwrap();
+    let mut own = Vec::new();
+    for task in tasks {
+        own.push(
+            second_run
+                .create_for_attempt("plan", task, 0)
+                .await
+                .unwrap(),
+        );
+    }
+    let aside: Vec<PathBuf> = kept
+        .iter()
+        .map(|handle| worktrees_root.join(format!("{}-run1", handle.id)))
+        .collect();
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+    for path in aside
+        .iter()
+        .take(3)
+        .chain(own.iter().map(|handle| &handle.path))
+    {
+        let admin = read_gitdir(path).unwrap();
+        for touched in [
+            path.clone(),
+            admin.clone(),
+            admin.join("index"),
+            admin.join("HEAD"),
+        ] {
+            std::fs::File::open(&touched)
+                .and_then(|file| file.set_modified(old))
+                .unwrap();
+        }
+    }
+    let later = manager_with_worktrees_root(&first_run, worktrees_root);
+    let max_age = Duration::from_secs(3600);
+
+    // While run-1 starts again, or a current checkpoint names it, its
+    // checkouts may still be used.
+    let starting = later.remove_set_aside_checkouts(max_age, "run-1").await;
+    let graph = repo.join(".roko/state/graph/plan");
+    std::fs::create_dir_all(&graph).unwrap();
+    let checkpoint = serde_json::json!({ "run_id": "run-1", "status": "interrupted" });
+    std::fs::write(graph.join("checkpoint.json"), checkpoint.to_string()).unwrap();
+    let resumable = later.remove_set_aside_checkouts(max_age, "run-3").await;
+    for outcomes in [&starting, &resumable] {
+        assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+        assert!(
+            outcomes
+                .iter()
+                .all(|checkout| checkout.kept.as_deref() == Some("its run run-1 may still use it")),
+            "{outcomes:?}"
+        );
+    }
+
+    // Once run-2's checkpoint is the plan's, they go by age and state.
+    let checkpoint = serde_json::json!({ "run_id": "run-2", "status": "succeeded" });
+    std::fs::write(graph.join("checkpoint.json"), checkpoint.to_string()).unwrap();
+    let outcomes = later.remove_set_aside_checkouts(max_age, "run-3").await;
+    let outcome = |path: &Path| {
+        outcomes
+            .iter()
+            .find(|checkout| checkout.path == path)
+            .unwrap_or_else(|| panic!("no outcome for {}: {outcomes:?}", path.display()))
+            .clone()
+    };
+    let branch_exists = |branch: &str| {
+        StdCommand::new("git")
+            .current_dir(&repo)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let clean = outcome(&aside[0]);
+    assert_eq!(clean.kept, None, "{clean:?}");
+    assert!(!clean.branch_kept, "{clean:?}");
+    assert!(!aside[0].exists());
+    assert!(!branch_exists(&format!("{}-run1", kept[0].branch)));
+    let committed = outcome(&aside[1]);
+    assert_eq!(committed.kept, None, "{committed:?}");
+    assert!(committed.branch_kept, "{committed:?}");
+    assert!(!aside[1].exists());
+    assert!(branch_exists(&format!("{}-run1", kept[1].branch)));
+    assert_eq!(
+        outcome(&aside[2]).kept.as_deref(),
+        Some("it has uncommitted changes")
+    );
+    assert!(aside[2].join("unsaved.txt").exists());
+    let young = outcome(&aside[3]);
+    assert!(
+        young
+            .kept
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("it was touched")),
+        "{young:?}"
+    );
+    assert!(aside[3].exists());
+    // run-2's own checkouts, old as they are, are not set aside ones.
+    assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+    for handle in &own {
+        assert!(handle.path.exists(), "{}", handle.path.display());
+    }
 }
 
 /// bug-e998be: when the attempt's branch is still checked out somewhere roko

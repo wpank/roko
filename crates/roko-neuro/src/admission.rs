@@ -6,8 +6,8 @@
 //! durable [`KnowledgeStore`].
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -440,6 +440,7 @@ impl KnowledgeCandidateRecord {
             hdc_vector: None,
             confirmation_count: stats.supporting_evidence.saturating_sub(1) as u32,
             distinct_contexts: stats.distinct_sources.iter().cloned().collect(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -685,18 +686,6 @@ impl KnowledgeAdmissionStore {
         }
         append_jsonl(&self.decisions_path, &decision).context("append admission decision")?;
         Ok(decision)
-    }
-
-    /// Evaluate a candidate without mutating logs or durable knowledge.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if admitted anti-knowledge cannot be queried.
-    pub fn evaluate_only(
-        &self,
-        candidate: &KnowledgeCandidateRecord,
-    ) -> Result<KnowledgeAdmissionDecision> {
-        Ok(self.evaluate_candidate(candidate)?.0)
     }
 
     /// Read raw candidate observations.
@@ -1086,23 +1075,16 @@ fn refutation_summary(evidence: &[KnowledgeEvidence]) -> Option<String> {
     Some(summary.to_string())
 }
 
+/// Append `value` to the log at `path` as one synced JSONL row
+/// ([`crate::knowledge_store::append_rows`]).
 fn append_jsonl<T>(path: &Path, value: &T) -> Result<()>
 where
     T: Serialize,
 {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("open {}", path.display()))?;
-    let line = serde_json::to_string(value).context("serialize admission record")?;
-    roko_core::io::write_jsonl_line(&mut file, &line).context("write admission record")?;
-    file.flush().context("flush admission record")?;
-    file.sync_all().context("sync admission record")?;
-    Ok(())
+    let mut row = serde_json::to_string(value).context("serialize admission record")?;
+    row.push('\n');
+    crate::knowledge_store::append_rows(path, row.as_bytes())
+        .with_context(|| format!("append admission record to {}", path.display()))
 }
 
 fn read_jsonl<T>(path: &Path) -> Result<Vec<T>>
@@ -1572,6 +1554,35 @@ mod tests {
         assert_eq!(decisions, candidates);
     }
 
+    /// bug-950251: a candidate submitted after a crash tore the candidate
+    /// log's last line reads back; the torn bytes stay one line that reads
+    /// skip.
+    #[test]
+    fn a_candidate_submitted_after_a_torn_line_reads() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = admission_store(&tmp);
+        let log = store.candidates_path();
+        std::fs::create_dir_all(log.parent().expect("a parent")).expect("log dir");
+        std::fs::write(log, "{\"candidate_id\":\"torn").expect("torn log");
+        let candidate = KnowledgeCandidateRecord::new(
+            "candidate-after",
+            KnowledgeKind::Insight,
+            "agent-reflection",
+            "A reflection made after the crash",
+            0.9,
+        );
+
+        store.submit_candidate(candidate).expect("submit");
+
+        let ids: Vec<String> = store
+            .read_candidates()
+            .expect("candidates")
+            .into_iter()
+            .map(|candidate| candidate.candidate_id)
+            .collect();
+        assert_eq!(ids, ["candidate-after"]);
+    }
+
     #[test]
     fn insufficient_evidence_stays_raw_and_out_of_knowledge_store() {
         let tmp = TempDir::new().expect("tempdir");
@@ -1921,6 +1932,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,

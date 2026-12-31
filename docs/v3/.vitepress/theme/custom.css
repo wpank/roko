@@ -889,6 +889,15 @@ details[open] summary {
   height: auto;
 }
 
+/* Mermaid draws an HTML label as a <p> in a foreignObject, whose size it measures off the page,
+   where the <p> takes the line height Mermaid sets on the label (1.5) and no margin. On the page,
+   VitePress's .vp-doc p rule would give it 28px lines, taller than the box measured, and the label
+   would lose its last line (bug-22c5b5). */
+.vp-doc .mermaid-diagram foreignObject p {
+  margin: 0;
+  line-height: inherit;
+}
+
 /* ================================================================
    23. LISTS -- ROSE BULLETS
    ================================================================ */

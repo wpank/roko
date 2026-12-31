@@ -21,7 +21,7 @@ const TASKS = planTasks('greeting', [['T1', 'Document how to run it', []]]);
 const WORKSPACE = [queryKeys.workspace, { name: 'greeting-app', path: '/work/greeting-app', branch: 'main' }] as const;
 
 const ran = (outcome: 'passed' | 'failed', output = ''): WireDashboardEvent[] => [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: PLAN.title, tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'greeting', tasks_total: 1 },
   { type: 'task_started', plan_id: 'greeting', task_id: 'T1', phase: 'implement' },
   { type: 'agent_spawned', agent_id: 'greeting/T1', plan_id: 'greeting', task_id: 'T1', attempt: 1, role: 'implementer', model: 'glm-4.7' },
@@ -151,7 +151,9 @@ describe('a passed run', () => {
 
     runEnded = true;
     act(() => {
-      useDashboardStore.getState().applyEvent({ type: 'run_completed', outcome: 'succeeded', duration_ms: 20_000 });
+      useDashboardStore
+        .getState()
+        .applyEvent({ type: 'run_completed', outcome: 'succeeded', duration_ms: 20_000, ts_millis: Date.now() });
     });
     await waitFor(() => expect(summaryText()).toContain('Ready to merge: 3 files changed'));
   });

@@ -71,6 +71,16 @@ describe('pickAlert', () => {
     expect(alert!.actions).toEqual([]);
   });
 
+  // 2b. Rank 1a — the plan list's read, while it fails (bug-57c627)
+  it('rank 1a: says why the plan list fails, after a failed action and once that one is closed', () => {
+    const listError = 'Not signed in to this roko serve.';
+    const requestError = 'a plan-set run is already active';
+    expect(pickAlert(baseInput({ listError }))!.text).toBe(listError);
+    expect(pickAlert(baseInput({ requestError, listError }))!.text).toBe(requestError);
+    const dismissedKey = `request-error:${requestError}`;
+    expect(pickAlert(baseInput({ requestError, listError, dismissedKey }))!.text).toBe(listError);
+  });
+
   // 3. Rank 1b — run.errors (newest entry)
   it('rank 1b: emits an error for the newest run.errors entry', () => {
     const run = {

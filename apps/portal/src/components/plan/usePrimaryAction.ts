@@ -145,8 +145,7 @@ export function usePrimaryAction(
     /** Surface mutation errors to the caller. */
     const handleError = (err: unknown): void => {
       if (!onError) return;
-      const action = kind === 'cancel' ? 'cancelling runs' : 'running plans';
-      onError(describeRequestError(err, action));
+      onError(describeRequestError(err));
     };
 
     switch (kind) {

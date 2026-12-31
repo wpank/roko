@@ -342,11 +342,10 @@ never modified after creation.
 
 ## 8. Static Overrides (Loop 8)
 
-`ExperimentStore::apply_winners` and `promote_all_to_config` write the
-concluded winners whose confidence is at least 0.95 to
-`.roko/learn/static-overrides.json`: a flat map from the parameter (the
-experiment's role, else its section) to the winning value (the winner's
-`slug`, else its content):
+`ExperimentStore::apply_winners_to` writes the concluded winners whose
+confidence is at least 0.95 to the file it is given: a flat map from the
+parameter (the experiment's role, else its section) to the winning value (the
+winner's `slug`, else its content):
 
 ```json
 {
@@ -356,9 +355,11 @@ experiment's role, else its section) to the winning value (the winner's
 
 `CascadeRouter::load_static_overrides` reads such a map into the router's
 static role table, for the keys that name a role. No production code calls
-any of the three, so no winner reaches the file or the router. Loop 8
-(Experiments -> Static) closes through the experiment store instead: a
-concluded experiment keeps serving its winner (section 7.2, step 5).
+either, so no winner reaches a file or the router; the wrappers that wrote
+`.roko/learn/static-overrides.json` (`apply_winners`, `promote_all_to_config`)
+had no caller and were deleted (find-29396b). Loop 8 (Experiments -> Static)
+closes through the experiment store instead: a concluded experiment keeps
+serving its winner (section 7.2, step 5).
 
 ---
 
@@ -377,12 +378,10 @@ prompt is a capture, with no check to settle a trial
 
 ### 9.2 roko serve's Template Dispatch
 
-`TemplateAgentDispatcher` (`crates/roko-serve/src/dispatch.rs`) reads the
-store for an agent template that names an experiment, and takes the variant
-of a caller without an attempt key
-(`ExperimentStore::assign_variant_with_section`): the winner of a concluded
-experiment, else the control, its first active variant. It draws no arm and
-settles nothing.
+`TemplateAgentDispatcher` (`crates/roko-serve/src/dispatch.rs`) reads no
+experiment: a template serves its own system prompt (`bae2e8045`). The store's
+read for a caller without an attempt key, `ExperimentStore::assign_variant_with_section`,
+lost that caller with it and was deleted (find-29396b).
 
 ---
 

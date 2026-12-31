@@ -79,24 +79,6 @@ pub const CAUSAL_LINK_HALF_LIFE_DAYS: f64 = 60.0;
 /// in rapidly evolving codebases do become stale relatively quickly.
 pub const STRATEGY_FRAGMENT_HALF_LIFE_DAYS: f64 = 14.0;
 
-// ─── On-chain half-life constants (spec-aligned, in blocks) ─────────
-
-/// On-chain block time assumption: 1 block every 2 seconds.
-pub const BLOCKS_PER_DAY: u64 = 43_200;
-
-/// On-chain half-life for Insight entries: ~7 days (1,512,000 blocks at 2s/block).
-pub const INSIGHT_HALF_LIFE_BLOCKS: u64 = 7 * BLOCKS_PER_DAY;
-/// On-chain half-life for Heuristic entries: ~15 days.
-pub const HEURISTIC_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-/// On-chain half-life for Warning entries: ~3 minutes (90 blocks at 2s/block).
-pub const WARNING_HALF_LIFE_BLOCKS: u64 = 90;
-/// On-chain half-life for CausalLink entries: ~15 days.
-pub const CAUSAL_LINK_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-/// On-chain half-life for StrategyFragment entries: ~15 days.
-pub const STRATEGY_FRAGMENT_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-/// On-chain half-life for AntiKnowledge entries: ~15 days.
-pub const ANTI_KNOWLEDGE_HALF_LIFE_BLOCKS: u64 = 15 * BLOCKS_PER_DAY;
-
 /// Semantic category for a knowledge item.
 ///
 /// It reads and writes as its snake_case name ([`Self::as_str`]). A kind
@@ -372,79 +354,6 @@ impl EmotionalProvenance {
         };
         format!("{valence}_{arousal}")
     }
-
-    /// Compute emotional diversity from a set of emotional tags (P1-29).
-    ///
-    /// Uses normalized Shannon entropy of coarse emotion labels.
-    /// Returns 0.0 for 0-1 tags, up to 1.0 for maximum diversity.
-    ///
-    /// This is used as a supplementary quality signal: knowledge validated
-    /// under diverse emotional conditions is more likely to be robust.
-    #[must_use]
-    pub fn compute_diversity(tags: &[EmotionalTag]) -> f64 {
-        if tags.len() <= 1 {
-            return 0.0;
-        }
-
-        // Count occurrences of each coarse emotion label.
-        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for tag in tags {
-            let label = Self::coarse_emotion_label(tag.pad);
-            *counts.entry(label).or_default() += 1;
-        }
-
-        let n = tags.len() as f64;
-        let k = counts.len();
-        if k <= 1 {
-            return 0.0;
-        }
-
-        // Shannon entropy.
-        let entropy: f64 = counts
-            .values()
-            .map(|&c| {
-                let p = c as f64 / n;
-                if p > 0.0 { -p * p.ln() } else { 0.0 }
-            })
-            .sum();
-
-        // Normalize by max possible entropy (log(k)).
-        let max_entropy = (k as f64).ln();
-        if max_entropy > 0.0 {
-            (entropy / max_entropy).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-
-    /// Build provenance from multiple emotional tags (e.g., all source episodes).
-    ///
-    /// Computes average PAD, diversity, and discovery emotion from the set.
-    #[must_use]
-    pub fn from_tags(tags: &[EmotionalTag]) -> Self {
-        if tags.is_empty() {
-            return Self {
-                average_pad: PadVector::neutral(),
-                discovery_emotion: "neutral_mid_arousal".to_string(),
-                validation_arc: None,
-                emotional_diversity: 0.0,
-            };
-        }
-
-        let n = tags.len() as f64;
-        let avg_pad = PadVector {
-            pleasure: tags.iter().map(|t| t.pad.pleasure).sum::<f64>() / n,
-            arousal: tags.iter().map(|t| t.pad.arousal).sum::<f64>() / n,
-            dominance: tags.iter().map(|t| t.pad.dominance).sum::<f64>() / n,
-        };
-
-        Self {
-            discovery_emotion: Self::coarse_emotion_label(tags[0].pad),
-            average_pad: avg_pad,
-            validation_arc: None,
-            emotional_diversity: Self::compute_diversity(tags),
-        }
-    }
 }
 
 /// P3-30: Condition that must be satisfied for a knowledge entry to
@@ -477,6 +386,16 @@ impl ActivationCondition {
         }
     }
 }
+
+/// How many of the contexts that confirmed an entry it lists: the newest
+/// ([`KnowledgeEntry::distinct_contexts`]). Its count keeps them all.
+///
+/// The list only stops a context from counting twice, which happens when one
+/// pass reaches a sink twice, moments apart; a guarded run adds at most one
+/// context to an entry. Unbounded, an entry surfaced in hundreds of passes
+/// carried hundreds of them, nearly half the store's bytes, which every read
+/// and rewrite of the store paid for (PERF-08).
+pub const RECENT_CONTEXTS: usize = 32;
 
 /// A durable unit of knowledge used for retrieval and memory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -558,10 +477,20 @@ pub struct KnowledgeEntry {
     /// confidence, balance or tier.
     #[serde(default)]
     pub contradiction_count: u32,
-    /// Distinct context IDs (e.g. plan/task combos) that confirmed this entry.
-    /// Used for tier promotion: 3+ distinct contexts for Working->Consolidated.
+    /// The newest of the distinct context IDs (e.g. plan/task combos) that
+    /// confirmed this entry, oldest first: at most [`RECENT_CONTEXTS`]. A
+    /// confirmation from a context listed here does not count again. A line
+    /// written before the list was bounded can hold more; a rewrite of the
+    /// store keeps the newest.
     #[serde(default)]
     pub distinct_contexts: Vec<String>,
+    /// How many distinct contexts confirmed this entry, all told, including
+    /// those `distinct_contexts` no longer lists; read it through
+    /// [`Self::context_count`]. Used for tier promotion: 3+ distinct contexts
+    /// for Working->Consolidated. 0 where the list holds every context, as
+    /// in a line written before the count was kept.
+    #[serde(default)]
+    pub distinct_context_count: u32,
     /// Whether a person retired this entry (bug-2ad4fa): retrieval skips it,
     /// and nothing automatic clears it, unlike `frozen`. Required for
     /// demoting Persistent entries.
@@ -646,6 +575,7 @@ impl Default for KnowledgeEntry {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: default_balance(),
             frozen: false,
@@ -798,29 +728,6 @@ impl KnowledgeEntry {
         boost.max(0.1)
     }
 
-    /// Backwards-compatible emotional reliability boost used by older call sites.
-    #[must_use]
-    pub fn emotional_reliability_boost(&self) -> f64 {
-        self.emotional_consolidation_boost()
-    }
-
-    /// Enrich this entry with emotional metadata from a source episode.
-    ///
-    /// Call this when creating knowledge entries from episodes to ensure
-    /// the emotional retrieval boost is active (otherwise `emotional_tag`
-    /// stays `None` and the boost is always 1.0).
-    ///
-    /// If the entry already has an `emotional_tag`, this is a no-op.
-    pub fn enrich_from_emotional_tag(&mut self, tag: EmotionalTag) {
-        if self.emotional_tag.is_none() {
-            // Build provenance from the tag if not already present.
-            if self.emotional_provenance.is_none() {
-                self.emotional_provenance = Some(EmotionalProvenance::from_tag(&tag));
-            }
-            self.emotional_tag = Some(tag);
-        }
-    }
-
     /// NEURO-10: Apply a reinforcement signal to bump this entry's balance.
     ///
     /// The bump is `signal.base_value() * (1.0 + novelty)` where `novelty`
@@ -874,6 +781,35 @@ impl KnowledgeEntry {
         self.balance_depleted_at = None;
         self.balance = starter_balance.clamp(0.0, 5.0);
     }
+
+    /// How many distinct contexts confirmed this entry: the count it keeps,
+    /// or for an entry that keeps none, the contexts it lists.
+    #[must_use]
+    pub fn context_count(&self) -> u32 {
+        let listed = u32::try_from(self.distinct_contexts.len()).unwrap_or(u32::MAX);
+        self.distinct_context_count.max(listed)
+    }
+
+    /// Count `context`, which [`Self::distinct_contexts`] does not list, as
+    /// one more distinct context that confirmed this entry: list it last, as
+    /// the newest of the [`RECENT_CONTEXTS`] listed, and add one to the count.
+    pub(crate) fn add_context(&mut self, context: impl Into<String>) {
+        let count = self.context_count().saturating_add(1);
+        self.distinct_contexts.push(context.into());
+        self.trim_contexts();
+        self.distinct_context_count = count;
+    }
+
+    /// List only the newest [`RECENT_CONTEXTS`] contexts, keeping the count
+    /// of them all: an entry written before the list was bounded shrinks on
+    /// the store's next rewrite.
+    pub(crate) fn trim_contexts(&mut self) {
+        let excess = self.distinct_contexts.len().saturating_sub(RECENT_CONTEXTS);
+        if excess > 0 {
+            self.distinct_context_count = self.context_count();
+            self.distinct_contexts.drain(..excess);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -882,9 +818,6 @@ impl KnowledgeEntry {
 
 /// Hourly demurrage rate deducted from knowledge entry balances.
 pub const DEMURRAGE_RATE_PER_HOUR: f64 = 0.005;
-
-/// Default balance floor below which entries are frozen by GC.
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 
 /// Default starter balance for thawed entries.
 pub const THAW_STARTER_BALANCE: f64 = 0.3;
@@ -1288,10 +1221,9 @@ pub use episode_completion::{
 #[cfg(feature = "hdc")]
 pub use hdc::ResonancePair;
 pub use knowledge_store::{
-    AntiKnowledgeConflict, BackupHeader, DEFAULT_GC_MIN_CONFIDENCE, ExportBundle, ExportFilter,
-    FalsifierOutcome, ImportOptions, ImportResult, KnowledgeConfirmationRecord,
-    KnowledgeQueryBreakdown, KnowledgeQueryHit, KnowledgeSimilarityHit, KnowledgeStats,
-    KnowledgeStore, QUERY_SCORE_FLOOR,
+    BackupHeader, DEFAULT_GC_MIN_CONFIDENCE, ExportFilter, FalsifierOutcome, ImportOptions,
+    ImportResult, KnowledgeConfirmationRecord, KnowledgeQueryBreakdown, KnowledgeQueryHit,
+    KnowledgeSimilarityHit, KnowledgeStats, KnowledgeStore, QUERY_SCORE_FLOOR,
 };
 #[cfg(feature = "hdc")]
 pub use knowledge_store::{MemoryHit, MemoryIndex};
@@ -1354,6 +1286,7 @@ mod tests {
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -1483,6 +1416,33 @@ mod tests {
         freeze_entry(&mut entry); // second freeze should be no-op
         assert_eq!(entry.frozen_at, frozen_at);
         assert_eq!(entry.tags, tags);
+    }
+
+    /// PERF-08: an entry lists the newest [`RECENT_CONTEXTS`] contexts that
+    /// confirmed it and counts them all; one that keeps no count, as an
+    /// older binary wrote it, counts the contexts it lists.
+    #[test]
+    fn an_entry_lists_its_newest_contexts_and_counts_them_all() {
+        let mut entry = KnowledgeEntry {
+            distinct_contexts: vec!["plan:T1:ep-0".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(entry.context_count(), 1, "a line with no count");
+
+        for n in 1..100 {
+            entry.add_context(format!("plan:T1:ep-{n}"));
+        }
+        assert_eq!(entry.context_count(), 100);
+        assert_eq!(entry.distinct_context_count, 100);
+        let newest: Vec<String> = (100 - RECENT_CONTEXTS..100)
+            .map(|n| format!("plan:T1:ep-{n}"))
+            .collect();
+        assert_eq!(entry.distinct_contexts, newest);
+
+        // A trim changes nothing an entry already within the bound lists.
+        let before = entry.clone();
+        entry.trim_contexts();
+        assert_eq!(entry, before);
     }
 
     #[test]

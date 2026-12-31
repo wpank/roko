@@ -1189,7 +1189,8 @@ fn restart_within(
         StopOutcome::Stopped { .. } => {}
         other => return RestartOutcome::NotStopped(other),
     }
-    match detach(&restart_options(workdir, &served, wait, PORT_FREE_WAIT)) {
+    let comes_free = |bind: &str, port| port_frees_up(bind, port, PORT_FREE_WAIT);
+    match detach(&restart_options(workdir, &served, wait, comes_free)) {
         Ok(detached) => {
             let old_port = served_port(&served);
             let moved_from = old_port.filter(|old| *old != detached.endpoint.port);
@@ -1367,14 +1368,15 @@ fn unresponsive_error(workdir: &Path, pid: u32) -> LifecycleError {
 }
 
 /// How to start `served` again in `workdir`: on its old port
-/// ([`served_port`]) when that comes free within `free_wait`, else where a
-/// start without `--port` goes; and should the old port be taken again by
-/// the time the serve binds, there too rather than failing.
+/// ([`served_port`]) when `comes_free` says that port comes free on the
+/// serve's bind (a restart waits [`PORT_FREE_WAIT`] for it, [`port_frees_up`]),
+/// else where a start without `--port` goes; and should the old port be
+/// taken again by the time the serve binds, there too rather than failing.
 fn restart_options(
     workdir: &Path,
     served: &ServeEndpoint,
     wait: Duration,
-    free_wait: Duration,
+    comes_free: impl FnOnce(&str, u16) -> bool,
 ) -> DetachOptions {
     let ServeArgs {
         bind,
@@ -1386,7 +1388,7 @@ fn restart_options(
     let probe_bind = bind
         .clone()
         .unwrap_or_else(|| configured_listener(workdir).0);
-    let port = served_port(served).filter(|port| port_frees_up(&probe_bind, *port, free_wait));
+    let port = served_port(served).filter(|port| comes_free(&probe_bind, *port));
     DetachOptions {
         workdir: workdir.to_path_buf(),
         port,
@@ -1867,7 +1869,10 @@ mod tests {
     }
 
     /// gap-fb1594: a restart starts the serve with what it was started with,
-    /// on its old port while that is free.
+    /// on its old port while that is free. The old port is one this test
+    /// holds (bound at port 0), so it stays taken however long the restart
+    /// waits; whether a port comes free is the check the restart is given,
+    /// which says so for the free case (bug-5c85b4).
     #[test]
     fn restart_keeps_what_the_serve_was_started_with() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1881,7 +1886,7 @@ mod tests {
             enable_terminal: true,
             config: Some(PathBuf::from("/w/roko.toml")),
         };
-        let short = Duration::from_millis(200);
+        let short = |bind: &str, port| port_frees_up(bind, port, Duration::from_millis(200));
         let options = restart_options(Path::new("/w"), &served, Duration::from_secs(9), short);
         assert_eq!(options.port, None, "the old port is taken");
         assert!(options.port_fallback);
@@ -1890,22 +1895,25 @@ mod tests {
         assert!(options.enable_terminal);
         assert_eq!(options.config, Some(PathBuf::from("/w/roko.toml")));
         assert_eq!(options.wait, Duration::from_secs(9));
-        drop(listener);
-        let options = restart_options(Path::new("/w"), &served, Duration::from_secs(9), short);
-        assert_eq!(options.port, Some(taken), "the old port is free again");
-    }
 
-    /// The first port of the 6800-6849 test range that is free now.
-    fn free_test_port() -> u16 {
-        (6800..6850)
-            .find(|port| port_is_free("127.0.0.1", *port))
-            .expect("a free port in 6800-6849")
+        let mut asked = None;
+        let free = |bind: &str, port| {
+            asked = Some((bind.to_string(), port));
+            true
+        };
+        let options = restart_options(Path::new("/w"), &served, Duration::from_secs(9), free);
+        assert_eq!(options.port, Some(taken), "the old port is free again");
+        assert_eq!(
+            asked,
+            Some(("127.0.0.1".to_string(), taken)),
+            "it asks after the old port on the serve's own bind"
+        );
     }
 
     /// bug-10d745: a serve.json an older roko wrote has no `port` (it reads as
     /// 0), but its `url` names the port; a restart keeps the serve there while
     /// the port is free, waits a moment for it, and moves it only when it stays
-    /// taken.
+    /// taken. The port is one this test holds, bound at port 0 (bug-5c85b4).
     #[test]
     fn restart_keeps_a_legacy_serves_port_from_its_url() {
         let dir = tempfile::tempdir().unwrap();
@@ -1915,7 +1923,8 @@ mod tests {
             "[server]\nbind = \"127.0.0.1\"\n",
         )
         .unwrap();
-        let port = free_test_port();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
         let legacy: ServeEndpoint = serde_json::from_value(json!({
             "pid": 4242,
             "url": format!("http://127.0.0.1:{port}"),
@@ -1926,18 +1935,27 @@ mod tests {
         assert_eq!(legacy.port, 0, "no port field in a legacy serve.json");
         assert_eq!(served_port(&legacy), Some(port));
 
-        let options = restart_options(dir.path(), &legacy, Duration::from_secs(9), Duration::ZERO);
+        let mut asked = None;
+        let free = |bind: &str, port| {
+            asked = Some((bind.to_string(), port));
+            true
+        };
+        let options = restart_options(dir.path(), &legacy, Duration::from_secs(9), free);
         assert_eq!(options.port, Some(port), "the legacy serve keeps its port");
+        assert_eq!(
+            asked,
+            Some(("127.0.0.1".to_string(), port)),
+            "it asks after the port of its url, on the configured bind"
+        );
         assert!(options.port_fallback);
         assert_eq!(options.bind, None, "a legacy serve recorded no bind");
 
-        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
         let began = Instant::now();
         let options = restart_options(
             dir.path(),
             &legacy,
             Duration::from_secs(9),
-            Duration::from_millis(300),
+            |bind: &str, port| port_frees_up(bind, port, Duration::from_millis(300)),
         );
         assert!(
             began.elapsed() >= Duration::from_millis(300),
@@ -1947,7 +1965,6 @@ mod tests {
             options.port, None,
             "a port that stays taken moves the serve"
         );
-        drop(listener);
 
         let mut ipv6 = legacy.clone();
         ipv6.url = format!("http://[::1]:{port}");

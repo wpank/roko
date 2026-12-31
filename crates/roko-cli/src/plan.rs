@@ -50,7 +50,12 @@ pub struct PlanSummary {
     pub title: String,
     /// Number of tasks in the plan.
     pub task_count: usize,
-    /// Number of completed tasks observed for the plan.
+    /// Its tasks' ids, in plan order: what the TASKS reading of its last run
+    /// counts over ([`overlay_graph_checkpoint_status`]).
+    pub task_ids: Vec<String>,
+    /// Number of completed tasks observed for the plan: its last run's tasks
+    /// that passed when it has run, else the tasks its `tasks.toml` marks
+    /// done.
     pub tasks_done: usize,
     /// Number of failed tasks observed for the plan.
     pub tasks_failed: usize,
@@ -191,6 +196,7 @@ impl Plan {
             id: self.id.clone(),
             title: self.title.clone(),
             task_count: self.tasks.len(),
+            task_ids: self.tasks.iter().map(|task| task.id.clone()).collect(),
             tasks_done: self.tasks.iter().filter(|task| task.completed).count(),
             tasks_failed: 0,
             completed,
@@ -325,6 +331,7 @@ pub fn summarize_plan_info(plan_info: &PlanInfo) -> PlanSummary {
     let tasks_path = tasks_path(plan_info);
     let mut meta_status = String::new();
     let mut superseded_by = None;
+    let mut task_ids = Vec::new();
     let (task_count, tasks_done, tasks_failed, old_format) = match tasks_path.as_deref() {
         Some(path) if path.is_file() => {
             let old_format = matches!(
@@ -335,6 +342,7 @@ pub fn summarize_plan_info(plan_info: &PlanInfo) -> PlanSummary {
                 Ok(tasks_file) => {
                     meta_status = tasks_file.meta.status.clone();
                     superseded_by = tasks_file.meta.superseded_by.clone();
+                    task_ids = tasks_file.tasks.iter().map(|t| t.id.clone()).collect();
                     let total = tasks_file.tasks.len();
                     let done = tasks_file
                         .tasks
@@ -367,6 +375,7 @@ pub fn summarize_plan_info(plan_info: &PlanInfo) -> PlanSummary {
         id: stable_plan_id(plan_info).to_string(),
         title,
         task_count,
+        task_ids,
         tasks_done,
         tasks_failed,
         completed,
@@ -408,8 +417,9 @@ pub fn summarize_discovered_plans(workdir: &Path) -> Result<Vec<PlanSummary>, Di
 /// `tasks.toml`.  This function reads those checkpoints and promotes
 /// `completed` / `tasks_done` / `tasks_failed` / `status` when a terminal
 /// checkpoint is present. A checkpoint still `running` whose run has
-/// stopped, because its process died, reads `interrupted`, and a run that
-/// stopped part way counts the tasks it passed (bug-693bb3).
+/// stopped, because its process died, reads `interrupted`. A plan that ran
+/// counts the tasks its last run passed, its TASKS reading, whether the run
+/// ended or stopped part way (bug-693bb3, bug-d7afee).
 pub fn overlay_graph_checkpoint_status(workdir: &Path, summaries: &mut [PlanSummary]) {
     if !roko_fs::RokoLayout::for_project(workdir)
         .graph_root()
@@ -454,22 +464,19 @@ pub fn overlay_graph_checkpoint_status(workdir: &Path, summaries: &mut [PlanSumm
                 }
             })
             .unwrap_or_default();
-        // The tasks the checkpoint committed a pass for: tasks.toml never
+        // The run's TASKS, as every surface counts them (bug-d7afee): the
+        // plan's tasks the checkpoint committed a pass for. tasks.toml never
         // records a Graph run's progress (bug-693bb3).
-        if status_str != "succeeded"
-            && let Ok(Some(inspection)) =
-                crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &summary.id)
+        if let Ok(Some(inspection)) =
+            crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &summary.id)
         {
-            summary.tasks_done = summary.tasks_done.max(inspection.passed_tasks());
+            let (passed, _) = inspection.tasks_reading(summary.task_ids.iter().map(String::as_str));
+            summary.tasks_done = passed;
         }
         match status_str {
             "succeeded" => {
                 summary.completed = true;
                 summary.status = format!("done{age_suffix}");
-                // If tasks.toml showed 0 done, infer all passed.
-                if summary.tasks_done == 0 && summary.task_count > 0 {
-                    summary.tasks_done = summary.task_count;
-                }
             }
             "failed" => {
                 summary.status = format!("failed{age_suffix}");
@@ -671,6 +678,7 @@ mod tests {
             id: "p1".into(),
             title: "Test".into(),
             task_count: 3,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,
@@ -694,6 +702,7 @@ mod tests {
                 id: "a".into(),
                 title: "Alpha".into(),
                 task_count: 1,
+                task_ids: Vec::new(),
                 tasks_done: 0,
                 tasks_failed: 0,
                 completed: true,
@@ -708,6 +717,7 @@ mod tests {
                 id: "b".into(),
                 title: "Beta".into(),
                 task_count: 2,
+                task_ids: Vec::new(),
                 tasks_done: 0,
                 tasks_failed: 0,
                 completed: false,
@@ -891,6 +901,7 @@ mod tests {
             id: "p1".into(),
             title: "My Plan".into(),
             task_count: 5,
+            task_ids: Vec::new(),
             tasks_done: 5,
             tasks_failed: 0,
             completed: true,
@@ -914,6 +925,7 @@ mod tests {
             id: "p2".into(),
             title: "Partial Plan".into(),
             task_count: 5,
+            task_ids: Vec::new(),
             tasks_done: 2,
             tasks_failed: 1,
             completed: false,
@@ -937,6 +949,7 @@ mod tests {
             id: "p3".into(),
             title: "Fresh Plan".into(),
             task_count: 3,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,
@@ -957,6 +970,7 @@ mod tests {
             id: "old".into(),
             title: "Old Plan".into(),
             task_count: 3,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,
@@ -987,6 +1001,7 @@ mod tests {
             id: id.into(),
             title: id.into(),
             task_count: 2,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,

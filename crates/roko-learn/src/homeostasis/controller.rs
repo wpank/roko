@@ -635,7 +635,6 @@ pub struct Controller {
     safety: SafetyBox,
     ladders: HarnessLadders,
     baseline: Baseline,
-    tuning: DetectorTuning,
     config_fingerprint: Option<String>,
     knowledge_loop_live: bool,
     guided_needs_lcb: bool,
@@ -686,7 +685,6 @@ impl Controller {
             safety: SafetyBox::new(state.theta0.clone(), ladders.clone(), &policy),
             ladders,
             baseline,
-            tuning,
             config_fingerprint: Some(UNCHANGED_CONFIG.to_string()),
             knowledge_loop_live: false,
             guided_needs_lcb: false,
@@ -862,25 +860,6 @@ impl Controller {
     /// period running.
     pub fn ack(&mut self) -> Vec<ControllerEvent> {
         self.release(ReleaseReason::Ack)
-    }
-
-    /// The S5 policy changed: new bands and detectors, each EV's time
-    /// outside its inner band counted afresh, and a HOLD is released.
-    pub fn policy_changed(&mut self, policy: ViabilityPolicy) -> Vec<ControllerEvent> {
-        self.safety = SafetyBox::new(self.state.theta0.clone(), self.ladders.clone(), &policy);
-        self.bands = EvBands::new(&policy.ev);
-        self.detectors = DetectorBank::new(self.baseline, &policy.ev, &self.tuning);
-        self.latched.clear();
-        self.left_inner = [None; 4];
-        self.policy = policy;
-        self.release(ReleaseReason::PolicyChanged)
-    }
-
-    /// Swap the detectors' tuning, as the feedforward pre-arm does (8121):
-    /// the detectors restart under it.
-    pub fn set_detector_tuning(&mut self, tuning: DetectorTuning) {
-        self.tuning = tuning;
-        self.detectors = DetectorBank::new(self.baseline, &self.policy.ev, &tuning);
     }
 
     /// Count M4's audit of the adaptive-arm pass that settled as

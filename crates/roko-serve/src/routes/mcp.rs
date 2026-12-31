@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
@@ -72,16 +72,17 @@ const DEFAULT_RECALL_LIMIT: usize = 5;
 const MAX_RECALL_LIMIT: usize = 50;
 
 /// `POST /mcp` — one JSON-RPC message in, one JSON response out.
+///
+/// MCP's Streamable HTTP transport asks a server to check `Origin`, so that a
+/// web page cannot reach it through DNS rebinding: the browser guard in front
+/// of this route checks it, and `Host`, as it does for the API
+/// (`routes::browser`). Hosts call `/mcp` from outside a browser and send no
+/// `Origin`.
 async fn mcp(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return ApiError::forbidden("MCP calls from a web page on another origin are refused")
-            .into_response();
-    }
     let request = match parse_request(&body) {
         Ok(request) => request,
         Err(error) => return rpc_response(Value::Null, Err(error)),
@@ -94,28 +95,6 @@ async fn mcp(
     let auth = auth.map(|Extension(context)| context);
     let result = handle(&state, auth.as_ref(), request).await;
     rpc_response(id, result)
-}
-
-/// Whether the request's `Origin`, when it sends one, is this machine. MCP's
-/// Streamable HTTP transport asks servers to check it, so that a web page
-/// cannot reach `/mcp` through DNS rebinding; hosts call `/mcp` from outside a
-/// browser and send none.
-fn origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return true;
-    };
-    let Some(authority) = origin.to_str().ok().and_then(|origin| {
-        origin
-            .strip_prefix("http://")
-            .or_else(|| origin.strip_prefix("https://"))
-    }) else {
-        return false;
-    };
-    let host = match authority.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next(),
-        None => authority.split(':').next(),
-    };
-    matches!(host, Some("localhost" | "127.0.0.1" | "::1"))
 }
 
 /// The one JSON-RPC 2.0 request in `body`.
@@ -1232,7 +1211,7 @@ fn tool_failure(error: &ApiError) -> Value {
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, header};
     use roko_core::config::ServeAuthConfig;
     use roko_core::config::schema::RokoConfig;
     use tower::ServiceExt;
@@ -1503,11 +1482,69 @@ mod tests {
         assert!(body["error"]["message"].is_string(), "{body}");
     }
 
+    /// PERF-07: `recall` answers with the store's entries as the Hermes
+    /// plugin reads them (`results` of `id`, `content`, `kind`, `tier`,
+    /// `relevance` and `created_at`, and `total`), and answers the same,
+    /// byte for byte, when it reads the snapshot an earlier call parsed.
+    #[tokio::test]
+    async fn mcp_recall_answers_the_same_from_the_store_s_snapshot() {
+        let (dir, open) = router(no_auth());
+        let store = dir.path().join(".roko/neuro/knowledge.jsonl");
+        std::fs::create_dir_all(store.parent().expect("a parent")).expect("the store's directory");
+        let entry = |id: &str, content: &str, confidence: f64| {
+            json!({
+                "id": id,
+                "kind": "insight",
+                "tier": "working",
+                "content": content,
+                "confidence": confidence,
+                "tags": ["lesson"],
+                "created_at": "2026-12-01T10:00:00Z",
+            })
+        };
+        let lines = format!(
+            "{}\n{}\n",
+            entry("kn-parser", "the parser needs utf-8 input", 0.9),
+            entry("kn-flaky", "flaky tests pass on a retry", 0.8)
+        );
+        std::fs::write(&store, lines).expect("seed the store");
+        // A store nothing wrote lately, so the second call reads the first's parse.
+        std::fs::File::options()
+            .write(true)
+            .open(&store)
+            .and_then(|file| {
+                file.set_modified(std::time::SystemTime::now() - Duration::from_hours(1))
+            })
+            .expect("date the store");
+
+        let recall = call(1, "recall", json!({ "query": "parser utf-8 input" }));
+        let (status, first) = post_mcp(&open, &recall, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(
+            first["result"]["structuredContent"],
+            json!({
+                "results": [{
+                    "id": "kn-parser",
+                    "content": "the parser needs utf-8 input",
+                    "kind": "Insight",
+                    "tier": "Working",
+                    "relevance": 0.9,
+                    "created_at": "2026-12-01T10:00:00+00:00",
+                }],
+                "total": 1,
+            }),
+            "{first}"
+        );
+        let (_, second) = post_mcp(&open, &recall, &[]).await;
+        assert_eq!(second, first);
+    }
+
     /// A runtime whose plan runs record their options, then wait for a
     /// permit from `gate` before they end, and whose prompt runs record their
-    /// options and succeed at once. Every plan's checkpoint records
-    /// `checkpoint`, and `set_aside` holds the checkpoints runs that started
-    /// over set aside, which `restore_checkpoint_run` puts back (bug-cbdb6b).
+    /// options and succeed at once, having spent `prompt_spend_usd`. Every
+    /// plan's checkpoint records `checkpoint`, and `set_aside` holds the
+    /// checkpoints runs that started over set aside, which
+    /// `restore_checkpoint_run` puts back (bug-cbdb6b).
     struct HeldPlans {
         plans: std::sync::Mutex<Vec<crate::runtime::PlanRunOptions>>,
         prompts: std::sync::Mutex<Vec<PromptPlanOptions>>,
@@ -1516,6 +1553,9 @@ mod tests {
         gate: tokio::sync::Semaphore,
         checkpoint: std::sync::Mutex<Option<crate::runtime::CheckpointRun>>,
         set_aside: std::sync::Mutex<Vec<crate::runtime::CheckpointRun>>,
+        /// What each prompt run spends, in a cost row in the workspace's
+        /// costs log, as a run records its calls; nothing when `None`.
+        prompt_spend_usd: Option<f64>,
     }
 
     impl HeldPlans {
@@ -1527,6 +1567,15 @@ mod tests {
                 gate: tokio::sync::Semaphore::new(0),
                 checkpoint: std::sync::Mutex::default(),
                 set_aside: std::sync::Mutex::default(),
+                prompt_spend_usd: None,
+            }
+        }
+
+        /// A runtime each of whose prompt runs spends `usd`.
+        fn spending(usd: f64) -> Self {
+            Self {
+                prompt_spend_usd: Some(usd),
+                ..Self::new()
             }
         }
 
@@ -1612,18 +1661,38 @@ mod tests {
 
         async fn run_prompt_plan(
             &self,
-            _workdir: &std::path::Path,
+            workdir: &std::path::Path,
             _prompt: &str,
             options: PromptPlanOptions,
         ) -> anyhow::Result<crate::runtime::PromptPlanResult> {
             let run_id = options.run_id.clone().unwrap_or_default();
+            if let Some(cost_usd) = self.prompt_spend_usd {
+                // Today's and tomorrow's: the route reads the clock's day,
+                // which may be tomorrow by then (CONTRIBUTING, "The clock").
+                let log = roko_learn::costs_log::CostsLog::at(
+                    workdir.join(".roko").join("learn").join("costs.jsonl"),
+                );
+                let now = chrono::Utc::now();
+                for at in [now, now + chrono::Duration::days(1)] {
+                    log.append_row(&json!({
+                        "timestamp": at.to_rfc3339(),
+                        "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                        "role": "implementer", "plan_id": run_id, "task_id": "T1",
+                        "complexity_band": "focused", "input_tokens": 1000,
+                        "output_tokens": 200, "cached_tokens": 0, "cost_usd": cost_usd,
+                        "duration_ms": 1000, "success": true, "session_id": "",
+                        "priced": true,
+                    }))
+                    .await?;
+                }
+            }
             self.prompts.lock().expect("lock prompt runs").push(options);
             Ok(crate::runtime::PromptPlanResult {
                 run_id,
                 verdict: RunState::Succeeded,
                 success: true,
                 output_text: None,
-                cost_usd: None,
+                cost_usd: self.prompt_spend_usd,
             })
         }
 
@@ -2635,6 +2704,38 @@ mod tests {
         assert!(state.runs.read().await.is_empty());
         assert!(runtime.prompts.lock().expect("lock prompt runs").is_empty());
         assert!(runtime.run_ids().is_empty());
+    }
+
+    /// TQ-10 (bug-390c5c): a chat host's runs spend one day together: the
+    /// cost a run it started records counts toward its next one. Each run
+    /// here spends $0.60 of a $1.00 day: the first two start, and the third
+    /// `run_prompt` is refused before it starts.
+    #[tokio::test]
+    async fn a_chat_hosts_runs_spend_one_day_together() {
+        let runtime = Arc::new(HeldPlans::spending(0.60));
+        let mut config = open_config();
+        config.serve.mcp.max_run_usd = 1.0;
+        config.budget.max_daily_usd = 1.0;
+        let (_dir, _state, open) = state_and_router(runtime.clone(), config);
+        let prompt_run = |id| {
+            call(
+                id,
+                "run_prompt",
+                json!({ "prompt": "fix the parser", "max_usd": 1.0 }),
+            )
+        };
+        let runs = || runtime.prompts.lock().expect("lock prompt runs").len();
+
+        for id in [1, 2] {
+            let (_, body) = post_mcp(&open, &prompt_run(id), &[]).await;
+            assert!(body["error"].is_null(), "run {id} starts: {body}");
+            eventually("the run records its spend", || runs() == id as usize).await;
+        }
+        let (_, body) = post_mcp(&open, &prompt_run(3), &[]).await;
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("budget.max_daily_usd"), "{body}");
+        assert!(message.contains("$1.2000 spent today"), "{body}");
+        assert_eq!(runs(), 2, "the third run never started");
     }
 
     /// gap-5fda00: a prompt run the `run_prompt` tool starts publishes the

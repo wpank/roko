@@ -8,15 +8,12 @@
  * Copied verbatim from plans/portal-programme/08f-final-polish/accept/.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
-import type { WireDashboardEvent, WirePlanTasks } from '@/api/contracts';
-import { queryKeys } from '@/api/queries';
+import { cleanup, render } from '@testing-library/react';
 import { Checks } from '@/components/stream/Checks';
 import { digestOutput } from '@/lib/checks';
 import { initialRunState } from '@/lib/runState';
 import type { CheckRun } from '@/lib/runState';
-import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
-import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
+import { setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
 afterEach(() => cleanup());
@@ -56,7 +53,7 @@ describe('the checks view', () => {
     expect(textOf(exitLine())).toBe('exit status 2');
   });
 
-  it('says no output for an older server that sent only the command', () => {
+  it('says no output for a failed step whose output is its command alone, with no ending', () => {
     render(<Checks checks={[failed('$ test -f MISSING.md')]} />);
     expect(textOf(exitLine())).toBe('no output');
   });

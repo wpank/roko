@@ -5,8 +5,8 @@
 //! The spec drives [`SystemPromptBuilder`] layer by layer: the role's identity
 //! ([`crate::role_identity`]), the project conventions, the tool allowlist, the
 //! anti-patterns, the task's domain, context, files and task text, a retry's
-//! gate feedback, and the learned extras (skills, playbooks, pheromones,
-//! affect guidance). [`RoleSystemPromptSpec::compose_build_with_budget`] and
+//! gate feedback, and the learned extras (pheromones, affect guidance).
+//! [`RoleSystemPromptSpec::compose_build_with_budget`] and
 //! its variants then fit the sections to a token budget with
 //! [`PromptComposer`]. roko-cli's `dispatch/prompt_builder.rs` builds the spec
 //! for every plan task; roko-acp's `AcpSession::build_system_prompt` and
@@ -18,7 +18,6 @@ use crate::ContextChunk;
 use crate::GateFeedback;
 use crate::PadState;
 use crate::budget::{Complexity, REFERENCE_CONTEXT_WINDOW_TOKENS, adjusted_adaptive_budget_for};
-use crate::prompt::estimate_tokens;
 use crate::prompt::{
     COMPOSITION_MANIFEST_TAG, CompositionManifest, ContextStrategy, PromptBuild, PromptComposer,
     PromptSection, SectionPriority,
@@ -28,14 +27,10 @@ use crate::role_identity::{PromptSurface, surface_identity_for};
 use crate::scorer::{GoalDirectedHeuristicScorer, SectionScorer};
 use crate::system_prompt_builder::SystemPromptBuilder;
 use crate::token_counter::TokenCounter;
-use roko_core::error::{Result, RokoError};
+use roko_core::error::Result;
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{AgentRole, Budget, Compose, Context, ManifestError};
 use roko_core::{PolicyProvenance, PromptPolicy, PromptSectionSource, RolePolicyManifest};
-use roko_learn::playbook::Playbook;
-use roko_learn::section_effect::SectionEffectivenessRegistry;
-use roko_learn::skill_library::Skill;
-use tracing::warn;
 
 /// Default conventions appended to every constructed system prompt.
 pub const DEFAULT_CONVENTIONS_SUFFIX: &str = "\
@@ -67,12 +62,11 @@ pub const PINNED_SECTIONS: [&str; 6] = [
 /// The canonical sections the section bandit may leave out of a prompt (S02
 /// L9): those the builder puts in the High, Normal or Low band, less the
 /// pinned ones. A section in neither list is never left out.
-pub const DROPPABLE_SECTIONS: [&str; 7] = [
+pub const DROPPABLE_SECTIONS: [&str; 6] = [
     "conventions",
     "model_format",
     "domain_context",
     "pheromone_signals",
-    "relevant_techniques",
     "tool_hints",
     "affect_guidance",
 ];
@@ -333,10 +327,6 @@ pub struct RoleSystemPromptSpec {
     pub extra_conventions: Option<String>,
     /// Optional extra anti-patterns appended after defaults.
     pub extra_anti_patterns: Vec<String>,
-    /// Optional relevant skills injected into the system prompt.
-    pub relevant_skills: Vec<Skill>,
-    /// Optional relevant playbooks injected into the system prompt.
-    pub relevant_playbooks: Vec<Playbook>,
     /// Optional pheromone / active-signal chunks injected into the prompt.
     pub pheromones: Vec<ContextChunk>,
     /// Optional affect state used to tune tone and focus.
@@ -369,8 +359,6 @@ impl RoleSystemPromptSpec {
             model_hint: None,
             extra_conventions: None,
             extra_anti_patterns: Vec::new(),
-            relevant_skills: Vec::new(),
-            relevant_playbooks: Vec::new(),
             pheromones: Vec::new(),
             affect_state: None,
             gate_feedback: Vec::new(),
@@ -418,20 +406,6 @@ impl RoleSystemPromptSpec {
         self
     }
 
-    /// Attach relevant learned skills to the prompt.
-    #[must_use]
-    pub fn with_relevant_skills(mut self, skills: &[Skill]) -> Self {
-        self.relevant_skills = skills.to_vec();
-        self
-    }
-
-    /// Attach relevant playbooks to the prompt.
-    #[must_use]
-    pub fn with_relevant_playbooks(mut self, playbooks: &[Playbook]) -> Self {
-        self.relevant_playbooks = playbooks.to_vec();
-        self
-    }
-
     /// Attach active pheromone/context signals to the prompt.
     #[must_use]
     pub fn with_pheromones(mut self, pheromones: &[ContextChunk]) -> Self {
@@ -466,20 +440,6 @@ impl RoleSystemPromptSpec {
     #[must_use]
     pub fn with_gate_feedback_entries(mut self, feedback: &[GateFeedback]) -> Self {
         self.gate_feedback.extend_from_slice(feedback);
-        self
-    }
-
-    /// Apply one complexity band to the shared role-budget profile.
-    #[must_use]
-    pub const fn with_complexity(mut self, complexity: Complexity) -> Self {
-        self.complexity = complexity;
-        self
-    }
-
-    /// Apply the selected model's context window to prompt section caps.
-    #[must_use]
-    pub const fn with_context_window(mut self, context_window_tokens: usize) -> Self {
-        self.context_window_tokens = context_window_tokens;
         self
     }
 
@@ -529,10 +489,7 @@ impl RoleSystemPromptSpec {
         out
     }
 
-    fn builder_with_section_effectiveness(
-        &self,
-        section_effectiveness: Option<&SectionEffectivenessRegistry>,
-    ) -> SystemPromptBuilder {
+    fn builder(&self) -> SystemPromptBuilder {
         let plan_task = self.surface == PromptSurface::PlanTask;
         let mut builder = SystemPromptBuilder::new(surface_identity_for(self.surface, self.role))
             .with_conventions(self.conventions_text())
@@ -559,15 +516,6 @@ impl RoleSystemPromptSpec {
             builder = builder.with_model_hint(hint);
         }
 
-        if let Some(registry) = section_effectiveness {
-            builder = builder.with_section_effectiveness(format!("{:?}", self.role), registry);
-        }
-        if !self.relevant_skills.is_empty() {
-            builder = builder.with_skills(&self.relevant_skills);
-        }
-        if !self.relevant_playbooks.is_empty() {
-            builder = builder.with_playbooks(&self.relevant_playbooks);
-        }
         if !self.pheromones.is_empty() {
             builder = builder.with_pheromones(&self.pheromones);
         }
@@ -603,7 +551,7 @@ impl RoleSystemPromptSpec {
     /// Build the raw prompt text via [`SystemPromptBuilder`].
     #[must_use]
     pub fn build(&self) -> String {
-        self.builder_with_section_effectiveness(None).build()
+        self.builder().build()
     }
 
     /// Build the prompt text fitted to `token_budget` tokens as `counter`
@@ -611,36 +559,15 @@ impl RoleSystemPromptSpec {
     /// that does not fit is cut (`SystemPromptBuilder::build_with_counter`).
     #[must_use]
     pub fn build_with_token_budget(&self, token_budget: usize, counter: &TokenCounter) -> String {
-        self.builder_with_section_effectiveness(None)
+        self.builder()
             .with_token_budget(token_budget)
             .build_with_counter(counter)
-    }
-
-    /// Build the raw prompt text with learned section-effectiveness applied.
-    #[must_use]
-    pub fn build_with_section_effectiveness(
-        &self,
-        section_effectiveness: &SectionEffectivenessRegistry,
-    ) -> String {
-        self.builder_with_section_effectiveness(Some(section_effectiveness))
-            .build()
     }
 
     /// Build structured prompt sections via [`SystemPromptBuilder`].
     #[must_use]
     pub fn build_sections(&self) -> Vec<PromptSection> {
-        self.builder_with_section_effectiveness(None)
-            .build_sections()
-    }
-
-    /// Build structured prompt sections with learned section-effectiveness applied.
-    #[must_use]
-    pub fn build_sections_with_section_effectiveness(
-        &self,
-        section_effectiveness: &SectionEffectivenessRegistry,
-    ) -> Vec<PromptSection> {
-        self.builder_with_section_effectiveness(Some(section_effectiveness))
-            .build_sections()
+        self.builder().build_sections()
     }
 
     /// Compose the section form under a token budget using [`PromptComposer`].
@@ -688,30 +615,6 @@ impl RoleSystemPromptSpec {
         self.compose_build_from_sections_with_budget_and_composer(sections, token_budget, composer)
     }
 
-    /// Compose with learned section-effectiveness and return selection metadata.
-    pub fn compose_build_with_budget_and_section_effectiveness(
-        &self,
-        token_budget: usize,
-        section_effectiveness: &SectionEffectivenessRegistry,
-    ) -> Result<PromptBuild> {
-        self.compose_build_with_budget_section_effectiveness_and_composer(
-            token_budget,
-            section_effectiveness,
-            PromptComposer::new(),
-        )
-    }
-
-    /// Compose with learned section-effectiveness and a caller-supplied composer.
-    pub fn compose_build_with_budget_section_effectiveness_and_composer(
-        &self,
-        token_budget: usize,
-        section_effectiveness: &SectionEffectivenessRegistry,
-        composer: PromptComposer,
-    ) -> Result<PromptBuild> {
-        let sections = self.build_sections_with_section_effectiveness(section_effectiveness);
-        self.compose_build_from_sections_with_budget_and_composer(sections, token_budget, composer)
-    }
-
     /// Compose caller-supplied canonical sections under a token budget.
     ///
     /// The sections are scored with this role specification's canonical scorer
@@ -728,94 +631,6 @@ impl RoleSystemPromptSpec {
         let scorer = self.composition_scorer();
         let ctx = self.composition_context();
         self.compose_sections_to_build(sections, token_budget, composer, scorer.as_ref(), &ctx)
-    }
-
-    /// Build the prompt and validate it against a model context window.
-    ///
-    /// If the composed prompt exceeds 30% of the available window, the
-    /// builder re-runs composition with a tighter budget to drop lower-value
-    /// sections. If it exceeds 50% of the window, the prompt is rejected.
-    pub fn build_with_context_window(&self, context_window_tokens: usize) -> Result<String> {
-        self.build_with_context_window_and_section_effectiveness(context_window_tokens, None)
-    }
-
-    /// Build the prompt and validate it against a model context window,
-    /// optionally applying learned section-effectiveness.
-    pub fn build_with_context_window_and_section_effectiveness(
-        &self,
-        context_window_tokens: usize,
-        section_effectiveness: Option<&SectionEffectivenessRegistry>,
-    ) -> Result<String> {
-        let spec = self.clone().with_context_window(context_window_tokens);
-        let prompt = spec
-            .builder_with_section_effectiveness(section_effectiveness)
-            .build();
-        let prompt_tokens = estimate_tokens(&prompt);
-        let soft_limit = context_window_tokens.saturating_mul(3) / 10;
-        let hard_limit = context_window_tokens / 2;
-        let soft_limit = soft_limit.max(1);
-        let hard_limit = hard_limit.max(1);
-
-        if prompt_tokens > hard_limit {
-            return Err(RokoError::BudgetExceeded {
-                dimension: "system_prompt_tokens",
-                used: prompt_tokens,
-                limit: hard_limit,
-            });
-        }
-
-        if prompt_tokens > soft_limit {
-            warn!(
-                role = %self.role.label(),
-                prompt_tokens,
-                soft_limit,
-                hard_limit,
-                "system prompt exceeds the soft context-window budget; recomposing with tighter budget"
-            );
-
-            let sections = if let Some(registry) = section_effectiveness {
-                spec.build_sections_with_section_effectiveness(registry)
-            } else {
-                spec.build_sections()
-            };
-            let scorer = spec.composition_scorer();
-            let ctx = spec.composition_context();
-            let prompt = spec.compose_sections_with_budget_and_scorer(
-                sections,
-                soft_limit,
-                scorer.as_ref(),
-                &ctx,
-            )?;
-            let prompt_tokens = estimate_tokens(&prompt);
-
-            if prompt_tokens > hard_limit {
-                return Err(RokoError::BudgetExceeded {
-                    dimension: "system_prompt_tokens",
-                    used: prompt_tokens,
-                    limit: hard_limit,
-                });
-            }
-
-            return Ok(prompt);
-        }
-
-        Ok(prompt)
-    }
-
-    fn compose_sections_with_budget_and_scorer(
-        &self,
-        sections: Vec<PromptSection>,
-        token_budget: usize,
-        scorer: &dyn ScoreFn,
-        ctx: &Context,
-    ) -> Result<String> {
-        let signals = sections
-            .into_iter()
-            .map(PromptSection::into_signal)
-            .collect::<Result<Vec<_>>>()?;
-        let composed =
-            PromptComposer::new().compose(&signals, &Budget::tokens(token_budget), scorer, ctx)?;
-        composed.body.as_text().map(str::to_string)
     }
 
     fn compose_sections_to_build(
@@ -850,7 +665,6 @@ impl RoleSystemPromptSpec {
             } else {
                 ContextStrategy::Retry
             })
-            .with_playbook_hits(self.relevant_playbooks.len())
             .with_section_counts(sections_kept, sections_dropped);
         if let Some(manifest) = manifest {
             build = build.with_composition_manifest(manifest);
@@ -1042,8 +856,6 @@ pub fn builtin_role_policy_manifest_for(
 mod tests {
     use super::*;
     use crate::prompt::SectionPriority;
-    use roko_learn::playbook::Playbook;
-    use roko_learn::skill_library::Skill;
     use std::collections::HashSet;
 
     fn surface_prompt(surface: PromptSurface, role: AgentRole, tools: &str) -> String {
@@ -1345,37 +1157,6 @@ mod tests {
     }
 
     #[test]
-    fn relevant_skills_are_forwarded_into_the_prompt_builder() {
-        let ctx = TaskContext::new("Implement skill injection");
-        let skill = Skill::new(
-            "git_fixup",
-            "Use fixup commits for focused rewrites.",
-            "Use fixup commits and autosquash to keep history tidy.",
-        );
-
-        let prompt = RoleSystemPromptSpec::new(AgentRole::Implementer, ctx, "Read,Edit")
-            .with_relevant_skills(&[skill])
-            .build();
-
-        assert!(prompt.contains("## Relevant Techniques"));
-        assert!(prompt.contains("Use fixup commits"));
-    }
-
-    #[test]
-    fn relevant_playbooks_are_forwarded_into_the_prompt_builder() {
-        let ctx = TaskContext::new("Implement REST API");
-        let mut playbook = Playbook::new("pb-implement-api", "Implement REST API");
-        playbook.name = "implement-api".to_string();
-
-        let prompt = RoleSystemPromptSpec::new(AgentRole::Implementer, ctx, "Read,Edit")
-            .with_relevant_playbooks(&[playbook])
-            .build();
-
-        assert!(prompt.contains("## Relevant Techniques"));
-        assert!(prompt.contains("Playbook: implement-api (pb-implement-api)"));
-    }
-
-    #[test]
     fn compose_with_budget_keeps_critical_sections() {
         let ctx = TaskContext::new("Implement prompt wiring")
             .with_plan_id("123")
@@ -1578,7 +1359,6 @@ mod tests {
             .with_pheromones(&[chunk])
             .with_task("Implement feature X")
             .with_raw_gate_feedback(raw, 3)
-            .with_playbooks(&[Playbook::new("pb-feature", "Implement feature X")])
             .with_tool_hints("Read a file before you edit it")
             .add_anti_pattern("Do not push branches directly.")
             .with_affect_state(Some(PadState::new(0.0, 0.8, 0.0)))

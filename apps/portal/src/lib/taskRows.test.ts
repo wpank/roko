@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { blockedLabel, buildTaskRows, focusTaskId } from './taskRows';
-import type { TaskRowModel } from './taskRows';
 import { GLYPHS } from './glyphs';
 import { applyEvent, fromSnapshot, initialRunState, taskKey } from './runState';
 import type { RunState, TaskRun, PlanRun } from './runState';
@@ -21,6 +20,7 @@ function makeWireTask(overrides: Partial<WirePlanTask> & Pick<WirePlanTask, 'id'
     files: [],
     completed: false,
     verify_phases: [],
+    verify: [],
     ...overrides,
     id: overrides.id,
     title: overrides.title ?? `Task ${overrides.id}`,
@@ -166,6 +166,14 @@ describe('buildTaskRows – status sources', () => {
             tasks_total: 2,
             tasks_done: 0,
             tasks_failed: 1,
+            tasks_accepted_with_failures: 0,
+            tasks_passed: 0,
+            tasks_already_satisfied: 0,
+            tasks_unverified: 0,
+            tasks_skipped: 0,
+            started_at_ms: NOW_MS,
+            finished_at_ms: NOW_MS,
+            cost_usd: 0,
           },
         },
         tasks: {
@@ -305,7 +313,7 @@ describe('buildTaskRows – misc fields', () => {
     expect(rows.find((r) => r.id === 'T02')!.costUsd).toBeNull();
   });
 
-  it('verify: uses rich verify array when the server sends it', () => {
+  it('verify: takes each step the server sends, with its command', () => {
     const tasks = [
       makeWireTask({
         id: 'T01',
@@ -315,17 +323,6 @@ describe('buildTaskRows – misc fields', () => {
     ];
     const { rows } = buildTaskRows(tasks, initialRunState(), PLAN_ID, NOW_MS);
     expect(rows[0]!.verify).toEqual([{ phase: 'compile', command: 'cargo build' }]);
-  });
-
-  it('verify: expands verify_phases with empty commands when verify is absent', () => {
-    const tasks = [
-      makeWireTask({ id: 'T01', verify_phases: ['compile', 'test'] }),
-    ];
-    const { rows } = buildTaskRows(tasks, initialRunState(), PLAN_ID, NOW_MS);
-    expect(rows[0]!.verify).toEqual([
-      { phase: 'compile', command: '' },
-      { phase: 'test', command: '' },
-    ]);
   });
 
   it('role and model fall back to wire fields when no live record', () => {

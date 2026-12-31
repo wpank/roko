@@ -55,6 +55,29 @@ fn binary_on_path(name: &str) -> bool {
     false
 }
 
+/// The command a CLI provider runs, whose presence on `PATH` makes it
+/// available: its `command`, or its kind's own (`claude`, `codex`, `cursor`,
+/// `hermes`, `openclaw`) when that is unset or blank. `None` for a provider
+/// that runs no CLI.
+fn cli_provider_command(provider: &ProviderConfig) -> Option<&str> {
+    let default = match provider.kind {
+        ProviderKind::ClaudeCli => "claude",
+        ProviderKind::CodexCli => "codex",
+        ProviderKind::CursorAcp | ProviderKind::CursorCli => "cursor",
+        ProviderKind::Hermes => "hermes",
+        ProviderKind::OpenClaw => "openclaw",
+        _ => return None,
+    };
+    Some(
+        provider
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+            .unwrap_or(default),
+    )
+}
+
 /// Returns `true` when the raw TOML text contains an explicit `config_version`
 /// key (as opposed to relying on the serde default).  Used to avoid spurious
 /// version-1 warnings for partial configs (e.g. the global `~/.roko/config.toml`)
@@ -189,6 +212,10 @@ pub struct RokoConfig {
     /// Cold-storage archival settings.
     #[serde(default)]
     pub cold_storage: ColdStorageConfig,
+    /// How long `.roko/` keeps finished runs' event histories, under the
+    /// retention `roko serve` and `roko cache prune` apply.
+    #[serde(default)]
+    pub retention: super::retention::RetentionConfig,
     /// Prompt composition knobs (strategy, VCG warmup threshold).
     #[serde(default)]
     pub prompt: PromptConfig,
@@ -522,6 +549,7 @@ impl Default for RokoConfig {
             groups: Vec::new(),
             validation: ValidationConfig::default(),
             cold_storage: ColdStorageConfig::default(),
+            retention: super::retention::RetentionConfig::default(),
             prompt: PromptConfig::default(),
             resources: ResourcesConfig::default(),
             dreams: DreamScheduleConfig::default(),
@@ -991,29 +1019,7 @@ impl RokoConfig {
         provider: &ProviderConfig,
         env_fn: impl Fn(&str) -> Option<String>,
     ) -> bool {
-        if matches!(
-            provider.kind,
-            ProviderKind::ClaudeCli
-                | ProviderKind::CodexCli
-                | ProviderKind::CursorAcp
-                | ProviderKind::CursorCli
-                | ProviderKind::Hermes
-                | ProviderKind::OpenClaw
-        ) {
-            let default_cmd = match provider.kind {
-                ProviderKind::ClaudeCli => "claude",
-                ProviderKind::CodexCli => "codex",
-                ProviderKind::CursorAcp | ProviderKind::CursorCli => "cursor",
-                ProviderKind::Hermes => "hermes",
-                ProviderKind::OpenClaw => "openclaw",
-                _ => unreachable!(),
-            };
-            let command = provider
-                .command
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_cmd);
+        if let Some(command) = cli_provider_command(provider) {
             return binary_on_path(command);
         }
         match provider.api_key_env.as_ref().map(|s| s.trim()) {
@@ -2178,35 +2184,21 @@ fn edit_distance(left: &str, right: &str) -> usize {
 
 // ---- test helper ---------------------------------------------------------
 
-/// Run the test `test_name` (its full path: `--exact` matches the module path
-/// too) in a child test process with `api_key_env` set to `expected`, or
-/// unset, so the variable never touches this process's environment. The
-/// child's summary must say it ran one test: a name that matches nothing
-/// runs nothing and exits 0 (bug-d62cf8).
+/// Run the test `test_name` (its full path) in a child test process with
+/// `api_key_env` set to `expected`, or unset, so the variable never touches
+/// this process's environment.
 #[cfg(test)]
 fn run_resolve_api_key_child(test_name: &str, api_key_env: &str, expected: Option<&str>) {
-    let exe = std::env::current_exe().expect("current exe");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env("ROKO_RESOLVE_API_KEY_CHILD", "1")
-        .env("ROKO_API_KEY_ENV_NAME", api_key_env);
-    if let Some(value) = expected {
-        cmd.env(api_key_env, value)
-            .env("ROKO_EXPECT_API_KEY", value);
-    } else {
-        cmd.env_remove(api_key_env);
-    }
-    let output = cmd.output().expect("spawn child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "child test {test_name} failed\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stdout.contains("test result: ok. 1 passed;"),
-        "child test {test_name} did not run: {stdout}"
-    );
+    crate::test_child::run(test_name, |cmd| {
+        cmd.env("ROKO_RESOLVE_API_KEY_CHILD", "1")
+            .env("ROKO_API_KEY_ENV_NAME", api_key_env);
+        if let Some(value) = expected {
+            cmd.env(api_key_env, value)
+                .env("ROKO_EXPECT_API_KEY", value);
+        } else {
+            cmd.env_remove(api_key_env);
+        }
+    });
 }
 
 // ---- tests ---------------------------------------------------------------
@@ -2296,7 +2288,6 @@ impl Default for ColdStorageConfig {
 /// min_free_disk_mb = 2048
 /// warn_disk_mb = 5120
 /// target_max_age_days = 3
-/// log_rotation_max_mb = 100
 /// worktree_max_age_secs = 86400
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2323,19 +2314,12 @@ pub struct ResourcesConfig {
     #[serde(default = "ResourcesConfig::default_target_max_age_days")]
     pub target_max_age_days: u32,
 
-    /// Rotate `.roko/` JSONL log files when they exceed this size in MB.
-    ///
-    /// Applies to `episodes.jsonl`, `signals.jsonl`, `efficiency.jsonl`,
-    /// and other JSONL files in the `learn/` directory. Default: 100 MB.
-    #[serde(default = "ResourcesConfig::default_log_rotation_max_mb")]
-    pub log_rotation_max_mb: u64,
-
-    /// Maximum age in seconds before an idle worktree is reclaimed.
-    ///
-    /// Worktrees that have not been touched for longer than this threshold are
-    /// eligible for age-based cleanup via `reclaim_idle`.  Applies at both
-    /// startup (orphan detection) and during periodic TTL-based eviction.
-    /// Default: 86400 (24 hours).
+    /// How long, in seconds, an attempt checkout that a later run set aside
+    /// (`.roko/worktrees/attempt-<id>-<run>`) stays untouched before a plan
+    /// run's start removes it (bug-f6d1a3). Only one with no uncommitted
+    /// changes, made by a run no current plan checkpoint names, goes; its
+    /// branch goes with it unless the branch holds work no other branch has.
+    /// `0` keeps them. Default: 86400 (24 hours).
     #[serde(default = "ResourcesConfig::default_worktree_max_age_secs")]
     pub worktree_max_age_secs: u64,
 }
@@ -2353,10 +2337,6 @@ impl ResourcesConfig {
         3
     }
 
-    const fn default_log_rotation_max_mb() -> u64 {
-        100
-    }
-
     const fn default_worktree_max_age_secs() -> u64 {
         86400 // 24 hours
     }
@@ -2368,7 +2348,6 @@ impl Default for ResourcesConfig {
             min_free_disk_mb: Self::default_min_free_disk_mb(),
             warn_disk_mb: Self::default_warn_disk_mb(),
             target_max_age_days: Self::default_target_max_age_days(),
-            log_rotation_max_mb: Self::default_log_rotation_max_mb(),
             worktree_max_age_secs: Self::default_worktree_max_age_secs(),
         }
     }
@@ -3808,27 +3787,28 @@ max_output = 16384
 
     #[test]
     fn provider_available_hermes_default_command() {
-        // When no command is set, Hermes defaults to "hermes"
-        let cfg = RokoConfig::default();
-        let provider = ProviderConfig {
-            kind: ProviderKind::Hermes,
-            command: None,
-            base_url: None,
-            api_key_env: None,
-            args: None,
-            timeout_ms: None,
-            ttft_timeout_ms: None,
-            connect_timeout_ms: None,
-            extra_headers: None,
-            max_concurrent: None,
-            limits: None,
-            require_confirmation: false,
-            stream_usage: None,
-            billing: None,
+        // With no command, or a blank one, Hermes is available when `hermes`
+        // is on PATH; a provider that runs no CLI looks for no command.
+        let provider = |kind, command: Option<&str>| ProviderConfig {
+            kind,
+            command: command.map(str::to_string),
+            ..ProviderConfig::default()
         };
-        // Whether this passes depends on whether hermes is installed;
-        // just verify it doesn't panic.
-        let _ = cfg.is_provider_available(&provider);
+        for command in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                cli_provider_command(&provider(ProviderKind::Hermes, command)),
+                Some("hermes"),
+                "{command:?}"
+            );
+        }
+        assert_eq!(
+            cli_provider_command(&provider(ProviderKind::Hermes, Some(" /opt/hermes "))),
+            Some("/opt/hermes")
+        );
+        assert_eq!(
+            cli_provider_command(&provider(ProviderKind::OpenAiCompat, Some("hermes"))),
+            None
+        );
     }
 
     #[test]

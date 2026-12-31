@@ -370,12 +370,6 @@ impl Handler {
         }
     }
 
-    /// Backward-compatible alias for [`Handler::gateway`].
-    #[must_use]
-    pub fn with_model_caller(model_caller: Arc<dyn ModelCaller>) -> Self {
-        Self::gateway(model_caller)
-    }
-
     /// Construct a web-search handler that calls the Perplexity API directly
     /// with a pre-resolved API key. Use only at documented standalone
     /// binary boundaries.

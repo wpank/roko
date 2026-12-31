@@ -78,7 +78,6 @@ pub mod http;
 /// Automatic immune screening at the canonical provider final-output boundary.
 pub mod immune_boundary;
 mod immune_evidence;
-pub mod introspection;
 pub mod lifecycle;
 /// Live agent event types and the tool-step target projection (§03c T15).
 pub mod live_output;
@@ -101,6 +100,11 @@ pub mod retry;
 pub mod runtime_events;
 pub mod safety;
 pub mod streaming;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod testutil;
 pub mod token_estimator;
 mod tool_immune;
@@ -111,7 +115,7 @@ pub mod usage;
 pub use agent::{Agent, AgentResult};
 pub use chat_types::{ChatRequest, RequestOptions, ResponseFormat, ToolChoice};
 pub use claude_cli_agent::ClaudeCliAgent;
-pub use cost_table::{CostTable, ModelPricing};
+pub use cost_table::{CallPrice, CostTable, ModelPricing};
 pub use error::AgentError;
 pub use exec::{CodexOperationPolicy, CodexOperationType, ExecAgent};
 pub use gemini::{
@@ -120,28 +124,26 @@ pub use gemini::{
 };
 pub use harness::{
     AcpError, AcpEvent, AcpInitResponse, AcpNotification, AcpPromptPayload, AcpPromptResult,
-    AcpStdioClient, AcpStdioConfig, BearerAuth, CancelMode, CapabilityMismatch, ChildProcessRunner,
-    CliOutput, EventParser, HarnessAdapter, HarnessCapabilities, HarnessError, HarnessEvent,
-    HarnessProbe, HarnessService, HarnessTaskRequirements, HealthReport, McpMode, NewSessionOpts,
-    OneShotMode, ProbeError, ScrubbedEnv, ServiceEndpoint, ServiceStatus, SessionId,
-    SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
+    AcpStdioClient, AcpStdioConfig, CancelMode, CapabilityMismatch, ChildProcessRunner, CliOutput,
+    EventParser, HarnessAdapter, HarnessCapabilities, HarnessError, HarnessEvent, HarnessProbe,
+    HarnessTaskRequirements, McpMode, NewSessionOpts, OneShotMode, ProbeError, ScrubbedEnv,
+    SessionId, SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
     harness_events_to_agent_result, validate_for_task,
 };
 pub use hermes::{
-    CrashRecoveryConfig, HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesFlavor,
-    HermesGatewayService, HermesHttpAgent, HermesOneShotAgent, HermesOneShotConfig, probe_hermes,
+    HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesFlavor, HermesHttpAgent,
+    HermesOneShotAgent, HermesOneShotConfig, probe_hermes,
 };
-pub use http::{HttpPoster, ReqwestPoster, shared_http_client, shared_http_client_from};
+pub use http::{HttpPoster, ReqwestPoster, shared_http_client};
 pub use immune_boundary::{
     AgentIsolationControl, ImmuneScreenedAgent, ProviderBoundaryRecord,
-    detect_provider_output_anomaly, quarantine_store_path,
+    detect_provider_output_anomaly,
 };
 pub use immune_evidence::{
     AgentControlEntry, PrincipalSource, ReleaseChannel, ReleaseOrigin, ReleasedControl,
     agent_control_releases_path, agent_controls_path, isolate_agent, list_agent_controls,
     release_agent_control,
 };
-pub use introspection::{AgentIdentity, Intervention, MetacognitiveMonitor, Turn};
 pub use lifecycle::*;
 pub use mock::MockAgent;
 pub use model_call_service::ModelCallService;
@@ -149,8 +151,8 @@ pub use observer::{InferenceObserver, NoopInferenceObserver};
 pub use openai_compat_backend::OpenAiCompatLlmBackend;
 pub use openclaw::{
     ConfigError as OpenClawConfigError, InferEnvelope, InferError, InferEventParser, InferOutput,
-    OpenClawAcpAgent, OpenClawAcpConfig, OpenClawConfig, OpenClawGatewayService,
-    OpenClawInferAgent, OpenClawInferConfig, TransportHint, probe_openclaw_infer,
+    OpenClawAcpAgent, OpenClawAcpConfig, OpenClawInferAgent, OpenClawInferConfig, TransportHint,
+    probe_openclaw_infer,
 };
 pub use parity_matrix::{
     Capability as ParityCapability, CapabilityState, ProviderCapabilityMatrix,
@@ -169,9 +171,8 @@ pub use rate_limit::{
     RateLimitError,
 };
 pub use roko_core::{
-    BUILTIN_ROLE_POLICY_MANIFEST_PATH, BUILTIN_ROLE_POLICY_MANIFEST_TOML,
-    MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy, RolePolicyManifest,
-    RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
+    BUILTIN_ROLE_POLICY_MANIFEST_TOML, MANIFEST_BACKED_BUILTIN_ROLE_IDS, PromptPolicy,
+    RolePolicyManifest, RoleProfile as ManifestRoleProfile, ToolCapabilityPolicy,
 };
 pub use runtime_events::AgentRuntimeEvent;
 pub use safety::{

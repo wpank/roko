@@ -217,9 +217,6 @@ pub enum BackpressureStrategy {
     Sample { every_nth: u64 },
 }
 
-/// Stable relay-facing name for live-delivery overload policy.
-pub type RelayBackpressure = BackpressureStrategy;
-
 impl BackpressureStrategy {
     /// Reject strategies that cannot make progress or retain any data.
     pub fn validate(&self) -> Result<()> {

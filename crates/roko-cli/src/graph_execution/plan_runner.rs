@@ -541,25 +541,28 @@ pub fn kill_descendants() -> usize {
     0
 }
 
-/// This run's agent processes that are still descendants of this process,
-/// plus all of their descendants. Checking descendancy avoids signalling a PID
-/// that was recycled after its agent exited.
-///
-/// The run's agents are those registered in this thread's spawn scope: `roko
+/// This run's agents: the PIDs registered in this thread's spawn scope. `roko
 /// serve` runs each plan on a thread it scopes, so stopping one run leaves the
 /// plan generation, revision and chat agents the server runs beside it alone
 /// (find-65ff6b). A CLI run has no scope and owns every unscoped agent.
 #[cfg(unix)]
-fn live_agent_process_trees() -> Vec<u32> {
+fn run_agents() -> Vec<u32> {
+    roko_agent::process::registered_pids_in_scope(roko_agent::process::current_spawn_scope())
+}
+
+/// The agents of `agents` that are still descendants of this process, plus
+/// all of their descendants. Checking descendancy avoids signalling a PID
+/// that was recycled after its agent exited.
+#[cfg(unix)]
+fn live_agent_process_trees(agents: &[u32]) -> Vec<u32> {
     let ours = roko_agent::process::collect_descendants(std::process::id())
         .into_iter()
         .collect::<std::collections::HashSet<_>>();
-    let scope = roko_agent::process::current_spawn_scope();
     let mut targets = Vec::new();
-    for pid in roko_agent::process::registered_pids_in_scope(scope) {
-        if ours.contains(&pid) {
-            targets.extend(roko_agent::process::collect_descendants(pid));
-            targets.push(pid);
+    for pid in agents {
+        if ours.contains(pid) {
+            targets.extend(roko_agent::process::collect_descendants(*pid));
+            targets.push(*pid);
         }
     }
     targets
@@ -577,23 +580,45 @@ fn signal_processes(pids: impl IntoIterator<Item = u32>, signal: libc::c_int) ->
         .count()
 }
 
-/// Ask in-flight agents to stop so a cancelled graph settles promptly.
-fn terminate_in_flight_agents() -> usize {
-    #[cfg(unix)]
-    {
-        signal_processes(live_agent_process_trees(), libc::SIGTERM)
-    }
-    #[cfg(not(unix))]
-    {
-        0
+/// The SIGTERM a stopping plan gives its run's agents, so its cancelled graph
+/// settles promptly (spec-3cb55d): each agent gets one, those in flight when
+/// the stop came and any that started while the graph drained, which a
+/// single sweep at the stop would leave running until the drain's SIGKILL
+/// ([`kill_in_flight_agents`]).
+#[derive(Debug, Default)]
+struct AgentStops {
+    /// The agents (their registered PIDs) already sent SIGTERM.
+    signalled: std::collections::HashSet<u32>,
+}
+
+impl AgentStops {
+    /// Send SIGTERM to each of the run's agents not sent one yet, and to its
+    /// process tree; returns how many processes took it. While no agent
+    /// started since the last call it reads only the PID registry.
+    fn terminate_new(&mut self) -> usize {
+        #[cfg(unix)]
+        {
+            let new: Vec<u32> = run_agents()
+                .into_iter()
+                .filter(|pid| self.signalled.insert(*pid))
+                .collect();
+            if new.is_empty() {
+                return 0;
+            }
+            signal_processes(live_agent_process_trees(&new), libc::SIGTERM)
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
     }
 }
 
-/// Kill in-flight agents that ignored [`terminate_in_flight_agents`].
+/// Kill in-flight agents that ignored their SIGTERM ([`AgentStops`]).
 fn kill_in_flight_agents() -> usize {
     #[cfg(unix)]
     {
-        signal_processes(live_agent_process_trees(), libc::SIGKILL)
+        signal_processes(live_agent_process_trees(&run_agents()), libc::SIGKILL)
     }
     #[cfg(not(unix))]
     {
@@ -992,9 +1017,14 @@ pub(crate) async fn run_graph_plan_observed(
         .as_ref()
         .expect("interrupt handle was just set")
         .clone();
-    let run_start = Instant::now();
+    // roko accepts the run now: TIME counts from here, the run's own
+    // `run_completed.duration_ms` and each run's part of it alike
+    // (bug-29f52f, gap-1ac9eb).
+    let part = Arc::new(super::run_manifest::RunPart::start(
+        completed_run_id.clone(),
+    ));
 
-    let result = run_graph_plan_body(params, run_id).await;
+    let result = run_graph_plan_body(params, run_id, &part).await;
 
     let outcome = match &result {
         // Its plans ran no check, and none failed (bug-db89d4).
@@ -1007,10 +1037,14 @@ pub(crate) async fn run_graph_plan_observed(
     // reports as the run's reason.
     let reason = (outcome == roko_serve::interrupted_runs::INTERRUPTED)
         .then(|| roko_serve::interrupted_runs::SERVE_STOPPED_REASON.to_string());
+    // Each run the process worked on records how its part ended, with the
+    // run time `run_completed` says, before anyone hears the run ended.
+    let duration_ms = part.elapsed_ms();
+    part.end(outcome, duration_ms);
     hub_sender.publish(roko_core::DashboardEvent::RunCompleted {
         run_id: Some(completed_run_id),
         outcome: outcome.to_string(),
-        duration_ms: run_start.elapsed().as_millis() as u64,
+        duration_ms,
         cleanup_degraded: false,
         surviving_agent_ids: vec![],
         surviving_agent_pids: vec![],
@@ -1108,6 +1142,7 @@ pub(crate) async fn attach_tool_observability(
 async fn run_graph_plan_body(
     params: GraphPlanRunParams,
     run_id: String,
+    part: &Arc<super::run_manifest::RunPart>,
 ) -> anyhow::Result<RunExit> {
     let GraphPlanRunParams {
         plans_dir,
@@ -1193,16 +1228,17 @@ async fn run_graph_plan_body(
             state_hub,
             worktree_mode,
             worktree_per_task,
-            resume_plan: resume_plan.as_deref(),
+            fresh: checkpoint.fresh(),
             rich_topology,
             quiet,
             json,
             interrupt: &interrupt,
+            part,
         },
         &mut setup,
     )
     .await?;
-    let mut plan_set = plan_set_driver::drive(
+    let driven = plan_set_driver::drive(
         plan_set_driver::DriveInputs {
             workdir,
             run_id: &run_id,
@@ -1220,25 +1256,46 @@ async fn run_graph_plan_body(
         &setup,
         &mut services,
     )
-    .await?;
+    .await;
     // A conductor `Fail` stopped the run: it fails, naming the watcher. A
     // run that ends with an error delivered nothing, so its knowledge batch
     // is rolled back now, with the error as the reason (bug-2ad4fa).
-    let conductor_failure = services
-        .conductor_stop
-        .lock()
-        .take()
-        .map(|stop| anyhow!("{stop}"));
-    if let Some(error) = conductor_failure.or(plan_set.first_error.take()) {
-        super::learning_commit::settle_errored_run_knowledge(
-            workdir,
-            &services.roko_config,
-            services.knowledge_batch.as_deref(),
-            &error,
-            Some(&services.state_hub),
-        );
-        return Err(error);
-    }
+    let settled = driven.and_then(|mut plan_set| {
+        let conductor_failure = services
+            .conductor_stop
+            .lock()
+            .take()
+            .map(|stop| anyhow!("{stop}"));
+        match conductor_failure.or(plan_set.first_error.take()) {
+            Some(error) => {
+                super::learning_commit::settle_errored_run_knowledge(
+                    workdir,
+                    &services.roko_config,
+                    services.knowledge_batch.as_deref(),
+                    &error,
+                    Some(&services.state_hub),
+                );
+                Err(error)
+            }
+            None => Ok(plan_set),
+        }
+    });
+    let plan_set = match settled {
+        Ok(plan_set) => plan_set,
+        Err(error) => {
+            // A run that fails before its close removes the batch branch it
+            // made when it left no work there, as its close would
+            // (bug-f6d1a3).
+            super::run_close::discard_unused_batch(
+                services.batch.as_ref(),
+                &setup.plans,
+                &services.graph_task_dispatcher,
+                &services.graph_tui_bridge,
+            )
+            .await;
+            return Err(error);
+        }
+    };
     Ok(super::run_close::close_run(
         super::run_close::CloseInputs {
             workdir,
@@ -1743,18 +1800,38 @@ fn plan_end_word(outcome: PlanOutcome, stopped_by: Option<PlanRunInterrupt>) -> 
     }
 }
 
-/// The `budget_carried` event of plan `plan_id`, which resumed with
-/// `carried_micro_usd` that earlier processes of its run spent, `settled`
-/// saying what of it the attempts a stopped process left were charged
-/// (bug-b7f6a8), under `budget`, its budget once it took that spend over.
+/// What earlier processes of a resumed plan's run spent and how long they
+/// ran.
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    /// Their spend, in millionths of one USD (bug-b7f6a8).
+    micro_usd: u64,
+    /// Their run time, in milliseconds (gap-2cd0ec).
+    ms: u64,
+}
+
+/// The `budget_carried` event of plan `plan_id`, which resumed with what
+/// earlier processes of its run spent and how long they ran (`carried`),
+/// `settled` saying what of the spend the attempts a stopped process left
+/// were charged (bug-b7f6a8), under `budget`, its budget once it took that
+/// spend over.
 fn budget_carried(
     plan_id: &str,
-    carried_micro_usd: u64,
+    carried: Carried,
     settled: Option<&crate::graph_checkpoint::SettledHolds>,
     budget: &crate::graph_task_dispatch::GraphPlanBudgetSnapshot,
 ) -> roko_core::DashboardEvent {
     use crate::graph_task_dispatch::micro_usd_to_usd;
-    let carried_usd = micro_usd_to_usd(carried_micro_usd);
+    let carried_usd = micro_usd_to_usd(carried.micro_usd);
+    // Whole seconds, rounded down, as TIME reads.
+    let ran = match carried.ms / 1_000 {
+        0 => String::new(),
+        secs if secs < 60 => format!(" in {secs}s"),
+        secs => format!(
+            " in {}",
+            crate::term_style::duration(Duration::from_secs(secs))
+        ),
+    };
     let settled_usd = settled.map_or(0.0, |settled| micro_usd_to_usd(settled.charged_micro_usd));
     let of_it = settled
         .filter(|settled| !settled.holds.is_empty())
@@ -1777,9 +1854,12 @@ fn budget_carried(
     roko_core::DashboardEvent::BudgetCarried {
         plan_id: plan_id.to_string(),
         carried_usd,
+        carried_ms: carried.ms,
         settled_usd,
         ceiling_usd: budget.ceiling_usd,
-        detail: format!("Resumed with ${carried_usd:.4} spent before the restart{of_it}; {left}"),
+        detail: format!(
+            "Resumed with ${carried_usd:.4} spent{ran} before the restart{of_it}; {left}"
+        ),
     }
 }
 
@@ -2251,8 +2331,17 @@ async fn run_admitted_plan(
 /// Repair what a crashed run left behind before the first dispatch
 /// (gap-4ec59f): an unowned repository mutation lock file, stale
 /// `index.lock` files and `git worktree` metadata whose checkout is gone.
-/// A repair that fails is logged, and the run goes on without it.
-async fn repair_worktree_state(worktrees: &crate::orchestrator::worktree::WorktreeManager) {
+/// Then remove the attempt checkouts a later run set aside that nothing
+/// touched for `max_age`, `[resources] worktree_max_age_secs` (bug-f6d1a3;
+/// `0` keeps them): clean ones of a run other than `run_id` and the runs
+/// the current checkpoints name, each with its branch unless the branch
+/// holds work no other branch has, which is kept and said. A repair that
+/// fails is logged, and the run goes on without it.
+async fn repair_worktree_state(
+    worktrees: &crate::orchestrator::worktree::WorktreeManager,
+    max_age: Duration,
+    run_id: &str,
+) {
     let manager = worktrees.clone();
     let cleared = tokio::task::spawn_blocking(move || {
         if let Err(error) = manager.clear_stuck_mutation_lock() {
@@ -2276,6 +2365,29 @@ async fn repair_worktree_state(worktrees: &crate::orchestrator::worktree::Worktr
     match worktrees.prune().await {
         Ok(_) => tracing::debug!("pruned git worktree metadata whose checkout is gone"),
         Err(error) => tracing::warn!(%error, "could not prune stale git worktree metadata"),
+    }
+    if max_age.is_zero() {
+        return;
+    }
+    for checkout in worktrees.remove_set_aside_checkouts(max_age, run_id).await {
+        let path = checkout.path.display();
+        match (&checkout.kept, &checkout.branch) {
+            (Some(reason), _) => {
+                tracing::debug!(%path, %reason, "kept a set-aside attempt checkout");
+            }
+            (None, Some(branch)) if checkout.branch_kept => tracing::warn!(
+                %path,
+                %branch,
+                "removed a set-aside attempt checkout nothing used for [resources] \
+                 worktree_max_age_secs; kept its branch, which holds work no other branch has"
+            ),
+            (None, _) => tracing::info!(
+                %path,
+                branch = checkout.branch.as_deref().unwrap_or("none"),
+                "removed a set-aside attempt checkout, and its branch, which nothing used for \
+                 [resources] worktree_max_age_secs"
+            ),
+        }
     }
 }
 
@@ -2327,6 +2439,8 @@ struct FlowWatch {
     /// Whether a task that completed is held back until the graph's output
     /// gives its verdict ([`Self::holding_completions`]).
     hold_completions: bool,
+    /// The SIGTERM each of the run's agents got once a stop request came.
+    agent_stops: AgentStops,
 }
 
 impl FlowWatch {
@@ -2339,6 +2453,7 @@ impl FlowWatch {
             abandoned: false,
             statuses,
             hold_completions: false,
+            agent_stops: AgentStops::default(),
         }
     }
 
@@ -2366,8 +2481,9 @@ impl FlowWatch {
 
     /// One tick: whether `flow_handle`'s graph still runs. A stop request
     /// cancels the graph and asks in-flight agents to stop so their nodes
-    /// settle; after [`INTERRUPT_DRAIN_TIMEOUT`] the attempts still running
-    /// are stopped (`stop_attempts`), and after a further
+    /// settle, and every tick of the drain asks any agent that started since
+    /// (spec-3cb55d); after [`INTERRUPT_DRAIN_TIMEOUT`] the attempts still
+    /// running are stopped (`stop_attempts`), and after a further
     /// [`INTERRUPT_SETTLE_TIMEOUT`] the graph is given up on, so the
     /// checkpoint is still finalized. An operator cancel routed to the plan
     /// (`control`) cancels the graph.
@@ -2383,6 +2499,16 @@ impl FlowWatch {
             return false;
         }
         if let Some(deadline) = self.drain_deadline {
+            // A try that launched its agent just as the run began to stop,
+            // after the first sweep, gets its SIGTERM now.
+            let late = self.agent_stops.terminate_new();
+            if late > 0 {
+                tracing::warn!(
+                    plan_id,
+                    signalled = late,
+                    "asked agents that started while the run was stopping to stop"
+                );
+            }
             if Instant::now() >= deadline {
                 if stop_attempts.swap(true, Ordering::AcqRel) {
                     tracing::warn!(
@@ -2402,9 +2528,10 @@ impl FlowWatch {
             }
         } else if let Some(reason) = ctx.interrupt.requested() {
             flow_handle.cancel();
-            // An agent that exits on this SIGTERM settles as cancelled.
+            // An agent that exits on this SIGTERM settles as cancelled, and
+            // no try launches another (spec-3cb55d).
             ctx.graph_task_dispatcher.begin_stop();
-            let signalled = terminate_in_flight_agents();
+            let signalled = self.agent_stops.terminate_new();
             tracing::warn!(
                 plan_id,
                 signal = reason.label(),
@@ -2748,9 +2875,10 @@ async fn run_one_plan(
     let _provenance = ctx.provenance_sinks.register(&run_id, provenance);
     // A new run's manifest, or one more invocation of a resumed run; the
     // run's attempt records carry the invocation's ordinal.
-    if let Some(inv) = ctx.run_manifests.open(&run_id, &plan.id) {
+    let opened = ctx.run_manifests.open(&run_id, &plan.id);
+    if let Some(opened) = opened {
         ctx.graph_task_dispatcher
-            .attach_run_invocation(&run_id, inv);
+            .attach_run_invocation(&run_id, opened.inv);
     }
     // The learning components the run's dispatcher has (S01 §5.8); a resume
     // rewrites them, since its build may differ.
@@ -2766,6 +2894,12 @@ async fn run_one_plan(
         crate::spec_gate::record_plan(ctx.spec_gate, &tasks_path, ctx.workdir, &run_dir, &run_id)
     {
         ctx.graph_tui_bridge.log_event("spec.gate", &event);
+    }
+    // The plan's checkpoint names the run's batch before any of the plan's
+    // work, so a run that dies before the plan's end resumes on that batch
+    // rather than a new one (bug-f6d1a3).
+    if let Some(batch) = ctx.batch {
+        checkpoint.record_batch(batch.plan_record(&plan.id))?;
     }
     // A resumed run's attempts continue from the plan branch its earlier
     // process accepted work onto, and re-attach the checkouts it kept
@@ -2793,11 +2927,16 @@ async fn run_one_plan(
     let settled = checkpoint.settled_holds().cloned();
     ctx.graph_task_dispatcher
         .attach_plan_budget_checkpoint(&plan.id, checkpoint.take_cost_ledger())?;
-    if carried_micro_usd > 0 {
+    // And how long they ran, which the run's TIME counts (gap-2cd0ec).
+    let carried_ms = opened.map_or(0, |opened| opened.carried_ms);
+    if carried_micro_usd > 0 || carried_ms > 0 {
         let budget = ctx.graph_task_dispatcher.plan_budget_snapshot(&plan.id);
         ctx.graph_tui_bridge.publish_event(budget_carried(
             &plan.id,
-            carried_micro_usd,
+            Carried {
+                micro_usd: carried_micro_usd,
+                ms: carried_ms,
+            },
             settled.as_ref(),
             &budget,
         ));
@@ -3506,6 +3645,26 @@ fn red_on_base_work(
     )
 }
 
+/// Commit `step`, a state plan `plan_id`'s delivery reached, to its
+/// checkpoint before the delivery goes on (bug-f6d1a3). A step that cannot be
+/// committed is logged: the delivery goes on, and a run that died before its
+/// end would resume the delivery from an earlier step, on the same batch.
+fn record_delivery_step(
+    checkpoint: &mut crate::graph_checkpoint::PreparedGraphCheckpoint,
+    plan_id: &str,
+    step: &roko_graph::delivery::CompletionDeliveryReceiptV1,
+) {
+    if let Err(error) = checkpoint.record_delivery_step(step) {
+        tracing::warn!(
+            %plan_id,
+            state = ?step.state,
+            %error,
+            "the delivery's step is not in the plan's checkpoint; a resume after a crash would \
+             repeat it"
+        );
+    }
+}
+
 /// Deliver `plan`, whose tasks all passed, into the run's batch branch
 /// (spec-f830c4): merge its verified plan-branch tip with the batch's tip, run
 /// the regression check on the merge, move the batch to the merge only once
@@ -3562,8 +3721,11 @@ async fn deliver_plan_to_batch(
     .with_events(delivery_events(graph_tui_bridge));
     let request = batch.recheck_request(&plan.id, verified, handbacks);
     let delivery_id = request.delivery_id.clone();
+    let recorded = checkpoint.recorded_delivery();
     let receipt = match batch
-        .deliver(&service, request, checkpoint.recorded_delivery())
+        .deliver(service, request, recorded, |step| {
+            record_delivery_step(checkpoint, &plan.id, step);
+        })
         .await
     {
         Ok(receipt) => receipt,
@@ -3803,8 +3965,11 @@ async fn deliver_partial_to_batch(
     )
     .with_events(delivery_events(ctx.graph_tui_bridge));
     let request = batch.partial_request(&plan.id, verified);
+    let recorded = checkpoint.recorded_delivery();
     let mut receipt = match batch
-        .deliver(&service, request, checkpoint.recorded_delivery())
+        .deliver(service, request, recorded, |step| {
+            record_delivery_step(checkpoint, &plan.id, step);
+        })
         .await
     {
         Ok(receipt) => receipt,
@@ -4865,7 +5030,7 @@ mod tests {
             },
         );
 
-        repair_worktree_state(&manager).await;
+        repair_worktree_state(&manager, Duration::from_hours(24), "run-1").await;
 
         assert!(!lock.exists(), "the stale index.lock was cleared");
     }
@@ -6426,6 +6591,105 @@ max_retries = 0
         assert_eq!(closed.attempts_opened, 1);
     }
 
+    /// gap-1ac9eb, bug-29f52f: each invocation of a run records when and
+    /// how its part ended, how long it ran and the index its events went
+    /// to. Phase 5.1's shape: the first part fails, and a resume, whose
+    /// events go under an id of its own, passes. A part's run time is its
+    /// own `run_completed.duration_ms`, so the parts add up to the run's
+    /// TIME, and the resume says, as it starts, the run time it carries.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_invocation_records_its_end_and_outcome() {
+        use roko_learn::telemetry::RunProvenanceManifest;
+
+        // T1's check passes once `gate.ok` exists.
+        let dir = tempfile::tempdir().expect("tempdir");
+        fake_provider_workspace(dir.path(), 0.0, "");
+        std::fs::write(dir.path().join("README.md"), "# run parts\n").expect("readme");
+        write_single_task_plan(dir.path(), "a", "a.txt", &[], Some("test -f gate.ok"));
+
+        let (exit_code, _, _) = run_plan_set(dir.path(), Some(1), None).await;
+        assert_eq!(exit_code, EXIT_FAILURE);
+        std::fs::write(dir.path().join("gate.ok"), "").expect("open the gate");
+        let (exit_code, _, hub) = run_plan_set(dir.path(), Some(1), None).await;
+        assert_eq!(exit_code, EXIT_SUCCESS);
+
+        let run_dirs: Vec<PathBuf> = std::fs::read_dir(dir.path().join(".roko/runs"))
+            .expect("read .roko/runs")
+            .map(|entry| entry.expect("run directory").path())
+            .collect();
+        assert_eq!(
+            run_dirs.len(),
+            1,
+            "the resume continues the run: {run_dirs:?}"
+        );
+        let manifest = RunProvenanceManifest::load(&run_dirs[0])
+            .expect("read the manifest")
+            .expect("the run wrote a manifest");
+        let parts = &manifest.invocations;
+        let ended: Vec<(u32, Option<&str>)> = parts
+            .iter()
+            .map(|part| (part.inv, part.outcome.as_deref()))
+            .collect();
+        assert_eq!(ended, [(1, Some("failed")), (2, Some("succeeded"))]);
+
+        // The first part ran under the run's own id; the resume under its own.
+        let index_ids: Vec<&str> = parts
+            .iter()
+            .map(|part| {
+                part.index_run_id
+                    .as_deref()
+                    .expect("each part names its index")
+            })
+            .collect();
+        assert_eq!(index_ids[0], manifest.run_id);
+        assert_ne!(index_ids[1], manifest.run_id);
+        // Each part's index ends with the `run_completed` whose run time the
+        // part records.
+        let events = RokoLayout::for_project(dir.path()).events_jsonl_path();
+        for (part, index_run_id) in parts.iter().zip(&index_ids) {
+            let index = roko_fs::run_index::run_index_path(&events, index_run_id)
+                .expect("the part's index path");
+            let text = std::fs::read_to_string(&index).expect("the part's index");
+            let completed = text
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|event| event["type"] == "run_completed")
+                .last()
+                .unwrap_or_else(|| panic!("no run_completed in {index_run_id}'s index"));
+            assert_eq!(
+                completed["duration_ms"].as_u64(),
+                part.duration_ms,
+                "{part:?}"
+            );
+            assert_eq!(completed["outcome"].as_str(), part.outcome.as_deref());
+            let started =
+                chrono::DateTime::parse_from_rfc3339(&part.started_at).expect("its start");
+            let ended_at = part.ended_at.as_deref().expect("its end");
+            let ended_at = chrono::DateTime::parse_from_rfc3339(ended_at).expect("its end");
+            assert_eq!(
+                u64::try_from((ended_at - started).num_milliseconds()).ok(),
+                part.duration_ms,
+                "{part:?}"
+            );
+        }
+        let first = parts[0].duration_ms.expect("the first part's run time");
+        let second = parts[1].duration_ms.expect("the resume's run time");
+        assert_eq!(manifest.run_time_ms(None), Some(first + second));
+
+        // The resume said the run time it carried as it started.
+        let carried: Vec<u64> = hub
+            .subscribe_events_from(0)
+            .replay
+            .into_iter()
+            .filter_map(|envelope| match envelope.payload {
+                roko_core::DashboardEvent::BudgetCarried { carried_ms, .. } => Some(carried_ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(carried, [first]);
+    }
+
     /// gap-9aca5d, decision 2 of 2026-10-15: `[self_model] mode` defaults to
     /// shadow, so a plan run with no `[self_model]` section forecasts its
     /// one routed attempt, writing one `predictions.jsonl` row and the
@@ -7264,21 +7528,10 @@ exec sleep 60
         .expect("provider script");
         write_verify_plan(dir.path(), "interrupted", "", &[("T1", &[], "true")]);
 
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::interrupted_plan_run_child",
-                "--nocapture",
-            ])
-            .env(INTERRUPTED_RUN_DIR, dir.path())
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        run_child_test(
+            "interrupted_plan_run_child",
+            INTERRUPTED_RUN_DIR,
+            dir.path(),
         );
 
         // Sonnet per million: $3 in, $15 out, $0.30 cache read, $6 for a cache
@@ -7406,21 +7659,11 @@ exec sleep 60
     /// in a child.
     #[cfg(unix)]
     fn run_child_test(child: &str, env: &str, dir: &Path) {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                &format!("graph_execution::plan_runner::tests::{child}"),
-                "--nocapture",
-            ])
-            .env(env, dir)
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        crate::test_child::run(
+            &format!("graph_execution::plan_runner::tests::{child}"),
+            |command| {
+                command.env(env, dir);
+            },
         );
     }
 
@@ -7642,21 +7885,10 @@ exec sleep 60
         fake_provider_workspace(dir.path(), 0.0, "");
         write_verify_plan(dir.path(), "gated", "", &[("T1", &[], SIGNALLED_GATE)]);
 
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::interrupted_gate_run_child",
-                "--nocapture",
-            ])
-            .env(INTERRUPTED_GATE_DIR, dir.path())
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        run_child_test(
+            "interrupted_gate_run_child",
+            INTERRUPTED_GATE_DIR,
+            dir.path(),
         );
         assert!(
             dir.path().join("got-term").exists(),
@@ -7727,7 +7959,7 @@ exec sleep 60
                 let gate_ctx = roko_core::Context::now();
                 let stop = async {
                     let _ = cancelled.await;
-                    terminate_in_flight_agents()
+                    AgentStops::default().terminate_new()
                 };
                 let (_, signalled) = tokio::join!(gate.verify(&signal, &gate_ctx), stop);
                 signalled
@@ -7772,6 +8004,39 @@ exec sleep 60
         cancel_other.send(()).expect("cancel the other run");
         assert!(other_run.join().expect("the other run") > 0);
         assert!(other.join("got-term").exists());
+    }
+
+    /// spec-3cb55d: a stopping plan sends each of its run's agents one
+    /// SIGTERM: those in flight when the stop came, and, on a later sweep of
+    /// the drain, one that started after the first sweep, which a single
+    /// sweep left running until the drain's SIGKILL.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_starts_during_the_drain_gets_its_sigterm() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let _scope = roko_agent::process::enter_spawn_scope(roko_agent::process::new_spawn_scope());
+        let start_agent = || {
+            let agent = std::process::Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .expect("start an agent");
+            roko_agent::process::register_spawned_pid(agent.id());
+            agent
+        };
+        let mut stops = AgentStops::default();
+        let mut in_flight = start_agent();
+        assert_eq!(stops.terminate_new(), 1, "the agent in flight at the stop");
+
+        let mut late = start_agent();
+        assert_eq!(stops.terminate_new(), 1, "the agent that started since");
+        assert_eq!(stops.terminate_new(), 0, "each agent gets one SIGTERM");
+
+        for agent in [&mut in_flight, &mut late] {
+            let ended = agent.wait().expect("the agent ended");
+            roko_agent::process::unregister_pid(agent.id());
+            assert_eq!(ended.signal(), Some(libc::SIGTERM), "{ended:?}");
+        }
     }
 
     #[test]
@@ -7883,21 +8148,11 @@ exec sleep 60
     #[cfg(unix)]
     #[test]
     fn a_hangup_stops_the_plan_run() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::hangup_plan_run_child",
-                "--nocapture",
-            ])
-            .env(HANGUP_CHILD, "1")
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
+        crate::test_child::run(
+            "graph_execution::plan_runner::tests::hangup_plan_run_child",
+            |child| {
+                child.env(HANGUP_CHILD, "1");
+            },
         );
     }
 
@@ -7954,17 +8209,16 @@ exec sleep 60
     #[test]
     fn a_hung_stop_at_the_time_limit_is_forced_out() {
         let started = Instant::now();
-        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "graph_execution::plan_runner::tests::hung_stop_plan_run_child",
-                "--nocapture",
-            ])
-            .env(HUNG_STOP_CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("run the child test");
+        // The child never reports: its forced exit ends it, with the status
+        // checked below.
+        let mut child = crate::test_child::command(
+            "graph_execution::plan_runner::tests::hung_stop_plan_run_child",
+        )
+        .env(HUNG_STOP_CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run the child test");
         // The limit (1 s), the grace, and room for a slow machine.
         let patience = FORCED_EXIT_GRACE + Duration::from_secs(20);
         let status = loop {
@@ -9666,6 +9920,302 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
         assert_eq!(record["branch"], "roko/work/01-alpha", "{record}");
         let files = git_stdout(repo, &["ls-tree", "--name-only", "roko/work/01-alpha"]);
         assert!(files.contains("alpha.txt"), "{files}");
+    }
+
+    /// Where a run dies during its plan's delivery, as roko-recovery's kill
+    /// matrix names the points (bug-f6d1a3).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum DeliveryKill {
+        /// e: the whole-plan check runs in the regression checkout.
+        PlanCheck,
+        /// e': the batch branch moved to the checked merge, and the run has
+        /// not recorded it.
+        BatchMoved,
+    }
+
+    /// Wait until `path` exists, for at most a minute.
+    async fn file_appears(path: &Path) {
+        for _ in 0..1_200 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    /// The batch branches of the repository at `repo`, by short name.
+    fn batch_branches(repo: &Path) -> Vec<String> {
+        git_stdout(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/roko/work/",
+                "refs/heads/roko/batch/",
+            ],
+        )
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+
+    /// bug-f6d1a3: a run that dies during its plan's delivery, at e (the
+    /// plan's whole-plan check running) or at e' (its batch branch moved to
+    /// the checked merge, the move not yet recorded), resumes on the batch
+    /// branch it had and continues the delivery's receipt: the resume
+    /// leaves exactly one batch branch, holding the work, and at e' it runs
+    /// no second plan check. A resume used to start a new batch,
+    /// `roko/work/<slug>-2`, merge onto it and run the check again, leaving
+    /// the dead run's branch behind. The way back is `--resume-plan` at e, and
+    /// a plain run of the plan, which resumes its checkpoint too, at e'.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_delivery_continues_the_dead_runs_batch() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for kill in [DeliveryKill::PlanCheck, DeliveryKill::BatchMoved] {
+            let signals = tempfile::tempdir().expect("signals");
+            let [checks, reached, release] =
+                ["checks", "reached", "release"].map(|name| signals.path().join(name));
+            let hold = format!(
+                "i=0; while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); \
+                 done",
+                release = release.display()
+            );
+            // The plan check counts its runs; at e it holds there.
+            let check = match kill {
+                DeliveryKill::PlanCheck => format!(
+                    "echo ran >> '{checks}' && touch '{reached}' && {hold} && test -e '{release}'",
+                    checks = checks.display(),
+                    reached = reached.display(),
+                    release = release.display()
+                ),
+                DeliveryKill::BatchMoved => {
+                    format!("echo ran >> '{}'", checks.display())
+                }
+            };
+            let dir = repo_with_file_plans(&["alpha"], Some(&check));
+            let repo = dir.path();
+            let batch = "refs/heads/roko/work/01-alpha";
+            if kill == DeliveryKill::BatchMoved {
+                // At e' the batch moved and git holds roko in the move's
+                // committed hook: the move is done, roko has not heard.
+                let hook = repo.join(".git/hooks/reference-transaction");
+                std::fs::write(
+                    &hook,
+                    format!(
+                        "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n\
+                         while read -r old new ref; do\n\
+                         if [ \"$ref\" = {batch} ] && [ \"$old\" != {zero} ]; then\n\
+                         touch '{reached}'\n{hold}\nfi\ndone\nexit 0\n",
+                        zero = "0".repeat(40),
+                        reached = reached.display(),
+                    ),
+                )
+                .expect("hook");
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod hook");
+            }
+
+            let mut dead = Box::pin(run_graph_plan_in_run(
+                worktree_run_params(repo),
+                Some("run-dead".into()),
+            ));
+            tokio::select! {
+                ended = &mut dead => panic!("{kill:?}: the run ended before its kill: {ended:?}"),
+                () = file_appears(&reached) => {}
+            }
+            // The process dies here.
+            drop(dead);
+            std::fs::write(&release, "").expect("release what the dead run held");
+            let _ = std::fs::remove_file(repo.join(".git/hooks/reference-transaction"));
+            let before = std::fs::read_to_string(&checks).unwrap_or_default();
+            assert_eq!(before.lines().count(), 1, "{kill:?}: {before}");
+
+            let resume = match kill {
+                DeliveryKill::PlanCheck => GraphPlanRunParams {
+                    resume_plan: Some(repo.join(".roko/state/graph")),
+                    ..worktree_run_params(repo)
+                },
+                DeliveryKill::BatchMoved => worktree_run_params(repo),
+            };
+            let again = run_graph_plan_in_run(resume, Some("run-resume".into()))
+                .await
+                .expect("resume the plan");
+
+            assert_eq!(again, EXIT_SUCCESS, "{kill:?}");
+            assert_eq!(
+                batch_branches(repo),
+                ["roko/work/01-alpha"],
+                "{kill:?}: one batch branch"
+            );
+            let files = git_stdout(repo, &["ls-tree", "--name-only", batch]);
+            assert!(files.contains("alpha.txt"), "{kill:?}: {files}");
+            // The check the crash cut short runs again; a passed one does not.
+            let checked = std::fs::read_to_string(&checks).expect("checks");
+            let expected = match kill {
+                DeliveryKill::PlanCheck => 2,
+                DeliveryKill::BatchMoved => 1,
+            };
+            assert_eq!(checked.lines().count(), expected, "{kill:?}: {checked}");
+            let checkpoint: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(repo.join(".roko/state/graph/01-alpha/checkpoint.json"))
+                    .expect("checkpoint"),
+            )
+            .expect("checkpoint json");
+            let record = &checkpoint["extensions"]["roko.batch@1"]["value"];
+            assert_eq!(record["state"], "delivered", "{kill:?}: {record}");
+            assert_eq!(record["run_id"], "run-dead", "{kill:?}: {record}");
+            assert_eq!(record["branch"], "roko/work/01-alpha", "{kill:?}: {record}");
+        }
+    }
+
+    /// bug-f6d1a3: a run that fails before any dispatch, here because its
+    /// plan's checkpoint cannot be resumed (the plan changed), removes the
+    /// batch branch it made, and only that: a batch it continued, which an
+    /// earlier run made, stays where it was. It used to leave its own batch
+    /// branch behind, one per failed resume.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_run_removes_only_the_batch_branch_it_made() {
+        for continued in [false, true] {
+            let dir = repo_with_file_plans(&["alpha"], None);
+            let repo = dir.path();
+            let first = run_graph_plan_in_run(worktree_run_params(repo), Some("run-1".into()))
+                .await
+                .expect("run the plan");
+            assert_eq!(first, EXIT_SUCCESS);
+            let delivered = git_stdout(repo, &["rev-parse", "roko/work/01-alpha"]);
+            if !continued {
+                git_in(repo, &["branch", "-D", "roko/work/01-alpha"]);
+            }
+            // The plan changes, so its checkpoint no longer resumes.
+            let tasks = repo.join("plans/01-alpha/tasks.toml");
+            let changed = std::fs::read_to_string(&tasks)
+                .expect("tasks.toml")
+                .replace("Write alpha.txt.", "Write alpha.txt, again.");
+            std::fs::write(&tasks, changed).expect("change the plan");
+
+            let failed =
+                run_graph_plan_in_run(worktree_run_params(repo), Some("run-2".into())).await;
+
+            assert!(failed.is_err(), "continued {continued}: {failed:?}");
+            let expected: &[&str] = if continued {
+                &["roko/work/01-alpha"]
+            } else {
+                &[]
+            };
+            assert_eq!(batch_branches(repo), expected, "continued {continued}");
+            if continued {
+                assert_eq!(
+                    git_stdout(repo, &["rev-parse", "roko/work/01-alpha"]),
+                    delivered
+                );
+            }
+        }
+    }
+
+    /// bug-f6d1a3: a run removes the attempt checkouts a later run set aside
+    /// (`attempt-<id>-<run8>`) once nothing touched them for `[resources]
+    /// worktree_max_age_secs`, and only the clean ones of a run no current
+    /// checkpoint names. A set-aside branch goes with its checkout when
+    /// another branch holds its tip, and is kept when it holds work no other
+    /// branch has. Nothing removed them, and the key was read by nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_removes_the_old_clean_checkouts_set_aside_before_it() {
+        let dir = repo_with_file_plans(&["alpha"], None);
+        let repo = dir.path();
+        // A linked checkout's administrative directory, which its `.git`
+        // file names.
+        let admin_dir = |checkout: &Path| {
+            let link = std::fs::read_to_string(checkout.join(".git")).expect(".git file");
+            PathBuf::from(link.trim().strip_prefix("gitdir: ").expect("gitdir line"))
+        };
+        let id = |n: u8| format!("attempt-{}", format!("{n}").repeat(20));
+        let set_aside = |n: u8| {
+            let name = format!("{}-runold1", id(n));
+            let path = repo.join(".roko/worktrees").join(&name);
+            git_in(
+                repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "-b",
+                    &format!("roko/attempt/{name}"),
+                    &path.to_string_lossy(),
+                    "main",
+                ],
+            );
+            std::fs::write(admin_dir(&path).join("roko-run"), "run-old-1\n")
+                .expect("record the run");
+            (path, format!("roko/attempt/{name}"))
+        };
+        let (clean, clean_branch) = set_aside(1);
+        let (committed, committed_branch) = set_aside(2);
+        let (dirty, _) = set_aside(3);
+        let (young, _) = set_aside(4);
+        std::fs::write(committed.join("work.txt"), "work\n").expect("work");
+        git_in(&committed, &["add", "work.txt"]);
+        git_in(
+            &committed,
+            &["commit", "--quiet", "-m", "work no other branch has"],
+        );
+        std::fs::write(dirty.join("unsaved.txt"), "unsaved\n").expect("unsaved");
+        // Untouched for two days, past the default day.
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+        for path in [&clean, &committed, &dirty] {
+            let admin = admin_dir(path);
+            for touched in [
+                path.clone(),
+                admin.clone(),
+                admin.join("index"),
+                admin.join("HEAD"),
+            ] {
+                std::fs::File::open(&touched)
+                    .and_then(|file| file.set_modified(old))
+                    .unwrap_or_else(|error| panic!("age {}: {error}", touched.display()));
+            }
+        }
+
+        let exit_code = run_graph_plan_in_run(worktree_run_params(repo), Some("run-new".into()))
+            .await
+            .expect("run the plan");
+
+        assert_eq!(exit_code, EXIT_SUCCESS);
+        let branch_exists = |branch: &str| {
+            std::process::Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ])
+                .status()
+                .expect("git rev-parse")
+                .success()
+        };
+        assert!(!clean.exists(), "the old clean checkout was removed");
+        assert!(
+            !branch_exists(&clean_branch),
+            "its branch held nothing of its own"
+        );
+        assert!(
+            !committed.exists(),
+            "the old checkout with a commit was removed"
+        );
+        assert!(
+            branch_exists(&committed_branch),
+            "its branch holds work no other branch has"
+        );
+        assert!(
+            dirty.join("unsaved.txt").exists(),
+            "a checkout with changes stays"
+        );
+        assert!(young.exists(), "a checkout set aside lately stays");
     }
 
     /// bug-b7d9ad: what roko writes in the person's checkout during a run,

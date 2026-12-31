@@ -4,10 +4,8 @@ use chrono::Utc;
 use roko_core::{PredictionCalibrationSource, PredictionCalibrationSummary};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io;
-use std::path::Path;
 
-use crate::routing_log::{RoutingDecisionLog, RoutingDecisionLogStore};
+use crate::routing_log::RoutingDecisionLog;
 
 /// A single bin in a reliability diagram.
 ///
@@ -178,17 +176,6 @@ impl CalibrationTracker {
         if let Some(prediction) = PredictionRecord::from_routing_log(record) {
             self.record_prediction(&prediction);
         }
-    }
-
-    /// Load calibration state by replaying a routing decision log.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error only when the routing log itself cannot be read.
-    pub async fn load_from_routing_log(path: impl AsRef<Path>) -> Result<Self, io::Error> {
-        let store = RoutingDecisionLogStore::at(path.as_ref()).without_fsync();
-        let records = store.read_all().await?;
-        Ok(Self::from_routing_logs(&records))
     }
 
     /// Build calibration state by replaying routing decision records.
@@ -546,18 +533,6 @@ impl ResidualCorrector {
             width_adjust_rate: 0.05,
             coverage_tolerance: 0.05,
         }
-    }
-
-    /// Create with custom target coverage.
-    pub fn with_target_coverage(mut self, target: f64) -> Self {
-        self.target_coverage = target.clamp(0.5, 0.99);
-        self
-    }
-
-    /// Create with custom buffer capacity.
-    pub fn with_buffer_capacity(mut self, capacity: usize) -> Self {
-        self.buffer_capacity = capacity.max(10);
-        self
     }
 
     /// Record a residual observation for the given key.

@@ -1,8 +1,8 @@
 //! `roko config secrets` keeps a provider key in the user's `~/.roko/.env`,
 //! the file every roko command loads before it reads any config, and with
-//! `--project` a workspace's namespaced secret in `.roko/secrets.toml`. The
-//! older `config set-secret` and `config check-secrets` still run, and name
-//! the command that replaces them (find-026cb8).
+//! `--project` a workspace's namespaced secret in `.roko/secrets.toml`
+//! (find-026cb8). `config secrets check` checks the config's `${VAR}`
+//! references.
 
 mod common;
 
@@ -130,37 +130,7 @@ fn a_dotted_name_without_project_is_refused_and_writes_nothing() {
 }
 
 #[test]
-fn set_secret_still_sets_a_provider_key_and_names_the_command_that_replaces_it() {
-    let home = tempfile::tempdir().expect("home");
-    let workdir = tempfile::tempdir().expect("workdir");
-
-    let set = roko(home.path(), workdir.path())
-        .args([
-            "config",
-            "set-secret",
-            "OPENAI_API_KEY",
-            "sk-proj-roko-alias-test",
-        ])
-        .assert()
-        .success();
-    let notice = text(&set.get_output().stderr);
-    assert!(
-        notice.contains("roko config secrets set"),
-        "the alias names its replacement: {notice}"
-    );
-
-    let vars = env_vars(&home.path().join(".roko").join(".env"));
-    assert!(
-        vars.contains(&(
-            "OPENAI_API_KEY".to_string(),
-            "sk-proj-roko-alias-test".to_string()
-        )),
-        "{vars:?}"
-    );
-}
-
-#[test]
-fn check_secrets_still_checks_and_names_the_command_that_replaces_it() {
+fn secrets_check_reports_which_config_references_are_set() {
     let home = tempfile::tempdir().expect("home");
     let workdir = tempfile::tempdir().expect("workdir");
     std::fs::write(
@@ -170,24 +140,13 @@ fn check_secrets_still_checks_and_names_the_command_that_replaces_it() {
     .expect("roko.toml");
 
     let checked = roko(home.path(), workdir.path())
-        .args(["config", "check-secrets"])
+        .args(["config", "secrets", "check"])
         .env("ROKO_SECRETS_TEST_TOKEN", "present")
         .assert()
         .success();
-    let notice = text(&checked.get_output().stderr);
-    assert!(
-        notice.contains("roko config secrets check"),
-        "the alias names its replacement: {notice}"
-    );
     let report = text(&checked.get_output().stdout);
     assert!(
         report.contains("ROKO_SECRETS_TEST_TOKEN: present"),
         "{report}"
     );
-
-    roko(home.path(), workdir.path())
-        .args(["config", "secrets", "check"])
-        .env("ROKO_SECRETS_TEST_TOKEN", "present")
-        .assert()
-        .success();
 }

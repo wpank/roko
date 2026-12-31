@@ -324,12 +324,6 @@ pub fn shared_http_client() -> Arc<ReqwestPoster> {
     Arc::new(ReqwestPoster::new())
 }
 
-/// Create a shared HTTP poster from an existing `reqwest::Client`.
-#[must_use]
-pub fn shared_http_client_from(client: reqwest::Client) -> Arc<ReqwestPoster> {
-    Arc::new(ReqwestPoster::with_client(client))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

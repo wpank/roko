@@ -16,6 +16,10 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use roko_core::DashboardEvent;
+use roko_core::dashboard_snapshot::{
+    TASK_OUTCOME_ACCEPTED_WITH_FAILURES, TASK_OUTCOME_UNVERIFIED, TaskOutcomeClass,
+    classify_task_outcome, tasks_reading,
+};
 
 use crate::term_style::{self, Glyph, Role, Style};
 
@@ -166,8 +170,10 @@ impl RunHeader {
     }
 }
 
-/// Where a task stands, in the design system's words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a task stands, in the design system's words; `roko plan status
+/// --json` gives each task's in snake case (`not_checked`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskState {
     /// Not started.
     Waiting,
@@ -186,16 +192,32 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    fn from_outcome(outcome: &str) -> Self {
+    /// How a task that ended with `outcome` (a `TaskCompleted`'s) stands:
+    /// passed only when its verdict passed, as every surface counts TASKS
+    /// ([`TaskOutcomeClass::passed`], bug-d7afee). A task that went through
+    /// on a failing check failed, as its plan's outcome counts it.
+    pub(crate) fn from_outcome(outcome: &str) -> Self {
+        if classify_task_outcome(outcome).passed() {
+            return Self::Passed;
+        }
         match outcome {
-            "passed"
-            | "passed_with_preexisting_failures"
-            | "accepted_with_failures"
-            | "already_satisfied" => Self::Passed,
-            "unverified" => Self::NotChecked,
-            "failed" => Self::Failed,
+            TASK_OUTCOME_UNVERIFIED => Self::NotChecked,
+            "failed" | TASK_OUTCOME_ACCEPTED_WITH_FAILURES => Self::Failed,
             "blocked" | "skipped" | "condition-skipped" => Self::Skipped,
             _ => Self::Stopped,
+        }
+    }
+
+    /// How a task that stands so ended, as TASKS counts it; `None` while it
+    /// waits or runs.
+    const fn ended(self) -> Option<TaskOutcomeClass> {
+        match self {
+            Self::Waiting | Self::Running => None,
+            Self::Passed => Some(TaskOutcomeClass::Passed),
+            Self::NotChecked => Some(TaskOutcomeClass::Unverified),
+            Self::Failed => Some(TaskOutcomeClass::Failed),
+            Self::Skipped => Some(TaskOutcomeClass::Skipped),
+            Self::Stopped => Some(TaskOutcomeClass::Cancelled),
         }
     }
 
@@ -266,10 +288,12 @@ impl TaskRow {
         Some(self.ended.unwrap_or(now).saturating_duration_since(started))
     }
 
-    /// What it has spent, every try together.
+    /// What it has spent, every try together. The sum starts at +0.0: a float
+    /// sum of nothing is -0.0 (so is a recorded task's with no tries), which
+    /// `roko plan status --json` would print for a task that spent nothing.
     #[must_use]
     pub fn spent(&self) -> f64 {
-        self.spend.values().sum()
+        self.spend.values().fold(0.0, |sum, usd| sum + usd)
     }
 
     /// `1 try`, `2 tries`.
@@ -714,15 +738,14 @@ impl RunModel {
         }
     }
 
-    /// The tasks that passed, and how many there are.
+    /// TASKS: the tasks that passed, and how many there are, by the rule
+    /// every surface shares ([`tasks_reading`], bug-d7afee).
     #[must_use]
     pub fn progress(&self) -> (usize, usize) {
-        let done = self
-            .tasks
-            .iter()
-            .filter(|task| task.state == TaskState::Passed)
-            .count();
-        (done, self.tasks.len())
+        tasks_reading(
+            self.tasks.iter().filter_map(|task| task.state.ended()),
+            self.tasks.len(),
+        )
     }
 
     /// What the run has spent so far.

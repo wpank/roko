@@ -156,12 +156,6 @@ impl CapabilitySet {
     pub fn iter(&self) -> impl Iterator<Item = &Capability> {
         Capability::ALL.iter().filter(|cap| self.has(**cap))
     }
-
-    /// Return the intersection of `self` and `other` (most-restrictive wins).
-    #[must_use]
-    pub fn intersect(&self, other: &CapabilitySet) -> CapabilitySet {
-        *self & *other
-    }
 }
 
 impl BitAnd for CapabilitySet {

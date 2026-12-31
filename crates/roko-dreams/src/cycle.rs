@@ -1,21 +1,25 @@
 //! Offline dream-cycle orchestration.
 //!
 //! The dream cycle batches completed episodes, clusters them by plan/task
-//! shape, asks its review model to distill each cluster, promotes the most
-//! reliable success clusters into playbooks, and writes a JSON report for
-//! later inspection.
+//! shape, asks its review model to distill each cluster, drafts a playbook
+//! for each reliable success cluster, and writes a JSON report for later
+//! inspection.
 //!
 //! Only what the review model distilled reaches the knowledge store, at the
 //! Transient tier every newly distilled entry starts at (`docs/v3/09-MEMORY.md`,
 //! the four tiers) and at the dream channel's discounted confidence
 //! ([`SourceChannel::DreamConsolidation`]). Everything else a cycle derives is
 //! a template filled with its episodes' ids, models and check output: the
-//! review insights, regressions, mistakes and cross-domain strategies, and
-//! the hypnagogia, imagination and threat hypotheses. Written as knowledge,
-//! such entries outranked real lessons in prompts and held no lesson
-//! themselves (bug-7e0556). The regressions and strategies stay in the
-//! report, and the hypotheses in the staging buffer, which promotes nothing
-//! into the store ([`crate::staging`]).
+//! review insights, regressions, mistakes and cross-domain strategies, the
+//! playbooks, and the hypnagogia, imagination and threat hypotheses. Written
+//! as knowledge, such entries outranked real lessons in prompts and held no
+//! lesson themselves (bug-7e0556). The regressions, strategies and playbooks
+//! stay in the report, and the hypotheses in the staging buffer, which
+//! promotes nothing into the store ([`crate::staging`]). A cycle has no
+//! playbook store to write: the prompt's playbook reader loads
+//! `.roko/learn/playbooks/`, and a playbook there records no provenance, so
+//! the reader could not hold a dream's back as it does a dream's knowledge
+//! (bug-d97983).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -36,7 +40,7 @@ use roko_learn::{
     episode_logger::{Episode, EpisodeGateVerdict, EpisodeLogger, Usage, learnable_episodes},
     hindsight::DEFAULT_ADJUSTMENTS_FILE,
     pattern_discovery::{CrossEpisodeConsolidationReport, CrossEpisodeConsolidator},
-    playbook::{Playbook, PlaybookStep, PlaybookStore},
+    playbook::{Playbook, PlaybookStep},
 };
 use roko_neuro::{
     KnowledgeEntry, KnowledgeKind, KnowledgeStore, KnowledgeTier, SourceChannel,
@@ -108,7 +112,11 @@ pub struct DreamCycleReport {
     pub routing_recommendations: usize,
     /// Number of knowledge entries written to the durable store.
     pub knowledge_entries_written: usize,
-    /// Number of playbooks written to the durable store.
+    /// Playbooks written to the playbook store: none, since a cycle's
+    /// playbook is a template and stays in its cluster's report
+    /// ([`DreamClusterReport::playbook`], bug-d97983). The field stays, always
+    /// 0, because an older binary's `DreamCycleReport` cannot read a report
+    /// on disk without it.
     pub playbooks_created: usize,
     /// Failure-oriented entries derived during the pass, for a person to
     /// read here: they are templates of the failures' check output, and the
@@ -372,7 +380,9 @@ pub struct DreamClusterReport {
     pub episode_ids: Vec<String>,
     /// Entries distilled from the cluster context.
     pub knowledge_entries: Vec<KnowledgeEntry>,
-    /// Playbook synthesized from repeated successful episodes.
+    /// The playbook drafted from repeated successful episodes: a template of
+    /// the cluster's plan, task type, model and gates, for a person to read.
+    /// No store gets it (bug-d97983).
     pub playbook: Option<Playbook>,
     /// Failure-oriented knowledge distilled from repeated failures.
     pub regression_entries: Vec<KnowledgeEntry>,
@@ -386,12 +396,11 @@ pub struct DreamClusterReport {
 ///
 /// The cycle reads episode history, clusters it by plan/task/outcome/model,
 /// distills each cluster with a haiku-tier agent pass, persists the resulting
-/// knowledge, writes playbooks for repeated successful approaches, and emits
-/// a JSON report.
+/// knowledge, drafts playbooks for repeated successful approaches, and emits
+/// a JSON report that holds them.
 pub struct DreamCycle {
     episode_store: Arc<EpisodeLogger>,
     knowledge_store: Arc<KnowledgeStore>,
-    playbook_store: Arc<PlaybookStore>,
     dispatcher: Arc<dyn AgentDispatcher>,
     last_dream_at: Option<DateTime<Utc>>,
     threat_simulation: bool,
@@ -409,7 +418,6 @@ impl std::fmt::Debug for DreamCycle {
         f.debug_struct("DreamCycle")
             .field("episode_store", &self.episode_store.path())
             .field("knowledge_store", &self.knowledge_store.path())
-            .field("playbook_store", &self.playbook_store.root())
             .field("dispatcher", &"<dispatcher>")
             .field("last_dream_at", &self.last_dream_at)
             .field("threat_simulation", &self.threat_simulation)
@@ -426,7 +434,6 @@ impl DreamCycle {
     pub fn new(
         episode_store: Arc<EpisodeLogger>,
         knowledge_store: Arc<KnowledgeStore>,
-        playbook_store: Arc<PlaybookStore>,
         dispatcher: Arc<dyn AgentDispatcher>,
     ) -> Self {
         // Derive staging buffer path from episode store location.
@@ -447,7 +454,6 @@ impl DreamCycle {
         Self {
             episode_store,
             knowledge_store,
-            playbook_store,
             dispatcher,
             last_dream_at: None,
             threat_simulation: true,
@@ -524,9 +530,9 @@ impl DreamCycle {
     /// # Errors
     ///
     /// Returns an error if the episode log cannot be read, if the replay
-    /// analysis or regression summaries fail, if the knowledge or playbook
-    /// stores reject an update, if the review dispatcher fails, or if the
-    /// final report cannot be written.
+    /// analysis or regression summaries fail, if the knowledge store rejects
+    /// an update, if the review dispatcher fails, or if the final report
+    /// cannot be written.
     pub async fn run_budgeted(
         &mut self,
         budget: &mut Option<DreamBudget>,
@@ -585,7 +591,6 @@ impl DreamCycle {
         let mut written_knowledge_ids = BTreeSet::new();
 
         let mut knowledge_entries_written = 0usize;
-        let mut playbooks_created = 0usize;
         let mut regressions_detected = Vec::new();
         let mut budget_exhausted = false;
         let mut processed_cluster_count = 0usize;
@@ -599,13 +604,11 @@ impl DreamCycle {
                 cluster,
                 &self.dispatcher,
                 &self.knowledge_store,
-                &self.playbook_store,
                 &mut written_knowledge_ids,
                 started_at,
             )
             .await?;
             knowledge_entries_written += outcome.knowledge_entries_written;
-            playbooks_created += usize::from(outcome.playbook_created);
             regressions_detected.extend(outcome.regression_entries.iter().cloned());
             cluster.knowledge_entries = outcome.knowledge_entries;
             cluster.playbook = outcome.playbook;
@@ -797,7 +800,7 @@ impl DreamCycle {
             cross_episode_report,
             routing_recommendations,
             knowledge_entries_written,
-            playbooks_created,
+            playbooks_created: 0,
             regressions_detected,
             strategy_hypotheses,
             performance_notes: {
@@ -1168,7 +1171,6 @@ fn performance_stall_notes(episodes: &[Episode]) -> Vec<String> {
 struct ClusterOutcome {
     knowledge_entries_written: usize,
     knowledge_entries: Vec<KnowledgeEntry>,
-    playbook_created: bool,
     playbook: Option<Playbook>,
     regression_entries: Vec<KnowledgeEntry>,
     agent_review: Option<String>,
@@ -1179,14 +1181,12 @@ async fn process_cluster(
     cluster: &DreamCluster,
     dispatcher: &Arc<dyn AgentDispatcher>,
     knowledge_store: &Arc<KnowledgeStore>,
-    playbook_store: &Arc<PlaybookStore>,
     written_knowledge_ids: &mut BTreeSet<String>,
     started_at: DateTime<Utc>,
 ) -> Result<ClusterOutcome> {
     let mut outcome = ClusterOutcome {
         knowledge_entries_written: 0,
         knowledge_entries: Vec::new(),
-        playbook_created: false,
         playbook: None,
         regression_entries: Vec::new(),
         agent_review: None,
@@ -1226,14 +1226,11 @@ async fn process_cluster(
         }
     }
 
+    // A template of the successes' plan, task type, model and gates: the
+    // report shows it, and the playbook store, which prompts read, gets none
+    // (bug-d97983).
     if cluster.success_count > 3 {
-        let playbook = build_playbook(cluster, started_at);
-        playbook_store
-            .save(&playbook)
-            .await
-            .context("save dream playbook")?;
-        outcome.playbook_created = true;
-        outcome.playbook = Some(playbook);
+        outcome.playbook = Some(build_playbook(cluster, started_at));
     }
 
     // A template of the failures' check output: the report shows it, and
@@ -1705,6 +1702,7 @@ impl DreamDistillationCandidate {
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -1890,6 +1888,7 @@ fn build_regression_entry(cluster: &DreamCluster, created_at: DateTime<Utc>) -> 
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,
@@ -2046,6 +2045,7 @@ fn generate_cross_domain_strategy_hypotheses(
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -2343,6 +2343,7 @@ fn review_insights_from_heuristics(
             confirmation_count: 0,
 
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
 
             deprecated: false,
             balance: 1.0,
@@ -2714,11 +2715,10 @@ mod tests {
         let adjustments = roko.join("learn").join(DEFAULT_ADJUSTMENTS_FILE);
         roko_learn::hindsight::append_new_adjustments(&adjustments, &[regression]).expect("append");
         let knowledge = Arc::new(KnowledgeStore::new(roko.join("knowledge.jsonl")));
-        let playbooks = Arc::new(PlaybookStore::new(roko.join("playbooks")));
         let dispatcher = Arc::new(MockDispatcher {
             response: String::new(),
         });
-        let cycle = DreamCycle::new(Arc::new(logger), knowledge, playbooks, dispatcher);
+        let cycle = DreamCycle::new(Arc::new(logger), knowledge, dispatcher);
 
         let replayed = cycle.replay_episodes().await.expect("replay episodes");
         let outcomes: Vec<(&str, Option<bool>)> = replayed
@@ -2737,10 +2737,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[{"kind":"insight","content":"clustered episodes prefer the same compile-first approach","confidence":0.8,"tags":["dream","cluster"],"source_episodes":["ep-1"]}]}<|/json|>"#.to_string(),
         });
@@ -2779,17 +2777,12 @@ mod tests {
             write_episode(&logger, &ep).await;
         }
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store.clone(),
-            playbook_store.clone(),
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store.clone(), dispatcher);
 
         let report = cycle.run().await.expect("run");
         assert_eq!(report.processed_episodes, 13);
         assert_eq!(report.clusters.len(), 3);
-        assert_eq!(report.playbooks_created, 2);
+        assert_eq!(report.playbooks_created, 0);
         assert!(!report.strategy_hypotheses.is_empty());
         assert!(
             report
@@ -2817,10 +2810,16 @@ mod tests {
         assert_eq!(counterfactual["focus_axis"].as_str(), Some("plan_id"));
         assert!(counterfactual["similarity"].as_f64().unwrap_or_default() > 0.0);
 
-        let saved_playbooks = playbook_store.list().await.expect("list playbooks");
-        assert_eq!(saved_playbooks.len(), 2);
+        // The two success clusters' playbooks are drafts in the report
+        // (bug-d97983).
+        let drafted: Vec<&Playbook> = report
+            .clusters
+            .iter()
+            .filter_map(|cluster| cluster.playbook.as_ref())
+            .collect();
+        assert_eq!(drafted.len(), 2);
         assert!(
-            saved_playbooks
+            drafted
                 .iter()
                 .any(|playbook| playbook.goal.contains("task type"))
         );
@@ -2861,7 +2860,6 @@ mod tests {
             let logger = EpisodeLogger::new(roko.join("episodes.jsonl"));
             let knowledge_path = roko.join("neuro").join("knowledge.jsonl");
             let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-            let playbook_store = Arc::new(PlaybookStore::new(roko.join("playbooks")));
             let dispatcher = Arc::new(MockDispatcher {
                 response: answer.to_string(),
             });
@@ -2887,12 +2885,7 @@ mod tests {
                 );
                 write_episode(&logger, &fail).await;
             }
-            let mut cycle = DreamCycle::new(
-                Arc::new(logger),
-                knowledge_store.clone(),
-                playbook_store,
-                dispatcher,
-            );
+            let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store.clone(), dispatcher);
 
             let report = cycle.run().await.expect("first dream");
             // A second dream over the same episodes replays the first one's
@@ -2916,6 +2909,58 @@ mod tests {
         }
     }
 
+    /// bug-d97983: a dream over four passes of one cluster, whose review
+    /// model answers "OK.", saves no playbook where the prompt's playbook
+    /// reader looks (`.roko/learn/playbooks/`). The cluster's playbook is a
+    /// template of its ids, model and gates, so it stays in the report.
+    #[tokio::test]
+    async fn a_dream_saves_no_templated_playbook() {
+        let tmp = TempDir::new().expect("tempdir");
+        let roko = tmp.path().join(".roko");
+        let logger = EpisodeLogger::new(roko.join("episodes.jsonl"));
+        let knowledge = Arc::new(KnowledgeStore::new(
+            roko.join("neuro").join("knowledge.jsonl"),
+        ));
+        let playbooks_dir = roko.join("learn").join("playbooks");
+        let dispatcher = Arc::new(MockDispatcher {
+            response: "OK.".to_string(),
+        });
+        for idx in 0..4 {
+            let pass = episode(
+                &format!("pass-{idx}"),
+                "plan-a",
+                "implementation",
+                "claude-haiku-4-5",
+                true,
+                None,
+            );
+            write_episode(&logger, &pass).await;
+        }
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge, dispatcher);
+
+        let report = cycle.run().await.expect("dream");
+
+        assert_eq!(report.playbooks_created, 0);
+        let saved = std::fs::read_dir(&playbooks_dir).map_or(0, Iterator::count);
+        assert_eq!(
+            saved,
+            0,
+            "the dream saved a playbook to {}",
+            playbooks_dir.display()
+        );
+        let drafted: Vec<&Playbook> = report
+            .clusters
+            .iter()
+            .filter_map(|cluster| cluster.playbook.as_ref())
+            .collect();
+        assert_eq!(drafted.len(), 1);
+        assert!(
+            drafted[0]
+                .goal
+                .contains("reuse the successful cluster pattern")
+        );
+    }
+
     #[tokio::test]
     async fn regression_signal_emitted_when_recent_success_rate_drops() {
         let tmp = TempDir::new().expect("tempdir");
@@ -2925,10 +2970,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -2961,12 +3004,7 @@ mod tests {
             write_episode(&logger, &ep).await;
         }
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store,
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store, dispatcher);
         cycle.set_last_dream_at(Some(historical + chrono::Duration::minutes(30)));
 
         let report = cycle.run().await.expect("run");
@@ -2995,7 +3033,6 @@ mod tests {
         let roko = tmp.path().join(".roko");
         let logger = EpisodeLogger::new(roko.join("episodes.jsonl"));
         let knowledge_store = Arc::new(KnowledgeStore::new(roko.join("neuro/knowledge.jsonl")));
-        let playbook_store = Arc::new(PlaybookStore::new(roko.join("playbooks")));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -3031,12 +3068,7 @@ mod tests {
             write_episode(&logger, &ep).await;
         }
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store,
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store, dispatcher);
         cycle.set_last_dream_at(Some(historical + chrono::Duration::minutes(30)));
         let report = cycle.run().await.expect("run");
 
@@ -3060,10 +3092,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -3100,12 +3130,7 @@ mod tests {
             write_episode(&logger, &ep).await;
         }
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store,
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store, dispatcher);
         cycle.set_last_dream_at(Some(historical + chrono::Duration::minutes(30)));
 
         let report = cycle.run().await.expect("run");
@@ -3134,10 +3159,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -3177,12 +3200,7 @@ mod tests {
         write_episode(&logger, &historical_episode).await;
         write_episode(&logger, &recent_episode).await;
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store,
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store, dispatcher);
         cycle.set_last_dream_at(Some(Utc::now() - chrono::Duration::minutes(30)));
 
         let report = cycle.run().await.expect("run");
@@ -3213,10 +3231,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -3242,12 +3258,7 @@ mod tests {
         );
         write_episode(&logger, &episode).await;
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store,
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store, dispatcher);
 
         let report = cycle.run().await.expect("run");
         assert!(report.cfactor_regression.is_none());
@@ -3270,10 +3281,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -3292,12 +3301,7 @@ mod tests {
             write_episode(&logger, &ep).await;
         }
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store,
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store, dispatcher);
 
         let report = cycle.run().await.expect("run");
         assert!(
@@ -3317,10 +3321,8 @@ mod tests {
             .join(".roko")
             .join("neuro")
             .join("knowledge.jsonl");
-        let playbooks_root = tmp.path().join(".roko").join("playbooks");
         let logger = EpisodeLogger::new(&episodes_path);
         let knowledge_store = Arc::new(KnowledgeStore::new(&knowledge_path));
-        let playbook_store = Arc::new(PlaybookStore::new(&playbooks_root));
         let dispatcher = Arc::new(MockDispatcher {
             response: r#"<|json|>{"entries":[]}<|/json|>"#.to_string(),
         });
@@ -3339,12 +3341,7 @@ mod tests {
             write_episode(&logger, &ep).await;
         }
 
-        let mut cycle = DreamCycle::new(
-            Arc::new(logger),
-            knowledge_store.clone(),
-            playbook_store,
-            dispatcher,
-        );
+        let mut cycle = DreamCycle::new(Arc::new(logger), knowledge_store.clone(), dispatcher);
         cycle.configure_threats(false, 0.0);
 
         let report = cycle.run().await.expect("run");
@@ -3426,11 +3423,10 @@ mod tests {
         let ep = episode("e1", "plan-a", "implement", "haiku", true, None);
         write_episode(&store, &ep).await;
         let knowledge = Arc::new(KnowledgeStore::for_workdir(tmp.path()));
-        let playbooks = Arc::new(PlaybookStore::new(tmp.path().join("playbooks")));
         let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(MockDispatcher {
             response: String::new(),
         });
-        let mut cycle = DreamCycle::new(store, knowledge, playbooks, dispatcher);
+        let mut cycle = DreamCycle::new(store, knowledge, dispatcher);
         let report = cycle.run().await.expect("dream cycle should succeed");
         // A single episode is below the clustering threshold, but the report
         // still carries the explicit hypnagogia result.
@@ -3445,11 +3441,10 @@ mod tests {
         let ep = episode("e1", "plan-a", "implement", "haiku", true, None);
         write_episode(&store, &ep).await;
         let knowledge = Arc::new(KnowledgeStore::for_workdir(tmp.path()));
-        let playbooks = Arc::new(PlaybookStore::new(tmp.path().join("playbooks")));
         let dispatcher: Arc<dyn AgentDispatcher> = Arc::new(MockDispatcher {
             response: String::new(),
         });
-        let mut cycle = DreamCycle::new(store, knowledge, playbooks, dispatcher);
+        let mut cycle = DreamCycle::new(store, knowledge, dispatcher);
         let report = cycle.run().await.expect("dream cycle should succeed");
         let stats = report
             .staging_buffer_stats

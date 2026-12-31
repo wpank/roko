@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-runtime/state-hub"]
 created = 2026-10-17
-updated = 2026-12-10
+updated = 2026-12-30
 last_verified = 2026-12-10
 last_verified_rev = "56202b327"
 source = "gap-7ebc4f"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = ["gap-7ebc4f"], supersedes = [
 
 [[verify]]
 command = "( test ! -e crates/roko-runtime/src/snapshot_checkpoint.rs || grep -q \"mod snapshot_checkpoint;\" crates/roko-runtime/src/lib.rs ) && cargo test -p roko-runtime --lib snapshot_checkpoint"
+superseded = "2026-12-30: 56202b327, the item's own closing commit, deleted snapshot_checkpoint.rs, so the filter matched no test from the day it closed"
+superseded_by = "56202b327"
 
 [closed]
 at = 2026-12-10

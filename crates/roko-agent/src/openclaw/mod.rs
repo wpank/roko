@@ -9,11 +9,11 @@
 //! - `openclaw mcp serve` -- MCP server (handled by roko's MCP plumbing).
 //! - Gateway WebSocket protocol on port 18789 (opaque; deferred to v2).
 //!
-//! This module implements the Tier 2 (infer) transport and the gateway
-//! service lifecycle. Tier 3 (ACP) is implemented in PR-7.
+//! This module implements the Tier 2 (infer) and Tier 3 (ACP) transports.
+//! roko starts no OpenClaw gateway: the ACP bridge talks to one the operator
+//! runs.
 
 pub mod config;
-pub mod gateway_service;
 pub mod infer_agent;
 pub mod infer_envelope;
 pub mod probe;
@@ -21,8 +21,7 @@ pub mod probe;
 // PR-7: ACP adapter
 pub mod acp_agent;
 
-pub use config::{ConfigError, OpenClawConfig, OpenClawInferConfig, TransportHint};
-pub use gateway_service::OpenClawGatewayService;
+pub use config::{ConfigError, OpenClawInferConfig, TransportHint};
 pub use infer_agent::OpenClawInferAgent;
 pub use infer_envelope::{InferEnvelope, InferError, InferEventParser, InferOutput};
 

@@ -23,7 +23,7 @@ const plan = (extra: Partial<WirePlanSummary> = {}): WirePlanSummary => ({
 });
 
 const START: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: 'Say hello', tasks_total: 3 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'greeting', title: 'Say hello', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'greeting', tasks_total: 3 },
   { type: 'task_started', plan_id: 'greeting', task_id: 'T1', phase: 'implement' },
   { type: 'task_completed', plan_id: 'greeting', task_id: 'T1', outcome: 'passed' },

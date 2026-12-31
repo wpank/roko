@@ -76,20 +76,9 @@ pub(crate) fn record_persisted_provider_outcome(
 /// answer, and a retry waits on some of them.
 pub const HELPER_EFFORT: &str = "low";
 
-/// Build a [`ModelCaller`] configured for episode distillation.
-///
-/// Uses the workspace's configured default model so distillation works in
-/// environments that don't have Anthropic providers (e.g. Zhipu-only deploys).
-///
-/// This is `pub` (not `pub(crate)`) because the binary target and the library
-/// target are compiled as separate crates — `pub(crate)` would make the
-/// function invisible to the binary.
-pub fn distillation_model_caller(workdir: &Path) -> Arc<dyn ModelCaller> {
-    distillation_model_caller_on(workdir, None)
-}
-
-/// [`distillation_model_caller`] on `model` when given, else on the
-/// workspace's default model (bug-a0432b).
+/// A [`ModelCaller`] for episode distillation, on `model` when given, else on
+/// the workspace's default model, so distillation works where no Anthropic
+/// provider is configured (bug-a0432b).
 pub fn distillation_model_caller_on(workdir: &Path, model: Option<&str>) -> Arc<dyn ModelCaller> {
     let mut config = roko_core::config::loader::load_config_unified(workdir).unwrap_or_default();
     let model = model.map_or_else(|| config.agent.default_model.clone(), str::to_string);
@@ -156,6 +145,7 @@ mod tests {
                 },
                 stop_reason: Some("end_turn".to_string()),
                 request_id: None,
+                priced_as: None,
             })
         }
     }

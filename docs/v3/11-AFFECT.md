@@ -156,28 +156,10 @@ The sign of each PAD dimension defines one of eight named octant states:
 | -P-A+D | - | - | + | **Bored** | Idle | Proactive maintenance, dreams |
 | -P-A-D | - | - | - | **Depressed** | Repeated failures, no agency | Trigger re-plan, escalate model |
 
-The zero vector defaults to Relaxed. Octant classification is implemented via
-`AffectOctant::from_pad()`:
-
-```rust
-pub const fn from_pad(pleasure: f64, arousal: f64, dominance: f64) -> Self {
-    if pleasure == 0.0 && arousal == 0.0 && dominance == 0.0 {
-        return Self::Relaxed;
-    }
-    match (!pleasure.is_sign_negative(),
-           !arousal.is_sign_negative(),
-           !dominance.is_sign_negative()) {
-        (true, true, true)   => Self::Excited,
-        (true, true, false)  => Self::Surprised,
-        (true, false, true)  => Self::Confident,
-        (true, false, false) => Self::Relaxed,
-        (false, true, true)  => Self::Angry,
-        (false, true, false) => Self::Anxious,
-        (false, false, true) => Self::Bored,
-        (false, false, false)=> Self::Depressed,
-    }
-}
-```
+The zero vector defaults to Relaxed. The code names no octant: the daimon's
+`AffectOctant` classifier and the octant-to-strategy table (`BehavioralStrategy`,
+`strategy_from_pad`), which nothing called, were deleted (find-29396b). Behavior
+follows the six behavioral states (section 5) instead.
 
 ### 2.4 Relation to Plutchik's Emotion Wheel
 
@@ -836,18 +818,10 @@ may be reduced to 0.6 after dreaming.
 
 ### 6.7 Somatic Events
 
-When a marker fires strongly (|valence| > 0.3, intensity > 0.5):
-
-```rust
-pub struct SomaticMarkerFiredEvent {
-    pub situation: String,
-    pub valence: f64,
-    pub source_episodes: Vec<ContentHash>,
-    pub strategy_param: String,
-}
-```
-
-Consumed by TUI, episode logger, and emotional provenance tracker.
+A somatic signal is strong enough to report when |valence| > 0.3 and
+intensity > 0.5 (`SomaticSignal::should_emit_event`). Nothing emits such an
+event: the `SomaticMarkerFiredEvent` type, which nothing built, was deleted
+(find-29396b).
 
 ---
 
@@ -1227,62 +1201,21 @@ or negative) increases emotionally-relevant context weight.
 
 ## 11. Coding Agent Integration
 
-The Daimon provides three coding-specific capabilities.
+`DaimonState` keeps three coding-specific records, persisted with the rest of
+the state:
 
-### 11.1 Per-Crate Confidence
+| Field | Type | Holds |
+|---|---|---|
+| `crate_trackers` | `CrateConfidence` per crate | Confidence, pass and failure streaks, fatigue |
+| `error_patterns` | `ErrorPatternTracker` | Per error category, how often it was seen and resolved |
+| `fatigue_detector` | `FatigueDetector` | Per task, its current failure streak (`FatigueState`) |
 
-```rust
-pub struct CrateConfidence {
-    pub seen: u32,
-    pub resolved: u32,
-    pub confidence: f64,
-}
-```
+Nothing records into these records or reads them. The methods that did (per-crate
+success and failure and the crate-fatigue suggestion, error-familiarity scaling
+of a gate failure's PAD delta, the task fatigue check and the fatigue-response
+table) had no caller and were deleted (find-29396b).
 
-Per-crate confidence modulates tier routing (low < 0.40 promotes model, high >
-0.80 demotes) and provides the Confidence dimension in the 8D strategy space.
-
-### 11.2 Error Pattern Sensitivity
-
-```rust
-pub struct ErrorPatternTracker {
-    patterns: HashMap<String, (u32, u32)>,
-}
-
-impl ErrorPatternTracker {
-    pub fn familiarity(&self, error_category: &str) -> f64 {
-        // resolution_rate * experience, saturates at 10 encounters
-    }
-    pub fn scale_gate_failure(&self, category: &str, base_delta: (f64,f64,f64,f64))
-        -> (f64,f64,f64,f64) {
-        // Unfamiliar (0.0) -> 1.5x; Familiar (1.0) -> 0.5x
-        let scale = 1.5 - familiarity;
-        // ... scale all delta components
-    }
-}
-```
-
-### 11.3 Fatigue Detection
-
-Detected when: 3+ consecutive failures AND pleasure drop > 0.15 AND failures
-within 2 hours:
-
-```rust
-pub fn is_fatigued(&self, task_id: &str) -> bool {
-    many_failures && pleasure_drop && rapid_failures
-}
-```
-
-Response selected by behavioral state:
-
-| State | Fatigue Response |
-|---|---|
-| Struggling | Escalate (stronger model) |
-| Exploring | Re-plan (different strategy) |
-| Resting | Dream cycle (pattern recognition) |
-| Other | Deprioritize (work on something else) |
-
-### 11.4 SystemPromptBuilder Integration
+### 11.1 SystemPromptBuilder Integration
 
 The Daimon state is injected into agent system prompts:
 
@@ -1290,10 +1223,6 @@ The Daimon state is injected into agent system prompts:
 <daimon>
   behavioral_state: Struggling
   confidence: 0.35
-  crate_confidence:
-    roko-core: 0.85
-    roko-daimon: 0.35
-  fatigue: detected (3 consecutive failures)
   recommendation: escalate to stronger model
 </daimon>
 ```
@@ -1325,6 +1254,11 @@ feedback). Borrowed emotion decay: 6-hour half-life.
 | Peer sustained success | Dominance +0.05 |
 | Peer sustained failure | Pleasure -0.05 |
 | Peer dream insight | Arousal +0.05 |
+
+No code applies a peer's affect to a `DaimonState`: `apply_contagion` and its
+`ContagionEvent` and `ContagionTrigger` types, which nothing called, were deleted
+(find-29396b). `contagion()` computes the attenuated PAD of a set of peer states;
+only tests call it.
 
 ### 12.3 Anti-Cascade Design
 
@@ -1449,20 +1383,10 @@ transitions enforce goal capacity limits via `enforce_goal_limit()`.
 
 ### 13.5 Yerkes-Dodson Complexity Ceiling
 
-Arousal maps to maximum task complexity via an inverted-U curve (Yerkes &
-Dodson 1908):
-
-```rust
-pub fn yerkes_dodson_complexity_ceiling(arousal: f64) -> f64 {
-    let optimal = 0.35;
-    let width = 0.6;
-    let deviation = (arousal - optimal) / width;
-    (1.0 - 0.5 * deviation * deviation).clamp(0.25, 1.0)
-}
-```
-
-Peak performance at moderate arousal (~0.35). Ceiling maps to complexity bands:
->= 0.85 = "complex", >= 0.6 = "standard", >= 0.4 = "simple", below = "trivial".
+The design maps arousal to a maximum task complexity through an inverted-U
+curve (Yerkes & Dodson 1908), peaking at moderate arousal (~0.35). Dispatch
+never consulted it, and the daimon's `yerkes_dodson_complexity_ceiling` and
+`yerkes_dodson_max_complexity` were deleted (find-29396b).
 
 ---
 

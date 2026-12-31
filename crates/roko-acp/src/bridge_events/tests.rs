@@ -1484,6 +1484,7 @@ fn cost_budget_accumulates_exact_efficiency_event_cost() {
         None,
         true,
         Some(0.375),
+        AcpPricing::builtin(),
     );
 
     session.record_prompt_cost(event.cost_usd, true);
@@ -2095,16 +2096,251 @@ fn resolved_acp_dispatch_rejects_an_unconfigured_cascade_key() {
     assert!(retained.is_none());
 }
 
-#[test]
-fn calculate_cost_for_model_slug_handles_known_and_unknown_models() {
-    let known = calculate_cost_for_model_slug("claude-sonnet-4-6", 1_000, 500, 250)
-        .expect("known pricing should exist");
-    assert!(known > 0.0);
+/// A stand-in for Perplexity's API on a local port: it answers every chat
+/// completion with one short reply, as an event stream when the request asks
+/// for one, and keeps each request's body.
+async fn sonar_stand_in() -> (String, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use tokio::io::AsyncReadExt as _;
 
-    assert_eq!(
-        calculate_cost_for_model_slug("definitely-not-a-real-model", 1_000, 500, 250),
-        None
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the stand-in");
+    let base_url = format!("http://{}", listener.local_addr().expect("its address"));
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let body = loop {
+                let read = stream.read(&mut chunk).await.unwrap_or(0);
+                if read == 0 {
+                    break None;
+                }
+                buf.extend_from_slice(&chunk[..read]);
+                let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + length {
+                    break serde_json::from_slice::<serde_json::Value>(
+                        &buf[end + 4..end + 4 + length],
+                    )
+                    .ok();
+                }
+            };
+            let Some(body) = body else { continue };
+            let streaming = body["stream"] == true;
+            seen.lock().expect("the requests").push(body);
+            let answer = json!({
+                "id": "sonar-1",
+                "model": "sonar-pro",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "searched" },
+                    "delta": { "role": "assistant", "content": "searched" },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12 }
+            });
+            let response = if streaming {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {answer}\n\ndata: [DONE]\n\n"
+                )
+            } else {
+                let answer = answer.to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (base_url, requests)
+}
+
+/// gap-0bf6c2: the network is the researcher's alone (gap-1149ce), and a
+/// model that searches the web on its provider's side reaches it whatever
+/// ACP's tool loops hold its tools to. A strategist session on Perplexity's
+/// `sonar-pro` is refused before any request, on the tool loop's path and on
+/// the model call service's, and the editor hears why: the role, the
+/// provider and the model. A researcher session runs.
+#[tokio::test]
+async fn an_acp_session_off_the_network_never_runs_a_model_that_searches_the_web() {
+    use roko_core::config::schema::ProviderConfig;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (base_url, requests) = sonar_stand_in().await;
+    let mut config = RokoConfig::default();
+    config.providers.clear();
+    config.models.clear();
+    config.routing.fallback_models.clear();
+    config.agent.fallback_model = None;
+    config.agent.default_model = "sonar-pro".to_string();
+    config.providers.insert(
+        "perplexity".to_string(),
+        ProviderConfig {
+            kind: ProviderKind::PerplexityApi,
+            base_url: Some(base_url),
+            // `PATH` is always set, standing in for the provider's key.
+            api_key_env: Some("PATH".to_string()),
+            timeout_ms: Some(10_000),
+            ..ProviderConfig::default()
+        },
     );
+    config.models.insert(
+        "sonar-pro".to_string(),
+        ModelProfile {
+            provider: "perplexity".to_string(),
+            slug: "sonar-pro".to_string(),
+            supports_tools: true,
+            ..ModelProfile::default()
+        },
+    );
+    let prompt = |role: &'static str, tools_enabled: bool| {
+        let config = config.clone();
+        let workdir = tmp.path().to_path_buf();
+        async move {
+            let (event_sender, mut events) = mpsc::channel(64);
+            let result = run_openai_compat_cognitive_task(
+                "session-0bf6c2",
+                &[json!({ "role": "user", "content": "What changed in Rust this week?" })],
+                "sonar-pro",
+                &config,
+                Arc::new(ProviderHealthRegistry::new()),
+                Arc::new(ProviderRateLimiter::new(60)),
+                &workdir,
+                &[],
+                None,
+                "low",
+                tools_enabled,
+                ToolPermission::default(),
+                role,
+                None,
+                CancelToken::new(),
+                event_sender,
+            )
+            .await;
+            let mut failures = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let CognitiveEvent::Failure { message } = event {
+                    failures.push(message);
+                }
+            }
+            (result, failures)
+        }
+    };
+
+    for tools_enabled in [true, false] {
+        let (result, failures) = prompt("strategist", tools_enabled).await;
+        assert!(result.is_err(), "tools {tools_enabled}: the prompt ran");
+        let failure = failures.join("\n");
+        for named in ["strategist", "PerplexityApi", "sonar-pro", "network"] {
+            assert!(failure.contains(named), "tools {tools_enabled}: {failure}");
+        }
+        assert!(
+            requests.lock().expect("the requests").is_empty(),
+            "tools {tools_enabled}: a request reached the provider"
+        );
+    }
+
+    let (_, failures) = prompt("researcher", false).await;
+    assert!(
+        failures
+            .iter()
+            .all(|failure| !failure.contains("network ban")),
+        "{failures:?}"
+    );
+    let seen = requests.lock().expect("the requests");
+    assert!(
+        !seen.is_empty(),
+        "the researcher's prompt reaches the model"
+    );
+    assert_eq!(seen[0]["model"], "sonar-pro", "{}", seen[0]);
+}
+
+/// gap-b8291a: an ACP prompt on a model roko has no price for counts at
+/// the fallback rate, the price snapshot's priciest model's, as a plan
+/// run's call does: the session's spend binds on it, and its cost row names
+/// the model whose rates estimated it. A model with a rate is priced at it,
+/// its row naming none.
+#[tokio::test]
+async fn an_unpriced_acp_prompt_counts_at_the_fallback_rate() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = RokoConfig::default();
+    let pricing = AcpPricing::of(&config, tmp.path());
+    let fable = roko_core::pricing_snapshot::PriceSnapshot::builtin()
+        .expect("the built-in snapshot")
+        .fallback_row()
+        .cloned()
+        .expect("its priciest row");
+    let usage = UsageInfo {
+        total_tokens: 1_500,
+        input_tokens: 1_000,
+        output_tokens: 500,
+        thought_tokens: None,
+        cached_read_tokens: None,
+        cached_write_tokens: None,
+    };
+    let streamed = StreamResult {
+        prompt_result: SessionPromptResult {
+            stop_reason: StopReason::EndTurn,
+        },
+        assistant_text: "done".to_string(),
+        usage: Some(usage),
+    };
+
+    let mut session = test_session("mystery", "none");
+    session.cost_budget_usd = Some(1.0);
+    let resolved = resolve_model(&config, "definitely-not-a-real-model");
+    let price = prompt_price(&pricing, &resolved, Some(&streamed)).expect("a counted cost");
+    let estimate = (1_000.0 * fable.input + 500.0 * fable.output) / 1e6;
+    assert!((price.cost_usd - estimate).abs() < 1e-12, "{price:?}");
+    assert_eq!(price.priced_as.as_deref(), Some(fable.slug.as_str()));
+    let event = acp_efficiency_event(
+        &session.session_id,
+        &resolved,
+        Instant::now(),
+        Some(&streamed),
+        true,
+        None,
+        &pricing,
+    );
+    assert!(
+        (event.cost_usd - estimate).abs() < 1e-12,
+        "{}",
+        event.cost_usd
+    );
+    session.record_prompt_cost(event.cost_usd, true);
+    assert_eq!(session.unpriced_prompts, 0);
+    let left = session.budget_status().budget_remaining_usd.expect("a cap");
+    assert!((left - (1.0 - estimate)).abs() < 1e-9, "{left}");
+    append_acp_cost_row(
+        tmp.path(),
+        &session.session_id,
+        &event,
+        true,
+        price.priced_as,
+    )
+    .await;
+    let rows =
+        std::fs::read_to_string(tmp.path().join(".roko/learn/costs.jsonl")).expect("the cost row");
+    let row: serde_json::Value =
+        serde_json::from_str(rows.lines().next().expect("a row")).expect("a cost row");
+    assert_eq!(row["priced"], true, "{row}");
+    assert_eq!(row["priced_as"], fable.slug.as_str(), "{row}");
+
+    let known = resolve_model(&config, "claude-sonnet-4-6");
+    let price = prompt_price(&pricing, &known, Some(&streamed)).expect("a rate");
+    assert!(price.cost_usd > 0.0, "{price:?}");
+    assert_eq!(price.priced_as, None);
 }
 
 #[test]

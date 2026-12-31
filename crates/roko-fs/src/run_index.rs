@@ -51,21 +51,26 @@ pub fn validate_scoped_id(value: &str) -> Result<(), &'static str> {
 pub fn run_index_path(global_log: &Path, run_id: &str) -> Result<PathBuf, &'static str> {
     validate_scoped_id(run_id)?;
 
-    let stem = global_log
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .ok_or("global log has no UTF-8 file stem")?;
-    let parent = global_log.parent().ok_or("global log has no parent")?;
+    let directory = run_index_dir(global_log)?;
     let digest = Sha256::digest(run_id.as_bytes());
     let mut encoded = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut encoded, "{byte:02x}");
     }
 
-    Ok(parent
-        .join(format!("{stem}-by-run"))
-        .join(format!("{encoded}.jsonl")))
+    Ok(directory.join(format!("{encoded}.jsonl")))
+}
+
+/// The directory of the per-run indexes beside a global JSONL log:
+/// `.roko/events-by-run/` for `.roko/events.jsonl`.
+pub fn run_index_dir(global_log: &Path) -> Result<PathBuf, &'static str> {
+    let stem = global_log
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or("global log has no UTF-8 file stem")?;
+    let parent = global_log.parent().ok_or("global log has no parent")?;
+    Ok(parent.join(format!("{stem}-by-run")))
 }
 
 /// Open a derived run index for append without following a replaced directory

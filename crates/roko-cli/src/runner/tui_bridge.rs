@@ -11,8 +11,6 @@ use roko_core::dashboard_snapshot::{DashboardEvent, DiagnosisSummary};
 /// migration while ensuring the TUI never has to scrape provider output text.
 pub const STREAM_RECORD_PREFIX: &str = "\u{001e}roko.stream.v1 ";
 
-use super::types::RunnerEvent;
-
 /// Publishes runner events to the TUI / dashboard via `StateHub`.
 #[derive(Clone)]
 pub struct TuiBridge {
@@ -461,42 +459,6 @@ impl TuiBridge {
         });
     }
 
-    /// Publish a typed runner lifecycle event into the dashboard event log.
-    pub fn runner_event(&self, event: &RunnerEvent) {
-        if let RunnerEvent::RunCompleted {
-            run_id,
-            outcome,
-            duration_ms,
-            cleanup_degraded,
-            surviving_agent_ids,
-            surviving_agent_pids,
-            ..
-        } = event
-        {
-            let outcome = match outcome {
-                super::types::RunOutcome::Succeeded => "succeeded",
-                super::types::RunOutcome::Failed => "failed",
-                super::types::RunOutcome::Cancelled => "cancelled",
-            };
-            self.sender.publish(DashboardEvent::RunCompleted {
-                run_id: Some(run_id.clone()),
-                outcome: outcome.to_string(),
-                duration_ms: *duration_ms,
-                cleanup_degraded: *cleanup_degraded,
-                surviving_agent_ids: surviving_agent_ids.clone(),
-                surviving_agent_pids: surviving_agent_pids.clone(),
-                reason: None,
-            });
-        }
-        self.sender.publish(DashboardEvent::EventLogEntry {
-            timestamp_ms: event.timestamp_ms(),
-            event_type: event.event_type().to_string(),
-            plan_id: event.plan_id().unwrap_or_default().to_string(),
-            task_id: event.task_id().unwrap_or_default().to_string(),
-            message: event.message(),
-        });
-    }
-
     /// Cascade router state updated after observation.
     pub fn cascade_router_updated(&self, snapshot_json: &str) {
         self.sender.publish(DashboardEvent::CascadeRouterUpdated {
@@ -509,21 +471,6 @@ impl TuiBridge {
         self.sender.publish(DashboardEvent::GateThresholdsUpdated {
             snapshot_json: snapshot_json.to_string(),
         });
-    }
-
-    /// Experiment winners refreshed.
-    pub fn experiment_winners_updated(&self, winners: Vec<roko_core::ExperimentWinnerSummary>) {
-        self.sender
-            .publish(DashboardEvent::ExperimentWinnersUpdated { winners });
-    }
-
-    /// C-factor trend buckets refreshed.
-    pub fn cfactor_trend_updated(
-        &self,
-        buckets: Vec<roko_core::dashboard_snapshot::CFactorBucket>,
-    ) {
-        self.sender
-            .publish(DashboardEvent::CFactorTrendUpdated { buckets });
     }
 
     /// Efficiency trend buckets refreshed.

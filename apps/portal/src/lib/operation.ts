@@ -2,9 +2,9 @@
  * operation.ts — wait for a plan-generation or plan-revision operation to settle.
  *
  * POST /api/plans/generate and POST /api/plans/{id}/revise both answer 202 with a
- * WireAccepted body. This module polls GET /api/operations/{id} until the server
- * reports a terminal status, using injected deps so callers keep full control over
- * timing and I/O.
+ * WireWriteAccepted body: the write's operation id and its plan's id. This module
+ * polls GET /api/operations/{id} until the server reports a terminal status, using
+ * injected deps so callers keep full control over timing and I/O.
  *
  * Rules:
  * - Never call Date.now() or setTimeout() directly — use the injected deps.
@@ -13,7 +13,7 @@
  *   answers 404 until the plan is written, and each 404 is a console error.
  */
 
-import type { WireAccepted, WireOperation, WirePlanDiff } from '@/api/contracts';
+import type { WireOperation, WirePlanDiff, WireWriteAccepted } from '@/api/contracts';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -66,21 +66,6 @@ export class WriteStopped extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Internals
-// ---------------------------------------------------------------------------
-
-/**
- * Extract the leading word of a status string, normalised to lower-case.
- *
- * Handles both plain strings ("completed") and Rust Debug output where enum
- * variants are rendered with their payload ("Completed { task_count: 5 }").
- * The first word before any space, `{`, or `(` is the discriminant.
- */
-function leadingWord(status: string): string {
-  return status.trim().split(/[\s{(]/)[0]!.toLowerCase();
-}
-
-// ---------------------------------------------------------------------------
 // waitForOperation
 // ---------------------------------------------------------------------------
 
@@ -94,8 +79,8 @@ function leadingWord(status: string): string {
  *     fallback when the field is absent).
  *   • A 'cancelled' operation, a plan write that was stopped, rejects with
  *     WriteStopped, which says what the write spent.
- *   • A 'completed' operation resolves `{slug}` from result.slug, else plan_id,
- *     with `diff` when the result carries a revision's plan diff.
+ *   • A 'completed' operation resolves `{slug}` from its result, with `diff`
+ *     when the result carries a revision's plan diff.
  *   • A running operation is left to finish; nothing else is requested.
  *
  * A null operation (404) means the server no longer knows it: finished
@@ -111,7 +96,7 @@ function leadingWord(status: string): string {
  *   • The promise rejects after timeoutMs (default 600 000 ms).
  */
 export async function waitForOperation(
-  accepted: WireAccepted,
+  accepted: WireWriteAccepted,
   deps: OperationDeps,
   opts: WaitForOperationOpts,
 ): Promise<{ slug: string; diff?: WirePlanDiff }> {
@@ -119,9 +104,8 @@ export async function waitForOperation(
 
   const startMs = deps.now();
 
-  // For 'new-plan', planId is the plan's slug; fall back to the operation id for
-  // older servers that only include `id` in WireAccepted (no `plan_id`).
-  const planId = accepted.plan_id ?? accepted.id;
+  // For 'new-plan', the plan's slug, which the start answer names before the plan is written.
+  const planId = accepted.plan_id;
 
   let consecutiveFetchErrors = 0;
   let lastFetchError: unknown;
@@ -170,21 +154,17 @@ export async function waitForOperation(
     // ── Known operation: wait for it to report the end ──────────────────────
     consecutiveNullOps = 0;
     onOperation?.(op);
-    const word = leadingWord(op.status);
 
-    if (word === 'cancelled') {
+    if (op.status === 'cancelled') {
       throw new WriteStopped(op.progress?.cost_usd ?? null);
     }
 
-    if (word === 'failed') {
+    if (op.status === 'failed') {
       throw new Error(op.error ?? `Operation ${accepted.id} failed`);
     }
 
-    if (word === 'completed') {
-      // result.slug is populated on current servers; fall back to planId
-      // for servers that don't include it.
-      const slug = op.result?.slug ?? planId;
-      const diff = op.result?.diff;
+    if (op.status === 'completed') {
+      const { slug, diff } = op.result;
       return diff ? { slug, diff } : { slug };
     }
   }

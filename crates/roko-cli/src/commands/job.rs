@@ -2,6 +2,7 @@
 //! roko serve job routes. One function per subcommand.
 
 use crate::*;
+use roko_cli::cli_output::CommandFailure;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum JobCmd {
@@ -117,6 +118,20 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
 /// Where the workspace's jobs live: `.roko/jobs/`.
 fn jobs_dir(workdir: &Path) -> PathBuf {
     roko_fs::RokoLayout::for_project(workdir).jobs_dir()
+}
+
+/// `error` as a job command reports it: a job the person named that is not
+/// there is the answer (exit 1, `not_found`, find-d93b6c); any other job
+/// error stays an error.
+fn job_error(error: roko_core::JobError) -> anyhow::Error {
+    match error {
+        roko_core::JobError::NotFound(id) => {
+            CommandFailure::not_found(format!("job '{id}' not found"))
+                .with_hint("run `roko job list` to see the jobs")
+                .into()
+        }
+        error => anyhow::anyhow!("{error}"),
+    }
 }
 
 /// The headers that authenticate a request to roko serve: the API key the
@@ -340,14 +355,8 @@ async fn job_show(cli: &Cli, id: &str) -> Result<i32> {
     let wd = resolve_workdir(cli);
     let store = roko_core::FileJobStore::new(jobs_dir(&wd));
 
-    let resolved_id = store
-        .resolve_by_prefix(id)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let job = store
-        .get(&resolved_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let resolved_id = store.resolve_by_prefix(id).await.map_err(job_error)?;
+    let job = store.get(&resolved_id).await.map_err(job_error)?;
 
     if let Some(diag) = roko_core::FileJobStore::migration_diagnostic(&job)
         && diag.disagreement
@@ -432,8 +441,8 @@ async fn job_execute_via_serve(cli: &Cli, id: &str, url: &str) -> Result<i32> {
 
 /// `roko job execute`: run the job here, through the same inline run as
 /// `roko run` (`run_once_inline`), under the job's execution lease: a job
-/// leased elsewhere is left alone, one cancelled while it runs ends
-/// cancelled, and its outcome completes or fails it.
+/// leased elsewhere is left alone (a refusal, exit 1), one cancelled while it
+/// runs ends cancelled, and its outcome completes or fails it.
 async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
     let mode = roko_core::JobExecutionMode::Local;
     let wd = resolve_workdir(cli);
@@ -443,19 +452,17 @@ async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
     let (job, receipt) = match svc.start(id, mode).await {
         Ok(pair) => pair,
         Err(roko_core::JobError::LeaseHeld { id: held_id }) => {
-            if cli.json {
-                let receipt = serde_json::json!({
-                    "job_id": held_id,
-                    "error": "lease_held",
-                    "message": "job already has an active execution lease",
-                });
-                println!("{}", serde_json::to_string_pretty(&receipt)?);
-            } else {
-                println!("Job '{id}' already has an active execution lease.");
-            }
-            return Ok(EXIT_SUCCESS);
+            return Err(CommandFailure::new(format!(
+                "job '{held_id}' already has an active execution lease"
+            ))
+            .with_hint(format!(
+                "another executor runs it; `roko job show {held_id}` follows its status"
+            ))
+            .with_code("lease_held")
+            .with_details(serde_json::json!({ "job_id": held_id }))
+            .into());
         }
-        Err(e) => bail!("{e}"),
+        Err(e) => return Err(job_error(e)),
     };
 
     if !cli.json {
@@ -518,15 +525,19 @@ async fn job_execute_locally(cli: &Cli, id: &str) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
+        // The run could not finish: the job is marked failed, and its
+        // receipt goes into the failure's details.
         Err(e) => {
             let fail_receipt = svc
                 .fail(&receipt.job_id, mode, &e.to_string())
                 .await
                 .map_err(|je| anyhow::anyhow!("{je}"))?;
-            if cli.json {
-                println!("{}", serde_json::to_string_pretty(&fail_receipt)?);
-            }
-            Err(e.context(format!("job '{}' failed", receipt.job_id)))
+            Err(
+                CommandFailure::system(format!("job '{}' failed: {e:#}", receipt.job_id))
+                    .with_code("job_failed")
+                    .with_details(serde_json::to_value(&fail_receipt)?)
+                    .into(),
+            )
         }
     }
 }
@@ -549,24 +560,14 @@ async fn job_cancel(cli: &Cli, id: &str) -> Result<i32> {
         Err(roko_core::JobError::ActiveCancellationDenied {
             id: held_id,
             status,
-        }) => {
-            if cli.json {
-                let receipt = serde_json::json!({
-                    "job_id": held_id,
-                    "error": "active_cancellation_requires_executor_ack",
-                    "status": status,
-                    "message": "job is active; cancellation requires executor acknowledgement (#371)",
-                });
-                println!("{}", serde_json::to_string_pretty(&receipt)?);
-            } else {
-                eprintln!(
-                    "Job '{held_id}' is {status} and cannot be cancelled while active \
-                     (active cancellation requires executor acknowledgement, see #371)."
-                );
-            }
-            Ok(EXIT_FAILURE)
-        }
-        Err(e) => Err(anyhow::anyhow!("{e}")),
+        }) => Err(CommandFailure::new(format!(
+            "job '{held_id}' is {status} and cannot be cancelled while active: active \
+             cancellation requires executor acknowledgement (#371)"
+        ))
+        .with_code("active_cancellation_requires_executor_ack")
+        .with_details(serde_json::json!({ "job_id": held_id, "status": status }))
+        .into()),
+        Err(e) => Err(job_error(e)),
     }
 }
 
@@ -579,7 +580,7 @@ async fn job_recover(cli: &Cli, id: &str) -> Result<i32> {
     let receipt = svc
         .recover(id, roko_core::JobExecutionMode::Local)
         .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(job_error)?;
 
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&receipt)?);

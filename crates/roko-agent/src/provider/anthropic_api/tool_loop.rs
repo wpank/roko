@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::agent::Agent;
 use crate::claude_agent::{AnthropicTool, DEFAULT_ANTHROPIC_VERSION, DEFAULT_BASE_URL};
@@ -331,14 +332,18 @@ struct AnthropicMessagesBackend {
     timeout_ms: u64,
     max_tokens: u32,
     extra_headers: Vec<(String, String)>,
+    /// The run's `max_concurrent` permits per provider: each call holds one
+    /// of its provider's from before it is sent until its answer, or until
+    /// the end of its stream. `None` leaves the calls uncapped.
     provider_semaphores: Option<Arc<ProviderSemaphores>>,
     /// The run's limiter of the provider's requests and tokens a minute:
     /// each call waits for one of its `rpm` and counts the tokens it
     /// reports, answered whole or streamed, toward its `tpm`. `None` leaves
     /// the provider unlimited.
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
-    /// Where a call that waits for a slot of the provider's requests a
-    /// minute says it is queued (gap-49a306).
+    /// Where a call that waits for one of the provider's `max_concurrent`
+    /// permits or a slot of its requests a minute says it is queued
+    /// (gap-954742, gap-49a306).
     live_output: Option<crate::live_output::LiveOutput>,
     outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     poster: Box<dyn HttpPoster>,
@@ -433,9 +438,10 @@ impl AnthropicMessagesBackend {
         self
     }
 
-    /// Say on `live_output`, as queued, while a call waits for a slot of its
-    /// provider's requests a minute, so the stall watchdog and the try's time
-    /// bound skip the wait (gap-49a306).
+    /// Say on `live_output`, as queued, while a call waits for one of its
+    /// provider's `max_concurrent` permits or a slot of its requests a
+    /// minute, so the stall watchdog and the try's time bound skip the wait
+    /// (gap-954742, gap-49a306).
     fn with_live_output(mut self, live_output: Option<crate::live_output::LiveOutput>) -> Self {
         self.live_output = live_output;
         self
@@ -634,6 +640,23 @@ impl AnthropicMessagesBackend {
         }
     }
 
+    /// One of the provider's `max_concurrent` permits, when the run caps its
+    /// calls at once ([`Self::with_provider_semaphores`]). A call that has to
+    /// wait for one says so on the live output as queued, on every look, as
+    /// the OpenAI-compatible backend's permit wait does (gap-110202), so the
+    /// stall watchdog and the try's time bound skip the wait (gap-954742).
+    async fn concurrency_permit(&self) -> Option<OwnedSemaphorePermit> {
+        let semaphores = self.provider_semaphores.as_ref()?;
+        crate::live_output::wait_said_queued(
+            self.live_output.as_ref(),
+            &self.provider_id,
+            "one of its provider's max_concurrent permits",
+            semaphores.acquire(&self.provider_id),
+        )
+        .await
+        .ok()
+    }
+
     /// Wait for one of the requests a minute the run's limiter allows the
     /// provider, said on the live output as queued while it waits, as the
     /// OpenAI-compatible backend's slot wait is (gap-49a306). A provider
@@ -696,14 +719,8 @@ impl LlmBackend for AnthropicMessagesBackend {
         tools: &RenderedTools,
         _session: &SessionState,
     ) -> Result<BackendResponse, LlmError> {
-        let _permit = match (&self.provider_id, &self.provider_semaphores) {
-            (provider_id, Some(provider_semaphores)) => {
-                provider_semaphores.acquire(provider_id).await.ok()
-            }
-            _ => None,
-        };
-
         let body_bytes = self.build_body(messages, tools)?;
+        let _permit = self.concurrency_permit().await;
         self.requests_a_minute_slot().await?;
 
         let raw = match self
@@ -752,14 +769,8 @@ impl LlmBackend for AnthropicMessagesBackend {
         _session: &SessionState,
         config: &TurnConfig,
     ) -> Result<futures::stream::BoxStream<'static, Result<StreamEvent, LlmError>>, LlmError> {
-        let _permit = match (&self.provider_id, &self.provider_semaphores) {
-            (provider_id, Some(provider_semaphores)) => {
-                provider_semaphores.acquire(provider_id).await.ok()
-            }
-            _ => None,
-        };
-
         let body_bytes = self.build_streaming_body(messages, tools)?;
+        let permit = self.concurrency_permit().await;
         self.requests_a_minute_slot().await?;
 
         let mut req = crate::provider::shared_http_client().post(self.endpoint());
@@ -823,6 +834,9 @@ impl LlmBackend for AnthropicMessagesBackend {
         tokio::spawn(async move {
             use super::stream::{AnthropicStreamState, SseLineDecoder, parse_sse_frames};
 
+            // The call is in flight until its stream ends, and holds its
+            // provider's permit until then (gap-954742).
+            let _permit = permit;
             // The last usage the stream reports is the call's: the input it
             // reported as the message started, and its output at the end.
             let mut usage = None;
@@ -3011,5 +3025,347 @@ data: {}\n\
             matches!(last, LiveAgentEvent::Queued { waiting: false }),
             "the wait ends on the live output: {last:?}"
         );
+    }
+
+    // ─── A provider's calls at once (gap-954742) ─────────────────────────
+
+    /// How long a test waits for something that must happen: it ends as
+    /// soon as the thing does.
+    const DEADLINE: Duration = Duration::from_secs(30);
+
+    /// The run's `max_concurrent` permits, with one for provider `id`.
+    fn one_call_at_a_time(id: &str) -> Arc<ProviderSemaphores> {
+        let configs = indexmap::IndexMap::from([(
+            id.to_string(),
+            ProviderConfig {
+                max_concurrent: Some(1),
+                ..ProviderConfig::default()
+            },
+        )]);
+        Arc::new(ProviderSemaphores::new(&configs))
+    }
+
+    /// An agent's backend on provider `id` at `base_url`, with the run's
+    /// `semaphores` and, when given, the agent's live output.
+    fn capped_backend(
+        id: &str,
+        base_url: Option<String>,
+        semaphores: &Arc<ProviderSemaphores>,
+        live_output: Option<crate::live_output::LiveOutput>,
+        poster: Box<dyn HttpPoster>,
+    ) -> Arc<dyn LlmBackend> {
+        let provider = ProviderConfig {
+            base_url,
+            ..ProviderConfig::default()
+        };
+        let model = ModelProfile {
+            provider: id.to_string(),
+            slug: "claude-sonnet-4-6".to_string(),
+            context_window: 200_000,
+            supports_tools: true,
+            ..ModelProfile::default()
+        };
+        let options = AgentOptions {
+            provider_semaphores: Some(Arc::clone(semaphores)),
+            live_output,
+            ..AgentOptions::default()
+        };
+        create_tool_loop_backend_with_api_key(
+            "test-key".to_string(),
+            &provider,
+            &model,
+            &options,
+            poster,
+        )
+        .expect("backend")
+    }
+
+    /// Holds each request until the test lets it go on `release`, saying on
+    /// `arrived` that it came; then answers it with `answer`.
+    struct HeldPoster {
+        arrived: tokio::sync::mpsc::UnboundedSender<()>,
+        release: Arc<tokio::sync::Notify>,
+        answer: String,
+    }
+
+    #[async_trait]
+    impl HttpPoster for HeldPoster {
+        async fn post_json(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &[u8],
+            _timeout_ms: u64,
+        ) -> Result<String, HttpPostError> {
+            let _ = self.arrived.send(());
+            self.release.notified().await;
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// gap-954742: an Anthropic API call that waits for one of its provider's
+    /// `max_concurrent` permits says so on the agent's live output as queued,
+    /// as an OpenAI-compatible call's wait is (gap-110202), so the attempt's
+    /// stall watchdog and its rung's time bound skip the wait. With one
+    /// permit and a first call in flight, a second call says it is queued
+    /// and waits unsent; once the first call has its answer, the second gets
+    /// the permit, its wait ends on the live output, and it goes out.
+    #[tokio::test]
+    async fn an_anthropic_api_call_waiting_for_its_permit_says_it_is_queued() {
+        use crate::live_output::{LiveAgentEvent, LiveOutput};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let id = "anthropic_one_call_at_a_time";
+        let semaphores = one_call_at_a_time(id);
+        let answer = json!({
+            "id": "msg_ok",
+            "model": "claude-sonnet-4-6",
+            "stop_reason": "end_turn",
+            "content": [{ "type": "text", "text": "ok" }],
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        })
+        .to_string();
+        let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let first = capped_backend(
+            id,
+            None,
+            &semaphores,
+            None,
+            Box::new(HeldPoster {
+                arrived,
+                release: Arc::clone(&release),
+                answer: answer.clone(),
+            }),
+        );
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (sink, mut said) = tokio::sync::mpsc::channel(64);
+        let second = capped_backend(
+            id,
+            None,
+            &semaphores,
+            Some(LiveOutput {
+                sink,
+                trusted: true,
+            }),
+            Box::new(RepeatPoster {
+                answer,
+                sent: Arc::clone(&sent),
+            }),
+        );
+        let send = |backend: Arc<dyn LlmBackend>| async move {
+            backend
+                .send_turn(
+                    &[json!({"role": "user", "content": "hi"})],
+                    &RenderedTools::JsonArray(json!([])),
+                    &SessionState::default(),
+                )
+                .await
+        };
+
+        let in_flight = tokio::spawn(send(first));
+        tokio::time::timeout(DEADLINE, arrivals.recv())
+            .await
+            .expect("the first call goes out")
+            .expect("the poster is open");
+        let waiting = tokio::spawn(send(second));
+        let first_said = tokio::time::timeout(DEADLINE, said.recv())
+            .await
+            .expect("the second call says it waits for the provider's one permit")
+            .expect("the live output is open");
+        assert!(
+            matches!(first_said, LiveAgentEvent::Queued { waiting: true }),
+            "{first_said:?}"
+        );
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            0,
+            "the second call waits unsent while the first is in flight"
+        );
+
+        release.notify_one();
+        in_flight
+            .await
+            .expect("the first call's task")
+            .expect("the first call is answered");
+        tokio::time::timeout(DEADLINE, waiting)
+            .await
+            .expect("the second call goes out once the first has its answer")
+            .expect("the second call's task")
+            .expect("the second call is answered");
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        let mut rest = Vec::new();
+        while let Ok(LiveAgentEvent::Queued { waiting }) = said.try_recv() {
+            rest.push(waiting);
+        }
+        assert_eq!(rest.last(), Some(&false), "the wait ends: {rest:?}");
+        assert!(
+            rest[..rest.len() - 1].iter().all(|waiting| *waiting),
+            "said queued on every look until the permit came: {rest:?}"
+        );
+    }
+
+    /// A stand-in for the Messages API that holds each of its two streamed
+    /// replies open: it sends a reply's start (its message and a first text)
+    /// at once, and its end when the test sends on `release`. It says on
+    /// `arrived` when each request has come.
+    fn serve_held_streams() -> (
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the stand-in");
+        let base_url = format!(
+            "http://{}",
+            listener.local_addr().expect("stand-in address")
+        );
+        let (arrived, arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let (release, releases) = std::sync::mpsc::channel::<()>();
+        let releases = Arc::new(Mutex::new(releases));
+        let chunk = |events: &[Value]| {
+            let text = sse_reply(events);
+            format!("{:x}\r\n{text}\r\n", text.len())
+        };
+        let start = chunk(&[
+            message_start("msg_held"),
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "held"}}),
+        ]);
+        let end = chunk(&[
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                "usage": {"output_tokens": 1}}),
+            json!({"type": "message_stop"}),
+        ]);
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let (arrived, releases) = (arrived.clone(), Arc::clone(&releases));
+                let (start, end) = (start.clone(), end.clone());
+                std::thread::spawn(move || {
+                    read_request_body(&mut stream);
+                    let _ = arrived.send(());
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{start}"
+                    );
+                    let _ = stream.flush();
+                    let _ = releases.lock().expect("releases lock").recv();
+                    let _ = write!(stream, "{end}0\r\n\r\n");
+                    let _ = stream.flush();
+                });
+            }
+        });
+        (base_url, arrivals, release)
+    }
+
+    /// gap-954742: a streamed Anthropic API call holds its provider's
+    /// `max_concurrent` permit until its stream ends, as an
+    /// OpenAI-compatible stream does, not only until the stream starts. With
+    /// one permit, the permit stays taken while the first stream is open; a
+    /// second streamed call waits for it, said as queued, and reaches the
+    /// provider only once the first stream has ended.
+    #[tokio::test]
+    async fn a_streamed_anthropic_api_call_holds_its_permit_until_its_stream_ends() {
+        use crate::live_output::{LiveAgentEvent, LiveOutput};
+        use futures::StreamExt as _;
+
+        let id = "anthropic_one_stream_at_a_time";
+        let semaphores = one_call_at_a_time(id);
+        let (base_url, mut arrivals, release) = serve_held_streams();
+        let first = capped_backend(
+            id,
+            Some(base_url.clone()),
+            &semaphores,
+            None,
+            Box::new(ReqwestPoster::new()),
+        );
+        let (sink, mut said) = tokio::sync::mpsc::channel(64);
+        let second = capped_backend(
+            id,
+            Some(base_url),
+            &semaphores,
+            Some(LiveOutput {
+                sink,
+                trusted: true,
+            }),
+            Box::new(ReqwestPoster::new()),
+        );
+        let stream_turn = |backend: Arc<dyn LlmBackend>| async move {
+            backend
+                .stream_turn(
+                    &[json!({"role": "user", "content": "hi"})],
+                    &RenderedTools::JsonArray(json!([])),
+                    &SessionState::default(),
+                    &TurnConfig::default(),
+                )
+                .await
+        };
+
+        let mut stream = stream_turn(first).await.expect("the first call streams");
+        loop {
+            let event = tokio::time::timeout(DEADLINE, stream.next())
+                .await
+                .expect("the first stream's text comes")
+                .expect("the first stream is open")
+                .expect("the first stream's events are good");
+            if matches!(event.kind, StreamEventKind::TextDelta(_)) {
+                break;
+            }
+        }
+        assert!(
+            semaphores.try_acquire(id).is_none(),
+            "the open stream holds the provider's one permit"
+        );
+
+        let waiting = tokio::spawn(async move {
+            let stream = stream_turn(second).await?;
+            Ok::<_, LlmError>(stream.collect::<Vec<_>>().await)
+        });
+        let queued = tokio::time::timeout(DEADLINE, said.recv())
+            .await
+            .expect("the second call says it waits for the provider's one permit")
+            .expect("the live output is open");
+        assert!(
+            matches!(queued, LiveAgentEvent::Queued { waiting: true }),
+            "{queued:?}"
+        );
+        tokio::time::timeout(DEADLINE, arrivals.recv())
+            .await
+            .expect("the first call reached the stand-in")
+            .expect("the stand-in is open");
+        assert!(
+            arrivals.try_recv().is_err(),
+            "the second call waits unsent while the first stream is open"
+        );
+
+        release.send(()).expect("end the first stream");
+        let rest = tokio::time::timeout(DEADLINE, stream.collect::<Vec<_>>())
+            .await
+            .expect("the first stream ends");
+        assert!(rest.iter().all(Result::is_ok), "{rest:?}");
+        tokio::time::timeout(DEADLINE, arrivals.recv())
+            .await
+            .expect("the second call goes out once the first stream has ended")
+            .expect("the stand-in is open");
+        release.send(()).expect("end the second stream");
+        let streamed = tokio::time::timeout(DEADLINE, waiting)
+            .await
+            .expect("the second stream ends")
+            .expect("the second call's task")
+            .expect("the second call streams");
+        assert!(streamed.iter().all(Result::is_ok), "{streamed:?}");
+        let _permit = tokio::time::timeout(DEADLINE, semaphores.acquire(id))
+            .await
+            .expect("the permit comes back as the second stream ends")
+            .expect("the semaphore is open");
     }
 }

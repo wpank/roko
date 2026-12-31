@@ -7,6 +7,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import type { WireDashboardEvent } from '@/api/contracts';
+import { queryKeys } from '@/api/queries';
+import { runFactsStamp } from '@/lib/planSet';
 import { initialRunState } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
 import { setStore, textOf } from '@/test/dom';
@@ -77,7 +79,8 @@ const orange = () => [...document.querySelectorAll('[data-region="status-line"] 
 
 describe('before a run', () => {
   it('sits unlit on the glass, draws the plan as steps, and makes run plan the one orange key', () => {
-    renderPlanPage(PLAN, TASKS, [], { startMs: T0 });
+    const facts = queryKeys.runFacts(PLAN.id, runFactsStamp(initialRunState(), PLAN.id));
+    renderPlanPage(PLAN, TASKS, [], { startMs: T0, seed: [[facts, { capUsd: 3, startedAtMs: null }]] });
     expect(textOf(plan().querySelector('.rk-pill'))).toBe('ready');
     expect(readingLabel('tasks')).toBe('tasks: 0 of 3 tasks done');
     // Each task's own check and the project's compile check.
@@ -165,8 +168,8 @@ describe('in a plan set', () => {
     {
       type: 'plan_set_loaded',
       plans: [
-        { plan_id: 'farewell', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
-        { plan_id: 'greeting', tasks_total: 3, wave: 1, depends_on: ['farewell'], conflicts_with: [] },
+        { plan_id: 'farewell', title: 'farewell', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+        { plan_id: 'greeting', title: PLAN.title, tasks_total: 3, wave: 1, depends_on: ['farewell'], conflicts_with: [] },
       ],
     },
     { type: 'plan_started', plan_id: 'farewell', tasks_total: 1 },

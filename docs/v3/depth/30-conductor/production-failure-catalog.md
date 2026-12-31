@@ -289,7 +289,7 @@ recovery.
 **Root Cause**: Long-lived branches needed rebasing onto advancing batch branch.
 Rebase failure was treated as permanent rather than recoverable.
 
-**Conductor Response**: Iteration loop watcher fires after `MAX_ITERATION_LOOP=3`
+**Conductor Response**: Iteration loop watcher fires after `MAX_IMPLEMENTER_ATTEMPTS=3`
 failed verify runs in a row, at warning; on a Graph run it advises. Circuit breaker
 opens at `MAX_PLAN_FAILURES=2`. Structural prevention: ephemeral branches that are
 never rebased.

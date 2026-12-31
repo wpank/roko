@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-acp"]
 created = 2026-11-19
-updated = 2026-12-09
+updated = 2026-12-30
 last_verified = 2026-12-09
 last_verified_rev = "7bc1434a7"
 source = "roko-recovery's TMPDIR probe of roko-acp's lib tests at c4f45d4eb (round v8, 2026-11-19)"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["bug-234204", "bug-6f70e8", "
 
 [[verify]]
 command = "d=$(mktemp -d) && TMPDIR=$d cargo test -p roko-acp --lib -- --exact bridge_events::tests::dispatch_failure_after_mark_settles_the_receipt_as_abandoned && [ -z \"$(ls -A \"$d\")\" ]"
+superseded = "2026-12-30: 4a1d48fd3 deleted dispatch_failure_after_mark_settles_the_receipt_as_abandoned, since ACP settles no prompt-experiment receipt any more, so the probe ran no test and passed; verify 2 points it at an_acp_prompt_leaves_the_experiment_store_unchanged, which runs handle_session_prompt in a temp workdir the same way"
+superseded_by = "4a1d48fd3"
+
+[[verify]]
+command = "d=$(mktemp -d) && TMPDIR=$d cargo test -p roko-acp --lib -- --exact bridge_events::tests::an_acp_prompt_leaves_the_experiment_store_unchanged && [ -z \"$(ls -A \"$d\")\" ]"
 
 [closed]
 at = 2026-12-09

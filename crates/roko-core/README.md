@@ -69,8 +69,9 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
 - roko-core depends on no roko crate but roko-primitives. Crates above it re-export its helpers; they never move a
   helper roko-core needs up into their own crate.
 - `DashboardEvent` and `DashboardSnapshot` are a wire contract: the portal types them by hand and folds the events in
-  TypeScript, to the same SPENT as `DashboardSnapshot::run_spent_usd`. `tests/portal_wire.rs` keeps the golden files
-  in `apps/portal/src/test/wire/`.
+  TypeScript, to the state `DashboardSnapshot::apply_with_ts` folds and the SPENT `DashboardSnapshot::run_spent_usd`
+  counts, so a change to the hub's fold or to `classify_task_outcome` usually needs the portal's too.
+  `tests/portal_wire.rs` keeps the golden files in `apps/portal/src/test/wire/`.
 - An old `roko.toml` keeps loading: schema migrations run on the parsed value, and a removed key is dropped with a
   warning.
 - Enums marked `#[non_exhaustive]` can grow without breaking downstream code.
@@ -102,9 +103,11 @@ cargo bench -p roko-core
 ```
 
 - `tests/portal_wire.rs`: scripts one Graph run and compares its events and folded snapshot with the portal's golden
-  files, and scripts a run that stops and resumes, with the hub's SPENT after each of its events, which the portal
-  must read the same. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the
-  portal's `apps/portal/src/test/wire.test.ts`.
+  files; scripts a run that stops and resumes, with the hub's SPENT after each of its events, which the portal must
+  read the same; scripts two runs that end other than by passing, with what a reload reads of the hub's snapshot
+  after each of their events, which the portal's live fold must equal; and writes the hub's class and counts for each
+  task outcome. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the portal's
+  `apps/portal/src/test/wire.test.ts`.
 - `tests/config_loader_integration.rs`: discovery, the global merge, environment overrides and validation.
 - `tests/layout_ratchet.rs`: counts the `.roko` paths each crate's production code builds by hand
   (`.join(".roko")`) and fails when a crate has more than its entry in the table allows. The table is empty: every

@@ -1,8 +1,8 @@
 //! HTTP server for the roko API.
 //!
-//! The [`ServerBuilder`] type is the main entrypoint for embedding the HTTP
-//! server. [`run_server`] remains as a convenience wrapper for the current
-//! CLI flow.
+//! The [`ServerBuilder`] type is the entry point for embedding the HTTP
+//! server: [`ServerBuilder::start_background`] binds it and returns the live
+//! [`AppState`](state::AppState) with the server's task.
 // Per-item #[allow] is preferred over blanket suppression.
 // These lints are suppressed crate-wide because they are pervasive and stylistic
 // across ~100 route modules and ~40K lines of HTTP handler code.
@@ -53,13 +53,14 @@ pub mod group_runtime;
 pub mod interrupted_runs;
 pub mod job_runner;
 pub mod jwks;
+#[cfg(test)]
+mod log_capture;
 pub mod openapi;
 mod operations;
 pub mod parity;
 pub mod plan_types;
 pub mod rbac;
 pub mod relay;
-pub mod retention;
 pub mod routes;
 pub mod run_end;
 pub mod run_table;
@@ -77,6 +78,11 @@ mod subscription_relay;
 mod telemetry_observer;
 pub mod templates;
 pub mod terminal;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 pub mod trigger_runtime;
 mod trigger_tls;
 pub mod truth_map;
@@ -392,14 +398,6 @@ impl ServerBuilder {
         }
     }
 
-    /// Enable API-key authentication with the provided key.
-    #[must_use]
-    pub fn with_auth(mut self, key: impl Into<String>) -> Self {
-        self.config.roko_config.serve.auth.enabled = true;
-        self.config.roko_config.serve.auth.api_key = key.into();
-        self
-    }
-
     /// Start the server in the background and return the live state handle.
     ///
     /// The returned [`Arc<AppState>`] carries the [`SharedStateHub`] that the
@@ -675,8 +673,21 @@ impl ServerBuilder {
                     }
                 };
 
-                // Day-based rolling writer: chain-watcher.log.YYYY-MM-DD
-                let rolling = tracing_appender::rolling::daily(&log_dir, "chain-watcher.log");
+                // Daily files, chain-watcher.log.YYYY-MM-DD, the newest
+                // DAILY_LOG_FILES_KEPT of them kept.
+                let rolling = match tracing_appender::rolling::RollingFileAppender::builder()
+                    .rotation(tracing_appender::rolling::Rotation::DAILY)
+                    .filename_prefix("chain-watcher.log")
+                    .max_log_files(roko_core::layout::DAILY_LOG_FILES_KEPT)
+                    .build(&log_dir)
+                {
+                    Ok(rolling) => rolling,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "chain-watcher log cannot be opened; stopping it");
+                        let _ = child.start_kill();
+                        return;
+                    }
+                };
                 let rolling = std::sync::Arc::new(std::sync::Mutex::new(rolling));
 
                 // Relay stdout and stderr from the subprocess into the rolling log.
@@ -763,66 +774,6 @@ impl ServerBuilder {
 
         Ok((state, handle))
     }
-
-    /// Bind and run the HTTP server until shutdown.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the `PORT` environment variable is not a valid
-    /// `u16`, the listener cannot bind, or the Axum server exits with an
-    /// error.
-    pub async fn run(self) -> Result<()> {
-        let (state, handle) = self.start_background().await?;
-        // Block on Ctrl-C to shut down.
-        let _ = tokio::signal::ctrl_c().await;
-        info!("received ctrl-c, shutting down");
-        state.shutdown().await;
-        // Wait for the server task to finish.
-        match handle.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(e),
-            Err(e) => return Err(anyhow::anyhow!("server task panicked: {e}")),
-        }
-        Ok(())
-    }
-}
-
-/// Start the HTTP server.
-///
-/// # Errors
-///
-/// Returns an error if config cannot be read or parsed, if the resolved
-/// listener cannot bind, or if serving the Axum router fails.
-pub async fn run_server(
-    workdir: PathBuf,
-    runtime: Arc<dyn CliRuntime>,
-    bind: Option<String>,
-    port: Option<u16>,
-) -> Result<()> {
-    let roko_config = roko_core::config::loader::load_config_unified(&workdir)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let config = ServerBuildConfig::new(workdir, runtime, roko_config, bind, port);
-    ServerBuilder::new(config).run().await
-}
-
-/// Start the HTTP server in the background and return the live app state.
-///
-/// The returned [`Arc<AppState>`] carries the [`SharedStateHub`] that an
-/// in-process TUI or other consumer can subscribe to.  The
-/// [`JoinHandle`] resolves when the server shuts down.
-///
-/// Call `state.cancel.cancel()` or `state.shutdown().await` to stop the
-/// server.
-pub async fn start_server_background(
-    workdir: PathBuf,
-    runtime: Arc<dyn CliRuntime>,
-    bind: Option<String>,
-    port: Option<u16>,
-) -> Result<(Arc<AppState>, JoinHandle<Result<()>>)> {
-    let roko_config = roko_core::config::loader::load_config_unified(&workdir)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let config = ServerBuildConfig::new(workdir, runtime, roko_config, bind, port);
-    ServerBuilder::new(config).start_background().await
 }
 
 /// Bridges WorkflowEngine RuntimeEvents to SharedStateHub as DashboardEvents.
@@ -1309,7 +1260,9 @@ fn normalize_serve_dispatch_config(config: &mut RokoConfig) -> Result<()> {
         .context("validate model configuration before server startup")
 }
 
-fn build_server_router(
+/// The router serve runs: the API's and the browser routes' fallback, every
+/// answer with the security headers (`routes::browser`, bug-d2f44b).
+pub(crate) fn build_server_router(
     state: Arc<AppState>,
     cors_origins: &[String],
     unsafe_public_cors: bool,
@@ -1333,7 +1286,7 @@ fn build_server_router(
         .with_state(state);
 
     let router = api_router.merge(fallback_router);
-    if track_activity {
+    let router = if track_activity {
         // Every request but the health checks keeps a showcase serve, or one
         // started with `--idle-exit`, awake (G10, gap-fb1594).
         router.layer(axum::middleware::from_fn_with_state(
@@ -1342,7 +1295,8 @@ fn build_server_router(
         ))
     } else {
         router
-    }
+    };
+    router.layer(axum::middleware::from_fn(routes::browser::security_headers))
 }
 
 fn api_or_ws_path_requires_json_404(path: &str) -> bool {
@@ -2828,7 +2782,10 @@ fn emit_lens_observation(state: &AppState, event: roko_core::ObservableEvent) {
 ///  1. Opens the hot `FileSubstrate`.
 ///  2. Queries for signals older than 7 days (default).
 ///  3. Batch-archives them to `ArchiveColdSubstrate`.
-///  4. Applies retention compaction on observability artifacts.
+///  4. Applies `.roko/`'s retention table ([`roko_fs::retention`], under
+///     the config's `[retention]`), on the blocking pool: rotating a log
+///     waits for its appenders' lock. `roko cache prune --apply` applies the
+///     same table where no serve runs.
 ///
 /// Failures are logged but never crash the server.
 fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
@@ -2889,13 +2846,22 @@ fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
                 }
             }
 
-            // -- Phase 2: apply retention compaction -------------------------
-            let actions = retention::apply_retention(workdir, false);
+            // -- Phase 2: apply retention ------------------------------------
+            let retention_workdir = workdir.clone();
+            let retention = state.load_roko_config().retention.clone();
+            let actions = tokio::task::spawn_blocking(move || {
+                roko_fs::retention::apply_retention(&retention_workdir, &retention, false)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%error, "retention tick failed");
+                Vec::new()
+            });
             for action in &actions {
                 info!(
                     artifact = %action.artifact,
                     action = ?action.action,
-                    "retention compaction applied"
+                    "retention applied"
                 );
             }
         }
@@ -4452,6 +4418,7 @@ mod tests {
                 model_reported: None,
                 attempt_key: None,
                 cache_hit: false,
+                priced_as: None,
             })
             .await
             .expect("record the model call");
@@ -4934,14 +4901,20 @@ mod tests {
         assert_eq!(auth.privy_app_id, None);
     }
 
+    /// What [`warn_if_auth_misconfigured`] warns about `auth`.
+    fn auth_warnings(auth: &roko_core::config::ServeAuthConfig) -> Vec<String> {
+        crate::log_capture::messages_at(tracing::Level::WARN, || {
+            warn_if_auth_misconfigured(auth);
+        })
+    }
+
     #[test]
     fn warn_if_auth_misconfigured_passes_when_disabled() {
         let auth = roko_core::config::ServeAuthConfig {
             enabled: false,
             ..Default::default()
         };
-        // Should not panic — warn_if_auth_misconfigured returns early when disabled.
-        warn_if_auth_misconfigured(&auth);
+        assert_eq!(auth_warnings(&auth), Vec::<String>::new());
     }
 
     #[test]
@@ -4951,8 +4924,27 @@ mod tests {
             api_key: "secret".to_string(),
             ..Default::default()
         };
-        // Legacy key present — no warning path exercised, function should complete without panic.
-        warn_if_auth_misconfigured(&auth);
+        assert_eq!(auth_warnings(&auth), Vec::<String>::new());
+    }
+
+    /// Auth on with no API key, JWKS provider or Privy app rejects every
+    /// `/api/*` request: the warning says so, and how to add a key.
+    #[test]
+    fn warn_if_auth_misconfigured_warns_when_enabled_with_no_keys() {
+        let auth = roko_core::config::ServeAuthConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let warnings = auth_warnings(&auth);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("no API key or JWKS provider is configured"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("roko config set serve.auth.api_key"),
+            "{warnings:?}"
+        );
     }
 
     #[test]
@@ -4971,7 +4963,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        warn_if_auth_misconfigured(&auth);
+        assert_eq!(auth_warnings(&auth), Vec::<String>::new());
     }
 
     /// 9320: with `[showcase] enabled = true`, serve refuses to start unless every rule holds:

@@ -42,7 +42,7 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 
 ## [spec-1e1b45](items/spec-1e1b45-epic-tracker-tooling-for-parallel-work.md) tracker tooling for parallel work
 
-- **7/8 closed** · goal `tooling` · severity p1
+- **10/11 closed** · goal `tooling` · severity p1
 - open by lane: tracker 1
 - next: [gap-d6fd3c](items/gap-d6fd3c-install-the-work-skills-at-user-level.md) Install the work skills at user level so sessions in worktrees get them
 
@@ -94,8 +94,8 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 
 ## [spec-7a71d6](done/spec-7a71d6-epic-turn-the-cybernetic-layer-on-in.md) turn the cybernetic layer on in safe stages (done)
 
-- **26/32 closed** · goal `cybernetic` · severity p2
-- open by lane: rust-cold 3, rust-hot 3
+- **27/32 closed** · goal `cybernetic` · severity p2
+- open by lane: rust-hot 3, rust-cold 2
 - next: [gap-398dee](items/gap-398dee-a-phase-b-audit-call-can-cost.md) A phase-B audit call can cost more than its audit has left: nothing bounds one call before it starts, and B3's brief carries the whole test-file diff
 
 ## Lanes
@@ -103,11 +103,11 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | Lane | Closed | Total | Open (verified) |
 |---|---|---|---|
 | bench | 125 | 168 | 43 (43) |
-| docs | 61 | 66 | 5 (5) |
+| docs | 68 | 70 | 2 (2) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 1007 | 1162 | 155 (151) |
+| none | 1079 | 1232 | 153 (141) |
 | paper | 79 | 87 | 8 (8) |
-| rust-cold | 316 | 372 | 56 (54) |
-| rust-hot | 369 | 392 | 23 (23) |
+| rust-cold | 343 | 398 | 55 (55) |
+| rust-hot | 372 | 394 | 22 (22) |
 | tests | 1 | 1 | 0 (0) |
-| tracker | 27 | 30 | 3 (3) |
+| tracker | 33 | 35 | 2 (2) |

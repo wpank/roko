@@ -124,7 +124,8 @@ A change that passes all three on your machine can still fail CI in three ways:
 
 While you iterate, you can test one crate (`cargo test -p roko-gate`), one test file
 (`cargo test -p roko-cli --test golden_path_acceptance`) or a name filter (`cargo test -p roko-core config::`).
-A filter that matches nothing still passes, with "0 passed", so read the count. `./dev.sh check` runs all three
+A filter that matches nothing still passes, with "0 passed", so read the count (`tools/work.py verify` reads it for a
+work item's verify, and fails a step that ran no test). `./dev.sh check` runs all three
 checks in one go. It uses `cargo-nextest` when that is installed, and nextest skips doctests.
 
 If you change a tool in `tools/`, run its tests. `python3 -m unittest discover -s tools -p 'test_*.py'` runs every
@@ -330,6 +331,11 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   (`global_config_path_with` in roko-core's config loader). A test that must set one holds its module's lock
   (`TEST_ENV_LOCK`), and so does every test that reads it: a lock orders only the tests that take it. roko-core's
   config tests load with `isolated_load_options()`, without `~/.roko/config.toml` and the `ROKO_*` variables.
+- **A process of its own.** A test that needs state only a whole process has (a variable no lock orders, a umask,
+  a resource limit, signal handlers) runs a child test in a process of its own: `test_child::run(<path>, …)`
+  (`crates/roko-core/src/test_child.rs`, which each crate's tests include by `#[path]`) runs the test binary again
+  with `--exact <path>`, and fails unless that one test ran and passed: a path that names no test runs nothing and
+  exits 0 (bug-d62cf8). The child test does nothing outside that process.
 - **Waits.** A wait for something that must happen polls under a long deadline (30 s): it ends as soon as the
   thing happens, so the deadline costs nothing on an idle machine and holds on a loaded one. A wait that must run
   out (a timeout under test, a check that something did not happen) stays short, and what it races runs far
@@ -341,7 +347,9 @@ libtest runs a crate's tests on several threads of one process, and CI runs at a
   Bind `127.0.0.1:0` and hand the listener to the server (`roko_serve::run_server_with_state` takes one), or
   start the server on port 0 and read the port it reports: `roko serve --port 0` records it in `serve.json`,
   `roko agent serve --bind 127.0.0.1:0` in `agents.json` (`spawn_roko_serve_on_random_port` in roko-cli's test
-  helpers). A URL that must not answer names port 0, where nothing can listen.
+  helpers). A URL that must not answer names port 0, where nothing can listen. A test about a configured port,
+  whose number is in the config before the serve starts, claims one of 6800–6849, below every system's ephemeral
+  ports, so that no other copy of the suite takes it (`ClaimedPort` in roko-cli's `tests/serve_lifecycle.rs`).
 - **Git.** On unix, cargo starts every test binary through `tools/cargo_runner.sh` (the runner in
   `.cargo/config.toml`). It runs the tests with no global or system git config and none of the repository
   variables a git hook exports, as on CI, so a person's `core.hooksPath` or `commit.gpgsign` never reaches the
@@ -550,14 +558,14 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | | Formatting | same | 10 min | `cargo +nightly fmt --all --check`, for the default workspace and with `--manifest-path chain/Cargo.toml` for the chain workspace |
 | | Layer Check | same | 10 min | The crate layers and code patterns in [Crate layers](#crate-layers), with `cargo run -p roko-layer-check`, which builds only the checker |
 | | Lean CLI + Alloy opt-in | same | 45 min | The default `roko-cli` pulls in no alloy provider crates and no roko-chain; `--features alloy-backend,acp` builds; roko-serve builds without chain; every parked feature still compiles; the chain workspace (`chain/Cargo.toml`) builds with all features on and its tests pass. |
-| | Portal (types, tests, export) | same | 15 min | `npm ci`, the type check, the tests, no unreachable source files (`scripts/orphans.mjs`), and a static export that is the portal |
+| | Portal (types, tests, export) | same | 15 min | `npm ci`, the type check, the lint (`npm run lint`: ESLint with Next's core web vitals and TypeScript rules, no warnings allowed), the tests, no unreachable source files (`scripts/orphans.mjs`), and a static export that is the portal |
 | | Portal browser check (fake agent) | same | 45 min | The portal's two-action flow in a real browser against `roko serve` and the fake agent (`plans/portal-programme/09-acceptance/portal-check.sh`). It runs on ubuntu-24.04 because the demo app's Playwright has no Chromium for newer Ubuntu (bug-044a2d), and a failure fails the run (gap-9ef2f1). |
 | | HTTP route inventory | same | 5 min | The route scanner's own tests, then a check that roko-serve's routes match `tools/http_route_inventory.snapshot.json` |
 | | Repository checks | same | 10 min | Every `tools/test_*.py` suite (`python -m unittest discover -s tools -p 'test_*.py'`): the work tool, paperlint and the route scanner. Then no agent-run debris is tracked: no empty file at the repository root, no root `src/`, and no file named `cargo`. |
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
 | cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`, for the default workspace and for the chain workspace: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
 | coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
-| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data and the architecture explorer page's crate section match the manifests (`crate_graph.py --check`); every Mermaid diagram in those Markdown files parses, with the Mermaid `docs/v3`'s lock file installs (`check_mermaid.py`, after `npm ci` in `docs/v3`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
+| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md`, a crate or workspace README, `examples/`, `Cargo.toml`, `chain/Cargo.toml`, `crates/*/Cargo.toml`, `apps/*/Cargo.toml`, `tests/Cargo.toml` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); every workspace member has a README that `docs/README.md` links (`check_member_readmes.py`); the docs site's crate data, the architecture explorer page's crate section and the dependency edges the crate map and the Architecture Guide draw by hand match the manifests (`crate_graph.py --check`); every Mermaid diagram in those Markdown files parses, with the Mermaid `docs/v3`'s lock file installs, and holds no `\n` that Mermaid prints as text (`check_mermaid.py`, after `npm ci` in `docs/v3`); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
 | Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |

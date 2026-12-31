@@ -16,7 +16,7 @@ import type {
 } from '@/api/contracts';
 import { applyEvent, fromSnapshot, initialRunState, taskKey } from '@/lib/runState';
 import type { RunState } from '@/lib/runState';
-import { runSpentUsd } from '@/lib/runReadings';
+import { runClock, runSpentUsd } from '@/lib/runReadings';
 import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
 
 /** `events` folded onto `run`, one millisecond apart from `atMs`. */
@@ -37,7 +37,23 @@ function snapshot(extra: Partial<WireDashboardSnapshot> = {}): WireDashboardSnap
 }
 
 function planState(planId: string, extra: Partial<WirePlanDisplayState> = {}): WirePlanDisplayState {
-  return { plan_id: planId, phase: 'started', active: true, tasks_total: 1, tasks_done: 0, tasks_failed: 0, ...extra };
+  return {
+    plan_id: planId,
+    phase: 'started',
+    active: true,
+    tasks_total: 1,
+    tasks_done: 0,
+    tasks_failed: 0,
+    tasks_accepted_with_failures: 0,
+    tasks_passed: 0,
+    tasks_already_satisfied: 0,
+    tasks_unverified: 0,
+    tasks_skipped: 0,
+    started_at_ms: null,
+    finished_at_ms: null,
+    cost_usd: 0,
+    ...extra,
+  };
 }
 
 function agentState(agentId: string, extra: Partial<WireAgentState> = {}): WireAgentState {
@@ -75,38 +91,48 @@ const spawned = (extra: Partial<Extract<WireDashboardEvent, { type: 'agent_spawn
 describe('plans and the run', () => {
   it('fills in the title of a running plan that has none, and keeps a title it has', () => {
     let run = fold([PLAN_STARTED]);
-    run = applyEvent(run, { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'First', tasks_total: 1 }] }, 2_000);
+    const entry = { plan_id: 'p', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] };
+    run = applyEvent(run, { type: 'plan_set_loaded', plans: [{ ...entry, title: 'First' }] }, 2_000);
     expect(run.plans.p).toMatchObject({ phase: 'running', title: 'First' });
-    run = applyEvent(run, { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'Second', tasks_total: 1 }] }, 3_000);
+    run = applyEvent(run, { type: 'plan_set_loaded', plans: [{ ...entry, title: 'Second' }] }, 3_000);
     expect(run.plans.p!.title).toBe('First');
   });
 
-  it("begins a finished plan's next run at pending, keeping what the set's entry leaves out", () => {
+  it("begins a finished plan's next run at pending, at the title and total its set entry gives", () => {
+    const entry = (planId: string, title: string, tasksTotal: number) => ({
+      plan_id: planId,
+      title,
+      tasks_total: tasksTotal,
+      wave: 0,
+      depends_on: [],
+      conflicts_with: [],
+    });
     let run = fold([
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'Hello', tasks_total: 2 }] },
+      { type: 'plan_set_loaded', plans: [entry('p', 'Hello', 2)] },
       { type: 'plan_started', plan_id: 'p', tasks_total: 2 },
       { type: 'plan_completed', plan_id: 'p', success: true },
       { type: 'plan_started', plan_id: 'q' },
       { type: 'plan_completed', plan_id: 'q', success: false },
     ]);
-    const bare = [{ plan_id: 'p' }, { plan_id: 'q' }, { plan_id: 'r' }];
-    run = applyEvent(run, { type: 'plan_set_loaded', plans: bare }, 9_000);
-    expect(run.planSet).toMatchObject({ planIds: ['p', 'q', 'r'], tasksTotal: 0, loadedAtMs: 9_000 });
+    run = applyEvent(run, { type: 'plan_set_loaded', plans: [entry('p', 'Hello again', 3), entry('q', 'q', 1), entry('r', 'r', 1)] }, 9_000);
+    expect(run.planSet).toMatchObject({ planIds: ['p', 'q', 'r'], tasksTotal: 5, loadedAtMs: 9_000 });
     expect(run.plans.p).toMatchObject({
       phase: 'pending',
-      title: 'Hello',
-      tasksTotal: 2,
+      title: 'Hello again',
+      tasksTotal: 3,
       generation: 1,
       startedAtMs: null,
       finishedAtMs: null,
     });
-    expect(run.plans.q).toMatchObject({ phase: 'pending', title: null, tasksTotal: 0, generation: 1 });
-    expect(run.plans.r).toMatchObject({ phase: 'pending', title: null, tasksTotal: 0 });
+    expect(run.plans.q).toMatchObject({ phase: 'pending', title: 'q', tasksTotal: 1, generation: 1 });
+    expect(run.plans.r).toMatchObject({ phase: 'pending', title: 'r', tasksTotal: 1 });
     expect(run.plans.r!.generation).toBeUndefined();
   });
 
   it('starts a plan whose start names no total at the total it knows', () => {
-    let run = fold([{ type: 'plan_set_loaded', plans: [{ plan_id: 'p', tasks_total: 3 }] }]);
+    let run = fold([
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'p', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }] },
+    ]);
     run = applyEvent(run, { type: 'plan_started', plan_id: 'p' }, 2_000);
     expect(run.plans.p).toMatchObject({ phase: 'running', tasksTotal: 3, startedAtMs: 2_000 });
     expect(applyEvent(initialRunState(), { type: 'plan_started', plan_id: 'q' }, 2_000).plans.q!.tasksTotal).toBe(0);
@@ -523,14 +549,14 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       PLAN_STARTED,
       { type: 'plan_completed', plan_id: 'p', success: true },
       { type: 'run_completed', outcome: 'succeeded', duration_ms: 1_000 },
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       PLAN_STARTED,
     ]);
     expect(runSpentUsd(run, 'p')).toBe(0);
   });
 
   it('counts what a resume carried from the moment roko says it, before the plan starts', () => {
-    const set: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] };
+    const set: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] };
     const run = fold([set, { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5 }]);
     expect(runSpentUsd(run, 'p')).toBe(1.5);
     expect(runSpentUsd(fold([PLAN_STARTED], run), 'p')).toBe(1.5);
@@ -541,7 +567,7 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
   it("keeps counting the run's spend when its plan runs again within the run, as the server's does", () => {
     // The operator runs a failed plan again before the run ends (gap-c002bb): no plan set comes before its start.
     const run = fold([
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       PLAN_STARTED,
       TASK_STARTED,
       { type: 'efficiency_event', plan_id: 'p', task_id: 't', attempt: 1, metric: 'cost_usd', value: 0.25 },
@@ -555,7 +581,7 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
 
   it('reads the carried spend and the running tries’ calls from a snapshot, as the live fold counts them', () => {
     const live = fold([
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5 },
       PLAN_STARTED,
       TASK_STARTED,
@@ -674,7 +700,7 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
 
   it("leaves out spend outside the plan's run, such as writing or revising the plan", () => {
     const run = fold([
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'hello', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'hello', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'efficiency_event', plan_id: 'hello', task_id: 'generate', metric: 'cost_usd', value: 0.5 },
       { type: 'plan_started', plan_id: 'hello', tasks_total: 1 },
       { type: 'task_started', plan_id: 'hello', task_id: 'T1', phase: 'implement' },
@@ -697,7 +723,7 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       value,
     });
     const start: WireDashboardEvent[] = [
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'hello', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'hello', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'plan_started', plan_id: 'hello', tasks_total: 1 },
       { type: 'task_started', plan_id: 'hello', task_id: 'T1', phase: 'implement' },
     ];
@@ -721,6 +747,54 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       }),
     );
     expect(runSpentUsd(reloaded, 'hello')).toBe(0.21);
+  });
+});
+
+// gap-2cd0ec: TIME's carried part moves as SPENT's does. roko says how long a resumed run's earlier parts ran in the
+// same `budget_carried` as their spend, the server's snapshot keeps it (`carried_ms`), and a plan set that starts the
+// plan over drops it.
+describe('TIME: what a resume carried of its earlier parts’ run time (§4.8)', () => {
+  const carried: WireDashboardEvent = { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5, carried_ms: 60_000 };
+  const set: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] };
+  // TIME at 1 s after the plan started, counted from its start.
+  const timeOf = (run: RunState) => runClock(run, 'p', null, run.plans.p!.startedAtMs! + 1_000)?.ms;
+
+  it('takes it at once when the page knows the plan, and as the plan starts when it does not', () => {
+    expect(fold([PLAN_STARTED, carried]).plans.p!.carriedMs).toBe(60_000);
+    const said = fold([set, carried]);
+    expect(said.plans.p!.carriedMs).toBe(60_000);
+    expect(timeOf(fold([PLAN_STARTED], said))).toBe(61_000);
+    // A page that missed the plan set: the plan takes it as it starts.
+    const unknown = fold([carried]);
+    expect(unknown.carried).toEqual({ p: { usd: 1.5, ms: 60_000 } });
+    const started = fold([PLAN_STARTED], unknown);
+    expect(started.carried).toEqual({});
+    expect(timeOf(started)).toBe(61_000);
+    // A plan set announced after it starts the plan over, as the server's does.
+    expect(timeOf(fold([set, PLAN_STARTED], said))).toBe(1_000);
+  });
+
+  it('carries none into a fresh run after a resumed one', () => {
+    const run = fold([
+      set,
+      carried,
+      PLAN_STARTED,
+      { type: 'plan_completed', plan_id: 'p', success: true },
+      { type: 'run_completed', outcome: 'succeeded', duration_ms: 1_000 },
+      set,
+      PLAN_STARTED,
+    ]);
+    expect(run.plans.p!.carriedMs).toBeUndefined();
+    expect(timeOf(run)).toBe(1_000);
+  });
+
+  it('reads it from a snapshot, as the live fold counts it', () => {
+    const live = fold([set, carried, PLAN_STARTED]);
+    const reloaded = fromSnapshot(
+      snapshot({ plans: { p: planState('p', { carried_usd: 1.5, carried_ms: 60_000, started_at_ms: 1_002 }) } }),
+    );
+    expect(reloaded.plans.p!.carriedMs).toBe(60_000);
+    expect(timeOf(reloaded)).toBe(timeOf(live));
   });
 });
 
@@ -853,7 +927,7 @@ describe('the fold as a whole', () => {
   /** An event of each type the fold reads, on top of the golden run: a retry, a block and a resume among them. */
   const EDGES: WireDashboardEvent[] = [
     { type: 'budget_carried', plan_id: 'p', carried_usd: 1 },
-    { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 3, depends_on: [], conflicts_with: [] }] },
+    { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }] },
     PLAN_STARTED,
     TASK_STARTED,
     spawned({ model: 'm', attempt: 1 }),

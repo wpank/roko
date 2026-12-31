@@ -1,6 +1,10 @@
-//! auth command handlers.
+//! `roko login`, `logout` and `whoami`: the credential the CLI keeps for a
+//! roko serve. `whoami`, `logout` and `login --api-key --check` answer a
+//! script under `--json` with a JSON document; a login that asks the person
+//! (a key at the prompt, or the browser) refuses `--json` (find-595223).
 
 use crate::*;
+use roko_cli::cli_output::CommandFailure;
 
 /// `roko login`'s options, as clap parses them.
 #[derive(Debug, clap::Args)]
@@ -23,7 +27,7 @@ pub(crate) struct LoginArgs {
     pub(crate) dashboard_url: String,
 }
 
-pub(crate) async fn cmd_login(args: LoginArgs) -> Result<i32> {
+pub(crate) async fn cmd_login(args: LoginArgs, json: bool) -> Result<i32> {
     use roko_cli::credentials;
     let LoginArgs {
         url,
@@ -35,27 +39,51 @@ pub(crate) async fn cmd_login(args: LoginArgs) -> Result<i32> {
 
     let url = url.trim_end_matches('/');
 
+    // Only the check answers without asking the person for anything.
+    if json && !check {
+        return Err(CommandFailure::json_unsupported("login")
+            .with_hint(
+                "run it without --json; `roko login --api-key --check --json` checks the \
+                 stored key",
+            )
+            .into());
+    }
+
     if api_key_mode {
         if check {
             // Non-interactive: validate stored credential only.
             match credentials::load_credential()? {
                 Some(cred) => match validate_credential(&cred.url, &cred.token).await {
                     Ok(true) => {
-                        println!("authenticated to {} (stored credential valid)", cred.url);
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({ "authenticated": true, "server": cred.url })
+                            );
+                        } else {
+                            println!("authenticated to {} (stored credential valid)", cred.url);
+                        }
                         return Ok(EXIT_SUCCESS);
                     }
                     Ok(false) => {
-                        tracing::warn!(url = %cred.url, "stored credential is no longer valid");
-                        return Ok(EXIT_FAILURE);
+                        return Err(CommandFailure::new(format!(
+                            "the stored credential for {} is no longer valid",
+                            cred.url
+                        ))
+                        .with_hint(format!(
+                            "run `roko login {} --api-key` to store a new one",
+                            cred.url
+                        ))
+                        .with_code("credential_invalid")
+                        .into());
                     }
-                    Err(e) => {
-                        tracing::error!(url = %cred.url, error = %e, "could not connect");
-                        return Ok(EXIT_FAILURE);
-                    }
+                    Err(e) => return Err(key_check_failed(&cred.url, &e)),
                 },
                 None => {
-                    tracing::warn!("no stored credential found; run `roko login` to authenticate");
-                    return Ok(EXIT_FAILURE);
+                    return Err(CommandFailure::new("no stored credential")
+                        .with_hint("run `roko login` to authenticate")
+                        .with_code("no_credential")
+                        .into());
                 }
             }
         }
@@ -102,18 +130,32 @@ pub(crate) async fn cmd_login(args: LoginArgs) -> Result<i32> {
                 return Ok(EXIT_SUCCESS);
             }
             Ok(false) => {
-                tracing::error!("invalid API key (server returned 401)");
-                return Ok(EXIT_FAILURE);
+                return Err(CommandFailure::new(format!(
+                    "invalid API key: roko serve at {url} refused it"
+                ))
+                .with_hint(format!(
+                    "check the key and run `roko login {url} --api-key` again"
+                ))
+                .with_code("invalid_api_key")
+                .into());
             }
-            Err(e) => {
-                tracing::error!(%url, error = %e, "could not connect");
-                return Ok(EXIT_FAILURE);
-            }
+            Err(e) => return Err(key_check_failed(url, &e)),
         }
     }
 
     // Default: browser-based Privy auth flow.
     cmd_login_browser(url, dashboard_url).await
+}
+
+/// The failure of a login whose key roko serve, at `url`, could not check:
+/// it did not answer, or answered neither yes nor no (exit 2).
+fn key_check_failed(url: &str, error: &anyhow::Error) -> anyhow::Error {
+    CommandFailure::system(format!(
+        "could not check the key with roko serve at {url}: {error:#}"
+    ))
+    .with_hint("is it running? Start it with `roko serve`")
+    .with_code("serve_unreachable")
+    .into()
 }
 
 /// Browser-based login: start a localhost callback server, open the
@@ -290,12 +332,22 @@ pub(crate) async fn validate_credential(url: &str, token: &str) -> Result<bool> 
     }
 }
 
-pub(crate) fn cmd_logout() -> Result<i32> {
+/// `roko logout`: remove the stored credential, if there is one; under
+/// `--json`, `{"removed", "path"}`.
+pub(crate) fn cmd_logout(json: bool) -> Result<i32> {
     use roko_cli::credentials;
 
     let path = credentials::credentials_path();
-    if path.exists() {
+    let removed = path.exists();
+    if removed {
         credentials::clear_credential()?;
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "removed": removed, "path": path.display().to_string() })
+        );
+    } else if removed {
         println!("credentials removed from {}", path.display());
     } else {
         println!("no stored credentials found");
@@ -303,10 +355,31 @@ pub(crate) fn cmd_logout() -> Result<i32> {
     Ok(EXIT_SUCCESS)
 }
 
-pub(crate) async fn cmd_whoami() -> Result<i32> {
+/// The stored token as `whoami` shows it: its first 8 characters and `...`,
+/// or `****` for a shorter one.
+fn masked_token(token: &str) -> String {
+    if token.len() > 8 {
+        format!("{}...", &token[..8])
+    } else {
+        "****".to_string()
+    }
+}
+
+/// `roko whoami`: the stored credential, with an API key checked against its
+/// roko serve. Not logged in is an answer, not a failure (exit 0); under
+/// `--json` it is `{"logged_in": false}`.
+pub(crate) async fn cmd_whoami(json: bool) -> Result<i32> {
     use roko_cli::credentials;
 
-    match credentials::load_credential()? {
+    let credential = credentials::load_credential()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&whoami_document(credential.as_ref()).await)?
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+    match credential {
         Some(cred) => {
             println!("server:     {}", cred.url);
             println!("method:     {}", cred.method);
@@ -326,13 +399,7 @@ pub(crate) async fn cmd_whoami() -> Result<i32> {
                 println!("via:        {method}");
             }
 
-            // Mask the token for display: show first 8 chars + "..."
-            let masked = if cred.token.len() > 8 {
-                format!("{}...", &cred.token[..8])
-            } else {
-                "****".to_string()
-            };
-            println!("token:      {masked}");
+            println!("token:      {}", masked_token(&cred.token));
 
             // Validate the credential is still good.
             if cred.method == "api_key" {
@@ -352,4 +419,38 @@ pub(crate) async fn cmd_whoami() -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
     }
+}
+
+/// `roko whoami --json`: what the text shows, as one document. `status`
+/// (`valid`, `invalid` or `unreachable`, with `status_error`) is there only
+/// for an API key, the one kind of credential roko serve checks.
+async fn whoami_document(
+    credential: Option<&roko_cli::credentials::Credential>,
+) -> serde_json::Value {
+    let Some(cred) = credential else {
+        return serde_json::json!({ "logged_in": false });
+    };
+    let mut document = serde_json::json!({
+        "logged_in": true,
+        "server": cred.url,
+        "method": cred.method,
+        "stored_at": cred.stored_at,
+        "user": cred.privy_user_id,
+        "email": cred.email,
+        "wallet": cred.wallet_address,
+        "via": cred.login_method,
+        "token": masked_token(&cred.token),
+    });
+    if cred.method == "api_key" {
+        let (status, error) = match validate_credential(&cred.url, &cred.token).await {
+            Ok(true) => ("valid", None),
+            Ok(false) => ("invalid", None),
+            Err(error) => ("unreachable", Some(format!("{error:#}"))),
+        };
+        document["status"] = status.into();
+        if let Some(error) = error {
+            document["status_error"] = error.into();
+        }
+    }
+    document
 }

@@ -10,25 +10,29 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanTasks } from '@/api/contracts';
-import { queryKeys } from '@/api/queries';
 import { Checks } from '@/components/stream/Checks';
 import { renderPlanPage } from '@/test/plan';
 import { Transcript } from '@/components/stream/Transcript';
 import { initialRunState } from '@/lib/runState';
 import type { CheckRun } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX } from '@/lib/streamRecord';
-import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
+import { foldEvents, setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
 afterEach(() => cleanup());
 
+const COMPILE = [{ phase: 'compile', command: 'cargo build' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: ['compile'],
   tasks: [
-    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile'] },
-    { id: 'T02', title: 'Greet', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['compile'] },
+    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile'], verify: COMPILE },
+    { id: 'T02', title: 'Greet', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['compile'], verify: COMPILE },
   ],
 };
 

@@ -7,7 +7,7 @@
     "build": "next build",
     "build:export": "BUILD_TARGET=embedded next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

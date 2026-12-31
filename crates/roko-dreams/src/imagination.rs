@@ -12,7 +12,6 @@ use roko_learn::episode_logger::Episode;
 use roko_neuro::{KnowledgeEntry, KnowledgeKind, KnowledgeTier};
 use roko_primitives::hdc::text_fingerprint;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 /// Counterfactual query evaluated against a causal model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,34 +287,6 @@ pub fn synthesize_hypotheses(
     entries
 }
 
-/// Build a counterfactual episode by mutating a base episode.
-#[must_use]
-pub fn counterfactual_episode(base: &Episode, query: &CounterfactualQuery) -> Episode {
-    let mut episode = base.clone();
-    if query.intervention.0 == "model" {
-        episode.model = query.intervention.1.clone();
-    } else if query.intervention.0 == "task_id" {
-        episode.task_id = query.intervention.1.clone();
-    } else if query.intervention.0 == "trigger_kind" {
-        episode.trigger_kind = query.intervention.1.clone();
-    }
-    episode.id = format!("{}-cf", base.id);
-    episode.episode_id = if base.episode_id.trim().is_empty() {
-        format!("{}-cf", base.id)
-    } else {
-        format!("{}-cf", base.episode_id)
-    };
-    episode.extra.insert(
-        "dream:counterfactual".to_string(),
-        json!({
-            "episode_id": base.id,
-            "variable": query.intervention.0,
-            "value": query.intervention.1,
-        }),
-    );
-    episode
-}
-
 fn choose_combinational_pair(episodes: &[Episode]) -> Option<(&Episode, &Episode)> {
     let mut successes: Vec<&Episode> = episodes.iter().filter(|episode| episode.success).collect();
     successes.sort_by(|left, right| {
@@ -494,6 +465,7 @@ fn hypothetical_entry(
         confirmation_count: 0,
 
         distinct_contexts: Vec::new(),
+        distinct_context_count: 0,
 
         deprecated: false,
         balance: 1.0,

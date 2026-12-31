@@ -78,9 +78,6 @@ pub const DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS: u64 = 500;
 /// Maximum backoff delay for generic transient failures (milliseconds).
 pub const DEFAULT_TRANSIENT_RETRY_MAX_BACKOFF_MS: u64 = 15_000;
 
-/// Default max merge retries in the orchestrator.
-pub const DEFAULT_MAX_MERGE_RETRIES: u32 = 5;
-
 /// Default max auto-fix iterations in executor state machine.
 pub const DEFAULT_MAX_AUTO_FIX_ITERATIONS: u32 = 5;
 
@@ -150,28 +147,10 @@ pub const DEFAULT_MAX_DIFF_BYTES: usize = 30 * 1024;
 /// Maximum file path length (safety check).
 pub const DEFAULT_MAX_PATH_LEN: usize = 4_096;
 
-// ── Cache & GC ──────────────────────────────────────────────────────────
+// ── Cache ───────────────────────────────────────────────────────────────
 
 /// Response cache TTL (milliseconds).
 pub const DEFAULT_RESPONSE_CACHE_TTL_MS: u64 = 30_000;
-
-/// Dedup cache TTL (seconds).
-pub const DEFAULT_DEDUP_CACHE_TTL_SECS: u64 = 600;
-
-/// Result cache TTL (seconds).
-pub const DEFAULT_RESULT_CACHE_TTL_SECS: u64 = 300;
-
-/// Max entries in dedup cache.
-pub const DEFAULT_MAX_DEDUP_ENTRIES: usize = 512;
-
-/// Max entries in result cache.
-pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 256;
-
-/// Pointer GC: max age in turns before eviction.
-pub const DEFAULT_POINTER_MAX_AGE_TURNS: u32 = 10;
-
-/// Pointer GC: max total bytes before eviction.
-pub const DEFAULT_POINTER_MAX_TOTAL_BYTES: u64 = 10 * 1024 * 1024;
 
 // ── Message pruning ─────────────────────────────────────────────────────
 
@@ -213,18 +192,7 @@ pub const DEFAULT_RELAY_CIRCUIT_BREAKER_BASE_BACKOFF_SECS: u64 = 2;
 /// Maximum relay circuit-breaker backoff duration (seconds).
 pub const DEFAULT_RELAY_CIRCUIT_BREAKER_MAX_BACKOFF_SECS: u64 = 60;
 
-// ── Alerting ────────────────────────────────────────────────────────────
-
-/// Default failure rate threshold for anomaly alerts (25%).
-pub const DEFAULT_FAILURE_THRESHOLD: f64 = 0.25;
-
-/// Minimum calls before anomaly alerting kicks in.
-pub const DEFAULT_ALERT_MIN_CALLS: u64 = 50;
-
 // ── Event bus ───────────────────────────────────────────────────────────
-
-/// Default event bus channel capacity.
-pub const DEFAULT_EVENT_BUS_CAPACITY: usize = 32;
 
 /// Default bounded channel buffer for per-subscriber and streaming channels.
 /// Large enough to absorb burst traffic without backpressure under normal load;
@@ -251,20 +219,8 @@ pub const DEFAULT_LOG_TAIL: usize = 200;
 /// Maximum tail lines for log endpoints.
 pub const DEFAULT_LOG_MAX_TAIL: usize = 2_000;
 
-/// Tail lines for watcher signal output.
-pub const DEFAULT_WATCHER_SIGNAL_TAIL: usize = 200;
-
 /// Tail lines for task output display.
 pub const DEFAULT_TASK_OUTPUT_TAIL_CAP: usize = 400;
-
-/// Tail lines for task failure output.
-pub const DEFAULT_TASK_FAILURE_OUTPUT_TAIL_LINES: usize = 20;
-
-/// Tail for efficiency signal.
-pub const DEFAULT_EFFICIENCY_SIGNAL_TAIL: usize = 256;
-
-/// Tail characters for pre-agent remediation command output.
-pub const DEFAULT_PRE_AGENT_REMEDIATION_OUTPUT_TAIL: usize = 4_000;
 
 // ── Gate & verification ─────────────────────────────────────────────────
 
@@ -303,12 +259,6 @@ pub const DEFAULT_PROVIDER_RPM: u32 = 60;
 
 // ── Runner workflow ────────────────────────────────────────────────────
 
-/// Maximum agent turns before the runner gives up on a single task.
-pub const DEFAULT_AGENT_TURN_LIMIT: u32 = 50;
-
-/// Maximum concurrent plans the runner DAG allows in-flight at once.
-pub const DEFAULT_RUNNER_MAX_CONCURRENT_PLANS: usize = 4;
-
 /// Maximum concurrent tasks the runner allows in-flight at once.
 pub const DEFAULT_RUNNER_MAX_CONCURRENT_TASKS: usize = 4;
 
@@ -317,9 +267,6 @@ pub const DEFAULT_RUNNER_GATE_CONCURRENCY: usize = 4;
 
 /// Default max retries for runner task config.
 pub const DEFAULT_RUNNER_CONFIG_MAX_RETRIES: u32 = 2;
-
-/// After this many attempts, the runner pivots retry strategy.
-pub const DEFAULT_RUNNER_RETRY_STRATEGY_PIVOT_ATTEMPT: u32 = 3;
 
 /// Minimum gate retries (adaptive lower bound).
 pub const DEFAULT_GATE_RETRY_MIN: u32 = 1;
@@ -348,12 +295,6 @@ pub const DEFAULT_DEPLOYMENT_STATUS_POLL_INITIAL_MS: u64 = 5_000;
 /// Maximum poll interval for deployment status checks (ms).
 pub const DEFAULT_DEPLOYMENT_STATUS_POLL_MAX_MS: u64 = 60_000;
 
-// ── Learning WAL ──────────────────────────────────────────────────────
-
-/// Maximum WAL entries before an automatic compaction (snapshot + truncate).
-/// Each entry is ~100-400 bytes; at 10,000 entries the WAL is at most ~4 MB.
-pub const DEFAULT_LEARN_WAL_MAX_ENTRIES: usize = 10_000;
-
 // ── Model slugs ────────────────────────────────────────────────────────
 
 /// Default model for the "deep" / architectural tier.
@@ -364,9 +305,6 @@ pub const MODEL_FOCUSED: &str = "claude-sonnet-4-6";
 
 /// Default model for the "mechanical" / fast tier.
 pub const MODEL_FAST: &str = "claude-haiku-4-5";
-
-/// Escalation ladder (mechanical → focused → deep).
-pub const MODEL_ESCALATION_LADDER: [&str; 3] = [MODEL_FAST, MODEL_FOCUSED, MODEL_DEEP];
 
 #[cfg(test)]
 mod tests {

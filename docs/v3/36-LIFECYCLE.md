@@ -27,7 +27,7 @@
 | Agent HTTP routes | `crates/roko-serve/src/routes/agents.rs` | Registration, token management, process control via REST API |
 | ProcessSupervisor | `crates/roko-runtime/src/process/` | Process lifecycle, restart backoff, ordered shutdown |
 | KnowledgeStore backup/restore | `crates/roko-neuro/src/knowledge_store.rs` | Genomic bottleneck export, tier-discounted restore, temporal index |
-| Demurrage and decay | `crates/roko-neuro/src/lib.rs` | `DEMURRAGE_RATE_PER_HOUR`, `BALANCE_GC_FLOOR`, `ReinforcementSignal`, tier multipliers |
+| Demurrage and decay | `crates/roko-neuro/src/lib.rs` | `DEMURRAGE_RATE_PER_HOUR`, `ReinforcementSignal`, tier multipliers |
 | Tier progression | `crates/roko-neuro/src/tier_progression.rs` | Configurable promotion/demotion thresholds, confirmation counting |
 | Distillation | `crates/roko-neuro/src/distillation.rs` | D1 episodes-to-insights, D2 insights-to-heuristics, D3 heuristics-to-playbooks |
 | Mesh sharing config | `crates/roko-agent/src/lifecycle.rs` | `MeshSharingConfig`, confidence discount, per-hour rate limiting |
@@ -318,8 +318,8 @@ active supervision.
 ### 4.2 Type-State Provisioning Pipeline
 
 The pipeline uses Rust's type system to enforce correct ordering. Each stage
-transitions the agent to a new type -- you cannot call `start_cognitive_loop()`
-on an agent that has not completed all provisioning stages:
+transitions the agent to a new type -- an agent reaches `Ready` (and its ready
+manifest) only through every provisioning stage:
 
 ```
 Unvalidated --> Validated --> ResourcesAllocated --> NeuroInitialized

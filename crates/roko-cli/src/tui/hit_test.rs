@@ -53,8 +53,6 @@ pub enum ScrollTarget {
     CommandOutput,
     /// Scroll the right/diff panel.
     RightPanel,
-    /// Scroll the procs sub-tab.
-    Procs,
     /// Git detail pane.
     GitDetail,
     /// Config values pane.

@@ -8,38 +8,6 @@ const EFFECT_SHIFT: usize = 2;
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct KnowledgeHdcEncoder;
 
-/// Structured role-filler HDC encoding.
-///
-/// Encodes structured knowledge using HDC role-filler binding:
-/// `role XOR filler` creates a composite vector that preserves structure.
-/// Bundling multiple role-filler pairs produces a single vector that can be
-/// queried by unbinding any role to recover its filler.
-pub(crate) struct RoleFillerEncoder;
-
-impl RoleFillerEncoder {
-    /// Encode a set of role-filler string pairs into a single composite HDC vector.
-    ///
-    /// Each `(role, filler)` pair is bound via XOR, then all pairs are bundled
-    /// via majority vote.
-    pub(crate) fn encode_structured(roles_and_fillers: &[(String, String)]) -> HdcVector {
-        if roles_and_fillers.is_empty() {
-            return HdcVector::zeros();
-        }
-        let bound: Vec<HdcVector> = roles_and_fillers
-            .iter()
-            .map(|(role, filler)| role_hv(role).bind(&text_hv(filler)))
-            .collect();
-        let refs: Vec<&HdcVector> = bound.iter().collect();
-        HdcVector::bundle(&refs)
-    }
-
-    /// Extract the filler for a given role by unbinding (XOR is its own inverse).
-    #[cfg(test)]
-    pub(crate) fn query_role(composite: &HdcVector, role: &str) -> HdcVector {
-        composite.bind(&role_hv(role))
-    }
-}
-
 /// A pair of knowledge entries from different domains whose HDC vectors
 /// are highly similar, indicating a structural analogy.
 #[derive(Debug, Clone, PartialEq)]
@@ -476,6 +444,7 @@ mod tests {
             hdc_vector: None,
             confirmation_count: 0,
             distinct_contexts: Vec::new(),
+            distinct_context_count: 0,
             deprecated: false,
             balance: 1.0,
             frozen: false,
@@ -555,29 +524,6 @@ mod tests {
     }
 
     // ── NEURO-03: Role-filler encoding tests ─────────────────────────────
-
-    #[test]
-    fn role_filler_encode_roundtrip() {
-        let pairs = vec![
-            ("function".to_string(), "main".to_string()),
-            ("file".to_string(), "main.rs".to_string()),
-            ("language".to_string(), "rust".to_string()),
-        ];
-        let composite = RoleFillerEncoder::encode_structured(&pairs);
-
-        // Unbinding the "function" role should produce a vector closer to
-        // text_hv("main") than to text_hv("main.rs").
-        let extracted = RoleFillerEncoder::query_role(&composite, "function");
-        let main_hv = text_hv("main");
-        let file_hv = text_hv("main rs");
-        assert!(extracted.similarity(&main_hv) > extracted.similarity(&file_hv));
-    }
-
-    #[test]
-    fn role_filler_empty_input() {
-        let composite = RoleFillerEncoder::encode_structured(&[]);
-        assert_eq!(composite, HdcVector::zeros());
-    }
 
     #[test]
     fn query_by_role_finds_matching_entries() {

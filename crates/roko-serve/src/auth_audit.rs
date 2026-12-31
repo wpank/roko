@@ -391,15 +391,6 @@ pub fn open_audit_log(workdir: &Path) -> std::io::Result<AuthAuditLog> {
     AuthAuditLog::open(path)
 }
 
-/// Open the audit log with a custom retention period.
-pub fn open_audit_log_with_retention(
-    workdir: &Path,
-    retention_days: u64,
-) -> std::io::Result<AuthAuditLog> {
-    let path = roko_fs::RokoLayout::for_project(workdir).auth_audit_path();
-    AuthAuditLog::open_with_retention(path, retention_days)
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

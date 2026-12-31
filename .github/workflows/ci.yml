@@ -194,6 +194,7 @@ jobs:
           cache-dependency-path: apps/portal/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm test
       - name: No unreachable source files
         run: node scripts/orphans.mjs

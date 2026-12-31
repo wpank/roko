@@ -9,7 +9,7 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/share"]
 created = 2026-10-27
-updated = 2026-10-28
+updated = 2026-12-30
 last_verified = 2026-10-28
 last_verified_rev = "ed035ca9a"
 source = "Will's call, 2026-10-27 (found 2026-10-08)"
@@ -19,6 +19,8 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn share_run_scrubs_output_text_and_prompt' crates/roko-cli/src && cargo test -p roko-cli --lib -- share::tests::share_run_scrubs_output_text_and_prompt"
+superseded = "2026-12-30: ed8cb1dbf deleted the public-gist uploader and share_run with this test; share.rs keeps only the transcript scrubber, and nothing uploads"
+superseded_by = "ed8cb1dbf"
 
 [closed]
 at = 2026-10-28

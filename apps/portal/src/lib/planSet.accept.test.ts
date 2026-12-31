@@ -12,13 +12,15 @@ function fold(events: WireDashboardEvent[]): RunState {
   return events.reduce((run, e, i) => applyEvent(run, e, 1_000 + i), initialRunState());
 }
 
-const HELLO: WirePlanSetEntry[] = [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }];
+const HELLO: WirePlanSetEntry[] = [
+  { plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
+];
 
 const SET: WirePlanSetEntry[] = [
-  { plan_id: '01-a', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: ['02-b'] },
-  { plan_id: '02-b', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: ['01-a'] },
-  { plan_id: '03-c', tasks_total: 1, wave: 1, depends_on: ['01-a', '02-b'], conflicts_with: [] },
-  { plan_id: '04-d', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+  { plan_id: '01-a', title: '01-a', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: ['02-b'] },
+  { plan_id: '02-b', title: '02-b', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: ['01-a'] },
+  { plan_id: '03-c', title: '03-c', tasks_total: 1, wave: 1, depends_on: ['01-a', '02-b'], conflicts_with: [] },
+  { plan_id: '04-d', title: '04-d', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
 ];
 
 describe('planSetActive', () => {
@@ -171,13 +173,13 @@ describe('waitReason', () => {
     expect(waitReason(run, '04-d')).toBeNull();
   });
 
-  it('waits for a free slot when the server sent no scheduling facts', () => {
+  it('waits for a free slot when the set names no prerequisite or conflict', () => {
     const run = fold([
       {
         type: 'plan_set_loaded',
         plans: [
-          { plan_id: 'one', tasks_total: 1 },
-          { plan_id: 'two', tasks_total: 1 },
+          { plan_id: 'one', title: 'one', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+          { plan_id: 'two', title: 'two', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
         ],
       },
       { type: 'plan_started', plan_id: 'one', tasks_total: 1 },

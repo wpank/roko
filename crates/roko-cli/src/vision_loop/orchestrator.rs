@@ -1,6 +1,6 @@
 //! Loop orchestrator: iteration cycle, stopping logic, regression detection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -70,7 +70,7 @@ impl LoopOrchestrator {
             .to_string();
 
         // 2. Resolve working directory for .roko/.
-        let roko_dir = find_roko_dir(&self.config.target_file)?;
+        let roko_dir = find_roko_dir(&self.config.target_file, self.config.workspace.as_deref())?;
 
         // 3. Load config for the evaluator.
         let roko_config =
@@ -283,8 +283,23 @@ impl LoopOrchestrator {
     }
 }
 
-/// Walk up from the target file to find `.roko/` directory.
-fn find_roko_dir(target_file: &std::path::Path) -> Result<PathBuf> {
+/// The `.roko/` the loop keeps its checkpoints and cost records in: the
+/// `workspace`'s, when the command named one, which must exist; else the
+/// nearest one above the target file, else the current directory's.
+fn find_roko_dir(target_file: &Path, workspace: Option<&Path>) -> Result<PathBuf> {
+    if let Some(workspace) = workspace {
+        let roko_dir = roko_fs::RokoLayout::for_project(workspace)
+            .root()
+            .to_path_buf();
+        if roko_dir.is_dir() {
+            return Ok(roko_dir);
+        }
+        bail!(
+            "no .roko/ directory in {0}: run `roko init {0}` first",
+            workspace.display()
+        );
+    }
+
     let mut dir = target_file
         .parent()
         .map(|p| p.to_path_buf())
@@ -367,5 +382,30 @@ mod tests {
         assert!(!*orch.cancel_rx.borrow());
         orch.cancel();
         assert!(*orch.cancel_rx.borrow());
+    }
+
+    /// CLI-03: a workspace the command names (`--workdir`, `--repo`) is the
+    /// one whose `.roko/` the loop uses, wherever the target file is; one
+    /// with no `.roko/` is an error rather than a walk to another.
+    #[test]
+    fn a_given_workspace_is_the_one_used() {
+        let workspace = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".roko")).unwrap();
+        let target = project.path().join("Home.tsx");
+        std::fs::write(&target, "export {}").unwrap();
+
+        assert_eq!(
+            find_roko_dir(&target, None).unwrap(),
+            project.path().join(".roko"),
+            "without a workspace, the project above the target file"
+        );
+        let error = find_roko_dir(&target, Some(workspace.path())).unwrap_err();
+        assert!(error.to_string().contains("roko init"), "{error}");
+        std::fs::create_dir_all(workspace.path().join(".roko")).unwrap();
+        assert_eq!(
+            find_roko_dir(&target, Some(workspace.path())).unwrap(),
+            workspace.path().join(".roko")
+        );
     }
 }

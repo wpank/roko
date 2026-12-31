@@ -8,8 +8,7 @@
 **Source:** `crates/roko-learn/src/playbook.rs`,
 `crates/roko-learn/src/playbook_rules.rs`
 
-**Persistence:** `.roko/learn/playbooks/` (JSON per playbook),
-`.roko/learn/playbook-rules.toml`
+**Persistence:** `.roko/learn/playbooks/` (JSON per playbook)
 
 **Cross-references:** [episode-logger](episode-logger.md),
 [skill-library-voyager](skill-library-voyager.md),
@@ -34,8 +33,11 @@ The system has two components:
 
 1. **PlaybookStore** -- manages named sequences of steps (playbooks) with
    success/failure counters and freshness balance.
-2. **PlaybookRules** -- manages if-then rules with globset-based triggers,
-   bounded confidence dynamics, and demurrage-driven reinforcement.
+2. **Playbook rules** -- if-then rules with glob-based triggers, bounded
+   confidence dynamics, and demurrage-driven reinforcement. Only the `Rule`
+   type exists: the TOML-backed `PlaybookRules` store that sections 4-6, 8 and 9
+   describe had no production caller and was deleted on 2026-12-30 (find-2630b0), so no rule is stored,
+   matched or injected.
 
 ---
 
@@ -114,6 +116,9 @@ same playbook are serialized. Writes use the atomic tempfile+rename pattern.
 ---
 
 ## 4. PlaybookRules
+
+> The store this section describes was deleted on 2026-12-30 (find-2630b0): nothing opened it.
+> `Rule` and `Triggers` remain in `crates/roko-learn/src/playbook_rules.rs`.
 
 The `PlaybookRules` module manages if-then rules with rich trigger matching and
 bounded confidence dynamics. Rules are the actionable output of the learning

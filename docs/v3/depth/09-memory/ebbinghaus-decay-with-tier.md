@@ -152,7 +152,6 @@ Reinforcement keeps the entry warmer than pure decay would allow.
 
 ```rust
 pub const DEMURRAGE_RATE_PER_HOUR: f64 = 0.005;
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 
 impl KnowledgeEntry {
     pub fn apply_demurrage(&mut self, elapsed_hours: f64) {
@@ -212,8 +211,9 @@ AntiKnowledge is protected by its 0.3 confidence floor and is never GC'd.
 
 ## Cold-Tier Freeze/Thaw
 
-Entries whose balance falls below `BALANCE_GC_FLOOR` (0.05) are frozen
-rather than deleted:
+GC with freezing (`gc_with_freeze`) freezes an entry the first time its
+effective confidence falls below the GC threshold, rather than deleting it; no
+balance floor freezes an entry:
 
 ```rust
 pub const THAW_STARTER_BALANCE: f64 = 0.3;

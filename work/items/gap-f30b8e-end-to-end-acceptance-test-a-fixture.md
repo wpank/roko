@@ -20,7 +20,7 @@ parent = "spec-f09094"
 links = { depends_on = ["gap-3aa9cb"], blocks = [], related = ["gap-e21595", "gap-af00b1", "gap-d14a43", "find-4003b9", "find-5bcba7", "find-8b6828", "bug-2110e8", "bug-ba0c40", "bug-1f8db7", "find-fc5cdd", "bug-2504b3", "bug-3f40d2"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "set -- work/history/golden-path-live-*.md; ls -t \"$@\" | head -1 | xargs grep -q 'pass\\^3 met' && grep -rqw 'fn golden_path_fixture_plan_merges_green' crates/roko-cli/tests/ && cargo test -p roko-cli --test golden_path_acceptance golden_path_fixture_plan_merges_green"
+command = "set -- work/history/golden-path-live-*.md; for record; do latest=$record; done; grep -qE 'pass\\^3 (met|holds)' \"$latest\" && grep -rqw 'fn golden_path_fixture_plan_merges_green' crates/roko-cli/tests/ && cargo test -p roko-cli --test golden_path_acceptance golden_path_fixture_plan_merges_green"
 +++
 
 ## Problem
@@ -144,3 +144,11 @@ Filed from the rerun:
 Checked 2026-10-27: 2026-10-26 sweep: bug-ba0c40 (undeclared build output committed/delivered) fixed at 953af63d7, and golden_path_acceptance.rs already drops CARGO_TARGET_DIR (line 317). Both items the 2026-10-19 note said pass^3 needed are now satisfied in code. Still needs an actual new pass^3 live rerun (none recorded yet) before this can close.
 
 2026-12-22 sweep (HEAD 0fce7fe60): still waiting on the pass^3 live rerun. The code side is ready: golden_path_live's merge check refuses delivered paths outside any task's files (crates/roko-cli/tests/golden_path_acceptance.rs:382-441) and the run drops CARGO_TARGET_DIR. No live record after work/history/golden-path-live-2026-10-19.md exists. The static verify passes today, as it did before, because the scripted test exists; the live pass^3 is the remaining condition.
+
+2026-12-30 (refactor round 4, work/r4-docs-site): the `[[verify]]` picked the newest live record with
+`ls -t "$@" | head -1 | xargs grep -q ...`, which `work.py check --lint` flags (a pipe into `head`). It could also
+read the wrong record: `ls -t` orders by modification time, which in a checkout is the order git wrote the files, not
+the records' dates; and BSD xargs runs nothing on empty input and exits 0, so with no record that step passed. It now
+takes the last record by name (dated names sort by date), fails when there is none, and wants that record to say
+"pass^3 met" or "pass^3 holds" (the records so far say "pass^3 does not hold"). The scripted test's guard and run are
+unchanged. It fails on main (9d6877e56): golden-path-live-2026-10-19.md says neither.

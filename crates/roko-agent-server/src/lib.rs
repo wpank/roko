@@ -355,6 +355,10 @@ impl AgentServerBuilder {
     }
 
     /// Register a best-effort callback invoked after the server knows its bound address.
+    ///
+    /// The server answers no request until the hook returns, so a hook does
+    /// slow work, such as registering with a control plane that may not
+    /// answer, in a task of its own (gap-a4ec20).
     #[must_use]
     pub fn on_start<F, Fut>(mut self, hook: F) -> Self
     where

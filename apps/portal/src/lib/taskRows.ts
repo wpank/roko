@@ -159,11 +159,7 @@ export function buildTaskRows(
       const attempts = liveTask?.attempts ?? 0;
 
       // ── verify ────────────────────────────────────────────────────────────
-      // Prefer the rich wire verify array; fall back to expanding verify_phases.
-      const verify: { phase: string; command: string }[] =
-        wireTask.verify != null
-          ? wireTask.verify.map((v) => ({ phase: v.phase, command: v.command }))
-          : wireTask.verify_phases.map((phase) => ({ phase, command: '' }));
+      const verify = wireTask.verify.map((v) => ({ phase: v.phase, command: v.command }));
 
       // ── blocked: a blocked task looks merely skipped, so say what blocked it ──
       const blocked =

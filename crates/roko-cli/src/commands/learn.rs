@@ -29,12 +29,10 @@ pub(crate) enum LearnCmd {
         /// Show the last N matching rows in chronological order (mutually exclusive with --limit).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000))]
         tail: Option<u32>,
-        /// Only include entries at or after this RFC 3339 timestamp.
+        /// Only include entries at or after this time: YYYY-MM-DD (midnight
+        /// UTC) or an RFC 3339 time.
         #[arg(long)]
         since: Option<String>,
-        /// Filter by model slug (substring match).
-        #[arg(long)]
-        model: Option<String>,
         /// Filter by plan ID (substring match).
         #[arg(long)]
         plan: Option<String>,
@@ -50,21 +48,19 @@ pub(crate) enum LearnCmd {
         /// Show the last N matching rows in chronological order (mutually exclusive with --limit).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000))]
         tail: Option<u32>,
-        /// Only include entries at or after this RFC 3339 timestamp.
+        /// Only include entries at or after this time: YYYY-MM-DD (midnight
+        /// UTC) or an RFC 3339 time.
         #[arg(long)]
         since: Option<String>,
-        /// Filter by model slug (substring match).
-        #[arg(long)]
-        model: Option<String>,
         /// Filter by plan ID (substring match).
         #[arg(long)]
         plan: Option<String>,
         /// Filter by task ID (substring match).
         #[arg(long)]
         task: Option<String>,
-        /// Filter by pass/fail status (pass or fail).
-        #[arg(long)]
-        status: Option<String>,
+        /// Filter by pass/fail status.
+        #[arg(long, value_enum)]
+        status: Option<EpisodeStatus>,
     },
     /// Show T0 reflex rules (count, top five by hits, and recent demotions).
     Reflexes,
@@ -181,6 +177,15 @@ pub(crate) enum LearnCmd {
     },
 }
 
+/// `roko learn episodes --status`: only the episodes that passed, or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum EpisodeStatus {
+    /// The episodes that passed.
+    Pass,
+    /// The episodes that failed.
+    Fail,
+}
+
 // -----------------------------------------------------------------------
 // ExperimentsSubCmd — subcommands for `roko learn experiments`
 // -----------------------------------------------------------------------
@@ -194,8 +199,15 @@ pub(crate) enum ProbesCmd {
     /// Remove a model's probe verdict, or every one with `--all`, so the next
     /// run probes those rungs again.
     Clear {
-        /// The model, as `roko learn probes` lists it.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        /// The model, as `roko learn probes` lists it. Its id is not
+        /// `model`, the global `--model`'s, which clap would give the same
+        /// value.
+        #[arg(
+            id = "probe_model",
+            value_name = "MODEL",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
         model: Option<String>,
         /// Clear every verdict.
         #[arg(long)]
@@ -377,7 +389,8 @@ fn learn_workdir(cli: &Cli, cmd: &LearnCmd) -> std::path::PathBuf {
 /// the shared lock that coexists with other readers, or, as doctor does,
 /// beside the roko serve that holds the workspace (bug-808700: Hermes keeps
 /// serve up), saying so unless the output is JSON. A subcommand that writes
-/// keeps the shared lock, and is refused beside serve.
+/// keeps the shared lock, which it creates where the workspace has none, and
+/// is refused beside serve.
 fn learn_lock(
     cmd: &LearnCmd,
     workdir: &std::path::Path,
@@ -385,7 +398,7 @@ fn learn_lock(
 ) -> Result<Option<roko_cli::workspace_lock::WorkspaceLockGuard>> {
     if !learn_only_reads(cmd) {
         return Ok(Some(
-            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+            roko_cli::workspace_lock::acquire_workspace_lock_shared_to_write(
                 roko_fs::RokoLayout::for_project(workdir).root(),
             )?,
         ));
@@ -408,31 +421,51 @@ fn learn_lock(
 }
 
 /// One of the learning-state views `cmd_learn` prints (`all`, `router`,
-/// ...), or with `--json` the same view as `cmd_learn_json` gives it.
-async fn learn_view(cli: &Cli, json: bool, view: &str) -> Result<i32> {
+/// ...), or with `--json` the same view as `cmd_learn_json` gives it, of the
+/// log rows `rows` keeps.
+async fn learn_view(cli: &Cli, json: bool, view: &str, rows: &LogRows) -> Result<i32> {
     let wd = resolve_workdir(cli);
     if json {
-        cmd_learn_json(&wd, view).await
+        cmd_learn_json(&wd, view, rows).await
     } else {
-        cmd_learn(&wd, view).await
+        cmd_learn(&wd, view, rows).await
     }
 }
 
 /// Run `cmd` under its lock.
 async fn run_learn(cli: &Cli, cmd: LearnCmd, json: bool) -> Result<i32> {
     match cmd {
-        LearnCmd::All => learn_view(cli, json, "all").await,
-        LearnCmd::Route => learn_view(cli, json, "router").await,
-        LearnCmd::Efficiency { .. } => learn_view(cli, json, "efficiency").await,
-        LearnCmd::Episodes { .. } => learn_view(cli, json, "episodes").await,
-        LearnCmd::KnowledgeStats => learn_view(cli, json, "knowledge").await,
+        LearnCmd::All => learn_view(cli, json, "all", &LogRows::default()).await,
+        LearnCmd::Route => learn_view(cli, json, "router", &LogRows::default()).await,
+        LearnCmd::Efficiency {
+            limit,
+            tail,
+            since,
+            plan,
+            task,
+        } => {
+            let rows = LogRows::new(limit, tail, since.as_deref(), plan, task, None)?;
+            learn_view(cli, json, "efficiency", &rows).await
+        }
+        LearnCmd::Episodes {
+            limit,
+            tail,
+            since,
+            plan,
+            task,
+            status,
+        } => {
+            let rows = LogRows::new(limit, tail, since.as_deref(), plan, task, status)?;
+            learn_view(cli, json, "episodes", &rows).await
+        }
+        LearnCmd::KnowledgeStats => learn_view(cli, json, "knowledge", &LogRows::default()).await,
         LearnCmd::Experiments { cmd: sub } => {
             run_experiments(&resolve_workdir(cli), sub, json).await
         }
         LearnCmd::Reflexes => {
             let wd = resolve_workdir(cli);
             if json {
-                cmd_learn_json(&wd, "reflexes").await
+                cmd_learn_json(&wd, "reflexes", &LogRows::default()).await
             } else {
                 cmd_learn_reflexes(&wd).await
             }
@@ -493,7 +526,7 @@ async fn run_experiments(
     json: bool,
 ) -> Result<i32> {
     match sub {
-        None if json => cmd_learn_json(wd, "experiments").await,
+        None if json => cmd_learn_json(wd, "experiments", &LogRows::default()).await,
         None => cmd_experiments_list(wd, None).await,
         Some(ExperimentsSubCmd::List { limit }) => cmd_experiments_list(wd, limit).await,
         Some(ExperimentsSubCmd::Create {
@@ -1325,8 +1358,232 @@ async fn inspect_budget(workdir: &std::path::Path, json: bool) -> Result<i32> {
     Ok(EXIT_SUCCESS)
 }
 
-/// `roko learn [what]` — display learning subsystem state.
-pub(crate) async fn cmd_learn(workdir: &std::path::Path, what: &str) -> Result<i32> {
+/// The rows of a learn log a view covers (bug-ac770a): `roko learn
+/// efficiency` and `episodes` keep the rows at or after `--since`, of a plan
+/// and a task whose ids contain `--plan` and `--task`, and, for episodes,
+/// those that passed or failed (`--status`); then `--limit` or `--tail`
+/// keeps the first or the last N of those, and the view lists them. Every
+/// figure the view gives, as text and as JSON, is of the rows it keeps. The
+/// default keeps every row.
+#[derive(Debug, Default)]
+pub(crate) struct LogRows {
+    since: Option<chrono::DateTime<chrono::Utc>>,
+    plan: Option<String>,
+    task: Option<String>,
+    passed: Option<bool>,
+    window: Option<RowWindow>,
+}
+
+/// Which of the matching rows a view keeps and lists.
+#[derive(Debug, Clone, Copy)]
+enum RowWindow {
+    /// The first N (`--limit`).
+    First(usize),
+    /// The last N (`--tail`).
+    Last(usize),
+}
+
+/// A row of a learn log, as [`LogRows`] filters it.
+trait LogRow {
+    /// When it was written; `None` when its time does not parse.
+    fn at(&self) -> Option<chrono::DateTime<chrono::Utc>>;
+    /// The plan it belongs to; empty when it names none.
+    fn plan_id(&self) -> &str;
+    /// The task it belongs to.
+    fn task_id(&self) -> &str;
+    /// Whether it passed; `None` when it does not say.
+    fn passed(&self) -> Option<bool>;
+}
+
+impl LogRow for roko_learn::efficiency::AgentEfficiencyEvent {
+    fn at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        parse_rfc3339_utc(&self.timestamp)
+    }
+
+    fn plan_id(&self) -> &str {
+        &self.plan_id
+    }
+
+    fn task_id(&self) -> &str {
+        &self.task_id
+    }
+
+    fn passed(&self) -> Option<bool> {
+        self.gate_passed
+    }
+}
+
+impl LogRow for roko_learn::episode_logger::Episode {
+    fn at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        Some(self.timestamp)
+    }
+
+    /// The plan id a Graph run records in `extra`.
+    fn plan_id(&self) -> &str {
+        self.extra
+            .get("plan_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    }
+
+    fn task_id(&self) -> &str {
+        &self.task_id
+    }
+
+    fn passed(&self) -> Option<bool> {
+        Some(self.success)
+    }
+}
+
+impl LogRows {
+    /// The rows a view keeps, from its flags.
+    ///
+    /// # Errors
+    ///
+    /// `since` is neither a date nor an RFC 3339 time.
+    fn new(
+        limit: Option<u32>,
+        tail: Option<u32>,
+        since: Option<&str>,
+        plan: Option<String>,
+        task: Option<String>,
+        status: Option<EpisodeStatus>,
+    ) -> Result<Self> {
+        Ok(Self {
+            since: since.map(parse_telemetry_since).transpose()?,
+            plan,
+            task,
+            passed: status.map(|status| status == EpisodeStatus::Pass),
+            window: match (limit, tail) {
+                (Some(limit), _) => Some(RowWindow::First(limit as usize)),
+                (None, Some(tail)) => Some(RowWindow::Last(tail as usize)),
+                (None, None) => None,
+            },
+        })
+    }
+
+    /// Whether a flag narrows the rows: the view then says which it covers.
+    fn narrows(&self) -> bool {
+        self.since.is_some()
+            || self.plan.is_some()
+            || self.task.is_some()
+            || self.passed.is_some()
+            || self.window.is_some()
+    }
+
+    /// Whether the view lists each row it keeps (`--limit`, `--tail`).
+    fn lists(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Whether `row` matches the filters.
+    fn matches(&self, row: &impl LogRow) -> bool {
+        self.since
+            .is_none_or(|since| row.at().is_some_and(|at| at >= since))
+            && self
+                .plan
+                .as_deref()
+                .is_none_or(|plan| row.plan_id().contains(plan))
+            && self
+                .task
+                .as_deref()
+                .is_none_or(|task| row.task_id().contains(task))
+            && self
+                .passed
+                .is_none_or(|passed| row.passed() == Some(passed))
+    }
+
+    /// The rows of `rows`, a log's in its order, that it keeps.
+    fn select<T: LogRow>(&self, rows: Vec<T>) -> Vec<T> {
+        let mut kept: Vec<T> = rows.into_iter().filter(|row| self.matches(row)).collect();
+        match self.window {
+            Some(RowWindow::First(count)) => kept.truncate(count),
+            Some(RowWindow::Last(count)) => {
+                kept.drain(..kept.len().saturating_sub(count));
+            }
+            None => {}
+        }
+        kept
+    }
+
+    /// The head of a view's part: how many rows it keeps, of how many the
+    /// log has, and by what, as `3 of 220 events (plan p5, the last 3)`;
+    /// `220 events` when it keeps them all.
+    fn head(&self, kept: usize, total: usize, one: &str, many: &str) -> String {
+        if !self.narrows() {
+            return roko_cli::term_style::plural(kept, one, many);
+        }
+        let mut by = Vec::new();
+        if let Some(plan) = &self.plan {
+            by.push(format!("plan {plan}"));
+        }
+        if let Some(task) = &self.task {
+            by.push(format!("task {task}"));
+        }
+        if let Some(passed) = self.passed {
+            by.push(if passed { "passed" } else { "failed" }.to_string());
+        }
+        if let Some(since) = self.since {
+            by.push(format!("since {}", when(since)));
+        }
+        match self.window {
+            Some(RowWindow::First(count)) => by.push(format!("the first {count}")),
+            Some(RowWindow::Last(count)) => by.push(format!("the last {count}")),
+            None => {}
+        }
+        format!(
+            "{kept} of {} ({})",
+            roko_cli::term_style::plural(total, one, many),
+            by.join(", ")
+        )
+    }
+
+    /// The text view's lines for `kept`, the rows it keeps: each of them as
+    /// `line` says it when it lists them, else the latest.
+    fn shown<T>(&self, kept: &[T], line: impl Fn(&T) -> String) -> Vec<String> {
+        if self.lists() {
+            kept.iter().map(line).collect()
+        } else {
+            kept.last()
+                .map(|row| format!("latest: {}", line(row)))
+                .into_iter()
+                .collect()
+        }
+    }
+
+    /// The rows of `kept` that `--json` lists as `latest`: each of them when
+    /// it lists them, else the latest [`JSON_LATEST_LIMIT`].
+    fn listed<'a, T>(&self, kept: &'a [T]) -> &'a [T] {
+        if self.lists() {
+            kept
+        } else {
+            &kept[kept.len().saturating_sub(JSON_LATEST_LIMIT)..]
+        }
+    }
+}
+
+/// The earliest and the latest of `times`.
+fn first_and_last(
+    times: impl IntoIterator<Item = chrono::DateTime<chrono::Utc>>,
+) -> (
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+) {
+    times.into_iter().fold((None, None), |(first, last), at| {
+        (
+            Some(first.map_or(at, |first: chrono::DateTime<chrono::Utc>| first.min(at))),
+            Some(last.map_or(at, |last: chrono::DateTime<chrono::Utc>| last.max(at))),
+        )
+    })
+}
+
+/// `roko learn [what]` — display learning subsystem state, of the log rows
+/// `rows` keeps.
+pub(crate) async fn cmd_learn(
+    workdir: &std::path::Path,
+    what: &str,
+    rows: &LogRows,
+) -> Result<i32> {
     let show_all = what == "all";
     if !show_all && !LEARN_AREAS.contains(&what) {
         anyhow::bail!(
@@ -1342,10 +1599,10 @@ pub(crate) async fn cmd_learn(workdir: &std::path::Path, what: &str) -> Result<i
         sections.push(experiments_section(workdir));
     }
     if show_all || what == "efficiency" {
-        sections.push(efficiency_section(workdir).await);
+        sections.push(efficiency_section(workdir, rows).await);
     }
     if show_all || what == "episodes" {
-        sections.extend(episodes_sections(workdir).await);
+        sections.extend(episodes_sections(workdir, rows).await);
     }
     if show_all || what == "reflexes" {
         sections.push(reflexes_section(workdir));
@@ -1538,6 +1795,8 @@ struct LearnJsonEfficiency {
     first_seen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_seen: Option<String>,
+    /// The events listed, oldest first: every one kept with `--limit` or
+    /// `--tail`, else the latest ten.
     latest: Vec<LearnJsonEfficiencyEntry>,
 }
 
@@ -1562,6 +1821,8 @@ struct LearnJsonEpisodes {
     first_seen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_seen: Option<String>,
+    /// The episodes listed, oldest first: every one kept with `--limit` or
+    /// `--tail`, else the latest ten.
     latest: Vec<LearnJsonEpisodeEntry>,
     /// The seven compounding rates over the most recent episodes.
     compounding: roko_learn::aggregate::AutocatalyticMetrics,
@@ -1658,16 +1919,14 @@ const JSON_LATEST_LIMIT: usize = 10;
 /// Number of most recent episodes the compounding metrics cover.
 const COMPOUNDING_WINDOW: usize = 200;
 
-/// Keep `episode` in the window of the most recent `COMPOUNDING_WINDOW`
-/// episodes.
-fn push_compounding_window(
-    window: &mut std::collections::VecDeque<roko_learn::episode_logger::Episode>,
-    episode: roko_learn::episode_logger::Episode,
-) {
-    if window.len() == COMPOUNDING_WINDOW {
-        window.pop_front();
-    }
-    window.push_back(episode);
+/// The compounding rates over the most recent `COMPOUNDING_WINDOW` of
+/// `episodes`, a log's in its order.
+fn compounding_metrics(
+    episodes: &[roko_learn::episode_logger::Episode],
+) -> roko_learn::aggregate::AutocatalyticMetrics {
+    roko_learn::aggregate::compute_compounding_metrics(
+        &episodes[episodes.len().saturating_sub(COMPOUNDING_WINDOW)..],
+    )
 }
 
 /// Human lines for the compounding rates in `roko learn episodes`, each named
@@ -1678,9 +1937,11 @@ fn push_compounding_window(
 /// episodes, how often a playbook matched and a lesson or playbook was used,
 /// how often a try passed its checks and its first model passed, repeat
 /// failures (n/a without failure signatures), the cost per success, and the
-/// provider's prompt cache, labelled as the provider's.
+/// provider's prompt cache, labelled as the provider's. `of_these`: the
+/// episodes are those the view's filters keep (bug-ac770a), not the log's.
 fn format_compounding_metrics(
     metrics: &roko_learn::aggregate::AutocatalyticMetrics,
+    of_these: bool,
 ) -> Vec<String> {
     let window = metrics.episode_window;
     let percent = |rate: f64| format!("{:.1}%", rate * 100.0);
@@ -1689,10 +1950,11 @@ fn format_compounding_metrics(
     } else {
         percent(metrics.error_dedup_rate)
     };
-    let over = if window == 1 {
-        "over the last episode:".to_string()
-    } else {
-        format!("over the last {window} episodes:")
+    let over = match (window, of_these) {
+        (1, false) => "over the last episode:".to_string(),
+        (_, false) => format!("over the last {window} episodes:"),
+        (1, true) => "over the last of these episodes:".to_string(),
+        (_, true) => format!("over the last {window} of these episodes:"),
     };
     vec![
         over,
@@ -1773,9 +2035,10 @@ fn format_hindsight_lines(
     lines
 }
 
-/// `roko learn [what] --json` — structured JSON output.
+/// `roko learn [what] --json` — structured JSON output, of the log rows
+/// `rows` keeps.
 #[allow(clippy::cast_precision_loss)]
-async fn cmd_learn_json(workdir: &std::path::Path, what: &str) -> Result<i32> {
+async fn cmd_learn_json(workdir: &std::path::Path, what: &str, rows: &LogRows) -> Result<i32> {
     let show_all = what == "all";
 
     let cascade_router = if show_all || what == "router" {
@@ -1791,13 +2054,13 @@ async fn cmd_learn_json(workdir: &std::path::Path, what: &str) -> Result<i32> {
     };
 
     let efficiency = if show_all || what == "efficiency" {
-        Some(collect_efficiency_json(workdir).await)
+        Some(collect_efficiency_json(workdir, rows).await)
     } else {
         None
     };
 
     let episodes = if show_all || what == "episodes" {
-        Some(collect_episodes_json(workdir).await)
+        Some(collect_episodes_json(workdir, rows).await)
     } else {
         None
     };
@@ -1892,108 +2155,68 @@ fn collect_experiments_json(workdir: &std::path::Path) -> LearnJsonExperiments {
     }
 }
 
-async fn collect_efficiency_json(workdir: &std::path::Path) -> LearnJsonEfficiency {
+/// The efficiency log's `--json` part, of the events `rows` keeps.
+async fn collect_efficiency_json(workdir: &std::path::Path, rows: &LogRows) -> LearnJsonEfficiency {
     let path = learn_efficiency_path(workdir);
     let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-
-    let mut count = 0usize;
-    let mut first_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut last_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut tail: Vec<LearnJsonEfficiencyEntry> = Vec::new();
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(event) =
-            serde_json::from_str::<roko_learn::efficiency::AgentEfficiencyEvent>(trimmed)
-        else {
-            continue;
-        };
-
-        count += 1;
-        if let Some(ts) = parse_rfc3339_utc(&event.timestamp) {
-            first_seen = Some(first_seen.map_or(ts, |c| c.min(ts)));
-            last_seen = Some(last_seen.map_or(ts, |c| c.max(ts)));
-        }
-
-        let model = efficiency_model_label(&event).to_string();
-        tail.push(LearnJsonEfficiencyEntry {
-            timestamp: event.timestamp.clone(),
-            model,
-            task_id: event.task_id.clone(),
-            plan_id: event.plan_id.clone(),
-            gate_passed: event.gate_passed.unwrap_or(false),
-            cost_usd: event.cost_usd,
-            input_tokens: event.input_tokens,
-            output_tokens: event.output_tokens,
-        });
-        if tail.len() > JSON_LATEST_LIMIT {
-            tail.remove(0);
-        }
-    }
+    let events = rows.select(efficiency_events(&text));
+    let (first_seen, last_seen) = first_and_last(events.iter().filter_map(LogRow::at));
 
     LearnJsonEfficiency {
-        total_events: count,
+        total_events: events.len(),
         first_seen: first_seen.map(|ts| ts.to_rfc3339()),
         last_seen: last_seen.map(|ts| ts.to_rfc3339()),
-        latest: tail,
+        latest: rows
+            .listed(&events)
+            .iter()
+            .map(|event| LearnJsonEfficiencyEntry {
+                timestamp: event.timestamp.clone(),
+                model: efficiency_model_label(event).to_string(),
+                task_id: event.task_id.clone(),
+                plan_id: event.plan_id.clone(),
+                gate_passed: event.gate_passed.unwrap_or(false),
+                cost_usd: event.cost_usd,
+                input_tokens: event.input_tokens,
+                output_tokens: event.output_tokens,
+            })
+            .collect(),
     }
 }
 
-async fn collect_episodes_json(workdir: &std::path::Path) -> LearnJsonEpisodes {
+/// The episode log's `--json` part, of the episodes `rows` keeps; the
+/// hindsight corrections are the log's.
+async fn collect_episodes_json(workdir: &std::path::Path, rows: &LogRows) -> LearnJsonEpisodes {
     let path = roko_learn::runtime_feedback::resolve_project_episode_path(workdir);
     let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-
-    let mut total = 0usize;
-    let mut passed = 0usize;
-    let mut failed = 0usize;
-    let mut first_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut last_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut tail: Vec<LearnJsonEpisodeEntry> = Vec::new();
-    let mut window = std::collections::VecDeque::with_capacity(COMPOUNDING_WINDOW);
     let AdjustedEpisodes {
         episodes,
         adjustments,
         applied,
     } = AdjustedEpisodes::parse(workdir, &text);
-
-    for episode in episodes {
-        total += 1;
-        if episode.success {
-            passed += 1;
-        } else {
-            failed += 1;
-        }
-
-        let ts = episode.timestamp;
-        first_seen = Some(first_seen.map_or(ts, |c| c.min(ts)));
-        last_seen = Some(last_seen.map_or(ts, |c| c.max(ts)));
-
-        tail.push(LearnJsonEpisodeEntry {
-            timestamp: episode.timestamp.to_rfc3339(),
-            model: episode.model.clone(),
-            task_id: episode.task_id.clone(),
-            success: episode.success,
-            cost_usd: episode.usage.cost_usd,
-            input_tokens: episode.usage.input_tokens,
-            output_tokens: episode.usage.output_tokens,
-        });
-        if tail.len() > JSON_LATEST_LIMIT {
-            tail.remove(0);
-        }
-        push_compounding_window(&mut window, episode);
-    }
+    let episodes = rows.select(episodes);
+    let passed = episodes.iter().filter(|episode| episode.success).count();
+    let (first_seen, last_seen) = first_and_last(episodes.iter().map(|episode| episode.timestamp));
 
     LearnJsonEpisodes {
-        total,
+        total: episodes.len(),
         passed,
-        failed,
+        failed: episodes.len() - passed,
         first_seen: first_seen.map(|ts| ts.to_rfc3339()),
         last_seen: last_seen.map(|ts| ts.to_rfc3339()),
-        latest: tail,
-        compounding: roko_learn::aggregate::compute_compounding_metrics(&Vec::from(window)),
+        latest: rows
+            .listed(&episodes)
+            .iter()
+            .map(|episode| LearnJsonEpisodeEntry {
+                timestamp: episode.timestamp.to_rfc3339(),
+                model: episode.model.clone(),
+                task_id: episode.task_id.clone(),
+                success: episode.success,
+                cost_usd: episode.usage.cost_usd,
+                input_tokens: episode.usage.input_tokens,
+                output_tokens: episode.usage.output_tokens,
+            })
+            .collect(),
+        compounding: compounding_metrics(&episodes),
         hindsight: LearnJsonHindsight {
             adjustments: adjustments.len(),
             applied,
@@ -2325,9 +2548,26 @@ fn cmd_experiments_create(
     Ok(EXIT_SUCCESS)
 }
 
+/// The failure for an experiment `name` that `experiments.json` at `path`
+/// does not hold (exit 1, `not_found`, find-d93b6c).
+fn experiment_not_found(name: &str, path: &std::path::Path) -> anyhow::Error {
+    roko_cli::cli_output::CommandFailure::not_found(format!(
+        "experiment '{name}' not found at {}",
+        path.display()
+    ))
+    .with_hint("run `roko learn experiments list` to see the experiments")
+    .into()
+}
+
 /// `roko learn experiments conclude` — force-conclude an experiment by picking the best variant.
 fn cmd_experiments_conclude(workdir: &std::path::Path, name: &str) -> Result<i32> {
     let prompt_path = learn_root(workdir).join("experiments.json");
+    if ExperimentStore::load_or_new(&prompt_path)
+        .get(name)
+        .is_none()
+    {
+        return Err(experiment_not_found(name, &prompt_path));
+    }
 
     let winner_id = ExperimentStore::transaction(&prompt_path, |store| store.force_conclude(name))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -2345,9 +2585,9 @@ fn cmd_experiments_report(workdir: &std::path::Path, name: &str) -> Result<i32> 
     let prompt_path = learn_root(workdir).join("experiments.json");
     let store = ExperimentStore::load_or_new(&prompt_path);
 
-    let exp = store.get(name).ok_or_else(|| {
-        anyhow::anyhow!("experiment '{name}' not found at {}", prompt_path.display())
-    })?;
+    let exp = store
+        .get(name)
+        .ok_or_else(|| experiment_not_found(name, &prompt_path))?;
 
     println!("Experiment: {}", exp.experiment_id);
     println!("  Section:  {}", exp.section_name);
@@ -2453,9 +2693,10 @@ fn cmd_experiments_report(workdir: &std::path::Path, name: &str) -> Result<i32> 
 }
 
 #[allow(clippy::cast_precision_loss)]
-/// The efficiency log's part of `roko learn` (gap-cb1a87): how many events,
-/// over what span, the latest, and how many tie to a task.
-async fn efficiency_section(workdir: &std::path::Path) -> LearnSection {
+/// The efficiency log's part of `roko learn` (gap-cb1a87): of the events
+/// `rows` keeps (bug-ac770a), how many, over what span, the latest or, with
+/// `--limit` or `--tail`, each of them, and how many tie to a task.
+async fn efficiency_section(workdir: &std::path::Path, rows: &LogRows) -> LearnSection {
     let mut section = LearnSection::new("Efficiency", ".roko/learn/efficiency.jsonl");
     let path = learn_efficiency_path(workdir);
 
@@ -2477,59 +2718,61 @@ async fn efficiency_section(workdir: &std::path::Path) -> LearnSection {
     }
 
     let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    let mut first_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut last_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut events = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(event) =
-            serde_json::from_str::<roko_learn::efficiency::AgentEfficiencyEvent>(trimmed)
-        else {
-            continue;
-        };
-        if let Some(timestamp) = parse_rfc3339_utc(&event.timestamp) {
-            first_seen = Some(first_seen.map_or(timestamp, |current| current.min(timestamp)));
-            last_seen = Some(last_seen.map_or(timestamp, |current| current.max(timestamp)));
-        }
-        events.push(event);
-    }
-    let Some(latest) = events.last() else {
+    let events = efficiency_events(&text);
+    if events.is_empty() {
         section
             .items
             .push("no events yet: each try records what it spent".to_string());
         return section;
-    };
-    let mut head = roko_cli::term_style::plural(events.len(), "event", "events");
+    }
+    let total = events.len();
+    let events = rows.select(events);
+    let mut head = rows.head(events.len(), total, "event", "events");
+    let (first_seen, last_seen) = first_and_last(events.iter().filter_map(LogRow::at));
     if let Some(span) = span(first_seen, last_seen) {
         head = format!("{head}, {span}");
     }
     section.items.push(head);
-    let at = parse_rfc3339_utc(&latest.timestamp).map_or_else(|| latest.timestamp.clone(), when);
-    let status = match latest.gate_passed {
-        Some(true) => "passed",
-        Some(false) => "failed",
-        None => "no check",
-    };
-    section.items.push(format!(
-        "latest: {at}, {} on {} task {}, {status}, {}",
-        efficiency_model_label(latest),
-        non_empty_or_unknown(&latest.plan_id),
-        non_empty_or_unknown(&latest.task_id),
-        spend(latest.cost_usd, latest.input_tokens, latest.output_tokens)
-    ));
+    section.items.extend(rows.shown(&events, efficiency_row));
     if let Some(summary) = attempt_correlation_summary(&events) {
         section.items.push(summary);
     }
     section
 }
 
-/// The episode log's parts of `roko learn` (gap-cb1a87): the episodes, how
-/// many, over what span, the latest and the hindsight corrections; then how
-/// often the latest of them reused what roko learned.
-async fn episodes_sections(workdir: &std::path::Path) -> Vec<LearnSection> {
+/// The events of the efficiency log `text`, skipping blank and malformed
+/// lines.
+fn efficiency_events(text: &str) -> Vec<roko_learn::efficiency::AgentEfficiencyEvent> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// One efficiency event as `roko learn efficiency` says it: when, the
+/// model, the plan and the task, how its check ended and what it spent.
+fn efficiency_row(event: &roko_learn::efficiency::AgentEfficiencyEvent) -> String {
+    let at = parse_rfc3339_utc(&event.timestamp).map_or_else(|| event.timestamp.clone(), when);
+    let status = match event.gate_passed {
+        Some(true) => "passed",
+        Some(false) => "failed",
+        None => "no check",
+    };
+    format!(
+        "{at}, {} on {} task {}, {status}, {}",
+        efficiency_model_label(event),
+        non_empty_or_unknown(&event.plan_id),
+        non_empty_or_unknown(&event.task_id),
+        spend(event.cost_usd, event.input_tokens, event.output_tokens)
+    )
+}
+
+/// The episode log's parts of `roko learn` (gap-cb1a87): of the episodes
+/// `rows` keeps (bug-ac770a), how many, over what span, the latest or, with
+/// `--limit` or `--tail`, each of them, then the log's hindsight
+/// corrections; then how often the latest of them reused what roko learned.
+async fn episodes_sections(workdir: &std::path::Path, rows: &LogRows) -> Vec<LearnSection> {
     let exact_path = learn_episodes_path(workdir);
     let path = roko_learn::runtime_feedback::resolve_project_episode_path(workdir);
     let read = if path != exact_path && path.exists() {
@@ -2542,57 +2785,55 @@ async fn episodes_sections(workdir: &std::path::Path) -> Vec<LearnSection> {
     };
     let mut section = LearnSection::new("Episodes", &read);
     let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    let mut first_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut last_seen: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut window = std::collections::VecDeque::with_capacity(COMPOUNDING_WINDOW);
     let AdjustedEpisodes {
         episodes,
         adjustments,
         applied,
     } = AdjustedEpisodes::parse(workdir, &text);
-    let count = episodes.len();
-    let mut latest = None;
-    for episode in episodes {
-        first_seen =
-            Some(first_seen.map_or(episode.timestamp, |current| current.min(episode.timestamp)));
-        last_seen =
-            Some(last_seen.map_or(episode.timestamp, |current| current.max(episode.timestamp)));
-        latest = Some(format!(
-            "latest: {}, {} on task {}, {}, {}",
-            when(episode.timestamp),
-            non_empty_or_unknown(&episode.model),
-            non_empty_or_unknown(&episode.task_id),
-            if episode.success { "passed" } else { "failed" },
-            spend(
-                episode.usage.cost_usd,
-                episode.usage.input_tokens,
-                episode.usage.output_tokens
-            )
-        ));
-        push_compounding_window(&mut window, episode);
-    }
-    let Some(latest) = latest else {
+    if episodes.is_empty() {
         section
             .items
             .push("no episodes yet: each try is one".to_string());
         return vec![section];
-    };
-    let mut head = roko_cli::term_style::plural(count, "episode", "episodes");
+    }
+    let total = episodes.len();
+    let episodes = rows.select(episodes);
+    let mut head = rows.head(episodes.len(), total, "episode", "episodes");
+    let (first_seen, last_seen) = first_and_last(episodes.iter().map(|episode| episode.timestamp));
     if let Some(span) = span(first_seen, last_seen) {
         head = format!("{head}, {span}");
     }
     section.items.push(head);
-    section.items.push(latest);
+    section.items.extend(rows.shown(&episodes, episode_row));
     section
         .items
         .extend(format_hindsight_lines(&adjustments, applied));
-    let metrics = roko_learn::aggregate::compute_compounding_metrics(&Vec::from(window));
+    if episodes.is_empty() {
+        return vec![section];
+    }
     let reuse = LearnSection {
         label: "Reuse",
-        items: format_compounding_metrics(&metrics),
+        items: format_compounding_metrics(&compounding_metrics(&episodes), rows.narrows()),
         read: Vec::new(),
     };
     vec![section, reuse]
+}
+
+/// One episode as `roko learn episodes` says it: when, the model, the task,
+/// whether it passed and what it spent.
+fn episode_row(episode: &roko_learn::episode_logger::Episode) -> String {
+    format!(
+        "{}, {} on task {}, {}, {}",
+        when(episode.timestamp),
+        non_empty_or_unknown(&episode.model),
+        non_empty_or_unknown(&episode.task_id),
+        if episode.success { "passed" } else { "failed" },
+        spend(
+            episode.usage.cost_usd,
+            episode.usage.input_tokens,
+            episode.usage.output_tokens
+        )
+    )
 }
 
 /// The gate thresholds' part of `roko learn` (gap-cb1a87): how many there
@@ -2665,7 +2906,7 @@ async fn knowledge_section(workdir: &std::path::Path) -> LearnSection {
 }
 
 async fn cmd_learn_reflexes(workdir: &std::path::Path) -> Result<i32> {
-    cmd_learn(workdir, "reflexes").await
+    cmd_learn(workdir, "reflexes", &LogRows::default()).await
 }
 
 const REFLEX_DISPLAY_LIMIT: usize = 5;
@@ -3572,10 +3813,10 @@ mod tests {
         .collect();
         std::fs::write(neuro.join("knowledge.jsonl"), lines).expect("the knowledge store");
 
-        let text = cmd_learn(temp.path(), "knowledge")
+        let text = cmd_learn(temp.path(), "knowledge", &LogRows::default())
             .await
             .expect("the text view");
-        let json = cmd_learn_json(temp.path(), "knowledge")
+        let json = cmd_learn_json(temp.path(), "knowledge", &LogRows::default())
             .await
             .expect("the JSON view");
 
@@ -3583,7 +3824,7 @@ mod tests {
         let knowledge = collect_knowledge_json(temp.path()).await;
         assert_eq!(knowledge.total_entries, 2);
         assert_eq!(knowledge.by_tier.values().sum::<usize>(), 2);
-        let unknown = cmd_learn(temp.path(), "lessons")
+        let unknown = cmd_learn(temp.path(), "lessons", &LogRows::default())
             .await
             .expect_err("an unknown area");
         assert!(unknown.to_string().contains("knowledge"), "{unknown}");
@@ -3656,7 +3897,7 @@ mod tests {
             ));
         let metrics = roko_learn::aggregate::compute_compounding_metrics(&[failed]);
         assert_eq!(metrics.failure_signatures, 0);
-        let lines = format_compounding_metrics(&metrics);
+        let lines = format_compounding_metrics(&metrics, false);
         assert!(
             lines.iter().any(
                 |line| line.starts_with("repeat failures n/a (no failure signatures recorded)")
@@ -3726,8 +3967,8 @@ mod tests {
         .expect("the episode log");
 
         let mut sections = vec![router_section(root), experiments_section(root)];
-        sections.push(efficiency_section(root).await);
-        sections.extend(episodes_sections(root).await);
+        sections.push(efficiency_section(root, &LogRows::default()).await);
+        sections.extend(episodes_sections(root, &LogRows::default()).await);
         sections.push(reflexes_section(root));
         sections.push(thresholds_section(root));
         sections.push(knowledge_section(root).await);
@@ -4103,7 +4344,7 @@ mod tests {
         }
         std::fs::write(&log, lines).unwrap();
 
-        let episodes = collect_episodes_json(dir.path()).await;
+        let episodes = collect_episodes_json(dir.path(), &LogRows::default()).await;
         assert_eq!(episodes.total, COMPOUNDING_WINDOW + 4);
         assert_eq!(episodes.compounding.episode_window, COMPOUNDING_WINDOW);
         assert_eq!(episodes.compounding.playbook_hit_rate, 0.25);
@@ -4112,7 +4353,7 @@ mod tests {
         let json = serde_json::to_value(&episodes).unwrap();
         assert_eq!(json["compounding"]["playbook_hit_rate"], 0.25);
         assert!(json["compounding"]["cost_per_success"].is_number());
-        let human = format_compounding_metrics(&episodes.compounding);
+        let human = format_compounding_metrics(&episodes.compounding, false);
         assert_eq!(
             human[1],
             "a playbook matched 25.0% · a lesson or playbook used 25.0%"
@@ -4146,7 +4387,7 @@ mod tests {
         let path = roko_learn::hindsight::workspace_adjustments_path(dir.path());
         roko_learn::hindsight::append_new_adjustments(&path, &[regression]).unwrap();
 
-        let episodes = collect_episodes_json(dir.path()).await;
+        let episodes = collect_episodes_json(dir.path(), &LogRows::default()).await;
         assert_eq!(episodes.total, 2);
         assert_eq!((episodes.passed, episodes.failed), (1, 1));
         assert_eq!(episodes.hindsight.adjustments, 1);

@@ -346,7 +346,7 @@ and work down only when you need to.
 | **roko-learn** | Episodes, cascade routing, playbooks, experiments, efficiency |
 | **roko-neuro** | Durable knowledge store with tier progression |
 | **roko-daimon** | Affect engine: PAD state adjusts dispatch parameters |
-| **roko-dreams** | Offline consolidation: episodes -> knowledge -> playbooks |
+| **roko-dreams** | Offline consolidation: episodes -> distilled knowledge |
 | **roko-conductor** | Reactive watchers that supervise a Graph run's attempts, circuit breaker, diagnosis |
 | **roko-fs** | Append-only JSONL substrate on disk, GC, workspace layout |
 
@@ -693,7 +693,7 @@ Roko gets better over time through several interconnected feedback mechanisms:
 
 - **Playbook promotion**: when the same approach succeeds repeatedly for a task shape,
   it is promoted to a "when/then" playbook. Playbooks are injected into future prompts
-  (Layer 6 of the system prompt).
+  (the domain context, Layer 3 of the system prompt).
 
 - **Knowledge tier progression**: Transient knowledge that gets confirmed by gate
   results and accumulates enough evidence is promoted to Working, then Reference.

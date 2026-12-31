@@ -45,10 +45,6 @@ pub const RHO_MAX: f64 = 0.5;
 pub const PI_MAX: f64 = 1.0;
 /// The default exponent α on the risk.
 pub const ALPHA: f64 = 1.0;
-/// The default λ_max.
-pub const LAMBDA_MAX: f64 = 0.8;
-/// The default ECE_ref.
-pub const ECE_REF: f64 = 0.10;
 /// Audited labels M3 needs before it may tilt the draw.
 pub const MIN_TILT_LABELS: u32 = 50;
 /// The domain tag of a draw.

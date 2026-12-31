@@ -1,5 +1,8 @@
 //! `roko index`: build, rebuild, search and inspect the workspace's code index
-//! ([`roko_index::WorkspaceIndex`]).
+//! ([`roko_index::WorkspaceIndex`]). Each subcommand prints its answer as
+//! text, or under `--json` as one JSON document (find-595223): what a build
+//! made ([`IndexContents`]), the search's hits, or what the database holds
+//! ([`IndexStatsReport`]).
 
 use crate::*;
 
@@ -47,10 +50,11 @@ pub(crate) enum IndexCmd {
 
 pub(crate) fn cmd_index(cli: &Cli, cmd: IndexCmd) -> Result<i32> {
     let workdir = resolve_workdir(cli);
+    let json = cli.json;
     let target_of = |path: Option<PathBuf>| path.unwrap_or_else(|| workdir.clone());
     match cmd {
-        IndexCmd::Build { path } => index_build(&target_of(path)),
-        IndexCmd::Rebuild { path } => index_rebuild(&target_of(path)),
+        IndexCmd::Build { path } => index_build(&target_of(path), json),
+        IndexCmd::Rebuild { path } => index_rebuild(&target_of(path), json),
         IndexCmd::Search {
             query,
             kind,
@@ -67,8 +71,9 @@ pub(crate) fn cmd_index(cli: &Cli, cmd: IndexCmd) -> Result<i32> {
                 file_pattern,
                 limit,
             },
+            json,
         ),
-        IndexCmd::Stats { path } => index_stats(&target_of(path)),
+        IndexCmd::Stats { path } => index_stats(&target_of(path), json),
     }
 }
 
@@ -96,26 +101,53 @@ fn persist_index(
     Ok((store, rankings.len()))
 }
 
-/// What a built index holds: its database, files, symbols, edges, rankings
-/// and the files of each language.
-fn print_index_contents(
-    store: &roko_index::IndexStore,
-    idx: &roko_index::WorkspaceIndex,
+/// What a built index holds, as `build` and `rebuild` report it: its
+/// database, files, symbols, edges, rankings and the files of each language.
+#[derive(Debug, serde::Serialize)]
+struct IndexContents {
+    database: String,
+    files: usize,
+    symbols: usize,
+    edges: usize,
     rankings: usize,
-) {
-    let stats = idx.stats();
-    println!("  DB:      {}", store.db_path().display());
-    println!("  Files:   {}", stats.indexed_files);
-    println!("  Symbols: {}", stats.total_symbols);
-    println!("  Edges:   {}", stats.total_edges);
-    println!("  Rankings: {rankings}");
-    for (lang, count) in &stats.languages {
-        println!("  {lang}: {count} files");
+    /// Indexed files by language.
+    languages: std::collections::BTreeMap<String, usize>,
+}
+
+impl IndexContents {
+    fn of(
+        store: &roko_index::IndexStore,
+        idx: &roko_index::WorkspaceIndex,
+        rankings: usize,
+    ) -> Self {
+        let stats = idx.stats();
+        Self {
+            database: store.db_path().display().to_string(),
+            files: stats.indexed_files,
+            symbols: stats.total_symbols,
+            edges: stats.total_edges,
+            rankings,
+            languages: stats.languages.into_iter().collect(),
+        }
+    }
+
+    /// The contents as indented lines, below the line that says what was
+    /// built.
+    fn print(&self) {
+        println!("  DB:      {}", self.database);
+        println!("  Files:   {}", self.files);
+        println!("  Symbols: {}", self.symbols);
+        println!("  Edges:   {}", self.edges);
+        println!("  Rankings: {}", self.rankings);
+        for (lang, count) in &self.languages {
+            println!("  {lang}: {count} files");
+        }
     }
 }
 
-/// `roko index build`: index `target` and persist it.
-fn index_build(target: &Path) -> Result<i32> {
+/// `roko index build`: index `target` and persist it; under `--json`, what
+/// it built ([`IndexContents`]) with `elapsed_secs` and `persist_secs`.
+fn index_build(target: &Path, json: bool) -> Result<i32> {
     let start = Instant::now();
     let idx = roko_index::WorkspaceIndex::load(target)
         .with_context(|| format!("build index for {}", target.display()))?;
@@ -123,43 +155,75 @@ fn index_build(target: &Path) -> Result<i32> {
 
     let persist_start = Instant::now();
     let (store, rankings) = persist_index(&idx, "index")?;
+    let persisted = persist_start.elapsed();
+    let contents = IndexContents::of(&store, &idx, rankings);
+    if json {
+        let mut document = serde_json::to_value(&contents)?;
+        document["elapsed_secs"] = elapsed.as_secs_f64().into();
+        document["persist_secs"] = persisted.as_secs_f64().into();
+        println!("{}", serde_json::to_string_pretty(&document)?);
+        return Ok(EXIT_SUCCESS);
+    }
     println!(
         "Index built in {:.2}s (SQLite persisted in {:.2}s)",
         elapsed.as_secs_f64(),
-        persist_start.elapsed().as_secs_f64()
+        persisted.as_secs_f64()
     );
-    print_index_contents(&store, &idx, rankings);
+    contents.print();
     Ok(EXIT_SUCCESS)
 }
 
 /// `roko index rebuild`: remove `target`'s index database and its SQLite
-/// sidecars with root-validated deletion (backlog #362), then build it again.
-fn index_rebuild(target: &Path) -> Result<i32> {
+/// sidecars with root-validated deletion (backlog #362), then build it
+/// again; under `--json`, what it built with `removed` (whether there was
+/// an old database) and `elapsed_secs`.
+fn index_rebuild(target: &Path, json: bool) -> Result<i32> {
     let db_path = roko_index::IndexStore::db_path_for(target);
-    match roko_index::IndexStore::rebuild(target) {
-        Ok(()) => println!("Removed old index: {}", db_path.display()),
+    let removed = match roko_index::IndexStore::rebuild(target) {
+        Ok(()) => true,
         // Without a database, canonicalize may fail, and nothing is removed.
         Err(e) if db_path.exists() => {
             return Err(e).with_context(|| format!("remove old index at {}", db_path.display()));
         }
-        Err(_) => {}
+        Err(_) => false,
+    };
+    if removed && !json {
+        println!("Removed old index: {}", db_path.display());
     }
 
     let start = Instant::now();
     let idx = roko_index::WorkspaceIndex::load(target)
         .with_context(|| format!("rebuild index for {}", target.display()))?;
     let (store, rankings) = persist_index(&idx, "rebuilt index")?;
+    let contents = IndexContents::of(&store, &idx, rankings);
+    if json {
+        let mut document = serde_json::to_value(&contents)?;
+        document["removed"] = removed.into();
+        document["elapsed_secs"] = start.elapsed().as_secs_f64().into();
+        println!("{}", serde_json::to_string_pretty(&document)?);
+        return Ok(EXIT_SUCCESS);
+    }
     println!("Index rebuilt in {:.2}s", start.elapsed().as_secs_f64());
-    print_index_contents(&store, &idx, rankings);
+    contents.print();
     Ok(EXIT_SUCCESS)
 }
 
 /// `roko index search`: run `query` on `target`'s index, built first when
-/// there is none.
-fn index_search(target: &Path, query: roko_index::IndexQuery) -> Result<i32> {
+/// there is none; under `--json`, `{"query", "results", "total"}`, each
+/// result a [`roko_index::SearchResult`].
+fn index_search(target: &Path, query: roko_index::IndexQuery, json: bool) -> Result<i32> {
     let idx = index_load_or_build(target)
         .with_context(|| format!("load or build index for {}", target.display()))?;
     let results = query.execute(&idx)?;
+    if json {
+        let document = serde_json::json!({
+            "query": query.query,
+            "results": results,
+            "total": results.len(),
+        });
+        println!("{}", serde_json::to_string_pretty(&document)?);
+        return Ok(EXIT_SUCCESS);
+    }
     if results.is_empty() {
         println!("No results found for \"{}\"", query.query);
         return Ok(EXIT_SUCCESS);
@@ -179,57 +243,115 @@ fn index_search(target: &Path, query: roko_index::IndexQuery) -> Result<i32> {
     Ok(EXIT_SUCCESS)
 }
 
+/// What `roko index stats` finds in `target`'s index database: as text, or
+/// under `--json` this document. A database that is not there, or that this
+/// roko cannot read as it is, is an answer too (exit 0): `built` and
+/// `problem` say so, and `next` is the command that builds or rebuilds it.
+#[derive(Debug, Default, serde::Serialize)]
+struct IndexStatsReport {
+    database: String,
+    /// Whether the database exists.
+    built: bool,
+    schema_version: Option<i64>,
+    index_version: Option<String>,
+    features: Option<String>,
+    symbols: Option<usize>,
+    edges: Option<usize>,
+    rankings: Option<usize>,
+    /// Why the database cannot be read as it is.
+    problem: Option<String>,
+    next: Option<&'static str>,
+    /// What `next` does about `problem`, as the text says it.
+    #[serde(skip)]
+    fix: &'static str,
+}
+
+impl IndexStatsReport {
+    /// The report as text: the statistics on stdout, or what is missing or
+    /// wrong, and what fixes it, on stderr.
+    fn print(&self) {
+        if !self.built {
+            eprintln!(
+                "No index database found at {}.\n\
+                Run `roko index build` to build the index first.",
+                self.database
+            );
+            return;
+        }
+        if let Some(problem) = &self.problem {
+            eprintln!("{problem}\nRun `roko index rebuild` to {}.", self.fix);
+            return;
+        }
+        println!("=== Index Statistics ===\n");
+        println!("Database:        {}", self.database);
+        if let (Some(schema), Some(version), Some(features)) =
+            (self.schema_version, &self.index_version, &self.features)
+        {
+            println!("Schema version:  {schema}");
+            println!("Index version:   {version}");
+            println!("Features:        {features}");
+        }
+        if let Some(count) = self.symbols {
+            println!("Total symbols:   {count}");
+        }
+        if let Some(count) = self.edges {
+            println!("Total edges:     {count}");
+        }
+        if let Some(count) = self.rankings {
+            println!("Rankings:        {count}");
+        }
+    }
+}
+
 /// `roko index stats`: what `target`'s index database holds. It reads the
 /// database only and never builds an index in memory, which would walk the
 /// whole workspace and can hang on a large repository; without a database
 /// it says how to build one.
-fn index_stats(target: &Path) -> Result<i32> {
-    let db_path = roko_index::IndexStore::db_path_for(target);
-    if !db_path.exists() {
-        eprintln!(
-            "No index database found at {}.\n\
-            Run `roko index build` to build the index first.",
-            db_path.display()
-        );
-        return Ok(EXIT_SUCCESS);
+fn index_stats(target: &Path, json: bool) -> Result<i32> {
+    let report = index_stats_report(target)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        report.print();
     }
+    Ok(EXIT_SUCCESS)
+}
 
-    match roko_index::IndexStore::open_readonly(target) {
+/// What [`index_stats`] reports of `target`'s database. A lock another
+/// process holds, or another error opening it, is an error.
+fn index_stats_report(target: &Path) -> Result<IndexStatsReport> {
+    let db_path = roko_index::IndexStore::db_path_for(target);
+    let mut report = IndexStatsReport {
+        database: db_path.display().to_string(),
+        built: db_path.exists(),
+        ..IndexStatsReport::default()
+    };
+    if !report.built {
+        report.next = Some("roko index build");
+        return Ok(report);
+    }
+    let (problem, fix) = match roko_index::IndexStore::open_readonly(target) {
         Ok(store) => {
-            println!("=== Index Statistics ===\n");
-            println!("Database:        {}", db_path.display());
             if let Ok(meta) = store.meta() {
-                println!("Schema version:  {}", meta.schema_version);
-                println!("Index version:   {}", meta.index_version);
-                println!("Features:        {}", meta.feature_fingerprint);
+                report.schema_version = Some(meta.schema_version);
+                report.index_version = Some(meta.index_version);
+                report.features = Some(meta.feature_fingerprint);
             }
-            if let Ok(count) = store.inner().symbol_count() {
-                println!("Total symbols:   {count}");
-            }
-            if let Ok(count) = store.inner().edge_count() {
-                println!("Total edges:     {count}");
-            }
-            if let Ok(count) = store.inner().ranking_count() {
-                println!("Rankings:        {count}");
-            }
+            report.symbols = store.inner().symbol_count().ok();
+            report.edges = store.inner().edge_count().ok();
+            report.rankings = store.inner().ranking_count().ok();
+            return Ok(report);
         }
-        Err(roko_index::IndexStoreError::VersionMismatch { stored, expected }) => {
-            eprintln!(
-                "Index schema version mismatch (stored {stored}, expected {expected}).\n\
-                Run `roko index rebuild` to update the index."
-            );
-        }
-        Err(roko_index::IndexStoreError::RootMismatch { stored, requested }) => {
-            eprintln!(
-                "Index root mismatch (stored {stored}, requested {requested}).\n\
-                Run `roko index rebuild` to update the index."
-            );
-        }
+        Err(roko_index::IndexStoreError::VersionMismatch { stored, expected }) => (
+            format!("Index schema version mismatch (stored {stored}, expected {expected})."),
+            "update the index",
+        ),
+        Err(roko_index::IndexStoreError::RootMismatch { stored, requested }) => (
+            format!("Index root mismatch (stored {stored}, requested {requested})."),
+            "update the index",
+        ),
         Err(roko_index::IndexStoreError::Corrupt(msg)) => {
-            eprintln!(
-                "Index database is corrupt: {msg}\n\
-                Run `roko index rebuild` to recreate it."
-            );
+            (format!("Index database is corrupt: {msg}"), "recreate it")
         }
         Err(roko_index::IndexStoreError::Locked(msg)) => {
             anyhow::bail!("index database locked: {msg}");
@@ -237,8 +359,11 @@ fn index_stats(target: &Path) -> Result<i32> {
         Err(roko_index::IndexStoreError::Other(e)) => {
             return Err(e).context("open index database");
         }
-    }
-    Ok(EXIT_SUCCESS)
+    };
+    report.problem = Some(problem);
+    report.next = Some("roko index rebuild");
+    report.fix = fix;
+    Ok(report)
 }
 
 /// Convert the in-memory workspace index into [`roko_index::FileRecord`]s for

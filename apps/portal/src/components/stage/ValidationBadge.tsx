@@ -7,16 +7,13 @@
  *
  * States:
  *  - Loading                → `validating…`
- *  - 404 / 405              → `validation unavailable` (server lacks the route;
- *                              never blocks Run)
- *  - any other failure      → `validation failed` (warn token; the reason is
+ *  - a failed request       → `validation failed` (warn token; the reason is
  *                              its title) — a failed request is never valid
  *  - errors > 0             → `N errors`  (error token — plan cannot run)
  *  - warnings > 0, no errors→ `N warnings` (muted — a normal editing state)
  *  - clean                  → `valid ✓`  (done token)
  *
- * Counts come from the diagnostics (see `validationCounts`), so an older
- * server that sends `errors` as a number still reads right.
+ * Counts come from the diagnostics (see `validationCounts`).
  *
  * Clicking the badge opens a panel listing diagnostics as
  * `rule_id · task · message`; clicking a row with a task_id calls
@@ -26,7 +23,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { useValidation } from '@/api/queries';
-import { describeRequestError, isMissingRoute } from '@/lib/apiErrors';
+import { describeRequestError } from '@/lib/apiErrors';
 import type { WireDiagnostic, WireValidation } from '@/api/contracts';
 
 // ---------------------------------------------------------------------------
@@ -92,22 +89,7 @@ export function ValidationBadge({ planId, onSelectTask }: ValidationBadgeProps) 
   }
 
   // -------------------------------------------------------------------------
-  // Missing-route state (404 / 405)
-  // -------------------------------------------------------------------------
-
-  if (isMissingRoute(error)) {
-    return (
-      <span
-        className="text-text-faint font-mono text-xs select-none cursor-default"
-        title="The connected roko-serve instance does not expose the validation endpoint. Run is unaffected."
-      >
-        validation unavailable
-      </span>
-    );
-  }
-
-  // -------------------------------------------------------------------------
-  // Failed state — any other error, or no report at all
+  // Failed state — an error, or no report at all
   // -------------------------------------------------------------------------
 
   if (error || data === undefined) {
@@ -117,7 +99,7 @@ export function ValidationBadge({ planId, onSelectTask }: ValidationBadgeProps) 
         className="text-accent-warn font-mono text-xs select-none cursor-default"
         title={
           error
-            ? describeRequestError(error, 'validating plans')
+            ? describeRequestError(error)
             : 'The server sent no validation report.'
         }
       >

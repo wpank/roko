@@ -8,9 +8,11 @@
 //! its host's budget, and answer a cancel with "no active execution".
 //!
 //! [`settle`] ends such a run as [`INTERRUPTED`]. Its manifest records the
-//! interruption and closes, and its own event index, when it has one, gets a
-//! `run_completed` row with that outcome and [`INTERRUPTED_REASON`], stamped
-//! at the run's last sign of life. The row goes to that index only
+//! interruption and closes, its dead part ends there at the run's last sign
+//! of life, and that part's own event index (the run's, or a resume's,
+//! gap-1ac9eb), when it has one, gets a `run_completed` row with that
+//! outcome, [`INTERRUPTED_REASON`] and the part's run time, stamped at the
+//! run's last sign of life. The row goes to that index only
 //! ([`crate::run_end`]), never to the shared state hub or `.roko/events.jsonl`,
 //! as a refused run's rows do (bug-09e21e): a live run's dashboard would take
 //! it for its own end. Serve
@@ -126,11 +128,12 @@ pub fn settle(workdir: &Path, run_id: &str) -> Option<Interrupted> {
         });
     }
     let interruption = dead_invocation(workdir, &manifest)?;
-    let (at, pid) = (interruption.at.clone(), interruption.pid);
+    let (at, pid, inv) = (interruption.at.clone(), interruption.pid, interruption.inv);
     let at_ms = parse_ms(&at).unwrap_or_else(now_ms);
     let global_log = layout.events_jsonl_path();
     let tally = AttemptTally::read(&run_dir).unwrap_or_default();
-    manifest.interruptions.push(interruption);
+    // The dead part ended at the run's last sign of life (gap-1ac9eb).
+    manifest.record_interruption(interruption, INTERRUPTED);
     manifest.closed = Some(RunClosed {
         ended_at: at.clone(),
         status: INTERRUPTED.to_string(),
@@ -146,14 +149,19 @@ pub fn settle(workdir: &Path, run_id: &str) -> Option<Interrupted> {
             "run manifest not closed; only the run's index records its end"
         );
     }
-    let first_ms = manifest
+    // The end goes to the dead part's own index, where its events are, with
+    // its own run time: a run's TIME is the sum of its parts' (bug-29f52f).
+    let dead = manifest
         .invocations
         .iter()
-        .filter_map(|invocation| parse_ms(&invocation.started_at))
-        .min()
-        .unwrap_or(at_ms);
-    let duration_ms = u64::try_from(at_ms.saturating_sub(first_ms)).unwrap_or(0);
-    if let Err(error) = record_end(&global_log, run_id, at_ms, duration_ms) {
+        .find(|invocation| invocation.inv == inv);
+    let index_run_id = dead
+        .and_then(|invocation| invocation.index_run_id.clone())
+        .unwrap_or_else(|| run_id.to_string());
+    let duration_ms = dead
+        .and_then(|invocation| invocation.duration_ms)
+        .unwrap_or(0);
+    if let Err(error) = record_end(&global_log, &index_run_id, at_ms, duration_ms) {
         tracing::warn!(run_id, %error, "the run's index does not record its end");
     }
     tracing::warn!(
@@ -195,8 +203,9 @@ pub fn dead_invocation(
         return None;
     }
     let layout = RokoLayout::for_project(workdir);
-    let index =
-        roko_fs::run_index::run_index_path(&layout.events_jsonl_path(), &manifest.run_id).ok();
+    // Its events are in its own index: the run's, or a resume's (gap-1ac9eb).
+    let index_run_id = owner.index_run_id.as_deref().unwrap_or(&manifest.run_id);
+    let index = roko_fs::run_index::run_index_path(&layout.events_jsonl_path(), index_run_id).ok();
     let at_ms = last_sign_of_life(
         &layout.run_dir(&manifest.run_id),
         index.as_deref(),
@@ -363,9 +372,10 @@ fn last_sign_of_life(run_dir: &Path, index: Option<&Path>, started_ms: Option<i6
     written.max(started_ms).unwrap_or_else(now_ms)
 }
 
-/// Append run `run_id`'s `run_completed` row, outcome [`INTERRUPTED`], to its
-/// own index beside `global_log`, when it has an index and that has no end
-/// yet. A run that never wrote an event gets no index.
+/// Append a `run_completed` row, outcome [`INTERRUPTED`], after
+/// `duration_ms`, to the event index of `run_id` (a run's, or a resume's)
+/// beside `global_log`, when there is one and it has no end yet. A part that
+/// never wrote an event has no index.
 fn record_end(
     global_log: &Path,
     run_id: &str,
@@ -570,5 +580,97 @@ mod tests {
             text.contains("\"agent_out\n{"),
             "the partial row stays apart: {text}"
         );
+    }
+
+    /// gap-1ac9eb, bug-29f52f: a resume whose process died ends where its
+    /// events are, in the index of the run id serve gave it, with its own
+    /// run time; the manifest records that part's end. The first part's
+    /// index, which ended already, gets nothing.
+    #[test]
+    fn a_dead_resume_ends_in_its_own_index_with_its_own_run_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = RokoLayout::for_project(dir.path());
+        std::fs::create_dir_all(layout.root()).expect("create .roko");
+        let mut manifest = RunProvenanceManifest::new("r-run", "plan_run");
+        manifest.begin_invocation(RunInvocation {
+            started_at: "2026-11-12T10:00:00.000Z".to_string(),
+            pid: exited_pid(),
+            host: "local".to_string(),
+            index_run_id: Some("r-run".to_string()),
+            ..RunInvocation::default()
+        });
+        manifest.end_invocation(1, "2026-11-12T10:11:51.416Z", "failed", 711_416);
+        let resumed_at = now_ms() - 90_000;
+        manifest.begin_invocation(RunInvocation {
+            started_at: rfc3339(resumed_at),
+            pid: exited_pid(),
+            host: "local".to_string(),
+            index_run_id: Some("serve-2".to_string()),
+            ..RunInvocation::default()
+        });
+        manifest
+            .store(&layout.run_dir("r-run"))
+            .expect("store the manifest");
+        let global = layout.events_jsonl_path();
+        let index_of = |run_id: &str, row: Value| {
+            let (path, mut file) =
+                roko_fs::run_index::open_run_index_append(&global, run_id).expect("an index");
+            std::io::Write::write_all(&mut file, format!("{row}\n").as_bytes())
+                .expect("write the index");
+            path
+        };
+        let first = index_of(
+            "r-run",
+            json!({"type": "run_completed", "run_id": "r-run", "outcome": "failed",
+                   "duration_ms": 711_416}),
+        );
+        let second = index_of(
+            "serve-2",
+            json!({"type": "task_started", "run_id": "serve-2", "ts_millis": resumed_at}),
+        );
+
+        let ended = settle(dir.path(), "r-run").expect("the run ends interrupted");
+        let at_ms = parse_ms(&ended.at).expect("its last sign of life");
+        let ran = u64::try_from(at_ms - resumed_at).expect("after the resume started");
+
+        let manifest = RunProvenanceManifest::load(&layout.run_dir("r-run"))
+            .expect("load")
+            .expect("manifest");
+        let parts: Vec<_> = manifest
+            .invocations
+            .iter()
+            .map(|part| (part.outcome.as_deref(), part.duration_ms))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (Some("failed"), Some(711_416)),
+                (Some(INTERRUPTED), Some(ran))
+            ]
+        );
+        assert_eq!(
+            manifest.invocations[1].ended_at.as_deref(),
+            Some(&*ended.at)
+        );
+        assert_eq!(manifest.run_time_ms(None), Some(711_416 + ran));
+
+        let ends = |path: &Path| -> Vec<Value> {
+            std::fs::read_to_string(path)
+                .expect("read an index")
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| row["type"] == "run_completed")
+                .collect()
+        };
+        assert_eq!(
+            ends(&first).len(),
+            1,
+            "the first part's index keeps its own end"
+        );
+        let resume_end = ends(&second);
+        assert_eq!(resume_end.len(), 1);
+        assert_eq!(resume_end[0]["run_id"], "serve-2");
+        assert_eq!(resume_end[0]["outcome"], INTERRUPTED);
+        assert_eq!(resume_end[0]["duration_ms"], ran);
     }
 }

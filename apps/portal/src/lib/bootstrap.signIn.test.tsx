@@ -11,6 +11,7 @@ import { ApiError } from '@/api/client';
 import type { WireDashboardEvent, WirePlanSummary, WireStateHubSnapshotResponse } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
 import { Workspace } from '@/components/shell/Workspace';
+import { useStateHubSSE } from '@/hooks/useStateHubSSE';
 import { startLiveState, type ConnectionStatus } from '@/lib/bootstrap';
 import { initialRunState } from '@/lib/runState';
 import { useDashboardStore } from '@/stores/dashboard';
@@ -157,6 +158,30 @@ describe('after roko serve restarts', () => {
     expect(textOf(document.body)).not.toMatch(/Lost the server|No plans/);
   });
 
+  it('clears the sign-in notice once signed in', async () => {
+    // Signed out: roko serve refuses the plan list, as it refuses the stream.
+    setStore(initialRunState(), { connection: 'unauthorized' });
+    const refused = stubFetch([
+      { path: '/api/plans', status: 401 },
+      { path: '/api/status', status: 401 },
+    ]);
+    renderWithClient(<Workspace />);
+    const stream = await live({ probe: async () => 401 });
+    await stream('disconnected');
+    await waitFor(() => expect(refused.mock.calls.some(([url]) => String(url).startsWith('/api/plans'))).toBe(true));
+    await settle();
+    expect(signIn()).not.toBeNull();
+
+    // The sign-in link was opened, in this tab or another: the stream opens, and the list answers.
+    stubFetch([
+      { path: '/api/plans', body: PLANS },
+      { path: '/api/status', body: { workdir: '/tmp/hello' } },
+    ]);
+    await stream('connected');
+    await waitFor(() => expect(textOf(document.querySelector('[data-region="rail"]'))).toContain('Hello world'));
+    expect(alert()).toBeNull();
+  });
+
   it('still says it lost the server while the server is down', async () => {
     setStore(initialRunState());
     renderWithClient(<Workspace />, { seed: SEED });
@@ -164,5 +189,56 @@ describe('after roko serve restarts', () => {
     await stream('disconnected');
     expect(alertText()).toBe('Lost the server; reconnecting.');
     expect(actions()).toEqual(['reconnect']);
+  });
+});
+
+/** An EventSource that never connects: here the stream only has to open. */
+class IdleEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  readyState = IdleEventSource.CONNECTING;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(readonly url: string) {}
+  addEventListener(): void {}
+  close(): void {
+    this.readyState = IdleEventSource.CLOSED;
+  }
+}
+
+/** The portal's live state, as app/providers.tsx mounts it. */
+function Live() {
+  useStateHubSSE();
+  return null;
+}
+
+describe('a sign-in link pasted into the open tab', () => {
+  it('signs in with it: one session exchange, and the token leaves the address bar first', async () => {
+    vi.stubGlobal('EventSource', IdleEventSource);
+    const fetchMock = stubFetch([
+      { method: 'POST', path: '/api/auth/session', status: 204 },
+      { path: '/api/statehub/snapshot', body: SNAPSHOT },
+      { path: '/api/status', status: 401 },
+    ]);
+    const exchanges = () =>
+      fetchMock.mock.calls.filter(([url, init]) => url === '/api/auth/session' && init?.method === 'POST');
+    window.history.replaceState(null, '', '/');
+    renderWithClient(<Live />);
+    await waitFor(() => expect(useDashboardStore.getState().session).toBe('none'));
+    expect(exchanges()).toHaveLength(0);
+
+    // Pasting the link changes only the fragment: the browser loads nothing.
+    window.location.hash = '#token=pasted';
+
+    await waitFor(() => expect(exchanges()).toHaveLength(1));
+    const [, init] = exchanges()[0]!;
+    expect(JSON.parse(String(init?.body))).toEqual({ token: 'pasted' });
+    // The exchange gives up rather than hang.
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    expect(window.location.hash).toBe('');
+    await waitFor(() => expect(useDashboardStore.getState().session).toBe('signed-in'));
+    expect(exchanges()).toHaveLength(1);
   });
 });

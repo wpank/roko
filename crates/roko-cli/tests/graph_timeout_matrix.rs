@@ -25,6 +25,10 @@
 //!   they are still there.
 //! - `fast_deadline_stops_the_run`: a FAST run stops at its deadline as it
 //!   does on SIGTERM.
+//! - `a_fast_run_stopped_in_agent_startup_resumes_once`: a FAST deadline
+//!   that comes while an agent hangs in its startup stops the run in bounded
+//!   time with no agent left, and the resume runs that task once more and
+//!   the task that passed not at all (spec-3cb55d).
 //! - `resume_after_timeout_is_idempotent`: resuming a plan whose task timed
 //!   out runs that task again but neither re-runs nor re-records the task
 //!   that had passed.
@@ -324,7 +328,12 @@ fn plan_status(workspace: &ScriptedPlanWorkspace) -> String {
     let output = command.output().expect("run roko plan status");
     serde_json::from_slice::<Value>(&output.stdout).map_or_else(
         |error| format!("unreadable ({error})"),
-        |status| status["status"].as_str().unwrap_or_default().to_string(),
+        |status| {
+            status["run"]["state"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        },
     )
 }
 
@@ -666,7 +675,7 @@ fn terminal_projections_agree() {
             "pass",
             Task::new("T1", "test -d .", 60),
             edit(),
-            Projections::expected(0, "succeeded", "succeeded", "complete"),
+            Projections::expected(0, "succeeded", "succeeded", "passed"),
         ),
         Ending::new(
             "failed verify step",
@@ -848,6 +857,123 @@ fn fast_deadline_stops_the_run() {
         return;
     }
     panic!("no run's agent started before its FAST deadline");
+}
+
+// ── a_fast_run_stopped_in_agent_startup_resumes_once ────────────────────
+
+/// `roko plan run` of [`PLAN`] in FAST mode, stopping at `deadline_secs`.
+fn fast_plan_run(workspace: &ScriptedPlanWorkspace, deadline_secs: u64, extra: &[&str]) -> Command {
+    let mut command = plan_run(workspace, extra);
+    command
+        .env("ROKO_FAST_MODE", "1")
+        .env("ROKO_FAST_PLAN_DEADLINE_SECS", deadline_secs.to_string());
+    command
+}
+
+/// spec-3cb55d: a FAST run whose deadline comes while a task's agent hangs
+/// in its startup, having written nothing, stops as SIGTERM stops a run: it
+/// exits 143 within the drain of its deadline, its checkpoint says
+/// `interrupted` and names the deadline, and the hung agent is gone. The
+/// resume runs the interrupted task once more, and neither runs nor checks
+/// again the task that had passed.
+#[test]
+fn a_fast_run_stopped_in_agent_startup_resumes_once() {
+    // A loaded machine may reach a short deadline before the first task
+    // passed: each run doubles the deadline until one stops the second
+    // task's agent.
+    for deadline_secs in [3_u64, 6, 12] {
+        let signals = tempfile::tempdir().expect("tempdir");
+        let checks = signals.path().join("t1-checks");
+        let t1_verify: &'static str =
+            Box::leak(format!("echo ran >> '{}' && test -d .", checks.display()).into_boxed_str());
+        let (workspace, provider) = ScriptedPlanWorkspace::with_provider(
+            PLAN,
+            &tasks_toml(&[
+                Task::new("T1", t1_verify, 60),
+                Task::new("T2", "test -d .", 120).after(&["T1"]),
+            ]),
+            // T2's first agent hangs before it writes anything; the next one
+            // finishes.
+            &Script::new()
+                .task("T2", [Turn::reply().silent_for(600.0), edit()])
+                .otherwise(edit()),
+            CONFIG,
+        );
+
+        let started = Instant::now();
+        let ended = run(fast_plan_run(&workspace, deadline_secs, &[]));
+        let took = started.elapsed();
+        let hung: Vec<u32> = provider
+            .calls_for("T2")
+            .iter()
+            .filter_map(|call| call.pid)
+            .collect();
+        if hung.is_empty() {
+            // The deadline came before T2's agent started.
+            continue;
+        }
+
+        assert_eq!(
+            Projections::of(&workspace, &ended),
+            Projections::expected(143, "cancelled", "interrupted", "interrupted")
+                .stopped_by("deadline"),
+            "{}",
+            ended.context()
+        );
+        let limit = Duration::from_secs(deadline_secs) + STOP_LIMIT;
+        assert!(
+            took < limit,
+            "the stopped run took {took:?}, past {limit:?}"
+        );
+        for pid in hung {
+            assert!(gone(pid), "the hung agent {pid} outlived the run");
+        }
+        assert_eq!(provider.calls_for("T1").len(), 1, "{}", ended.context());
+        let t1_checks = || std::fs::read_to_string(&checks).unwrap_or_default();
+        assert_eq!(t1_checks().lines().count(), 1, "{}", ended.context());
+        let t1_rows = cost_rows(&workspace, "T1").len();
+
+        // A FAST resume, with time to finish.
+        let resumed = run(fast_plan_run(
+            &workspace,
+            120,
+            &["--resume-plan", ".roko/state/graph"],
+        ));
+
+        assert_eq!(resumed.status.code(), Some(0), "{}", resumed.context());
+        assert_eq!(
+            checkpoint_status(&workspace),
+            "succeeded",
+            "{}",
+            resumed.context()
+        );
+        assert_eq!(
+            provider.calls_for("T1").len(),
+            1,
+            "the passed task ran again\n{}",
+            resumed.context()
+        );
+        assert_eq!(
+            t1_checks().lines().count(),
+            1,
+            "the passed task was checked again\n{}",
+            resumed.context()
+        );
+        assert_eq!(
+            cost_rows(&workspace, "T1").len(),
+            t1_rows,
+            "the passed task was recorded again\n{}",
+            resumed.context()
+        );
+        assert_eq!(
+            provider.calls_for("T2").len(),
+            2,
+            "the interrupted task ran once more\n{}",
+            resumed.context()
+        );
+        return;
+    }
+    panic!("no run's second agent started before its FAST deadline");
 }
 
 // ── resume_after_timeout_is_idempotent ──────────────────────────────────

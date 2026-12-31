@@ -20,12 +20,9 @@ use roko_cli::exit_codes::EXIT_SUCCESS;
 /// `roko acp`'s options, as clap parses them.
 #[derive(Debug, Clone, clap::Args)]
 pub(crate) struct AcpArgs {
-    /// Configuration profile.
+    /// Configuration profile. The roko.toml is the global `--config`.
     #[arg(long, default_value = "default")]
     pub(crate) profile: String,
-    /// Path to roko.toml config file.
-    #[arg(long)]
-    pub(crate) config: Option<PathBuf>,
     /// Path to a global roko.toml merged with the workspace/editor config.
     #[arg(long)]
     pub(crate) global_config: Option<PathBuf>,
@@ -47,7 +44,7 @@ fn acp_config(cli: &Cli, args: AcpArgs) -> roko_acp::AcpConfig {
     roko_acp::AcpConfig {
         workdir: acp_workdir(cli),
         profile: args.profile,
-        config_path: args.config,
+        config_path: cli.config.clone(),
         global_config_path: args.global_config,
         log_file: args.log_file,
     }
@@ -66,7 +63,9 @@ pub(crate) fn run_and_exit(cli: &Cli, args: &AcpArgs) -> ! {
         {
             Ok(rt) => rt,
             Err(e) => {
-                tracing::error!(%e, "failed to build Tokio runtime for ACP");
+                // No tracing subscriber is installed yet: stderr is the only
+                // place this can be seen.
+                eprintln!("error: build the Tokio runtime for ACP: {e}");
                 std::process::exit(EXIT_FAILURE);
             }
         };

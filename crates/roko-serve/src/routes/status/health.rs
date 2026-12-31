@@ -155,19 +155,17 @@ pub async fn parity_handler() -> Json<Value> {
     Json(serde_json::to_value(&matrix).unwrap_or_default())
 }
 
-/// `GET /api/retention` — return retention policies and any current violations.
+/// `GET /api/retention` — return the retention table (`roko_fs::retention`,
+/// under the config's `[retention]`) and what is due under it.
 ///
 /// Checking them walks `.roko/`'s directories, on the blocking pool.
 pub async fn retention_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, ApiError> {
-    let policies = crate::retention::default_retention_policies();
+    let retention = state.load_roko_config().retention.clone();
     let workdir = state.workdir.clone();
-    let violations = blocking_io(move || Ok(crate::retention::check_retention(&workdir))).await?;
-    let status = crate::retention::RetentionStatus {
-        policies,
-        violations,
-    };
+    let status =
+        blocking_io(move || Ok(roko_fs::retention::retention_status(&workdir, &retention))).await?;
     Ok(Json(serde_json::to_value(&status).unwrap_or_default()))
 }
 

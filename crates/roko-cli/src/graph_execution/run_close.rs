@@ -9,8 +9,9 @@
 //! arguments, so it can be read, and changed, without the run's set-up.
 //!
 //! - [`close_batch`]: the run's batch branch, removed when the run left no
-//!   work (bug-58329f), promoted with `--promote` (spec-f830c4), and the
-//!   command that takes it (gap-4ec59f).
+//!   work (bug-58329f, [`discard_unused_batch`], which a run that fails
+//!   before its close calls too), promoted with `--promote` (spec-f830c4),
+//!   and the command that takes it (gap-4ec59f).
 //! - [`save_run_learning`]: the router, the knowledge batch, the section
 //!   bandit, the self-model and M1, saved or proposed to their guards.
 //! - [`persist_run_metrics`]: the run's row in `.roko/learn/run-metrics.jsonl`
@@ -70,24 +71,8 @@ pub(super) async fn close_batch(
     all_succeeded: &mut bool,
     graph_tui_bridge: &GraphTuiBridge,
 ) -> BatchClose {
-    let mut batch_discarded = false;
-    if let Some(batch) = batch
-        && run_accepted_nothing(batch, plans, graph_task_dispatcher).await
-        && batch.discard_if_unused().await
-    {
-        tracing::info!(
-            batch = batch.branch(),
-            "the run left no work; removed its batch branch"
-        );
-        graph_tui_bridge.log_event(
-            "graph.batch_discarded",
-            &format!(
-                "the run left no work, so its batch branch {} was removed",
-                batch.branch()
-            ),
-        );
-        batch_discarded = true;
-    }
+    let batch_discarded =
+        discard_unused_batch(batch, plans, graph_task_dispatcher, graph_tui_bridge).await;
 
     // The run summary reports the promotion (gap-415c54).
     let mut promotion = None;
@@ -142,6 +127,39 @@ pub(super) async fn close_batch(
         promotion,
         merge_command,
     }
+}
+
+/// Remove the run's batch branch `batch` when the run made it and left no
+/// work there: it accepted nothing onto a plan branch and delivered nothing
+/// (bug-58329f). A run that ends, or fails before its close (bug-f6d1a3), so
+/// leaves no branch of its own behind; a batch an earlier run made, or one
+/// that holds work, stays. Returns whether it was removed.
+pub(super) async fn discard_unused_batch(
+    batch: Option<&BatchIntegration>,
+    plans: &[Plan],
+    graph_task_dispatcher: &GraphTaskDispatcher,
+    graph_tui_bridge: &GraphTuiBridge,
+) -> bool {
+    let Some(batch) = batch else {
+        return false;
+    };
+    if !(run_accepted_nothing(batch, plans, graph_task_dispatcher).await
+        && batch.discard_if_unused().await)
+    {
+        return false;
+    }
+    tracing::info!(
+        batch = batch.branch(),
+        "the run left no work; removed its batch branch"
+    );
+    graph_tui_bridge.log_event(
+        "graph.batch_discarded",
+        &format!(
+            "the run left no work, so its batch branch {} was removed",
+            batch.branch()
+        ),
+    );
+    true
 }
 
 /// Whether no plan of the run accepted anything onto its plan branch in its

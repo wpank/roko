@@ -25,7 +25,7 @@ use roko_core::dashboard_snapshot::{
     FAILOVER_REFUSED_SIDE_CALL, TASK_OUTCOME_ACCEPTED_WITH_FAILURES,
     TASK_OUTCOME_ALREADY_SATISFIED, TASK_OUTCOME_BLOCKED, TASK_OUTCOME_CANCELLED,
     TASK_OUTCOME_PASSED, TASK_OUTCOME_UNVERIFIED, TaskOutcomeClass, classify_task_outcome,
-    side_call_role,
+    side_call_role, tasks_reading,
 };
 use roko_core::obs::LogScrubber;
 use serde::Deserialize;
@@ -325,21 +325,27 @@ pub(super) async fn summarize_run(state: &Arc<AppState>, run_id: &str) -> Result
     // gap-0af587: the tasks the gaming screen left unverified, and why.
     let workdir = state.workdir.clone();
     let io_run_id = run_id.to_string();
-    let (rungs, checkout_written, gaming_flagged) = blocking_io(move || {
+    let (rungs, checkout_written, gaming_flagged, priced_as) = blocking_io(move || {
         let layout = roko_fs::RokoLayout::for_project(&workdir);
         let dir = layout.runs_dir().join(&io_run_id);
         let records = roko_learn::telemetry::report::RunRecords::load(&dir).unwrap_or_default();
+        let costs = layout.learn_dir().join("costs.jsonl");
         // A rung's refused calls count on it (gap-5cfa9c).
         Ok((
             roko_learn::telemetry::rung_stats::RungReport::of_with_costs(
                 std::slice::from_ref(&records),
-                &layout.learn_dir().join("costs.jsonl"),
+                &costs,
             ),
             records.checkout_writes(),
             records.gaming_flags(),
+            roko_learn::costs_log::run_priced_as(&costs, &io_run_id),
         ))
     })
     .await?;
+    // gap-fc9855: the models whose rates estimated some of the run's calls,
+    // on models roko has no price for (SL-02): its `cost_usd` includes
+    // estimates when this names any, and is the same number either way.
+    summary["cost_priced_as"] = json!(priced_as);
     summary["rungs"] = json!(rungs.rows);
     summary["misordered"] = json!(rungs.misordered.map(|misorder| misorder.line));
     summary["checkout_written"] = json!(checkout_written);
@@ -2694,15 +2700,41 @@ fn run_summary(
     // of each (bug-390e4b).
     let mut provider_exhausted = BTreeMap::<String, Value>::new();
     // What earlier processes of the run spent, by plan, the latest each plan
-    // said as it resumed (bug-b7f6a8).
+    // said as it resumed (bug-b7f6a8), and how long they ran (gap-2cd0ec).
     let mut carried = BTreeMap::<String, f64>::new();
+    let mut carried_ms = BTreeMap::<String, u64>::new();
+    // How many tasks each of the run's plans has, as its plan set or its
+    // start said last: TASKS counts of all of them (bug-d7afee).
+    let mut planned = BTreeMap::<String, usize>::new();
     for (place, item) in events.iter().enumerate() {
         let value = &item.value;
         let kind = event_type(value).unwrap_or_default();
+        if kind == "plan_set_loaded" {
+            for plan in value["plans"].as_array().into_iter().flatten() {
+                if let (Some(plan_id), Some(total)) =
+                    (plan["plan_id"].as_str(), plan["tasks_total"].as_u64())
+                {
+                    planned.insert(
+                        plan_id.to_string(),
+                        usize::try_from(total).unwrap_or(usize::MAX),
+                    );
+                }
+            }
+        }
+        if matches!(kind, "plan_started" | "plan.started")
+            && let Some(plan_id) = event_plan_id(value)
+            && let Some(total) = numeric(value, "tasks_total").filter(|total| *total > 0)
+        {
+            planned.insert(
+                plan_id.to_string(),
+                usize::try_from(total).unwrap_or(usize::MAX),
+            );
+        }
         if kind == "budget_carried"
             && let Some(carried_usd) = decimal(value, "carried_usd")
         {
             let plan_id = event_plan_id(value).unwrap_or_default().to_string();
+            carried_ms.insert(plan_id.clone(), numeric(value, "carried_ms").unwrap_or(0));
             carried.insert(plan_id, carried_usd);
         }
         if kind == "provider_exhausted" {
@@ -2951,9 +2983,20 @@ fn run_summary(
         .map(|(_, entry)| entry)
         .collect::<Vec<_>>();
 
+    // TASKS, as every surface counts it (bug-d7afee): of all the run's tasks,
+    // each plan's as it announced them and at least those of it that ended,
+    // the ones whose verdict passed, work already there included.
+    let mut plan_tasks = BTreeMap::<&str, usize>::new();
+    for (plan_id, _) in tasks.keys() {
+        *plan_tasks.entry(plan_id.as_str()).or_default() += 1;
+    }
+    for (plan_id, total) in &planned {
+        let count = plan_tasks.entry(plan_id.as_str()).or_default();
+        *count = (*count).max(*total);
+    }
+    let (passed, total) = tasks_reading(tasks.values().copied(), plan_tasks.values().sum());
     let count = |class: TaskOutcomeClass| tasks.values().filter(|&&each| each == class).count();
-    let (passed, failed, unverified, cancelled) = (
-        count(TaskOutcomeClass::Passed),
+    let (failed, unverified, cancelled) = (
         count(TaskOutcomeClass::Failed),
         count(TaskOutcomeClass::Unverified),
         count(TaskOutcomeClass::Cancelled),
@@ -2986,14 +3029,20 @@ fn run_summary(
         // (bug-b7f6a8). Summed from 0.0: an empty f64 sum is -0.0
         // (bug-f6cd5a).
         "carried_usd": carried.values().fold(0.0, |total, usd| total + usd),
+        // How long those processes ran, which the run's TIME adds to this
+        // one's (gap-2cd0ec, the design system's §4.8): the most any plan
+        // it resumed carried, as a run's plans run side by side; 0 when it
+        // resumed none.
+        "carried_ms": carried_ms.values().copied().max().unwrap_or(0),
         "tasks": {
-            "total": tasks.len(),
+            "total": total,
             "passed": passed,
             "failed": failed,
             "unverified": unverified,
             // A task a cancel cut off is not a failure (bug-1d09e8).
             "cancelled": cancelled,
-            "other": tasks.len() - passed - failed - unverified - cancelled,
+            // Skipped, blocked, accepted with failures, or not ended yet.
+            "other": total - passed - failed - unverified - cancelled,
         },
         "untrusted_input_boundary": boundaries,
         "milestones": milestones,
@@ -4008,6 +4057,7 @@ mod tests {
             DashboardEvent::BudgetCarried {
                 plan_id: "p1".into(),
                 carried_usd: 0.5,
+                carried_ms: 0,
                 settled_usd: 0.0,
                 ceiling_usd: None,
                 detail: String::new(),
@@ -4710,6 +4760,49 @@ mod tests {
         assert_eq!(summary["tasks"]["failed"], 0, "{summary}");
     }
 
+    /// bug-d7afee: a run's summary, which MCP's `run_status` answers with,
+    /// counts its tasks by the rule every surface shares (TASKS): those whose
+    /// verdict passed, work that was already there included, of all the
+    /// run's tasks, the ones that have not ended too. A task that finished
+    /// with no check judging it is not one of them. The rest are `other`.
+    #[tokio::test]
+    async fn run_summary_counts_its_tasks_as_every_surface_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let deploy_backend = Arc::from(
+            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let state = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                roko_core::config::schema::RokoConfig::default(),
+                deploy_backend,
+            )
+            .expect("AppState::new"),
+        );
+        let index =
+            roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), "r1").unwrap();
+        let ended = |task_id: &str, outcome: &str| json!({"type":"task_completed","run_id":"r1","timestamp_ms":3,"plan_id":"p1","task_id":task_id,"outcome":outcome});
+        write_rows(
+            &index,
+            &[
+                json!({"type":"plan_set_loaded","run_id":"r1","timestamp_ms":1,"plans":[{"plan_id":"p1","title":"P1","tasks_total":4}]}),
+                json!({"type":"plan_started","run_id":"r1","timestamp_ms":2,"plan_id":"p1","tasks_total":4}),
+                ended("t1", "passed"),
+                ended("t2", TASK_OUTCOME_ALREADY_SATISFIED),
+                ended("t3", TASK_OUTCOME_UNVERIFIED),
+            ],
+        );
+        let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path("r1".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            summary["tasks"],
+            json!({"total": 4, "passed": 2, "failed": 0, "unverified": 1, "cancelled": 0, "other": 1}),
+            "{summary}"
+        );
+    }
+
     /// bug-b7f6a8: a run that resumed plans says what earlier processes of
     /// its run spent, which its plans' budgets count, beside what it spent
     /// itself: the latest each plan said, summed over its plans. A run that
@@ -4732,14 +4825,14 @@ mod tests {
         let index = |run_id: &str| {
             roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), run_id).unwrap()
         };
-        let carried = |plan_id: &str, usd: f64| json!({"type":"budget_carried","run_id":"r1","timestamp_ms":2,"plan_id":plan_id,"carried_usd":usd,"settled_usd":0.0});
+        let carried = |plan_id: &str, usd: f64, ms: u64| json!({"type":"budget_carried","run_id":"r1","timestamp_ms":2,"plan_id":plan_id,"carried_usd":usd,"carried_ms":ms,"settled_usd":0.0});
         write_rows(
             &index("r1"),
             &[
                 json!({"type":"run.started","run_id":"r1","timestamp_ms":1}),
-                carried("p1", 0.5),
-                carried("p2", 0.125),
-                carried("p1", 0.25),
+                carried("p1", 0.5, 30_000),
+                carried("p2", 0.125, 711_416),
+                carried("p1", 0.25, 60_000),
                 json!({"type":"run.completed","run_id":"r1","timestamp_ms":5,"outcome":"succeeded","total_cost_usd":0.05}),
             ],
         );
@@ -4750,7 +4843,10 @@ mod tests {
                 json!({"type":"run.completed","run_id":"r2","timestamp_ms":5,"outcome":"succeeded","total_cost_usd":0.05}),
             ],
         );
-        for (run_id, carried_usd) in [("r1", "0.375"), ("r2", "0.0")] {
+        // gap-2cd0ec: the run time its plans carried, which a host adds to
+        // the run's own: the most any plan carried, since they ran side by
+        // side, and 0 for a run that resumed nothing.
+        for (run_id, carried_usd, carried_ms) in [("r1", "0.375", 711_416), ("r2", "0.0", 0)] {
             let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path(run_id.into()))
                 .await
                 .unwrap();
@@ -4758,6 +4854,7 @@ mod tests {
             // As a host reads it: a run that carried nothing says 0.0, with
             // no sign (bug-f6cd5a).
             assert_eq!(summary["carried_usd"].to_string(), carried_usd, "{summary}");
+            assert_eq!(summary["carried_ms"], carried_ms, "{summary}");
         }
     }
 
@@ -5459,6 +5556,58 @@ mod tests {
         assert_eq!(slow[0]["rung"], "mid", "{summary}");
         assert_eq!(slow[0]["reason"], "time_bound", "{summary}");
         assert_eq!(slow[0]["bound_secs"], 900, "{summary}");
+        assert_eq!(summary["cost_priced_as"], json!([]), "{summary}");
+    }
+
+    /// gap-fc9855: a run some of whose calls were on a model roko has no
+    /// price for, counted at the fallback rate, says so in its summary:
+    /// `cost_priced_as` names the model whose rates estimated them, once,
+    /// whatever another run's rows say. Its `cost_usd` is unchanged.
+    #[tokio::test]
+    async fn run_summary_names_the_rates_that_estimated_its_spend() {
+        use roko_learn::telemetry::records::AttemptKey;
+
+        let dir = tempfile::tempdir().unwrap();
+        let deploy_backend = Arc::from(
+            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let state = Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(crate::runtime::NoOpRuntime),
+                roko_core::config::schema::RokoConfig::default(),
+                deploy_backend,
+            )
+            .expect("AppState::new"),
+        );
+        let index =
+            roko_fs::run_index::run_index_path(&state.layout.events_jsonl_path(), "r9").unwrap();
+        write_rows(
+            &index,
+            &[
+                json!({"type":"run.started","run_id":"r9","timestamp_ms":1,"plan_id":"p1"}),
+                json!({"type":"run.completed","run_id":"r9","timestamp_ms":3,"outcome":"succeeded","total_cost_usd":0.6}),
+            ],
+        );
+        let key = |run: &str, task: &str| AttemptKey::new(run, "p1", task, 1).attempt_key();
+        write_rows(
+            &state.layout.learn_dir().join("costs.jsonl"),
+            &[
+                json!({"attempt_key": key("r9", "T1"), "role": "implementer", "model": "local-model", "cost_usd": 0.035, "priced": true, "priced_as": "claude-fable-5-1"}),
+                json!({"attempt_key": key("r9", "T2"), "role": "implementer", "model": "local-model", "cost_usd": 0.02, "priced": true, "priced_as": "claude-fable-5-1"}),
+                json!({"attempt_key": key("r9", "T3"), "role": "implementer", "model": "glm-4.7", "cost_usd": 0.01, "priced": true}),
+                json!({"attempt_key": key("r1", "T1"), "role": "implementer", "model": "other-model", "cost_usd": 0.5, "priced": true, "priced_as": "gpt-5.5"}),
+            ],
+        );
+
+        let Json(summary) = get_run_summary(State(Arc::clone(&state)), Path("r9".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            summary["cost_priced_as"],
+            json!(["claude-fable-5-1"]),
+            "{summary}"
+        );
     }
 
     /// bug-74164c: a plan that did not finish delivered only its verified tasks, so
@@ -6753,29 +6902,16 @@ mod tests {
     #[test]
     fn a_run_s_events_reach_its_route_under_umask_002() {
         const CHILD: &str = "ROKO_TEST_UMASK_002_CHILD";
+        const PATH: &str = "routes::runs::tests::a_run_s_events_reach_its_route_under_umask_002";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new("/bin/sh")
                 .args(["-c", r#"umask 002 && exec "$0" "$@""#])
                 .arg(std::env::current_exe().expect("the test binary"))
-                .args([
-                    "--exact",
-                    "routes::runs::tests::a_run_s_events_reach_its_route_under_umask_002",
-                    "--nocapture",
-                ])
+                .args(crate::test_child::args(PATH))
                 .env(CHILD, "1")
                 .output()
                 .expect("run the test under umask 002");
-            assert!(
-                output.status.success(),
-                "under umask 002:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "the child ran no test: {}",
-                String::from_utf8_lossy(&output.stdout)
-            );
+            crate::test_child::assert_ran(PATH, &output);
             return;
         }
 

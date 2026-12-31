@@ -428,12 +428,11 @@ pub trait FeedTriggerOps: Send + Sync {
 }
 ```
 
-Built-in implementations:
+Built-in implementation:
 
 | Struct | Use case |
 |---|---|
 | `FeedTrigger` | Channel-backed trigger: bounded `mpsc` receiver with configurable filter and debounce. Useful for adapters, tests, and webhook-like feeds |
-| `UnavailableTrigger` | Descriptor-only feeds that cannot start (returns a clear error on `listen`) |
 
 ### 5.3 StoreOps
 

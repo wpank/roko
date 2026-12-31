@@ -9,7 +9,13 @@ import {
   type PortalStreamEvent,
   type SessionResult,
 } from './bootstrap';
-import type { WireDashboardEvent, WireDashboardSnapshot, WireStateHubSnapshotResponse } from '@/api/contracts';
+import type {
+  WireDashboardEvent,
+  WireDashboardFrame,
+  WireDashboardSnapshot,
+  WireStateHubSnapshotResponse,
+} from '@/api/contracts';
+import { ApiError } from '@/api/client';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -248,34 +254,16 @@ describe('startLiveState: session outcomes', () => {
     expect(deps.calls.setSession).toContain('signed-in');
   });
 
-  it('404 → unavailable', async () => {
-    const deps = makeDeps({
-      hash: '#token=tok1',
-      postSessionFn: async (token) => { deps.calls.postSession.push(token); return 404; },
-    });
-    startLiveState(deps);
-    await flush();
-    expect(deps.calls.setSession).toContain('unavailable');
-  });
-
-  it('405 → unavailable', async () => {
-    const deps = makeDeps({
-      hash: '#token=tok1',
-      postSessionFn: async (token) => { deps.calls.postSession.push(token); return 405; },
-    });
-    startLiveState(deps);
-    await flush();
-    expect(deps.calls.setSession).toContain('unavailable');
-  });
-
-  it('401 → rejected', async () => {
-    const deps = makeDeps({
-      hash: '#token=tok1',
-      postSessionFn: async (token) => { deps.calls.postSession.push(token); return 401; },
-    });
-    startLiveState(deps);
-    await flush();
-    expect(deps.calls.setSession).toContain('rejected');
+  it('any other answer → rejected', async () => {
+    for (const status of [401, 404, 405, 500]) {
+      const deps = makeDeps({
+        hash: '#token=tok1',
+        postSessionFn: async (token) => { deps.calls.postSession.push(token); return status; },
+      });
+      startLiveState(deps);
+      await flush();
+      expect(deps.calls.setSession, String(status)).toEqual(['rejected']);
+    }
   });
 
   it('thrown error → rejected', async () => {
@@ -296,6 +284,124 @@ describe('startLiveState: session outcomes', () => {
     startLiveState(deps);
     await flush();
     expect(deps.calls.dropFragment).toBe(1);
+  });
+
+  it('drops the fragment before the exchange answers, so a slow or hung one never leaves the token showing', async () => {
+    const deps = makeDeps({
+      hash: '#token=tok1',
+      postSessionFn: (token) => {
+        deps.calls.postSession.push(token);
+        return new Promise<number>(() => {});
+      },
+    });
+    startLiveState(deps);
+    await flush();
+    expect(deps.calls.postSession).toEqual(['tok1']);
+    expect(deps.calls.dropFragment).toBe(1);
+    expect(deps.calls.setSession).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// startLiveState — a sign-in link that arrives after the start (bug-9f2ef7)
+// ---------------------------------------------------------------------------
+
+describe('startLiveState: signIn with a link pasted into the open tab', () => {
+  it('signs in with its token, then loads the state and opens the stream again', async () => {
+    const deps = makeDeps({ hash: '' });
+    const handle = startLiveState(deps);
+    await flush();
+    expect(deps.calls.setSession).toEqual(['none']);
+
+    handle.signIn('#token=fresh');
+    await flush();
+
+    expect(deps.calls.postSession).toEqual(['fresh']);
+    expect(deps.calls.dropFragment).toBe(1);
+    expect(deps.calls.setSession).toEqual(['none', 'signed-in']);
+    expect(deps.streams[0].close).toHaveBeenCalled();
+    expect(deps.calls.fetchSnapshot).toBe(2);
+    expect(deps.streams).toHaveLength(2);
+  });
+
+  it('ignores a fragment with no token', async () => {
+    const deps = makeDeps({ hash: '' });
+    const handle = startLiveState(deps);
+    await flush();
+
+    handle.signIn('#section');
+    handle.signIn('');
+    await flush();
+
+    expect(deps.calls.postSession).toEqual([]);
+    expect(deps.calls.dropFragment).toBe(0);
+    expect(deps.calls.fetchSnapshot).toBe(1);
+    expect(deps.streams[0].close).not.toHaveBeenCalled();
+  });
+
+  it('ends the signed-out load it replaces: one stream, and no report from the closed one', async () => {
+    // Signed out: every snapshot fetch is refused, and the load waits to retry.
+    let signedIn = false;
+    let wake!: () => void;
+    const deps = makeDeps({
+      hash: '',
+      fetchSnapshotFn: async () => {
+        deps.calls.fetchSnapshot++;
+        if (!signedIn) throw new ApiError(401, 'Unauthorized', null);
+        return makeSnapshotResponse();
+      },
+      postSessionFn: async (token) => {
+        deps.calls.postSession.push(token);
+        signedIn = true;
+        return 204;
+      },
+      sleepFn: (ms) => {
+        deps.calls.sleep.push(ms);
+        return new Promise<void>((resolve) => { wake = resolve; });
+      },
+    });
+    const handle = startLiveState(deps);
+    await flush();
+    expect(deps.calls.setStatus.at(-1)).toBe('unauthorized');
+    expect(deps.streams).toHaveLength(0);
+
+    handle.signIn('#token=fresh');
+    await flush();
+    expect(deps.streams).toHaveLength(1);
+
+    // The replaced load wakes from its wait and stops there.
+    wake();
+    await flush();
+    expect(deps.streams).toHaveLength(1);
+    expect(deps.calls.fetchSnapshot).toBe(2);
+  });
+
+  it('does nothing once stopped', async () => {
+    const deps = makeDeps({ hash: '' });
+    const handle = startLiveState(deps);
+    await flush();
+    handle.stop();
+
+    handle.signIn('#token=late');
+    await flush();
+
+    expect(deps.calls.postSession).toEqual([]);
+    expect(deps.calls.dropFragment).toBe(0);
+  });
+
+  it('ignores what the stream it closed reports as it closes', async () => {
+    const deps = makeDeps({ hash: '', probeFn: async () => 401 });
+    const handle = startLiveState(deps);
+    await flush();
+    const first = deps.streams[0];
+    first.emitStatus('connected');
+
+    handle.signIn('#token=fresh');
+    first.emitStatus('disconnected');
+    await flush();
+
+    expect(deps.calls.setStatus).not.toContain('unauthorized');
+    expect(deps.calls.setStatus).not.toContain('disconnected');
   });
 });
 
@@ -420,7 +526,7 @@ describe('startLiveState: snapshot_rebased → refetch and reopen', () => {
     expect(deps.calls.fetchSnapshot).toBe(1);
     expect(deps.streams).toHaveLength(1);
 
-    deps.streams[0].emit({ type: 'snapshot_rebased', revision: 2 });
+    deps.streams[0].emit({ type: 'snapshot_rebased', revision: 2, ts_millis: 1_000 });
     await flush();
 
     // Should have fetched a second time and opened a second stream
@@ -501,7 +607,7 @@ describe('startLiveState: stop() prevents reopening', () => {
     const initialFetches = deps.calls.fetchSnapshot;
 
     handle.stop();
-    deps.streams[0]?.emit({ type: 'snapshot_rebased', revision: 1 });
+    deps.streams[0]?.emit({ type: 'snapshot_rebased', revision: 1, ts_millis: 1_000 });
     await flush();
 
     // No additional fetches after stop
@@ -519,7 +625,7 @@ describe('startLiveState: incremental events go to apply', () => {
     startLiveState(deps);
     await flush();
 
-    const ev: WireDashboardEvent = { type: 'error', message: 'boom' };
+    const ev: WireDashboardFrame = { type: 'error', message: 'boom', ts_millis: 1_000 };
     deps.streams[0].emit(ev);
     await flush();
 

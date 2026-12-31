@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cell::{Cell, CellContext, CellVersion, ProtocolId};
 use crate::connector::ConnectorStatus;
-use crate::error::{Result, RokoError};
+use crate::error::Result;
 use crate::feed::{FeedAccess, FeedKind};
 use crate::{Body, Kind, Signal};
 
@@ -490,39 +490,6 @@ impl StoreOps for MemoryFeedStore {
 
     async fn get(&self, key: &str) -> Result<Option<Value>> {
         Ok(self.values.read().get(key).cloned())
-    }
-}
-
-/// Trigger that always returns a clear implementation error.
-///
-/// Useful when a descriptor is registered without a runnable event source.
-#[derive(Debug)]
-pub struct UnavailableTrigger {
-    /// Human-readable reason the feed cannot start.
-    pub reason: String,
-}
-
-#[async_trait]
-impl FeedTriggerOps for UnavailableTrigger {
-    async fn listen(
-        &self,
-        _feed_id: &str,
-        _output: broadcast::Sender<FeedPulse>,
-        _cancel: CancellationToken,
-    ) -> Result<()> {
-        Err(RokoError::Invalid(self.reason.clone()))
-    }
-
-    fn filter(&self, _event: &Value) -> bool {
-        false
-    }
-
-    fn debounce_ms(&self) -> u64 {
-        0
-    }
-
-    fn fire(&self, feed_id: &str, sequence: u64, event: Value) -> FeedPulse {
-        FeedPulse::new(feed_id, "feed.unavailable", sequence, event)
     }
 }
 

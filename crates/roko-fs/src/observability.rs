@@ -10,10 +10,6 @@
 //!
 //! - **[`RunScrubber`]** (T036): builds a [`LogScrubber`] seeded with configured
 //!   literal secrets, shared across all sinks in a run.
-//! - **[`SinkTelemetry`]** (T020): lightweight counters for queue depth and
-//!   write throughput, queryable at runtime.
-//! - **[`RetentionPolicy`]** (T021): configurable retention/quota/disk-failure
-//!   contract shared by audit and traces.
 //! - **[`CorrelationQuery`]** (T022): read-only lookup from a tool-call ID to
 //!   its audit record and trace file.
 //! - **Metric cardinality** (T023): testable rules ([`validate_metric_key`],
@@ -23,7 +19,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use roko_core::obs::LogScrubber;
 use roko_core::obs::scrub::MIN_SECRET_LEN;
@@ -31,7 +26,6 @@ use roko_core::tool::TraceSink;
 use serde::{Deserialize, Serialize};
 
 use crate::JsonlTraceSink;
-use crate::trace_sink::TraceSinkHealth;
 
 // ─── FsObservabilitySinks ────────────────────────────────────────────────────
 
@@ -159,26 +153,6 @@ impl RunScrubber {
         Arc::new(scrubber)
     }
 
-    /// Build from environment variable names. For each name, looks up the
-    /// value via `std::env::var`. Missing or empty values are skipped.
-    #[must_use]
-    pub fn from_env_vars(var_names: &[&str]) -> Arc<LogScrubber> {
-        let pairs: Vec<(String, String)> = var_names
-            .iter()
-            .filter_map(|name| {
-                std::env::var(name)
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .map(|v| (name.to_string(), v))
-            })
-            .collect();
-        let refs: Vec<(&str, &str)> = pairs
-            .iter()
-            .map(|(n, v)| (n.as_str(), v.as_str()))
-            .collect();
-        Self::build(&refs)
-    }
-
     /// Build the process's scrubber and install it as its secret scrubber
     /// ([`roko_core::obs::install_secret_scrubber`]). Its secrets are the
     /// secrets among `env_file_entries`, the `(name, value)` pairs loaded
@@ -241,115 +215,6 @@ impl RunScrubber {
 #[must_use]
 pub fn is_env_file_secret(name: &str, value: &str) -> bool {
     roko_core::child_env::is_secret_env_name(name) || roko_core::child_env::is_credential_url(value)
-}
-
-// ─── SinkTelemetry (T020) ───────────────────────────────────────────────────
-
-/// Lightweight atomic counters for observing sink throughput and failures.
-///
-/// Each sink type (audit, trace) can share one of these. Counters are
-/// monotonic and lock-free.
-#[derive(Debug)]
-pub struct SinkTelemetry {
-    /// Total events successfully written.
-    pub writes_ok: AtomicU64,
-    /// Total events that failed to write.
-    pub writes_err: AtomicU64,
-    /// Total bytes written (best-effort; excludes failed writes).
-    pub bytes_written: AtomicU64,
-}
-
-impl SinkTelemetry {
-    /// Create a zeroed counter set.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            writes_ok: AtomicU64::new(0),
-            writes_err: AtomicU64::new(0),
-            bytes_written: AtomicU64::new(0),
-        }
-    }
-
-    /// Record a successful write of `n` bytes.
-    pub fn record_ok(&self, bytes: u64) {
-        self.writes_ok.fetch_add(1, Ordering::Relaxed);
-        self.bytes_written.fetch_add(bytes, Ordering::Relaxed);
-    }
-
-    /// Record a failed write attempt.
-    pub fn record_err(&self) {
-        self.writes_err.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Snapshot the current counters.
-    #[must_use]
-    pub fn snapshot(&self) -> SinkTelemetrySnapshot {
-        SinkTelemetrySnapshot {
-            writes_ok: self.writes_ok.load(Ordering::Relaxed),
-            writes_err: self.writes_err.load(Ordering::Relaxed),
-            bytes_written: self.bytes_written.load(Ordering::Relaxed),
-        }
-    }
-}
-
-impl Default for SinkTelemetry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Immutable snapshot of [`SinkTelemetry`] counters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SinkTelemetrySnapshot {
-    /// Successful write operations.
-    pub writes_ok: u64,
-    /// Failed write operations.
-    pub writes_err: u64,
-    /// Total bytes written.
-    pub bytes_written: u64,
-}
-
-// ─── RetentionPolicy (T021) ─────────────────────────────────────────────────
-
-/// Configurable retention/quota/disk-failure contract that applies uniformly
-/// to audit and trace JSONL files.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RetentionPolicy {
-    /// Maximum age of files before they are eligible for cleanup (days).
-    pub max_age_days: u32,
-    /// Maximum total bytes across all files in the managed directory.
-    /// When exceeded, oldest files are removed first.
-    pub max_total_bytes: u64,
-    /// Minimum free disk space (MB) required before writes are allowed.
-    /// Below this threshold, new writes are dropped and a degradation
-    /// event is emitted rather than crashing.
-    pub min_free_disk_mb: u64,
-    /// When true, the sink degrades gracefully on disk-full instead of
-    /// returning errors to the caller. Degraded writes are silently
-    /// dropped and counted via [`SinkTelemetry`].
-    pub graceful_degradation: bool,
-}
-
-impl Default for RetentionPolicy {
-    fn default() -> Self {
-        Self {
-            max_age_days: 30,
-            max_total_bytes: 512 * 1024 * 1024, // 512 MB
-            min_free_disk_mb: 100,
-            graceful_degradation: true,
-        }
-    }
-}
-
-impl RetentionPolicy {
-    /// Check whether available disk space is above the minimum threshold.
-    ///
-    /// Returns `true` if writes should proceed, `false` if disk pressure
-    /// warrants degradation.
-    #[must_use]
-    pub fn disk_ok(&self, free_mb: u64) -> bool {
-        free_mb >= self.min_free_disk_mb
-    }
 }
 
 // ─── CorrelationQuery (T022) ────────────────────────────────────────────────
@@ -498,19 +363,6 @@ pub fn validate_cardinality(key_count: usize) -> Result<(), usize> {
     } else {
         Ok(())
     }
-}
-
-// ─── ObservabilityHealth ────────────────────────────────────────────────────
-
-/// Aggregate health across all observability subsystems.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ObservabilityHealth {
-    /// Health of the trace sink subsystem.
-    pub trace_health: TraceSinkHealth,
-    /// Aggregate sink write counters.
-    pub sink_telemetry: Option<SinkTelemetrySnapshot>,
-    /// Active retention configuration.
-    pub retention_policy: RetentionPolicy,
 }
 
 #[cfg(test)]
@@ -748,29 +600,17 @@ mod tests {
     /// tests.
     #[test]
     fn install_redacts_urls_with_credentials_from_the_environment() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "observability::tests::credential_url_child",
-                "--nocapture",
-            ])
-            .env(
-                URL_CHILD_VAR,
-                format!("postgres://roko:{URL_CHILD_PASSWORD}@db.internal/roko"),
-            )
-            .env(
-                "ROKO_FS_TEST_PLAIN_URL",
-                "https://db.internal/roko-plain-url",
-            )
-            .output()
-            .expect("run the child test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
-        );
+        crate::test_child::run("observability::tests::credential_url_child", |child| {
+            child
+                .env(
+                    URL_CHILD_VAR,
+                    format!("postgres://roko:{URL_CHILD_PASSWORD}@db.internal/roko"),
+                )
+                .env(
+                    "ROKO_FS_TEST_PLAIN_URL",
+                    "https://db.internal/roko-plain-url",
+                );
+        });
     }
 
     /// Run by [`install_redacts_urls_with_credentials_from_the_environment`]
@@ -793,73 +633,6 @@ mod tests {
             scrubbed.contains("https://db.internal/roko-plain-url"),
             "{scrubbed}"
         );
-    }
-
-    // ── T020: SinkTelemetry tests ───────────────────────────────────────────
-
-    #[test]
-    fn sink_telemetry_starts_at_zero() {
-        let t = SinkTelemetry::new();
-        let s = t.snapshot();
-        assert_eq!(s.writes_ok, 0);
-        assert_eq!(s.writes_err, 0);
-        assert_eq!(s.bytes_written, 0);
-    }
-
-    #[test]
-    fn sink_telemetry_records_ok_and_err() {
-        let t = SinkTelemetry::new();
-        t.record_ok(100);
-        t.record_ok(200);
-        t.record_err();
-
-        let s = t.snapshot();
-        assert_eq!(s.writes_ok, 2);
-        assert_eq!(s.writes_err, 1);
-        assert_eq!(s.bytes_written, 300);
-    }
-
-    #[test]
-    fn sink_telemetry_snapshot_serializes() {
-        let snap = SinkTelemetrySnapshot {
-            writes_ok: 10,
-            writes_err: 2,
-            bytes_written: 4096,
-        };
-        let json = serde_json::to_string(&snap).expect("serialize");
-        let decoded: SinkTelemetrySnapshot = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(decoded, snap);
-    }
-
-    // ── T021: RetentionPolicy tests ─────────────────────────────────────────
-
-    #[test]
-    fn retention_policy_default_values() {
-        let p = RetentionPolicy::default();
-        assert_eq!(p.max_age_days, 30);
-        assert_eq!(p.max_total_bytes, 512 * 1024 * 1024);
-        assert_eq!(p.min_free_disk_mb, 100);
-        assert!(p.graceful_degradation);
-    }
-
-    #[test]
-    fn retention_policy_disk_ok_above_threshold() {
-        let p = RetentionPolicy {
-            min_free_disk_mb: 200,
-            ..Default::default()
-        };
-        assert!(p.disk_ok(300));
-        assert!(p.disk_ok(200));
-        assert!(!p.disk_ok(199));
-        assert!(!p.disk_ok(0));
-    }
-
-    #[test]
-    fn retention_policy_serializes() {
-        let p = RetentionPolicy::default();
-        let json = serde_json::to_string(&p).expect("serialize");
-        let decoded: RetentionPolicy = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(decoded, p);
     }
 
     // ── T022: CorrelationQuery tests ────────────────────────────────────────

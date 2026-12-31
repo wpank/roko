@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-09-29
-updated = 2026-10-01
+updated = 2026-12-30
 last_verified = 2026-10-01
 last_verified_rev = "db778db9b"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,11 @@ links = { depends_on = [], blocks = [], related = ["bug-647249"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn profile_extra_keys_and_tools_profiles_are_known_config_paths' crates/roko-core/src/ && cargo test -p roko-core --lib profile_extra_keys_and_tools_profiles_are_known_config_paths"
+superseded = "2026-12-30: e118c3959 removed roko.toml's [tools] section, and the test kept its profile half as profile_extra_keys_are_known_config_paths; verify 2 names it"
+superseded_by = "e118c3959"
+
+[[verify]]
+command = "grep -rqw 'fn profile_extra_keys_are_known_config_paths' crates/roko-core/src/ && cargo test -p roko-core --lib profile_extra_keys_are_known_config_paths"
 
 [closed]
 at = 2026-10-01

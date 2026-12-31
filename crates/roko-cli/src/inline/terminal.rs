@@ -167,14 +167,6 @@ impl InlineTerminal {
         Ok(())
     }
 
-    /// Clear the viewport (fill with empty space).
-    pub fn clear_viewport(&mut self) -> io::Result<()> {
-        self.draw(|frame| {
-            let area = frame.area();
-            frame.render_widget(Paragraph::new(""), area);
-        })
-    }
-
     /// Push styled lines into scrollback with a per-line delay for reveal effect.
     ///
     /// Each line appears individually with `delay` between them, creating a
@@ -231,26 +223,52 @@ impl Drop for InlineTerminal {
 /// When this returns `false`, callers should fall back to plain text output.
 #[must_use]
 pub fn should_use_inline() -> bool {
-    if std::env::var_os("NO_COLOR").is_some() {
+    inline_wanted(|name| std::env::var_os(name), io::stdout().is_terminal())
+}
+
+/// [`should_use_inline`]'s answer, from the environment `var` reads and
+/// whether stdout is a terminal.
+fn inline_wanted(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    stdout_is_terminal: bool,
+) -> bool {
+    if var("NO_COLOR").is_some() {
         return false;
     }
-    if std::env::var_os("CLICOLOR").as_deref() == Some(std::ffi::OsStr::new("0")) {
+    if var("CLICOLOR").as_deref() == Some(std::ffi::OsStr::new("0")) {
         return false;
     }
-    if std::env::var_os("CLICOLOR_FORCE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    if var("CLICOLOR_FORCE").as_deref() == Some(std::ffi::OsStr::new("1")) {
         return true;
     }
-    io::stdout().is_terminal()
+    stdout_is_terminal
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `NO_COLOR` and `CLICOLOR=0` turn inline output off, even on a
+    /// terminal; `CLICOLOR_FORCE=1` turns it on without one (but not over
+    /// `NO_COLOR`); otherwise the terminal decides.
     #[test]
     fn should_use_inline_respects_no_color() {
-        // This test checks the NO_COLOR logic but can't fully test TTY
-        // detection in CI. The function is simple enough to verify by reading.
-        let _ = should_use_inline();
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                set.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        assert!(inline_wanted(env(&[]), true));
+        assert!(!inline_wanted(env(&[]), false));
+        assert!(!inline_wanted(env(&[("NO_COLOR", "1")]), true));
+        assert!(!inline_wanted(env(&[("NO_COLOR", "")]), true));
+        assert!(!inline_wanted(
+            env(&[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")]),
+            false
+        ));
+        assert!(!inline_wanted(env(&[("CLICOLOR", "0")]), true));
+        assert!(inline_wanted(env(&[("CLICOLOR_FORCE", "1")]), false));
     }
 }

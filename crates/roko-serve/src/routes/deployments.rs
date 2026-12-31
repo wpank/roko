@@ -1,4 +1,11 @@
 //! Cloud deployment CRUD, task proxy, and callback endpoints.
+//!
+//! A deployment is torn down, and its logs read, by the backend that made it
+//! ([`backend_of`], bug-6274fc): serve's default, or one its request built for
+//! itself (a `backend` it named, or the caller's own Railway token), which the
+//! deployment keeps in memory only, since it may hold the caller's token. Every
+//! change to a deployment's record is written to `.roko/deployments.json`,
+//! which a serve reads back when it starts (bug-5919a2).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,7 +26,7 @@ use roko_core::defaults::{
     DEFAULT_DEPLOYMENT_STATUS_POLL_INITIAL_MS, DEFAULT_DEPLOYMENT_STATUS_POLL_MAX_MS,
 };
 
-use crate::deploy::{DeploySpec, DeploymentStatus};
+use crate::deploy::{DeployBackend, DeploySpec, Deployment, DeploymentStatus, OwnBackend};
 use crate::error::ApiError;
 use crate::events::ServerEvent;
 use crate::extract::{ApiJson, RequestPayload, ValidJson, validate_with_validator};
@@ -164,9 +171,10 @@ async fn create_deployment(
         .map(str::to_string)
         .or_else(|| req.railway_token.clone());
 
-    // Create per-request backend if overridden or a per-user token is supplied,
-    // otherwise use the server default.
-    let backend: Arc<dyn crate::deploy::DeployBackend> =
+    // A backend of the request's own when it names one or carries a per-user
+    // token, else serve's default. The deployment keeps its own backend, in
+    // memory only, for its teardown and logs (bug-6274fc).
+    let own_backend: Option<Arc<dyn DeployBackend>> =
         if req.backend.is_some() || user_railway_token.is_some() {
             let rc = state.load_roko_config();
             let backend_name = req.backend.as_deref().unwrap_or(&rc.deploy.backend);
@@ -180,10 +188,13 @@ async fn create_deployment(
                 rc.deploy.environment_id.as_deref(),
             )
             .map_err(|e| ApiError::bad_request(format!("invalid backend '{backend_name}': {e}")))?;
-            Arc::from(b)
+            Some(Arc::from(b))
         } else {
-            Arc::clone(&state.deploy_backend)
+            None
         };
+    let backend = own_backend
+        .clone()
+        .unwrap_or_else(|| Arc::clone(&state.deploy_backend));
 
     // Deploy
     let mut deployment = backend
@@ -197,6 +208,8 @@ async fn create_deployment(
     deployment.callback_token_hash = Some(callback_token_hash(&callback_token));
     deployment.callback_token = Some(callback_token);
     deployment.task_token = Some(task_token);
+    deployment.own_backend = own_backend.is_some();
+    deployment.backend = own_backend.map(OwnBackend);
 
     let dep_id = deployment.id.clone();
     let dep_name = deployment.name.clone();
@@ -338,33 +351,39 @@ async fn get_deployment(
     Ok(Json(result))
 }
 
-/// `DELETE /api/deployments/:id` — tear down a deployment.
+/// `DELETE /api/deployments/:id` — tear down a deployment, with the backend
+/// that made it ([`backend_of`]); one torn down already is left as it is.
 async fn teardown_deployment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Verify it exists
-    {
-        let deps = state.deployments.read().await;
-        if !deps.contains_key(&id) {
-            return Err(ApiError::not_found("deployment not found"));
-        }
+    // The record as serve keeps it: the backend tears the deployment down by
+    // what it recorded at deploy time, such as its Railway service.
+    let deployment = state
+        .deployments
+        .read()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("deployment not found"))?;
+    if matches!(deployment.status, DeploymentStatus::TornDown) {
+        return Ok(Json(json!({ "id": id, "status": "torn_down" })));
     }
 
-    // Teardown via backend
-    state
-        .deploy_backend
-        .teardown(&id)
+    backend_of(&state, &deployment, "tear it down")?
+        .teardown(&deployment)
         .await
         .map_err(|e| ApiError::internal(format!("teardown failed: {e}")))?;
 
-    // Update status
+    // Update the status, and write it down: a serve that restarts reads the
+    // worker torn down, not live (bug-5919a2).
     {
         let mut deps = state.deployments.write().await;
         if let Some(dep) = deps.get_mut(&id) {
             dep.status = DeploymentStatus::TornDown;
         }
     }
+    persist_deployments(&state).await;
 
     state
         .event_bus
@@ -373,21 +392,44 @@ async fn teardown_deployment(
     Ok(Json(json!({ "id": id, "status": "torn_down" })))
 }
 
-/// `GET /api/deployments/:id/logs` — fetch deployment logs.
+/// The backend that made `deployment`, which alone may tear it down or read
+/// its logs (bug-6274fc): serve's default, or the one its request built for
+/// itself while this serve holds it. Serve's default would act on another
+/// Railway account than the caller's, or, as the manual backend, on nothing
+/// at all. A serve that has restarted since the deploy no longer holds a
+/// request's own backend, so it refuses; `to` says what the caller asked.
+fn backend_of(
+    state: &AppState,
+    deployment: &Deployment,
+    to: &str,
+) -> Result<Arc<dyn DeployBackend>, ApiError> {
+    match &deployment.backend {
+        Some(OwnBackend(backend)) => Ok(Arc::clone(backend)),
+        None if !deployment.own_backend => Ok(Arc::clone(&state.deploy_backend)),
+        None => Err(ApiError::conflict(format!(
+            "this worker was deployed with a backend of its request's own (a backend the request \
+             named, or the caller's own Railway token), which serve keeps in memory only, and \
+             serve has restarted since: {to} where the worker runs, such as its Railway project"
+        ))),
+    }
+}
+
+/// `GET /api/deployments/:id/logs` — fetch a deployment's logs, with the
+/// backend that made it ([`backend_of`]).
 async fn get_logs(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(query): Query<LogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    {
-        let deps = state.deployments.read().await;
-        if !deps.contains_key(&id) {
-            return Err(ApiError::not_found("deployment not found"));
-        }
-    }
+    let deployment = state
+        .deployments
+        .read()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("deployment not found"))?;
 
-    let logs = state
-        .deploy_backend
+    let logs = backend_of(&state, &deployment, "read its logs")?
         .logs(&id, query.tail)
         .await
         .map_err(|e| ApiError::internal(format!("logs failed: {e}")))?;
@@ -662,7 +704,6 @@ mod tests {
     use tokio::sync::Mutex;
     use tower::ServiceExt;
 
-    use crate::deploy::{DeployBackend, Deployment};
     use crate::runtime::NoOpRuntime;
     use crate::templates::{AgentTemplate, TemplateOutputFormat};
 
@@ -696,10 +737,13 @@ mod tests {
                 },
                 url: self.next_url.clone(),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: None,
                 callback_token: None,
                 callback_token_hash: None,
                 task_token: None,
+                own_backend: false,
+                backend: None,
             })
         }
 
@@ -712,7 +756,7 @@ mod tests {
             })
         }
 
-        async fn teardown(&self, _deployment_id: &str) -> Result<()> {
+        async fn teardown(&self, _deployment: &Deployment) -> Result<()> {
             Ok(())
         }
 
@@ -902,6 +946,9 @@ mod tests {
         assert!(task_token.starts_with("rkwt_"), "{task_token}");
         assert_ne!(task_token, callback_token, "one token per direction");
         assert_eq!(deployment.task_token.as_deref(), Some(task_token.as_str()));
+        // bug-6274fc: serve's default backend made it, so it keeps none of
+        // its own.
+        assert!(!deployment.own_backend && deployment.backend.is_none());
         Ok(())
     }
 
@@ -1009,10 +1056,13 @@ mod tests {
             },
             url: Some(worker_url.to_string()),
             created_at: chrono::Utc::now(),
+            service_id: None,
             callback_id: None,
             callback_token: None,
             callback_token_hash: None,
             task_token: task_token.map(str::to_string),
+            own_backend: false,
+            backend: None,
         }
     }
 
@@ -1133,10 +1183,13 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: Some(token.clone()),
                 callback_token_hash: Some(callback_token_hash(&token)),
                 task_token: None,
+                own_backend: false,
+                backend: None,
             },
         );
         let app = router(Arc::clone(&state));
@@ -1216,10 +1269,13 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: None,
                 callback_token_hash: Some(callback_token_hash(token)),
                 task_token: None,
+                own_backend: false,
+                backend: None,
             },
         );
         let app = router(Arc::clone(&state));
@@ -1327,10 +1383,13 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: None,
                 callback_token_hash: Some(callback_token_hash(token)),
                 task_token: None,
+                own_backend: false,
+                backend: None,
             },
         );
         let app = crate::routes::build_router(Arc::clone(&state), &[], api_auth);
@@ -1394,10 +1453,13 @@ mod tests {
                 },
                 url: Some("http://worker.invalid".to_string()),
                 created_at: chrono::Utc::now(),
+                service_id: None,
                 callback_id: Some("callback-dep-1".to_string()),
                 callback_token: Some(token.to_string()),
                 callback_token_hash: Some(callback_token_hash(token)),
                 task_token: Some("rkwt_never-on-disk".to_string()),
+                own_backend: false,
+                backend: None,
             },
         );
         persist_deployments(&state).await;
@@ -1443,6 +1505,246 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    /// bug-d42109: `DELETE /api/deployments/{id}` tears a Railway worker down
+    /// by deleting the service its deployment runs in, against a stand-in
+    /// for Railway's API.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_a_railway_deployment_deletes_its_service()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let (url, railway) = crate::deploy::railway_api::stand_in::spawn().await;
+        let backend = Arc::new(
+            crate::deploy::railway_api::RailwayApiBackend::new(
+                "railway-token".to_string(),
+                Some("project".to_string()),
+                Some("environment".to_string()),
+            )
+            .with_api_url(url),
+        );
+        let deployment = backend
+            .deploy(&DeploySpec {
+                name: "roko-worker-reviewer".to_string(),
+                image: "roko-worker:latest".to_string(),
+                env_vars: HashMap::new(),
+                region: None,
+            })
+            .await?;
+        let id = deployment.id.clone();
+        let (_dir, state) = test_state(backend)?;
+        state
+            .deployments
+            .write()
+            .await
+            .insert(id.clone(), deployment);
+
+        let response = router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/deployments/{id}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let status = response.status();
+        let body = json_body(response).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            railway.lock().expect("stand-in lock").services.is_empty(),
+            "the worker's service is gone"
+        );
+        assert!(matches!(
+            state.deployments.read().await[&id].status,
+            DeploymentStatus::TornDown
+        ));
+        Ok(())
+    }
+
+    /// A Railway backend that calls the stand-in at `url` with `token`, in
+    /// the stand-in's project and environment.
+    fn railway_backend(token: &str, url: &str) -> crate::deploy::railway_api::RailwayApiBackend {
+        crate::deploy::railway_api::RailwayApiBackend::new(
+            token.to_string(),
+            Some("project".to_string()),
+            Some("environment".to_string()),
+        )
+        .with_api_url(url)
+    }
+
+    /// The worker `POST /api/deployments` asks a backend for.
+    fn reviewer_worker() -> DeploySpec {
+        DeploySpec {
+            name: "roko-worker-reviewer".to_string(),
+            image: "roko-worker:latest".to_string(),
+            env_vars: HashMap::new(),
+            region: None,
+        }
+    }
+
+    /// `method uri`, with no body.
+    fn bare_request(method: &str, uri: &str) -> Result<Request<Body>> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .map_err(|err| anyhow!("failed to build {method} {uri}: {err}"))
+    }
+
+    /// Deploy a worker with `backend` into `state` as `create_deployment`
+    /// leaves a deployment its request's own backend made: marked, holding
+    /// that backend, and written to `deployments.json`. Its id.
+    async fn deploy_with_own_backend(
+        state: &Arc<AppState>,
+        backend: Arc<dyn DeployBackend>,
+    ) -> Result<String> {
+        let mut deployment = backend.deploy(&reviewer_worker()).await?;
+        deployment.own_backend = true;
+        deployment.backend = Some(OwnBackend(backend));
+        let id = deployment.id.clone();
+        state
+            .deployments
+            .write()
+            .await
+            .insert(id.clone(), deployment);
+        persist_deployments(state).await;
+        Ok(id)
+    }
+
+    /// bug-5919a2: a teardown is written to `deployments.json`, so a serve
+    /// that restarts reads the worker torn down, not live; and a DELETE of a
+    /// torn-down deployment asks its backend nothing more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torn_down_deployment_stays_torn_down_after_a_reload()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let (url, railway) = crate::deploy::railway_api::stand_in::spawn().await;
+        let backend = Arc::new(railway_backend("serve-token", &url));
+        let deployment = backend.deploy(&reviewer_worker()).await?;
+        let id = deployment.id.clone();
+        let (_dir, state) = test_state(backend)?;
+        state
+            .deployments
+            .write()
+            .await
+            .insert(id.clone(), deployment);
+        persist_deployments(&state).await;
+        let uri = format!("/api/deployments/{id}");
+
+        let response = router(Arc::clone(&state))
+            .oneshot(bare_request("DELETE", &uri)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // A restart: serve reads its deployments from the file again.
+        state.deployments.write().await.clear();
+        load_persisted_deployments(&state).await;
+        let status = state.deployments.read().await[&id].status.clone();
+        assert!(
+            matches!(status, DeploymentStatus::TornDown),
+            "read back as {status:?}"
+        );
+
+        let again = router(Arc::clone(&state))
+            .oneshot(bare_request("DELETE", &uri)?)
+            .await?;
+        let code = again.status();
+        let body = json_body(again).await?;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "torn_down", "{body}");
+        let deletes = railway
+            .lock()
+            .expect("stand-in lock")
+            .operations
+            .iter()
+            .filter(|(operation, _)| operation == "ServiceDelete")
+            .count();
+        assert_eq!(deletes, 1, "the second DELETE asked Railway again");
+        Ok(())
+    }
+
+    /// bug-6274fc: a worker deployed with a backend of its request's own,
+    /// here the caller's own Railway token, has its logs read and is torn
+    /// down with that backend; serve's own token is never sent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deployment_is_torn_down_with_the_backend_that_made_it()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let (url, railway) = crate::deploy::railway_api::stand_in::spawn().await;
+        let (_dir, state) = test_state(Arc::new(railway_backend("serve-token", &url)))?;
+        let callers = Arc::new(railway_backend("caller-token", &url));
+        let id = deploy_with_own_backend(&state, callers).await?;
+
+        let logs = router(Arc::clone(&state))
+            .oneshot(bare_request("GET", &format!("/api/deployments/{id}/logs"))?)
+            .await?;
+        let status = logs.status();
+        let body = json_body(logs).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["logs"], json!([format!("{id} started")]), "{body}");
+
+        let torn_down = router(Arc::clone(&state))
+            .oneshot(bare_request("DELETE", &format!("/api/deployments/{id}"))?)
+            .await?;
+        let status = torn_down.status();
+        let body = json_body(torn_down).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let railway = railway.lock().expect("stand-in lock");
+        assert!(
+            railway.services.is_empty(),
+            "the worker's service is gone: {railway:?}"
+        );
+        let asked: Vec<(&str, &str)> = railway
+            .tokens
+            .iter()
+            .map(|(operation, token)| (operation.as_str(), token.as_str()))
+            .collect();
+        for operation in ["DeploymentLogs", "ServiceDelete"] {
+            assert!(
+                asked.contains(&(operation, "caller-token")),
+                "{operation} with the caller's token: {asked:?}"
+            );
+        }
+        assert!(
+            asked.iter().all(|(_, token)| *token == "caller-token"),
+            "serve's own token was sent: {asked:?}"
+        );
+        Ok(())
+    }
+
+    /// bug-6274fc: serve keeps a worker's own backend in memory only, so once
+    /// it has restarted it refuses to tear the worker down or read its logs,
+    /// rather than ask Railway with serve's own token.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restarted_serve_refuses_a_worker_it_holds_no_backend_for()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let (url, railway) = crate::deploy::railway_api::stand_in::spawn().await;
+        let (_dir, state) = test_state(Arc::new(railway_backend("serve-token", &url)))?;
+        let callers = Arc::new(railway_backend("caller-token", &url));
+        let id = deploy_with_own_backend(&state, callers).await?;
+        // A restart: serve reads its deployments from the file again.
+        state.deployments.write().await.clear();
+        load_persisted_deployments(&state).await;
+        let asked = railway.lock().expect("stand-in lock").tokens.len();
+
+        for (method, uri) in [
+            ("GET", format!("/api/deployments/{id}/logs")),
+            ("DELETE", format!("/api/deployments/{id}")),
+        ] {
+            let response = router(Arc::clone(&state))
+                .oneshot(bare_request(method, &uri)?)
+                .await?;
+            let status = response.status();
+            let body = json_body(response).await?;
+            assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {body}");
+            assert!(body.to_string().contains("in memory only"), "{body}");
+        }
+        let after = railway.lock().expect("stand-in lock").tokens.len();
+        assert_eq!(after, asked, "Railway was asked nothing more");
+        let status = state.deployments.read().await[&id].status.clone();
+        assert!(
+            !matches!(status, DeploymentStatus::TornDown),
+            "a refused teardown leaves the worker as it was: {status:?}"
+        );
         Ok(())
     }
 }

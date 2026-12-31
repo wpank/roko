@@ -1,4 +1,9 @@
 //! Knowledge store query, search, and statistics operations.
+//!
+//! The ranked queries (`query`, `query_hits`, `query_kind`, `query_similar`)
+//! and `hot_entries` read the store's snapshot (`snapshot.rs`), which a
+//! process parses once per version of the store's files, and copy out only
+//! the entries they return.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +13,7 @@ use chrono::Utc;
 use crate::{KnowledgeEntry, KnowledgeKind, KnowledgeTier};
 
 #[cfg(feature = "hdc")]
-use crate::hdc::{ResonanceDetector, ResonancePair, RoleFillerEncoder};
+use crate::hdc::{ResonanceDetector, ResonancePair};
 #[cfg(feature = "hdc")]
 use anyhow::Context;
 #[cfg(feature = "hdc")]
@@ -40,48 +45,6 @@ impl KnowledgeStore {
             .collect())
     }
 
-    /// P1-34: Query with PAD affect state bias.
-    ///
-    /// Performs a standard keyword query, then re-scores results using PAD
-    /// similarity between the current affect state and each entry's emotional
-    /// provenance. Entries discovered in similar emotional states get a boost.
-    ///
-    /// The `pad_weight` parameter controls how much influence affect has:
-    /// 0.0 = no affect bias, 1.0 = strong affect bias.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the backing file cannot be read.
-    pub fn query_with_affect(
-        &self,
-        topic: &str,
-        limit: usize,
-        affect: &roko_core::affect::PadVector,
-        pad_weight: f64,
-    ) -> Result<Vec<KnowledgeEntry>> {
-        let pad_weight = pad_weight.clamp(0.0, 1.0);
-        // Fetch more candidates than needed so affect bias can reshuffle.
-        let oversampled = (limit * 2).max(10);
-        let mut hits = self.query_hits(topic, oversampled)?;
-
-        if pad_weight > f64::EPSILON {
-            for hit in &mut hits {
-                let pad_bonus = pad_affinity(affect, &hit.entry) * pad_weight * 0.25;
-                hit.total_score += pad_bonus;
-            }
-            hits.sort_by(|left, right| {
-                right
-                    .total_score
-                    .partial_cmp(&left.total_score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| left.entry.id.cmp(&right.entry.id))
-            });
-        }
-
-        hits.truncate(limit);
-        Ok(hits.into_iter().map(|hit| hit.entry).collect())
-    }
-
     /// Query the store by a serialized 10,240-bit fingerprint.
     ///
     /// Entries without a valid stored fingerprint are skipped. Results are
@@ -106,19 +69,22 @@ impl KnowledgeStore {
             fingerprint.len()
         );
 
-        let entries = self.read_all()?;
+        let entries = self.snapshot()?;
         let mut scored = entries
-            .into_iter()
+            .iter()
             .filter(|entry| is_hot(entry) && self.visible(entry))
-            .filter_map(|entry| {
-                let similarity = similarity_against_entry(fingerprint, &entry)?;
-                Some(KnowledgeSimilarityHit { entry, similarity })
-            })
+            .filter_map(|entry| Some((entry, similarity_against_entry(fingerprint, entry)?)))
             .collect::<Vec<_>>();
 
-        scored.sort_by(compare_similarity_hits);
+        scored.sort_by(|left, right| compare_similarity_hits(*left, *right));
         scored.truncate(limit);
-        Ok(scored)
+        Ok(scored
+            .into_iter()
+            .map(|(entry, similarity)| KnowledgeSimilarityHit {
+                entry: entry.clone(),
+                similarity,
+            })
+            .collect())
     }
 
     /// Query the store for scored hits relevant to `topic`.
@@ -147,9 +113,12 @@ impl KnowledgeStore {
     ///
     /// Returns an error if the backing file cannot be read.
     pub fn hot_entries(&self) -> Result<Vec<KnowledgeEntry>> {
-        let mut entries = self.read_all()?;
-        entries.retain(|entry| is_hot(entry) && self.visible(entry));
-        Ok(entries)
+        Ok(self
+            .snapshot()?
+            .iter()
+            .filter(|entry| is_hot(entry) && self.visible(entry))
+            .cloned()
+            .collect())
     }
 
     /// Query the persisted HDC vectors directly, streaming the JSONL store.
@@ -237,19 +206,6 @@ impl KnowledgeStore {
         );
 
         Ok(hits)
-    }
-
-    /// Encode structured role/filler bindings and perform direct HDC lookup.
-    #[cfg(feature = "hdc")]
-    pub fn query_by_role_filler(
-        &self,
-        roles_and_fillers: &[(String, String)],
-        top_k: usize,
-    ) -> Result<Vec<KnowledgeQueryHit>> {
-        self.query_hdc(
-            &RoleFillerEncoder::encode_structured(roles_and_fillers),
-            top_k,
-        )
     }
 
     /// Detect structurally resonant entries that belong to different domains.
@@ -383,23 +339,22 @@ impl KnowledgeStore {
         }
 
         let now = Utc::now();
-        let entries = self.read_all()?;
-        let topic_terms = tokenize(topic);
-        let topic_norm = normalize(topic);
+        let entries = self.snapshot()?;
+        let topic = QueryTopic::new(topic);
 
-        let mut scored: Vec<KnowledgeQueryHit> = entries
-            .into_iter()
+        let mut scored: Vec<ScoredEntry<'_>> = entries
+            .iter()
             .filter_map(|entry| {
-                if !is_hot(&entry) || !self.visible(&entry) || !include(&entry) {
+                if !is_hot(entry) || !self.visible(entry) || !include(entry) {
                     return None;
                 }
-                score_entry_for_query(entry, &topic_terms, &topic_norm, topic, now)
+                score_entry_for_query(entry, &topic, now)
             })
             .collect();
 
         scored.sort_by(compare_hit_scores);
         scored.truncate(limit);
-        Ok(scored)
+        Ok(scored.into_iter().map(ScoredEntry::into_hit).collect())
     }
 
     /// Compute aggregate statistics over the current knowledge corpus.

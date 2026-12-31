@@ -23,6 +23,7 @@ pub mod railway_api;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -132,6 +133,13 @@ pub struct Deployment {
     pub url: Option<String>,
     /// When the deployment was created.
     pub created_at: DateTime<Utc>,
+    /// The provider's service the deployment runs in, when its backend has
+    /// one: the Railway service `serviceCreate` made, which tearing the
+    /// deployment down deletes (bug-d42109). `None` for a backend without
+    /// services, and in a record written without it, whose service the
+    /// Railway backend looks up from the deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_id: Option<String>,
     /// Opaque control-plane ID used by the worker callback URL.
     ///
     /// This is generated before the backend starts the worker, unlike `id`,
@@ -156,6 +164,30 @@ pub struct Deployment {
     /// redeployed.
     #[serde(skip)]
     pub task_token: Option<String>,
+    /// Whether a backend of its request's own made the deployment (a
+    /// `backend` the request named, or the caller's own Railway token)
+    /// rather than serve's default. Only that backend tears it down or reads
+    /// its logs (bug-6274fc), and serve keeps it in memory only
+    /// ([`Self::backend`]), so a serve that has restarted since refuses both
+    /// rather than use its default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_backend: bool,
+    /// The backend that made the deployment when [`Self::own_backend`],
+    /// while the serve that made it runs. Never serialized: it may hold the
+    /// caller's Railway token.
+    #[serde(skip)]
+    pub backend: Option<OwnBackend>,
+}
+
+/// The backend a [`Deployment`] made by a backend of its request's own keeps
+/// in memory ([`Deployment::backend`]). Its `Debug` shows no credential.
+#[derive(Clone)]
+pub struct OwnBackend(pub Arc<dyn DeployBackend>);
+
+impl std::fmt::Debug for OwnBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnBackend(..)")
+    }
 }
 
 /// Status of a deployment.
@@ -201,8 +233,8 @@ pub trait DeployBackend: Send + Sync {
     /// Check the current status of a deployment.
     async fn status(&self, deployment_id: &str) -> Result<DeploymentStatus>;
 
-    /// Tear down (delete) a deployment.
-    async fn teardown(&self, deployment_id: &str) -> Result<()>;
+    /// Tear down (delete) a deployment, given its record as serve keeps it.
+    async fn teardown(&self, deployment: &Deployment) -> Result<()>;
 
     /// Fetch recent logs from a deployment.
     async fn logs(&self, deployment_id: &str, tail: usize) -> Result<Vec<String>>;
@@ -290,6 +322,36 @@ mod tests {
         );
         assert!(create_backend("manual", None, None, None).is_ok());
         assert!(create_backend("railway-api", Some("token"), Some("p"), Some("e")).is_ok());
+    }
+
+    /// bug-d42109: a deployment's record in `.roko/deployments.json` keeps
+    /// the service it runs in, and a record without one still loads.
+    #[test]
+    fn a_deployment_record_keeps_its_service() {
+        let record = serde_json::json!({
+            "id": "dep-1",
+            "name": "roko-worker-reviewer",
+            "status": { "state": "creating" },
+            "url": null,
+            "created_at": "2026-12-30T09:00:00Z",
+        });
+        let without: Deployment = serde_json::from_value(record.clone()).expect("an older record");
+        assert_eq!(without.service_id, None);
+        assert!(
+            serde_json::to_value(&without)
+                .expect("serialize")
+                .get("service_id")
+                .is_none(),
+            "no field for a record without a service"
+        );
+
+        let mut with = record;
+        with["service_id"] = serde_json::json!("svc-1");
+        let with: Deployment = serde_json::from_value(with).expect("a record with its service");
+        let written = serde_json::to_value(&with).expect("serialize");
+        assert_eq!(written["service_id"], "svc-1");
+        let read: Deployment = serde_json::from_value(written).expect("read back");
+        assert_eq!(read.service_id.as_deref(), Some("svc-1"));
     }
 
     #[test]

@@ -8,7 +8,7 @@
  * transcript left with no entries says why it is empty.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanTask, WirePlanTasks } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
 import { PlanPage } from '@/components/plan/PlanPage';
@@ -16,7 +16,6 @@ import { Checks } from '@/components/stream/Checks';
 import { Transcript } from '@/components/stream/Transcript';
 import { initialRunState, taskKey } from '@/lib/runState';
 import { STREAM_RECORD_PREFIX, TRUNCATED_PREFIX } from '@/lib/streamRecord';
-import { buildTaskRows } from '@/lib/taskRows';
 import { foldEvents, renderWithClient, setStore, textOf } from '@/test/dom';
 
 beforeEach(() => setStore(initialRunState()));
@@ -34,7 +33,16 @@ const TASKS: WirePlanTask[] = [
   { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile', 'test', 'clippy'], verify: VERIFY },
   { id: 'T02', title: 'Greet', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile'], verify: [VERIFY[0]!] },
 ];
-const PLAN_TASKS: WirePlanTasks = { plan_id: 'hello', task_count: 2, max_parallel: 2, tasks: TASKS };
+const PLAN_TASKS: WirePlanTasks = {
+  plan_id: 'hello',
+  task_count: 2,
+  title: null,
+  max_parallel: 2,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
+  tasks: TASKS,
+};
 
 const COMPILE_OK = '$ cargo build\n   Compiling hello v0.1.0\n    Finished `dev` profile';
 const TEST_FAILED = "$ cargo test\nrunning 1 test\nthread 'tests::greets' panicked at src/lib.rs:5:9:\nassertion failed: greeting.is_empty()\n✗ exit status 101";
@@ -77,7 +85,6 @@ function pane(selected: string | null) {
       seed: [
         [queryKeys.planTasks('hello'), PLAN_TASKS],
         [queryKeys.validation('hello'), { valid: true, errors: [], warnings: [], diagnostics: [] }],
-        [queryKeys.planCosts('hello'), 3],
       ],
     },
   );

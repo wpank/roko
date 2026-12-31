@@ -209,7 +209,7 @@ The script must:
         (exit 0 = valid, exit 1 = warnings only are acceptable; exit 2+ = error)
         Log the result as PASS if exit code is 0 or 1.
      c. `$ROKO config show` — must exit 0
-     d. `$ROKO config doctor` — must exit 0
+     d. `$ROKO config validate --quick` — must exit 0
 4. Exit 0 if failure counter is 0, otherwise exit 1.
 5. Print a summary line at the end: `N/4 CLI checks passed`.
 
@@ -225,7 +225,7 @@ depends_on = ["T01"]
 acceptance = [
     "demo/qa-validation/test-cli.sh exists and is executable.",
     "Script auto-detects pre-built binary vs cargo run.",
-    "Script covers --help, plan validate, config show, config doctor.",
+    "Script covers --help, plan validate, config show, config validate --quick.",
     "Script exits 0 on full success, non-zero on failure.",
     "Script prints a summary line with CLI check pass count.",
 ]
@@ -239,7 +239,7 @@ symbols = [
     "./target/debug/roko — pre-built binary path to prefer for speed",
     "roko plan validate — lints tasks.toml without executing",
     "roko config show — prints resolved config",
-    "roko config doctor — prints config health diagnostics",
+    "roko config validate --quick — the offline config health check",
 ]
 anti_patterns = [
     "Do not hard-code the binary path without first checking it exists.",
@@ -269,8 +269,8 @@ fail_msg = "script must check for and prefer the pre-built binary at ./target/de
 
 [[task.verify]]
 phase = "checks-covered"
-command = "grep -q -- '--help' demo/qa-validation/test-cli.sh && grep -q 'plan validate' demo/qa-validation/test-cli.sh && grep -q 'config show' demo/qa-validation/test-cli.sh && grep -q 'config doctor' demo/qa-validation/test-cli.sh"
-fail_msg = "script must cover --help, plan validate, config show, and config doctor"
+command = "grep -q -- '--help' demo/qa-validation/test-cli.sh && grep -q 'plan validate' demo/qa-validation/test-cli.sh && grep -q 'config show' demo/qa-validation/test-cli.sh && grep -q 'config validate --quick' demo/qa-validation/test-cli.sh"
+fail_msg = "script must cover --help, plan validate, config show, and config validate --quick"
 
 [[task.verify]]
 phase = "summary-line"

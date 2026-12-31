@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-agent/model_call_service"]
 created = 2026-11-22
-updated = 2026-11-22
+updated = 2026-12-30
 last_verified = 2026-11-22
 last_verified_rev = "1d2146874"
 source = "round v8 lead: release PR #89's Test + Clippy on Linux, run 44625006448 (roko-serve routes::gateway batch test)"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["bug-215cc5"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn convergence_is_checked_per_run_and_never_across_standalone_calls' crates/roko-agent/ && cargo test -p roko-agent --lib -- convergence_is_checked_per_run && cargo test -p roko-serve --lib -- routes::gateway::tests::batch_submit_dispatches_concurrently"
+superseded = "2026-12-30: c99e07aa4 deleted the inference gateway routes with routes::gateway::tests::batch_submit_dispatches_concurrently, so the last step ran no test; verify 2 keeps the model call service's convergence test"
+superseded_by = "c99e07aa4"
+
+[[verify]]
+command = "grep -rqw 'fn convergence_is_checked_per_run_and_never_across_standalone_calls' crates/roko-agent/ && cargo test -p roko-agent --lib -- convergence_is_checked_per_run"
 
 [closed]
 at = 2026-11-22

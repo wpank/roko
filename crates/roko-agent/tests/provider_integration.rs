@@ -415,6 +415,7 @@ mod live {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "live: a paid Z.AI call; requires ZAI_API_KEY; run with --ignored"]
     async fn glm_zai_direct_live_http() {
         if std::env::var_os("ZAI_API_KEY").is_none() {
             eprintln!("skipping Z.AI live integration test: ZAI_API_KEY is not set");

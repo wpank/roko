@@ -143,6 +143,11 @@ mod check_env_probe;
 #[cfg(all(test, unix))]
 mod check_process_probe;
 pub mod cli_signals;
+/// roko-core's child-test support, shared by path: run one test in a child
+/// process and check that it ran.
+#[cfg(test)]
+#[path = "../../roko-core/src/test_child.rs"]
+mod test_child;
 /// Subcommand implementations that live in the library; the `roko` binary's
 /// own `commands` module re-exports them.
 pub mod commands {
@@ -168,6 +173,7 @@ pub mod event_sources;
 pub mod execution_control;
 pub mod exit_codes;
 pub mod explain;
+pub mod file_log;
 pub mod github_ops;
 pub mod github_ops_impl;
 pub mod graph_checkpoint;

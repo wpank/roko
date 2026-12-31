@@ -1686,20 +1686,11 @@ mod tests {
         let workdir = root.path().join("project");
         std::fs::create_dir_all(&workdir).unwrap();
 
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "chat_session::tests::chat_mcp_config_child"])
-            .arg("--nocapture")
-            .env("HOME", root.path().join("home"))
-            .env("ROKO_CHAT_MCP_CHILD_WORKDIR", &workdir)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child test did not run: {stdout}"
-        );
+        crate::test_child::run("chat_session::tests::chat_mcp_config_child", |child| {
+            child
+                .env("HOME", root.path().join("home"))
+                .env("ROKO_CHAT_MCP_CHILD_WORKDIR", &workdir);
+        });
     }
 
     #[test]
@@ -2417,6 +2408,89 @@ max_output = 4096
         assert_eq!(rows[0]["provider"], "mock", "{costs}");
         assert_eq!(rows[0]["input_tokens"], 12, "{costs}");
         assert_eq!(rows[0]["output_tokens"], 5, "{costs}");
+    }
+
+    /// gap-b8291a: a chat turn on a model roko has no price for, whose
+    /// provider reports no cost, counts at the fallback rate, the price
+    /// snapshot's priciest model's, as a plan run's call does: the session's
+    /// cap binds on it and admits the next turn, where the turn's cost was
+    /// unknown and the next was refused. Its cost row names the model whose
+    /// rates estimated it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_chat_api_turn_on_an_unpriced_model_counts_at_the_fallback_rate() {
+        let tmp = tempdir().expect("tempdir");
+        let script = write_fake_claude_script(
+            &tmp,
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"unpriced ok"}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1000,"output_tokens":500}}'
+"#,
+        );
+        std::fs::write(
+            tmp.path().join("roko.toml"),
+            format!(
+                r#"
+[providers.mock]
+kind = "claude_cli"
+command = "{}"
+
+[models.mock-chat]
+provider = "mock"
+slug = "mock-chat"
+max_output = 4096
+"#,
+                script.display()
+            ),
+        )
+        .expect("write roko.toml");
+
+        let mut session = test_session();
+        session.workdir = tmp.path().to_path_buf();
+        session.model = "mock-chat".to_string();
+        session.model_selection.requested_model = Some("mock-chat".to_string());
+        session.model_selection.effective_model_key = "mock-chat".to_string();
+        session.model_selection.provider_key = "mock".to_string();
+        session.model_selection.provider_kind = "claude_cli".to_string();
+        session.model_selection.backend_slug = "mock-chat".to_string();
+        let budget = roko_core::config::BudgetConfig {
+            max_session_usd: 1.0,
+            ..roko_core::config::BudgetConfig::default()
+        };
+        session.spend = ChatSpend::for_workspace(tmp.path(), &budget);
+
+        session
+            .send_turn_api("hello from chat")
+            .await
+            .expect("the unpriced chat turn");
+
+        let fable = roko_core::pricing_snapshot::PriceSnapshot::builtin()
+            .expect("the built-in snapshot")
+            .fallback_row()
+            .cloned()
+            .expect("its priciest row");
+        let estimate = (1_000.0 * fable.input + 500.0 * fable.output) / 1e6;
+        let spent = session.spend.session.spent();
+        assert_eq!(spent.unpriced_calls, 0, "{spent:?}");
+        assert!(
+            (spent.usd() - estimate).abs() < 1e-6,
+            "{spent:?} for {estimate}"
+        );
+        session
+            .spend
+            .admit()
+            .await
+            .expect("the session's cap admits the next turn");
+
+        let costs = std::fs::read_to_string(tmp.path().join(".roko/learn/costs.jsonl"))
+            .expect("the chat turn's cost row");
+        let row: serde_json::Value =
+            serde_json::from_str(costs.lines().next().expect("a row")).expect("a cost row");
+        assert_eq!(row["priced_as"], fable.slug.as_str(), "{row}");
+        assert_eq!(row["priced"], true, "{row}");
+        let counted = row["cost_usd"].as_f64().expect("cost_usd");
+        assert!((counted - estimate).abs() < 1e-9, "{row}");
     }
 
     #[test]

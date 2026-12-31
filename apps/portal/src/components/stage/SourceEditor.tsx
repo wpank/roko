@@ -7,12 +7,19 @@
  * textarea, and saves back via `useSavePlanSource`.  The server is the source
  * of truth: we do not parse, rewrite, or validate TOML in the browser.
  *
+ * The file can change on disk while the editor is open (a terminal, Hermes,
+ * another editor); the source is read again on focus and on the event
+ * stream's plan events. With no edits the editor follows the file. Under
+ * unsaved edits it says the file changed and keeps the edits until the author
+ * loads the file or saves over it. A save reads the file again first and goes
+ * ahead only while it still says what the edits started from (PORTAL-06).
+ *
  * Error handling:
  *  200  → success: onClose() (mutation already invalidated tasks/source/validation)
  *  409  → plan is running; surface a clear message, keep the editor open
  *  422  → validation failure; list diagnostics (rule id, task id links), move
  *         the caret to the first diagnostic's task
- *  404/405 on load or save → feature not supported by this roko-serve build
+ *  A failed load → its reason in an error notice, whose Close closes the editor
  */
 
 import React, {
@@ -21,13 +28,13 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { usePlanSource, useSavePlanSource } from '@/api/queries';
-import { ApiError } from '@/api/client';
+import { useQueryClient } from '@tanstack/react-query';
+import { readPlanSource, usePlanSource, useSavePlanSource } from '@/api/queries';
 import type { WireDiagnostic } from '@/api/contracts';
 import { Button } from '@/components/atoms/Button';
 import { Spinner } from '@/components/atoms/Spinner';
 import { Notice } from '@/components/primitives/Notice';
-import { describeRequestError, isMissingRoute, unsupportedMessage } from '@/lib/apiErrors';
+import { describeRequestError } from '@/lib/apiErrors';
 import { cn } from '@/lib/cn';
 import { confirmDiscard } from '@/stores/dashboard';
 
@@ -107,6 +114,7 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
   } = usePlanSource(planId, true);
 
   const saveMutation = useSavePlanSource();
+  const queryClient = useQueryClient();
 
   // ------------------------------------------------------------------
   // Local edit state
@@ -117,23 +125,39 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
    * Once set, all user keystrokes keep updating this value.
    */
   const [text, setText] = useState<string | null>(null);
+  /**
+   * The file's text the edits started from: the source as it loaded, then as
+   * the editor last took it from disk. A save goes ahead only while the file
+   * still says this.
+   */
+  const [base, setBase] = useState<string | null>(null);
+  /** The file's newer text when it changed on disk under unsaved edits, until the author loads it or saves over it. */
+  const [onDisk, setOnDisk] = useState<string | null>(null);
+  /** Set while a save reads the file again before writing it. */
+  const [checking, setChecking] = useState(false);
   const [diagnostics, setDiagnostics] = useState<WireDiagnostic[]>([]);
   const [inlineError, setInlineError] = useState<string | null>(null);
-  /** Set when a save attempt returns 404/405 — shown as a Notice above the editor. */
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Seed textarea once the first server payload arrives.
+  // Take the file's text when it first loads, and again whenever it changes on
+  // disk with no edits to lose; a change under unsaved edits waits in `onDisk`.
   useEffect(() => {
-    if (data?.toml !== undefined && text === null) {
-      setText(data.toml);
+    const toml = data?.toml;
+    if (toml === undefined) return;
+    if (toml === base) {
+      setOnDisk(null);
+    } else if (text === null || text === base) {
+      setText(toml);
+      setBase(toml);
+      setOnDisk(null);
+    } else {
+      setOnDisk(toml);
     }
-  }, [data, text]);
+  }, [data, base, text]);
 
-  // `dirty` is true when the current edit differs from the last loaded value.
-  const dirty =
-    text !== null && data !== undefined && text !== data.toml;
+  // `dirty` is true when the current edit differs from the file's text it started from.
+  const dirty = text !== null && base !== null && text !== base;
 
   // Report dirty-state changes to the parent.
   const prevDirtyRef = useRef<boolean>(false);
@@ -202,47 +226,83 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
   // Save handler
   // ------------------------------------------------------------------
 
+  /** Save the text, but only while the file on disk still says `expected`. */
+  const save = useCallback(
+    async (expected: string) => {
+      if (text === null) return;
+      // Clear previous feedback before each save attempt.
+      setDiagnostics([]);
+      setInlineError(null);
+      setChecking(true);
+      let current: string;
+      try {
+        current = (await readPlanSource(queryClient, planId)).toml;
+      } catch (err) {
+        setInlineError(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      } finally {
+        setChecking(false);
+      }
+      if (current !== expected) {
+        // Saving would replace what changed on disk since the edits started.
+        setOnDisk(current);
+        return;
+      }
+      saveMutation.mutate(
+        { id: planId, toml: text },
+        {
+          onSuccess: () => {
+            // Mutation already invalidated tasks, source and validation.
+            onClose();
+          },
+          onError: (err) => {
+            if (err.status === 409) {
+              setInlineError('The plan is running; edits would be ignored.');
+              return;
+            }
+            if (err.status === 422) {
+              const diags = extractDiagnostics(err.body);
+              setDiagnostics(diags);
+              // Defer caret move until after React renders the diagnostics.
+              const firstTask = diags.find((d) => d.task_id)?.task_id;
+              if (firstTask) setTimeout(() => jumpToTask(firstTask, text), 0);
+              return;
+            }
+            setInlineError(`Save failed: ${err.message}`);
+          },
+        },
+      );
+    },
+    [planId, text, queryClient, saveMutation, onClose, jumpToTask],
+  );
+
   const handleSave = useCallback(() => {
-    if (text === null) return;
-    // Clear previous feedback before each save attempt.
+    if (base !== null) void save(base);
+  }, [base, save]);
+
+  /** Save over the file's newer text: the author has seen that it changed. */
+  const saveAnyway = useCallback(() => {
+    if (onDisk === null) return;
+    setBase(onDisk);
+    setOnDisk(null);
+    void save(onDisk);
+  }, [onDisk, save]);
+
+  /** Take the file's newer text in place of the edits. */
+  const loadFile = useCallback(() => {
+    if (onDisk === null) return;
+    setText(onDisk);
+    setBase(onDisk);
+    setOnDisk(null);
     setDiagnostics([]);
     setInlineError(null);
-    setSaveNotice(null);
-    saveMutation.mutate(
-      { id: planId, toml: text },
-      {
-        onSuccess: () => {
-          // Mutation already invalidated tasks, source and validation.
-          onClose();
-        },
-        onError: (err) => {
-          if (err.status === 409) {
-            setInlineError('The plan is running; edits would be ignored.');
-            return;
-          }
-          if (err.status === 404 || err.status === 405) {
-            setSaveNotice(unsupportedMessage('editing plans'));
-            return;
-          }
-          if (err.status === 422) {
-            const diags = extractDiagnostics(err.body);
-            setDiagnostics(diags);
-            // Defer caret move until after React renders the diagnostics.
-            const firstTask = diags.find((d) => d.task_id)?.task_id;
-            if (firstTask) setTimeout(() => jumpToTask(firstTask, text), 0);
-            return;
-          }
-          setInlineError(`Save failed: ${err.message}`);
-        },
-      },
-    );
-  }, [planId, text, saveMutation, onClose, jumpToTask]);
+  }, [onDisk]);
+
+  const busy = saveMutation.isPending || checking;
 
   // ------------------------------------------------------------------
-  // Load error states
+  // Load states
   // ------------------------------------------------------------------
-
-  const loadIsUnsupported = isMissingRoute(loadError);
 
   if (isLoading) {
     return (
@@ -256,11 +316,8 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
   if (loadError) {
     return (
       <div className="flex flex-col flex-1 p-4 gap-4">
-        <Notice
-          kind={loadIsUnsupported ? 'unsupported' : 'error'}
-          onClose={onClose}
-        >
-          {describeRequestError(loadError, 'editing plans')}
+        <Notice kind="error" onClose={onClose}>
+          {describeRequestError(loadError)}
         </Notice>
       </div>
     );
@@ -295,7 +352,7 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
           variant="ghost"
           size="sm"
           onClick={confirmClose}
-          disabled={saveMutation.isPending}
+          disabled={busy}
         >
           Cancel
         </Button>
@@ -305,17 +362,29 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
           variant="primary"
           size="sm"
           onClick={handleSave}
-          loading={saveMutation.isPending}
-          disabled={running || saveMutation.isPending}
+          loading={busy}
+          disabled={running || busy}
         >
           Save
         </Button>
       </div>
 
-      {/* ---- Save notice (404/405 — route not supported by this server) ---- */}
-      {saveNotice && (
-        <div className="px-3 py-2 border-b border-border-default shrink-0">
-          <Notice kind="unsupported" onClose={() => setSaveNotice(null)}>{saveNotice}</Notice>
+      {/* ---- The file changed on disk under unsaved edits ---- */}
+      {onDisk !== null && (
+        <div
+          data-region="changed-on-disk"
+          className="flex items-center gap-2 px-3 py-2 border-b border-border-default shrink-0"
+        >
+          <Notice kind="info">
+            {data?.path ?? 'The plan’s file'} changed on disk since you opened it; saving now would replace that
+            change.
+          </Notice>
+          <Button data-action="load-file" variant="ghost" size="sm" onClick={loadFile} disabled={busy}>
+            Load the file
+          </Button>
+          <Button data-action="save-anyway" variant="ghost" size="sm" onClick={saveAnyway} disabled={running || busy}>
+            Save anyway
+          </Button>
         </div>
       )}
 
@@ -394,7 +463,6 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
             // Clear stale diagnostics/notices when the user edits.
             if (diagnostics.length > 0) setDiagnostics([]);
             if (inlineError) setInlineError(null);
-            if (saveNotice) setSaveNotice(null);
           }}
           className={cn(
             'absolute inset-0 w-full h-full resize-none',

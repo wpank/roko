@@ -8,8 +8,7 @@
 **Parent:** [08-LEARNING](../../08-LEARNING.md) section 7
 
 **Source:** `crates/roko-learn/src/cfactor.rs` (`CFactorGovernance`,
-`CFactorRecommendation`, `CollectivePathology`, `detect_pathologies`,
-`is_declining_streak`, `agent_trend`)
+`CFactorRecommendation`, `CollectivePathology`, `detect_pathologies`)
 
 **Academic basis:** Woolley, A.W. et al. (2010). Evidence for a collective
 intelligence factor in the performance of human groups. *Science*
@@ -266,45 +265,13 @@ telemetry events) but never automatically applied. This is deliberate:
    [self-improvement-frameworks.md](self-improvement-frameworks.md))
    require human review for such changes.
 
-### 5.3 Declining Streak Detection
+### 5.3 Declining Streak and Agent Trend
 
-```rust
-pub fn is_declining_streak(&self, n: usize) -> bool {
-    if self.snapshots.len() < n {
-        return false;
-    }
-    let recent: Vec<f64> = self.snapshots
-        .iter()
-        .rev()
-        .take(n)
-        .map(|s| s.overall)
-        .collect();
-    recent.windows(2).all(|w| w[0] <= w[1])
-    // Note: reversed iteration, so w[0] is more recent
-}
-```
-
-A declining streak of 3+ snapshots triggers an `InvestigateRegression`
-recommendation. Because each snapshot covers 50 episodes, a 3-snapshot
-declining streak represents 150 episodes of sustained degradation -- strong
-evidence that a systemic issue exists, not merely statistical noise.
-
-### 5.4 Agent Trend Analysis
-
-```rust
-pub fn agent_trend(&self, agent_id: &str) -> Option<f64> {
-    let values = self.snapshots.iter()
-        .filter_map(|s| s.agent_contribution(agent_id))
-        .map(|c| c.contribution_score)
-        .collect::<Vec<_>>();
-    (values.len() >= 2).then(|| values[values.len() - 1] - values[0])
-}
-```
-
-The agent trend is a linear endpoint estimate: the difference between the
-most recent and earliest contribution scores. A negative trend for an agent
-means its contributions are declining relative to the collective -- the
-agent is becoming less useful over time.
+The design also flags a declining streak (3+ snapshots whose overall score
+falls, worth an `InvestigateRegression` recommendation) and each agent's trend
+(its latest contribution score less its earliest). `CFactorGovernance`'s
+`is_declining_streak` and `agent_trend`, which nothing called, were deleted
+(find-29396b); `recommendations()` reads the snapshot window itself.
 
 ---
 
@@ -335,15 +302,9 @@ Every 50 episodes:
     +-- 3. detect_pathologies(cfactor)
     |       -> Vec<CollectivePathology>
     |
-    +-- 4. is_declining_streak(3)
-    |       -> bool
+    +-- 4. Emit CFactorRecommendation if pathology or decline detected
     |
-    +-- 5. agent_trend(agent_id) for each active agent
-    |       -> Option<f64> per agent
-    |
-    +-- 6. Emit CFactorRecommendation if pathology or decline detected
-    |
-    +-- 7. Persist to .roko/learn/cfactor.json
+    +-- 5. Persist to .roko/learn/cfactor.json
 ```
 
 ---

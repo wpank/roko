@@ -383,6 +383,221 @@ fn learn_missing_efficiency_reports_no_data_instead_of_fake_counts() {
     );
 }
 
+/// The days of [`write_filter_fixture`]'s rows, oldest first.
+const FILTER_DAYS: [&str; 3] = [
+    "2026-04-10T12:00:00Z",
+    "2026-04-11T12:00:00Z",
+    "2026-04-12T12:00:00Z",
+];
+
+/// Three tries on three days, as episodes and as efficiency events: plan-a's
+/// T1 passed, plan-a's T2 failed, plan-b's T1 passed. Their cost is unknown.
+fn write_filter_fixture(workdir: &Path) {
+    let learn_dir = workdir.join(".roko").join("learn");
+    fs::create_dir_all(&learn_dir).expect("create learn dir");
+    let tries = [
+        ("plan-a", "T1", true),
+        ("plan-a", "T2", false),
+        ("plan-b", "T1", true),
+    ];
+    let mut episodes = Vec::new();
+    let mut events = Vec::new();
+    for (index, ((plan, task, passed), day)) in tries.into_iter().zip(FILTER_DAYS).enumerate() {
+        let mut episode = Episode::new("agent", task);
+        episode.id = format!("episode-{index}");
+        episode.model = "claude-sonnet-4-6".into();
+        episode.success = passed;
+        episode.timestamp = utc(day);
+        episode
+            .extra
+            .insert("plan_id".into(), serde_json::json!(plan));
+        episodes.push(serde_json::to_string(&episode).expect("serialize an episode"));
+
+        let mut event = AgentEfficiencyEvent::default();
+        event.model = "claude-sonnet-4-6".into();
+        event.plan_id = plan.into();
+        event.task_id = task.into();
+        event.gate_passed = Some(passed);
+        event.outcome = if passed { "success" } else { "gate_failure" }.into();
+        event.timestamp = utc(day).to_rfc3339();
+        events.push(serde_json::to_string(&event).expect("serialize an event"));
+    }
+    write_jsonl(&workdir.join(".roko").join("episodes.jsonl"), &episodes);
+    write_jsonl(&learn_dir.join("efficiency.jsonl"), &events);
+}
+
+/// bug-ac770a: `roko learn episodes` applies `--plan`, `--task`, `--status`
+/// and `--since` (a date is its midnight UTC), and every figure it gives is
+/// of the episodes they keep; `--limit` and `--tail` keep the first or the
+/// last N of those and list them. The head says how many of the log's
+/// episodes the view covers, and why. `--json` covers the same episodes.
+#[test]
+fn learn_episodes_applies_its_filters() {
+    let tmp = TempDir::new().expect("tempdir");
+    let workdir = tmp.path();
+    write_filter_fixture(workdir);
+    let [first, second, third] = FILTER_DAYS.map(utc);
+    let episodes = |args: &[&str]| {
+        let stdout = run_roko(workdir, &[&["learn", "episodes"][..], args].concat());
+        part(&stdout, "Episodes")
+    };
+    let row = |at: DateTime<Utc>, task: &str, ended: &str| {
+        format!(
+            "{}, claude-sonnet-4-6 on task {task}, {ended}, cost unknown",
+            day(at)
+        )
+    };
+
+    let plan_a = run_roko(workdir, &["learn", "episodes", "--plan", "plan-a"]);
+    assert_eq!(
+        part(&plan_a, "Episodes")[..2],
+        [
+            format!("2 of 3 episodes (plan plan-a), {}", span(first, second)),
+            format!("latest: {}", row(second, "T2", "failed")),
+        ],
+        "{plan_a}"
+    );
+    assert_eq!(
+        part(&plan_a, "Reuse")[0],
+        "over the last 2 of these episodes:",
+        "{plan_a}"
+    );
+    assert_eq!(
+        episodes(&["--task", "T1"])[0],
+        format!("2 of 3 episodes (task T1), {}", span(first, third))
+    );
+    assert_eq!(
+        episodes(&["--status", "fail"])[0],
+        format!("1 of 3 episodes (failed), {}", day(second))
+    );
+    assert_eq!(
+        episodes(&["--since", "2026-04-11"])[0],
+        format!(
+            "2 of 3 episodes (since {}), {}",
+            day(utc("2026-04-11T00:00:00Z")),
+            span(second, third)
+        )
+    );
+    assert_eq!(
+        episodes(&["--limit", "2"])[..3],
+        [
+            format!("2 of 3 episodes (the first 2), {}", span(first, second)),
+            row(first, "T1", "passed"),
+            row(second, "T2", "failed"),
+        ]
+    );
+    assert_eq!(
+        episodes(&["--plan", "plan-a", "--tail", "1"])[..2],
+        [
+            format!("1 of 3 episodes (plan plan-a, the last 1), {}", day(second)),
+            row(second, "T2", "failed"),
+        ]
+    );
+
+    let json = |args: &[&str]| -> serde_json::Value {
+        let stdout = run_roko(
+            workdir,
+            &[&["learn", "episodes", "--json"][..], args].concat(),
+        );
+        serde_json::from_str::<serde_json::Value>(&stdout).expect("JSON")["episodes"].clone()
+    };
+    let passed = json(&["--status", "pass"]);
+    assert_eq!(
+        (&passed["total"], &passed["passed"], &passed["failed"]),
+        (
+            &serde_json::json!(2),
+            &serde_json::json!(2),
+            &serde_json::json!(0)
+        ),
+        "{passed}"
+    );
+    let tasks: Vec<&str> = passed["latest"]
+        .as_array()
+        .expect("latest")
+        .iter()
+        .map(|entry| entry["task_id"].as_str().expect("a task"))
+        .collect();
+    assert_eq!(tasks, ["T1", "T1"], "{passed}");
+    let last = json(&["--tail", "1"]);
+    assert_eq!(last["total"], 1, "{last}");
+    assert_eq!(last["latest"].as_array().map(Vec::len), Some(1), "{last}");
+    assert_eq!(
+        utc(last["latest"][0]["timestamp"].as_str().expect("a time")),
+        third
+    );
+}
+
+/// bug-ac770a: `roko learn efficiency` applies `--plan`, `--task` and
+/// `--since`, `--limit` and `--tail` list the first or the last N matching
+/// events, and `--json` covers the same events.
+#[test]
+fn learn_efficiency_applies_its_filters() {
+    let tmp = TempDir::new().expect("tempdir");
+    let workdir = tmp.path();
+    write_filter_fixture(workdir);
+    let [first, second, third] = FILTER_DAYS.map(utc);
+    let efficiency = |args: &[&str]| {
+        let stdout = run_roko(workdir, &[&["learn", "efficiency"][..], args].concat());
+        part(&stdout, "Efficiency")
+    };
+    let row = |at: DateTime<Utc>, plan: &str, task: &str, ended: &str| {
+        format!(
+            "{}, claude-sonnet-4-6 on {plan} task {task}, {ended}, cost unknown",
+            day(at)
+        )
+    };
+
+    assert_eq!(
+        efficiency(&["--plan", "plan-b"])[..2],
+        [
+            format!("1 of 3 events (plan plan-b), {}", day(third)),
+            format!("latest: {}", row(third, "plan-b", "T1", "passed")),
+        ]
+    );
+    assert_eq!(
+        efficiency(&["--task", "T2"])[0],
+        format!("1 of 3 events (task T2), {}", day(second))
+    );
+    assert_eq!(
+        efficiency(&["--since", "2026-04-12T00:00:00Z"])[0],
+        format!(
+            "1 of 3 events (since {}), {}",
+            day(utc("2026-04-12T00:00:00Z")),
+            day(third)
+        )
+    );
+    assert_eq!(
+        efficiency(&["--limit", "1"])[..2],
+        [
+            format!("1 of 3 events (the first 1), {}", day(first)),
+            row(first, "plan-a", "T1", "passed"),
+        ]
+    );
+    assert_eq!(
+        efficiency(&["--tail", "2"])[..3],
+        [
+            format!("2 of 3 events (the last 2), {}", span(second, third)),
+            row(second, "plan-a", "T2", "failed"),
+            row(third, "plan-b", "T1", "passed"),
+        ]
+    );
+
+    let stdout = run_roko(
+        workdir,
+        &["learn", "efficiency", "--json", "--plan", "plan-a"],
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("JSON");
+    let efficiency = &json["efficiency"];
+    assert_eq!(efficiency["total_events"], 2, "{efficiency}");
+    let tasks: Vec<&str> = efficiency["latest"]
+        .as_array()
+        .expect("latest")
+        .iter()
+        .map(|entry| entry["task_id"].as_str().expect("a task"))
+        .collect();
+    assert_eq!(tasks, ["T1", "T2"], "{efficiency}");
+}
+
 /// One try of a fixture run: task `task`'s `attempt` on `rung` (`index` on
 /// the implementer ladder) and `model`, `secs` long and costing `usd`.
 struct Try {

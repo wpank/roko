@@ -18,11 +18,11 @@ use tempfile::TempDir;
 
 fn write_jsonl<T: serde::Serialize>(path: &Path, records: &[T]) {
     fs::create_dir_all(path.parent().expect("jsonl path has a parent")).expect("create dirs");
-    let mut file = fs::File::create(path).expect("create file");
-    for record in records {
-        let line = serde_json::to_string(record).expect("serialize record");
-        roko_core::io::write_jsonl_line(&mut file, &line).expect("write line");
-    }
+    let rows: String = records
+        .iter()
+        .map(|record| serde_json::to_string(record).expect("serialize record") + "\n")
+        .collect();
+    fs::write(path, rows).expect("write rows");
 }
 
 fn roko_root(workdir: &Path) -> PathBuf {

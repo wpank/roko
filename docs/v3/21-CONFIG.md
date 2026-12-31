@@ -26,7 +26,7 @@
 | Unified loader | `crates/roko-core/src/config/loader.rs` | `load_config_unified`, `load_config_validated`, `LoadOptions`, `ConfigMigrator` |
 | Provenance tracking | `crates/roko-core/src/config/provenance.rs` | `ConfigSource`, `ConfigProvenance`, `FieldProvenance`, `MergeContext`, `ValidatedConfig` |
 | Seven invariants | `crates/roko-core/src/config/validation.rs` | `validate_invariants`, `validate_provider_semantics`, `validate_strict_config_toml` |
-| Hot reload | `crates/roko-core/src/config/hot_reload.rs` | `config_diff`, `apply_hot_reload`, `try_reload`, `ConfigFreshness` |
+| Hot reload | `crates/roko-core/src/config/hot_reload.rs` | `config_diff`, `apply_hot_reload`, `ConfigFreshness` |
 | Named presets | `crates/roko-core/src/config/presets.rs` | `Preset::Minimal`, `Preset::Balanced`, `Preset::Thorough` |
 | Env registry | `crates/roko-core/src/config/env_registry.rs` | `EnvVarSpec`, sensitivity, stability, deprecation warnings |
 | Legacy compat | `crates/roko-core/src/config/compat.rs` | `from_mori_toml` one-way Mori->Roko conversion |
@@ -332,28 +332,24 @@ Sections are classified as hot-reloadable or restart-required:
 
 ### 6.1 Reload Protocol
 
-```rust
-pub fn try_reload(current: &mut RokoConfig, workdir: &Path) -> Result<HotReloadResult, String> {
-    let new_config = load_config_unified(workdir)?;  // Full migration + merge + validation
-    let changes = config_diff(current, &new_config);
-    Ok(apply_hot_reload(current, &new_config, &changes))
-}
-```
+A reload loads the config through the complete unified pipeline (migration, global
+merge, env overrides, invariant validation), diffs it against the running config
+(`config_diff`) and applies the difference (`apply_hot_reload`). If validation
+fails, the running config is left unchanged and the reload reports the error. On
+success:
 
-`try_reload` loads through the complete unified pipeline (migration, global merge,
-env overrides, invariant validation). If invariant validation fails, the current
-config is left unchanged and an error is returned. On success:
-
-- Hot-reloadable sections are atomically swapped into `current`.
-- Non-hot-reloadable changes are included in `HotReloadResult::needs_restart`.
+- Hot-reloadable sections are swapped into the running config.
+- Non-hot-reloadable changes are listed in `HotReloadResult::needs_restart`.
 
 ### 6.2 Who Reloads
 
 `roko serve` reloads on `POST /api/config/reload` (`reload_config_from_disk` in
 `crates/roko-serve/src/routes/config.rs`): it loads `roko.toml` through the unified
 pipeline, diffs it against the running config (`config_diff`), swaps in the
-hot-reloadable sections (`apply_hot_reload`) and journals the change. `roko-core`
-watches no file; it does not depend on `notify`.
+hot-reloadable sections (`apply_hot_reload`) and journals the change. An editor
+session (`roko acp`) watches its config files and reads the config through
+`ConfigCache` (`crates/roko-core/src/config/cache.rs`), which reloads the whole
+config when `roko.toml` or the global config changes.
 
 ### 6.3 Config Journal
 
@@ -383,9 +379,8 @@ pub struct ConfigFreshness {
 ### 7.2 Doctor Diagnostics
 
 `roko config validate` is the one config health check (`--quick` leaves out its
-network probe of each provider's base URL; `roko config doctor` and `roko config
-providers validate` are hidden aliases for one release), and `roko doctor` checks
-the whole workspace. Neither modifies files. They surface:
+network probe of each provider's base URL), and `roko doctor` checks the whole
+workspace. Neither modifies files. They surface:
 
 - Schema version currency (is migration needed?)
 - Provider credential availability (are API keys set?)
@@ -420,8 +415,6 @@ triggers read (`secret = { kind = "store", key = "webhook.github" }`). Neither i
 written to `roko.toml`. `get` shows a provider key only by its last four
 characters, `list` shows names only, and `rotate` replaces a value, records it
 in `~/.roko/secrets/audit.jsonl` and asks a running daemon to reload.
-`roko config set-secret NAME VALUE` still runs, as an alias that says so, for
-one release.
 
 ### 8.2 Checking Secrets
 
@@ -432,8 +425,7 @@ roko config secrets check
 Reads the `${VAR}` references of the active config file and reports which are
 set and which missing, without printing values; a `GITHUB_TOKEN` or
 `SLACK_BOT_TOKEN` is also checked against its API. It exits non-zero when one
-is missing or refused. `roko config check-secrets` still runs, as an alias,
-for one release.
+is missing or refused.
 
 ### 8.3 File-Based Secrets
 
@@ -520,7 +512,7 @@ emit warnings when read.
 
 | Command | What it does |
 |---------|-------------|
-| `roko setup --global` | Interactive wizard for the global config (`~/.roko/config.toml`): the agent CLI, token budget and gates; `roko config init` (alias `wizard`) runs it for one release, as a hidden alias that says so |
+| `roko setup --global` | Interactive wizard for the global config (`~/.roko/config.toml`): the agent CLI, token budget and gates |
 | `roko config show` | Print effective config (after all merge layers) |
 | `roko config show --effective` | Print effective config with explicit runtime layers applied |
 | `roko config path` | Print the resolved config file path |

@@ -1891,18 +1891,6 @@ fn test_only() -> Vec<EnvVarSpec> {
             replacement: None,
         },
         EnvVarSpec {
-            name: "ROKO_TEST_OLLAMA",
-            owner: "Test",
-            purpose: "Gate ollama integration tests",
-            value_type: ValueType::Presence,
-            default: "",
-            precedence: "test-only injection",
-            scope: Scope::System,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::TestOnly,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_TEST_RPC_URL",
             owner: "Test",
             purpose: "Chain integration test RPC URL",

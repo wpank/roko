@@ -4,9 +4,10 @@
 //! `--idle-exit`, driven through the real binary (gap-fb1594).
 //!
 //! Each project is a git checkout set up with `roko init`, with `[server]
-//! port` pinned to one port in 6800–6849, and every `roko` (and every serve it
-//! starts) runs with a temporary `HOME`, so the machine's serve registry is the
-//! test's own. No model runs: the one case with a plan run going
+//! port` pinned to a port in 6800–6849 that the test claims (`ClaimedPort`),
+//! and every `roko` (and every serve it starts) runs with a temporary `HOME`,
+//! so the machine's serve registry is the test's own. No model runs: the one
+//! case with a plan run going
 //! (`sigterm_interrupts_the_running_plan_and_serve_exits`) runs it on the
 //! shared scripted Claude CLI.
 
@@ -77,9 +78,8 @@ fn describe(output: &Output) -> String {
     )
 }
 
-/// A git checkout set up for roko as `roko init` does, with `[server] port`
-/// pinned to `port`.
-fn project(root: &Path, name: &str, home: &Path, port: u16) -> PathBuf {
+/// A git checkout set up for roko as `roko init` does.
+fn project(root: &Path, name: &str, home: &Path) -> PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).expect("project dir");
     let git = Command::new("git")
@@ -90,6 +90,11 @@ fn project(root: &Path, name: &str, home: &Path, port: u16) -> PathBuf {
     assert!(git.success());
     let init = roko(home, &dir, &["init"]);
     assert!(init.status.success(), "roko init: {}", describe(&init));
+    dir.canonicalize().expect("canonical project dir")
+}
+
+/// Pin the project at `dir` to `port`: its `[server] port`.
+fn pin_port(dir: &Path, port: u16) {
     let config = dir.join("roko.toml");
     let mut table: toml::Table = std::fs::read_to_string(&config)
         .expect("roko.toml")
@@ -106,14 +111,37 @@ fn project(root: &Path, name: &str, home: &Path, port: u16) -> PathBuf {
         toml::to_string(&table).expect("serialize roko.toml"),
     )
     .expect("pin the port");
-    dir.canonicalize().expect("canonical project dir")
 }
 
-/// The first port of this worker's range that is free now.
-fn free_port() -> u16 {
-    (6800..6850)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a free port in 6800-6849")
+/// A port for projects to pin as their `[server] port`, claimed for as long
+/// as this lives (bug-5c85b4).
+///
+/// A test that only needs a serve starts it on port 0 and reads the port it
+/// reports. This one is about a configured port: the number is in
+/// `roko.toml` before the serve starts, must be free when the serve binds
+/// it, and free again when a restart moves the serve back onto it. It comes
+/// from 6800–6849, below every system's ephemeral ports (32768 and up on
+/// Linux, 49152 on macOS), so no outgoing connection is given it; what could
+/// take it is another copy of this suite on the machine (parallel workers
+/// each run one), picking its port while this one sets up. The claim keeps
+/// the copies apart: a copy takes a port only while it holds a listener on
+/// the port's twin, 1000 up, which no other copy can bind until this one
+/// lets it go.
+struct ClaimedPort {
+    port: u16,
+    _twin: std::net::TcpListener,
+}
+
+impl ClaimedPort {
+    fn new() -> Self {
+        (6800..6850)
+            .find_map(|port| {
+                let twin = std::net::TcpListener::bind(("127.0.0.1", port + 1000)).ok()?;
+                let free = std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
+                free.then_some(Self { port, _twin: twin })
+            })
+            .expect("a port in 6800-6849 that no other copy of this suite has claimed")
+    }
 }
 
 /// Wait up to `limit` for `done`.
@@ -189,9 +217,8 @@ fn serve_detach_lifecycle_end_to_end() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).expect("home");
-    let pinned = free_port();
-    let alpha = project(temp.path(), "alpha", &home, pinned);
-    let beta = project(temp.path(), "beta", &home, pinned);
+    let alpha = project(temp.path(), "alpha", &home);
+    let beta = project(temp.path(), "beta", &home);
     let mut started = Started::default();
 
     // A folder that is not a directory is refused, and not created.
@@ -243,7 +270,12 @@ fn serve_detach_lifecycle_end_to_end() {
     );
 
     // Detach starts alpha's serve on its configured port and returns once it
-    // answers as itself.
+    // answers as itself. Both projects pin the port the test claims, just
+    // before the first serve starts on it.
+    let claim = ClaimedPort::new();
+    let pinned = claim.port;
+    pin_port(&alpha, pinned);
+    pin_port(&beta, pinned);
     let first = detach(&home, &alpha, &[], &mut started);
     assert_eq!(first["started"], true, "{first}");
     assert_eq!(first["port"], u64::from(pinned), "{first}");
@@ -525,8 +557,8 @@ fn sigterm_interrupts_the_running_plan_and_serve_exits() {
         "gates.sibling_settle_secs = 0\n",
     );
     let repo = &workspace.repo;
-    // A port the OS picks, which serve.json then records: `free_port`'s range
-    // is the other case's, which runs beside this one.
+    // A port the OS picks, which serve.json then records: the range
+    // `ClaimedPort` claims from is the other case's.
     let log = workspace.root.join("serve.log");
     let file = std::fs::File::create(&log).expect("create the serve log");
     let child = Command::new(env!("CARGO_BIN_EXE_roko"))

@@ -247,6 +247,7 @@ depends_on = ["plan-b:T1"]
             id: "plan-a".into(),
             title: "Plan A".into(),
             task_count: 1,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,
@@ -261,6 +262,7 @@ depends_on = ["plan-b:T1"]
             id: "plan-b".into(),
             title: "Plan B".into(),
             task_count: 1,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,
@@ -275,6 +277,7 @@ depends_on = ["plan-b:T1"]
             id: "plan-c".into(),
             title: "Plan C".into(),
             task_count: 1,
+            task_ids: Vec::new(),
             tasks_done: 0,
             tasks_failed: 0,
             completed: false,
@@ -691,6 +694,7 @@ fn plan_task_counts_uses_summary_progress_without_snapshot() {
         id: "plan-a".into(),
         title: "Plan A".into(),
         task_count: 5,
+        task_ids: Vec::new(),
         tasks_done: 2,
         tasks_failed: 1,
         completed: false,
@@ -711,6 +715,7 @@ fn plan_task_counts_prefers_snapshot_task_statuses() {
         id: "plan-a".into(),
         title: "Plan A".into(),
         task_count: 3,
+        task_ids: Vec::new(),
         tasks_done: 0,
         tasks_failed: 0,
         completed: false,
@@ -2408,14 +2413,6 @@ fn clamp_learning_detail_scroll_clamps_to_max() {
 }
 
 #[test]
-fn clamp_procs_scroll_clamps_to_max() {
-    let mut state = TuiState::default();
-    state.procs_scroll = 40;
-    state.clamp_procs_scroll(15);
-    assert_eq!(state.procs_scroll, 15);
-}
-
-#[test]
 fn clamp_config_scroll_offset_clamps_to_max() {
     let mut state = TuiState::default();
     state.config_scroll_offset = 90;
@@ -2446,7 +2443,6 @@ fn reset_scrolls_includes_all_detail_fields() {
     state.config_values_scroll = 20;
     state.inspect_detail_scroll = 30;
     state.learning_detail_scroll = 40;
-    state.procs_scroll = 50;
     state.log_detail_scroll = 60;
     state.marketplace_detail_scroll = 70;
 
@@ -2456,7 +2452,6 @@ fn reset_scrolls_includes_all_detail_fields() {
     assert_eq!(state.config_values_scroll, 0);
     assert_eq!(state.inspect_detail_scroll, 0);
     assert_eq!(state.learning_detail_scroll, 0);
-    assert_eq!(state.procs_scroll, 0);
     assert_eq!(state.log_detail_scroll, 0);
     assert_eq!(state.marketplace_detail_scroll, 0);
 }
@@ -2964,6 +2959,7 @@ fn spent_counts_a_running_tries_calls_and_a_resumes_carried_spend() {
     run.apply(&DashboardEvent::BudgetCarried {
         plan_id: "p1".to_string(),
         carried_usd: 0.5,
+        carried_ms: 0,
         settled_usd: 0.0,
         ceiling_usd: None,
         detail: String::new(),

@@ -246,7 +246,6 @@ pub struct ToolDispatcher {
     hook_chain: Option<SafetyHookChain>,
     production_safety_chain:
         Option<ProductionSafetyChain>,
-    safety_denial_callback: Option<SafetyDenialCallback>,
     file_audit: Option<Arc<ScrubAuditAdapter>>,
 }
 ```
@@ -257,21 +256,6 @@ detector, taint ceiling, corrigibility) and stage 9 as the
 post-handler result filter. Stages 1-4 are inline in `SafetyLayer`.
 It is kept separate from the extension hook chain so callers cannot
 replace production safety hooks by attaching a custom chain.
-
-### EffectiveCatalogSnapshot
-
-```rust
-pub struct EffectiveCatalogSnapshot {
-    pub tool_count: usize,
-    pub execution_owner: String,
-    pub policy_owner: String,
-    pub hook_chain_active: bool,
-    pub production_hooks_active: bool,
-}
-```
-
-Records the exact authorization state at dispatch time so that audit
-and replay can reconstruct what applied.
 
 ---
 

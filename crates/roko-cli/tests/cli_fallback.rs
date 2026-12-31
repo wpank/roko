@@ -62,13 +62,10 @@ const NESTED_COMMANDS: &[&[&str]] = &[
     &["research", "analyze"],
     &["research", "list"],
     &["research", "search"],
-    &["config", "init"],
     &["config", "show"],
     &["config", "path"],
     &["config", "edit"],
     &["config", "set"],
-    &["config", "set-secret"],
-    &["config", "check-secrets"],
     &["config", "validate"],
     &["config", "migrate"],
     &["config", "providers", "list"],
@@ -381,6 +378,144 @@ fn status_works_offline_with_filesystem() {
     );
 }
 
+/// The daily log files, `roko.log.<date>`, in `workdir`'s `.roko`.
+fn day_logs(workdir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(workdir.join(".roko"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("roko.log"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// bug-7dc3ef: a read-only view run where the day's log file does not exist
+/// leaves it so: the log file opens on the first line logged, not at
+/// startup.
+#[test]
+fn a_read_only_view_creates_no_day_log_file() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    for name in day_logs(tmp.path()) {
+        fs::remove_file(tmp.path().join(".roko").join(name)).expect("remove init's log");
+    }
+
+    for view in [
+        &["status"][..],
+        &["plan", "list"],
+        &["plan", "status"],
+        &["show"],
+        &["learn", "all"],
+    ] {
+        Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(tmp.path())
+            .args(view)
+            .arg("--workdir")
+            .arg(tmp.path())
+            .assert()
+            .success();
+    }
+    assert_eq!(day_logs(tmp.path()), Vec::<String>::new());
+}
+
+/// Every path under `dir`, relative to it, sorted.
+fn tree(dir: &std::path::Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            paths.push(
+                path.strip_prefix(dir)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+            );
+            if path.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// bug-1f4ca6: a read-only view run in a directory that is no roko
+/// workspace leaves it as it was: the shared workspace lock it takes creates
+/// no `.roko/runtime/roko.lock`, and the view writes nothing else there.
+#[test]
+fn a_view_in_a_directory_without_roko_creates_none() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    for view in [
+        &["status"][..],
+        &["plan", "list"],
+        &["plan", "status"],
+        &["show"],
+        &["learn", "all"],
+        &["learn", "efficiency"],
+        &["learn", "episodes"],
+        &["knowledge", "stats"],
+        &["research", "list"],
+    ] {
+        Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(tmp.path())
+            .args(view)
+            .arg("--workdir")
+            .arg(tmp.path())
+            .assert()
+            .success();
+        assert_eq!(
+            tree(tmp.path()),
+            Vec::<String>::new(),
+            "roko {view:?} wrote in a directory without .roko"
+        );
+    }
+}
+
+/// bug-77381a: a command that logs keeps only the newest daily log files: as
+/// it opens the day's file it deletes the older ones beyond the newest 13,
+/// so with the day's file there are 14 at most.
+#[test]
+fn a_command_keeps_only_the_newest_daily_log_files() {
+    let tmp = TempDir::new().expect("tempdir");
+    fs::create_dir(tmp.path().join(".roko")).expect("create .roko");
+    for day in 1..=20 {
+        let old = tmp.path().join(format!(".roko/roko.log.2026-11-{day:02}"));
+        fs::write(old, "an old day\n").expect("seed an old log");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    Command::cargo_bin("roko")
+        .unwrap()
+        .isolated()
+        .env("ROKO_LOG", "trace")
+        .current_dir(tmp.path())
+        .args(["status", "--workdir"])
+        .arg(tmp.path())
+        .output()
+        .expect("run roko status");
+
+    let logs = day_logs(tmp.path());
+    assert_eq!(logs.len(), 14, "{logs:?}");
+    let kept: Vec<String> = (8..=20)
+        .map(|day| format!("roko.log.2026-11-{day:02}"))
+        .collect();
+    assert!(kept.iter().all(|name| logs.contains(name)), "{logs:?}");
+    assert!(
+        !logs.contains(&"roko.log.2026-11-07".to_string()),
+        "{logs:?}"
+    );
+}
+
 /// `roko status` in `workdir`, as JSON with `json`, with roko's internals
 /// with `details`: its stdout.
 fn roko_status(workdir: &std::path::Path, json: bool, details: bool) -> String {
@@ -515,6 +650,46 @@ fn status_json_reports_unpriced_call_count() {
     );
 }
 
+/// CLI-05: `roko status --quick --json` is JSON with the values its three
+/// lines give, and its exit code says whether the setup is healthy;
+/// `--quick` refuses `--details`, which it would drop.
+#[test]
+fn status_quick_json_is_the_quick_report() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    let quick = |args: &[&str]| {
+        Command::cargo_bin("roko")
+            .expect("roko binary")
+            .isolated()
+            .with_mock_agents()
+            .current_dir(tmp.path())
+            .args(args)
+            .arg("--workdir")
+            .arg(tmp.path())
+            .output()
+            .expect("run roko status --quick")
+    };
+
+    let output = quick(&["--json", "status", "--quick"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("status --quick --json is not JSON: {err}\n{stdout}"));
+    assert_eq!(parsed["roko_toml"], true, "{parsed}");
+    assert!(parsed["learning"].is_boolean(), "{parsed}");
+    let healthy = parsed["healthy"].as_bool().expect("healthy");
+    assert_eq!(healthy, !parsed["provider"].is_null(), "{parsed}");
+    assert_eq!(output.status.code(), Some(if healthy { 0 } else { 1 }));
+    let text = quick(&["status", "--quick"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(text.starts_with("provider:   "), "{text}");
+
+    let refused = quick(&["status", "--quick", "--details"]);
+    assert_eq!(refused.status.code(), Some(2), "a usage error");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
+
 #[test]
 fn plan_list_works_offline() {
     let tmp = TempDir::new().expect("tempdir");
@@ -573,6 +748,44 @@ max_retries = 0
         stdout.contains("test-plan-alpha"),
         "plan list did not show the test plan\n{stdout}"
     );
+}
+
+/// CLI-02: `roko plan status` in a workspace where no plan has run says so,
+/// and how to start one, on the terminal, as `roko status` says it of an
+/// empty workspace: a view with nothing to show, exit 0. `--json` says the
+/// latest run is none.
+#[test]
+fn plan_status_with_no_run_says_so() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    let plan_status = |json: bool| {
+        let mut command = Command::cargo_bin("roko").expect("roko binary");
+        command.isolated().current_dir(tmp.path());
+        if json {
+            command.arg("--json");
+        }
+        command
+            .args(["plan", "status", "--workdir"])
+            .arg(tmp.path())
+            .output()
+            .expect("run roko plan status")
+    };
+
+    let output = plan_status(false);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("plan status"), "{stdout}");
+    assert!(
+        stdout.contains("No plan has run here yet. Run one with `roko run plans/<plan>`."),
+        "{stdout}"
+    );
+
+    let output = plan_status(true);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("plan status --json is not JSON: {err}\n{stdout}"));
+    assert_eq!(parsed, serde_json::json!({ "run_id": null }));
 }
 
 /// `roko prd` and `roko do` (folded into `roko run` on 2026-10-02) and the
@@ -680,6 +893,33 @@ fn dashboard_text_fallback_works_offline() {
     assert!(
         stdout.contains("dashboard scaffold:"),
         "dashboard --text did not render dashboard text in offline mode\n{stdout}"
+    );
+}
+
+/// CLI-16: `roko resume <id>` of a run not on record exits 1 and names what
+/// `roko status` shows of a stopped run, its resume command: status lists
+/// the runs by plan, without the run ids `resume <id>` takes.
+#[test]
+fn resume_of_an_unknown_run_names_the_resume_command() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+
+    let assert = Command::cargo_bin("roko")
+        .unwrap()
+        .isolated()
+        .current_dir(tmp.path())
+        .args(["resume", "graph-nosuch-20261230T000000", "--workdir"])
+        .arg(tmp.path())
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    assert!(
+        stderr.contains("no Graph run graph-nosuch-20261230T000000 on record"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("roko run <dir> --resume-plan"),
+        "the hint names no resume command:\n{stderr}"
     );
 }
 

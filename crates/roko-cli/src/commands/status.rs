@@ -6,21 +6,28 @@
 //! so a script, the portal or an agent sees by JSON what a person sees: the summary is
 //! [`roko_cli::status_view::WorkspaceStatus`] with its Next command, and the internals are
 //! [`StatusDetails`], collected once. Nothing in the JSON is computed for it alone, and nothing is
-//! spliced into it by hand. `--quick` (three lines of setup health) is a separate mode.
+//! spliced into it by hand. The text lists the newest runs and counts the rest, so it reads only
+//! those in full (PERF-06); `--json` lists every run. `--quick` (three lines of setup health) is a
+//! separate mode with its own report, [`QuickStatus`], under the same rule.
+//!
+//! It only reads, `--cfactor` included: the C-Factor it shows is computed now and not recorded,
+//! so the view holds the shared lock, the one readers take (CLI-05).
 
 use crate::*;
 use roko_cli::status::{StatusDiagnostic, unpriced_calls_summary};
 use roko_cli::status_view::{self, StatusReport};
 use roko_learn::efficiency::RoleCostProfile;
+use roko_learn::runtime_feedback::compute_cfactor_snapshot;
 use serde::Serialize;
 
 /// `roko status`'s options, as clap parses them.
 #[derive(Debug, clap::Args)]
 pub(crate) struct StatusArgs {
     /// Print a compact 3-line health summary (provider, learning state, workspace).
-    #[arg(long, conflicts_with = "cfactor")]
+    #[arg(long, conflicts_with_all = ["cfactor", "details"])]
     pub(crate) quick: bool,
-    /// Compute and persist the latest C-Factor snapshot.
+    /// Compute the C-Factor now and show it with its last week's trend, below the internals;
+    /// nothing is recorded.
     #[arg(long)]
     pub(crate) cfactor: bool,
     /// Print roko's internals too: signal counts, efficiency events by
@@ -45,10 +52,27 @@ pub(crate) async fn cmd_status(cli: &Cli, args: StatusArgs) -> Result<i32> {
     )?;
 
     if quick {
-        return Ok(print_quick_status(&workdir));
+        let quick = QuickStatus::collect(&workdir);
+        if cli.json {
+            println!("{}", serde_json::to_string(&quick)?);
+        } else {
+            for line in quick.lines() {
+                println!("{line}");
+            }
+        }
+        return Ok(if quick.healthy {
+            EXIT_SUCCESS
+        } else {
+            EXIT_FAILURE
+        });
     }
 
-    let status = status_view::collect(&workdir).await;
+    // `--json` lists every run; the text lists the newest and counts the rest.
+    let status = if cli.json {
+        status_view::collect(&workdir).await
+    } else {
+        status_view::collect_shown(&workdir).await
+    };
     let details = if details || cfactor {
         Some(collect_details(&workdir, cfactor).await?)
     } else {
@@ -72,37 +96,62 @@ pub(crate) async fn cmd_status(cli: &Cli, args: StatusArgs) -> Result<i32> {
     Ok(EXIT_SUCCESS)
 }
 
-/// `roko status --quick`: the provider, the learning state and the workspace, one line each,
-/// with no substrate read. Exits 1 when no provider is set up or the workspace has no
-/// `roko.toml`.
-fn print_quick_status(workdir: &Path) -> i32 {
-    let auth = roko_cli::auth_detect::detect_auth_from_config(workdir);
-    let provider_line = match &auth {
-        roko_cli::auth_detect::AuthMethod::NeedsSetup => {
-            "provider:   NONE — run `roko config providers available`".to_string()
-        }
-        other => format!("provider:   {}", other.label()),
-    };
-    let learn_line = if roko_fs::RokoLayout::for_project(workdir)
-        .cascade_router_path()
-        .exists()
-    {
-        "learning:   active (cascade router data present)"
-    } else {
-        "learning:   no data yet"
-    };
-    let workspace_line = if workdir.join("roko.toml").exists() {
-        format!("workspace:  {}", workdir.display())
-    } else {
-        "workspace:  no roko.toml — run `roko init`".to_string()
-    };
-    println!("{provider_line}");
-    println!("{learn_line}");
-    println!("{workspace_line}");
+/// `roko status --quick`: setup health, with no substrate read. The text gives one line each to
+/// the provider roko would use, its learning state and the workspace; `--json` gives the same
+/// values. It is not healthy, and the command exits 1, when no provider is set up or the
+/// workspace has no `roko.toml`.
+#[derive(Debug, Serialize)]
+struct QuickStatus {
+    /// The provider roko found, by its label; `None` when none is set up.
+    provider: Option<String>,
+    /// Whether the cascade router has data: roko has learned from a run.
+    learning: bool,
+    /// The workspace.
+    workspace: PathBuf,
+    /// Whether the workspace has a `roko.toml`.
+    roko_toml: bool,
+    /// A provider is set up and the workspace has a `roko.toml`.
+    healthy: bool,
+}
 
-    let healthy = !matches!(auth, roko_cli::auth_detect::AuthMethod::NeedsSetup)
-        && workdir.join("roko.toml").exists();
-    if healthy { EXIT_SUCCESS } else { EXIT_FAILURE }
+impl QuickStatus {
+    fn collect(workdir: &Path) -> Self {
+        let provider = match roko_cli::auth_detect::detect_auth_from_config(workdir) {
+            roko_cli::auth_detect::AuthMethod::NeedsSetup => None,
+            other => Some(other.label()),
+        };
+        let roko_toml = workdir.join("roko.toml").exists();
+        Self {
+            learning: roko_fs::RokoLayout::for_project(workdir)
+                .cascade_router_path()
+                .exists(),
+            workspace: workdir.to_path_buf(),
+            healthy: provider.is_some() && roko_toml,
+            provider,
+            roko_toml,
+        }
+    }
+
+    /// The three lines the text prints.
+    fn lines(&self) -> [String; 3] {
+        [
+            self.provider.as_ref().map_or_else(
+                || "provider:   NONE — run `roko config providers available`".to_string(),
+                |label| format!("provider:   {label}"),
+            ),
+            if self.learning {
+                "learning:   active (cascade router data present)"
+            } else {
+                "learning:   no data yet"
+            }
+            .to_string(),
+            if self.roko_toml {
+                format!("workspace:  {}", self.workspace.display())
+            } else {
+                "workspace:  no roko.toml — run `roko init`".to_string()
+            },
+        ]
+    }
 }
 
 /// roko's internals, as `roko status --details` prints them and `roko status --json --details`
@@ -131,7 +180,7 @@ struct StatusDetails {
     gate_thresholds: Vec<RungThreshold>,
     /// Spend from `.roko/learn/costs.jsonl`.
     costs: CostDetails,
-    /// The C-Factor, recomputed, with `--cfactor`.
+    /// The C-Factor, computed now and not recorded, with `--cfactor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     cfactor: Option<CFactorDetails>,
     /// What could not be read.
@@ -189,6 +238,9 @@ struct CostDetails {
     total_usd: Option<f64>,
     /// The part of the total priced from estimated usage (gap-288e38).
     estimated_usd: Option<f64>,
+    /// The part of the total counted at the fallback rate, for models with
+    /// no price (`priced_as`, gap-fc9855).
+    fallback_usd: Option<f64>,
     /// Calls whose cost is unknown, which the total leaves out (backlog 2109, gap-2bec05).
     unpriced_calls: Option<usize>,
     /// Spent on the current UTC day.
@@ -359,6 +411,11 @@ impl StatusDetails {
             if let Some(estimated) = costs.estimated_usd.filter(|cost| *cost > 0.0) {
                 out.push(format!(
                     "  Estimated: ${estimated:.4} of the total, from usage no provider reported"
+                ));
+            }
+            if let Some(fallback) = costs.fallback_usd.filter(|cost| *cost > 0.0) {
+                out.push(format!(
+                    "  At fallback rates: ${fallback:.4} of the total, for models with no price"
                 ));
             }
             if let Some(today) = costs.today_usd {
@@ -588,16 +645,18 @@ fn gate_thresholds(workdir: &Path, learn_dir: &Path) -> Vec<RungThreshold> {
         .collect()
 }
 
-/// The c-factor, refreshed now, with its last week's trend.
+/// The c-factor, computed now and not recorded (a view only reads, CLI-05), with its last week's
+/// trend: from the snapshots on record to this one, as when `roko status --cfactor` appended it.
 async fn cfactor_details(learn_dir: &Path) -> Result<CFactorDetails> {
-    let snapshot = refresh_cfactor_snapshot(learn_dir)
+    let snapshot = compute_cfactor_snapshot(learn_dir)
         .await
-        .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
-    let history =
+        .map_err(|e| anyhow!("compute the c-factor: {e}"))?;
+    let mut history =
         crate::commands::dashboard::load_cfactor_history(learn_dir.join("c-factor.jsonl")).await;
+    history.push(snapshot.clone());
     Ok(CFactorDetails {
-        snapshot,
         trend: cfactor_trend_arrow(&history, Duration::from_hours(168)),
+        snapshot,
     })
 }
 
@@ -617,17 +676,19 @@ async fn read_costs(learn_dir: &Path, diagnostics: &mut Vec<StatusDiagnostic>) -
             None
         }
     };
-    let (estimated_usd, unpriced_calls) = if total_usd.is_some() {
+    let (estimated_usd, fallback_usd, unpriced_calls) = if total_usd.is_some() {
         (
             log.estimated_cost().await.ok(),
+            log.fallback_cost().await.ok(),
             log.unpriced_calls().await.ok(),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
     CostDetails {
         total_usd,
         estimated_usd,
+        fallback_usd,
         unpriced_calls,
         today_usd: log
             .daily_cost(1)
@@ -936,6 +997,86 @@ mod tests {
         assert!(implementer.contains("avg_cost=$0.5000"), "{implementer}");
         assert!(implementer.contains("cost_unknown=1"), "{implementer}");
         assert!(implementer.contains("n=2"), "{implementer}");
+    }
+
+    /// CLI-05: `roko status --cfactor` only reads: it computes the C-Factor and records nothing,
+    /// and its trend runs from the snapshots on record to the one it computed.
+    #[tokio::test]
+    async fn the_cfactor_is_computed_and_not_recorded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let learn = dir.path().join(".roko").join("learn");
+        std::fs::create_dir_all(&learn).expect("learn dir");
+        let history = learn.join("c-factor.jsonl");
+
+        let details = cfactor_details(&learn).await.expect("the c-factor");
+        assert!(!history.exists(), "nothing is recorded");
+        assert_eq!(details.trend, "→", "one snapshot has no trend");
+
+        // A snapshot on record, two days ago and higher than now: it fell.
+        let mut earlier = details.snapshot.clone();
+        earlier.overall += 0.5;
+        earlier.computed_at = chrono::Utc::now() - chrono::Duration::days(2);
+        let line = format!(
+            "{}\n",
+            serde_json::to_string(&earlier).expect("snapshot JSON")
+        );
+        std::fs::write(&history, &line).expect("c-factor history");
+        let details = cfactor_details(&learn).await.expect("the c-factor");
+        assert_eq!(details.trend, "↓");
+        assert_eq!(
+            std::fs::read_to_string(&history).expect("history"),
+            line,
+            "the history is as it was"
+        );
+    }
+
+    /// CLI-05: `roko status --quick --json` gives the values its three lines say, and whether
+    /// the setup is healthy, which its exit code says too.
+    #[test]
+    fn quick_status_json_says_what_its_lines_say() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let quick = QuickStatus {
+            provider: None,
+            learning: false,
+            workspace: dir.path().to_path_buf(),
+            roko_toml: false,
+            healthy: false,
+        };
+        assert_eq!(
+            quick.lines(),
+            [
+                "provider:   NONE — run `roko config providers available`",
+                "learning:   no data yet",
+                "workspace:  no roko.toml — run `roko init`",
+            ]
+        );
+        let json = serde_json::to_value(&quick).expect("quick JSON");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "provider": null,
+                "learning": false,
+                "workspace": dir.path().display().to_string(),
+                "roko_toml": false,
+                "healthy": false,
+            })
+        );
+
+        let set_up = QuickStatus {
+            provider: Some("claude CLI".to_string()),
+            learning: true,
+            roko_toml: true,
+            healthy: true,
+            ..quick
+        };
+        assert_eq!(
+            set_up.lines(),
+            [
+                "provider:   claude CLI".to_string(),
+                "learning:   active (cascade router data present)".to_string(),
+                format!("workspace:  {}", dir.path().display()),
+            ]
+        );
     }
 
     /// The newest run line is the latest run, and only its own gate verdicts count, in one

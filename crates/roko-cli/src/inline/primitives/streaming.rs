@@ -33,16 +33,23 @@ pub struct StreamingState {
     phase_label: String,
     /// When streaming started (for elapsed time display).
     started_at: std::time::Instant,
-    /// Token count so far.
-    token_count: u64,
-    /// Running cost USD.
-    cost_usd: f64,
-    /// Active model name.
+    /// The usage the reply has reported so far, priced; `None` until it
+    /// reports any (bug-2f8bf5).
+    usage: Option<StreamUsage>,
+    /// The model answering.
     model: String,
 }
 
+/// What a streaming reply has reported it used so far, and its cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StreamUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cost_usd: f64,
+}
+
 impl StreamingState {
-    /// Create a new streaming state.
+    /// The state of a reply that `model` answers, before its first token.
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             buffer: String::new(),
@@ -51,8 +58,7 @@ impl StreamingState {
             tick: 0,
             phase_label: "Thinking".into(),
             started_at: std::time::Instant::now(),
-            token_count: 0,
-            cost_usd: 0.0,
+            usage: None,
             model: model.into(),
         }
     }
@@ -68,10 +74,14 @@ impl StreamingState {
         self.phase_label = label.into();
     }
 
-    /// Update token count and cost.
-    pub fn update_usage(&mut self, tokens: u64, cost: f64) {
-        self.token_count = tokens;
-        self.cost_usd = cost;
+    /// Record the usage the reply has reported so far, its latest report
+    /// rather than a delta, and what it costs.
+    pub fn update_usage(&mut self, input_tokens: u64, output_tokens: u64, cost_usd: f64) {
+        self.usage = Some(StreamUsage {
+            input_tokens,
+            output_tokens,
+            cost_usd,
+        });
     }
 
     /// Advance the tick counter (call on each frame).
@@ -111,16 +121,23 @@ impl StreamingState {
         self.buffer.is_empty()
     }
 
-    /// Token count.
+    /// Tokens in and out so far.
     #[must_use]
     pub fn tokens(&self) -> u64 {
-        self.token_count
+        self.usage
+            .map_or(0, |usage| usage.input_tokens + usage.output_tokens)
     }
 
     /// Running cost.
     #[must_use]
     pub fn cost(&self) -> f64 {
-        self.cost_usd
+        self.usage.map_or(0.0, |usage| usage.cost_usd)
+    }
+
+    /// The model answering, as the status line names it.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     /// Elapsed seconds since streaming started.
@@ -202,18 +219,11 @@ impl StreamingState {
         frame.render_widget(paragraph, area);
     }
 
+    /// The elapsed time, then the spend and tokens in and out the reply has
+    /// reported, then the model. Before the reply reports any usage the
+    /// line shows no spend and no token counts, rather than zeros.
     fn render_status(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let elapsed = self.elapsed_s();
-        let status = super::super::styled::status_bar(
-            theme,
-            self.cost_usd,
-            self.token_count,
-            0, // output tokens not tracked separately during stream
-            &self.model,
-            None, // no progress bar during streaming
-        );
-
-        // Prepend elapsed time
         let mut spans = vec![
             Span::styled(
                 format!("{elapsed:.1}s"),
@@ -221,7 +231,20 @@ impl StreamingState {
             ),
             Span::styled(format!("  {}  ", symbols::SEP), theme.muted()),
         ];
-        spans.extend(status.spans);
+        match self.usage {
+            Some(usage) => spans.extend(
+                super::super::styled::status_bar(
+                    theme,
+                    usage.cost_usd,
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    &self.model,
+                    None, // no progress bar during streaming
+                )
+                .spans,
+            ),
+            None => spans.push(Span::styled(self.model.clone(), theme.info())),
+        }
 
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
@@ -254,6 +277,51 @@ mod tests {
         let taken = state.take_buffer();
         assert_eq!(taken, "test");
         assert!(state.is_empty());
+    }
+
+    /// The status line `state` renders at `width` columns.
+    fn status_line(state: &StreamingState, width: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 3)).expect("terminal");
+        terminal
+            .draw(|frame| state.render(frame, frame.area(), &Theme::default()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let last = buffer.area.height - 1;
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, last)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    /// bug-2f8bf5: before the reply reports any usage, its status line names
+    /// the model and shows no spend and no token counts, not `$0.0000` and
+    /// `0 in / 0 out`.
+    #[test]
+    fn streaming_status_shows_no_usage_before_any_is_reported() {
+        let mut state = StreamingState::new("claude-sonnet-4-6");
+        state.append("Hello");
+        let line = status_line(&state, 80);
+        assert!(line.contains("claude-sonnet-4-6"), "{line}");
+        assert!(!line.contains('$'), "{line}");
+        assert!(!line.contains(" in / "), "{line}");
+    }
+
+    /// bug-2f8bf5: once the reply reports usage, its status line shows the
+    /// spend and the tokens in and out of the latest report.
+    #[test]
+    fn streaming_status_shows_the_usage_reported() {
+        let mut state = StreamingState::new("claude-sonnet-4-6");
+        state.append("Hello");
+        state.update_usage(1_000, 100, 0.0045);
+        state.update_usage(1_200, 300, 0.0081);
+        let line = status_line(&state, 80);
+        assert!(
+            line.ends_with("$0.0081  ·  1200 in / 300 out  ·  claude-sonnet-4-6"),
+            "{line}"
+        );
+        assert_eq!(state.tokens(), 1_500);
     }
 
     #[test]

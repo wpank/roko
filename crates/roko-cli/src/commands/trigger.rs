@@ -6,6 +6,7 @@
 
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
+use roko_cli::cli_output::CommandFailure;
 use roko_core::trigger::{
     TriggerBinding, TriggerEvent, TriggerEventKind, TriggerKind, TriggerSource,
     load_trigger_history, valid_trigger_name,
@@ -94,6 +95,14 @@ fn load_all_bindings(workdir: &Path) -> Result<Vec<TriggerBinding>> {
     TriggerBinding::load_all(&triggers_dir(workdir)).context("load trigger bindings")
 }
 
+/// The failure of a command given a trigger name with no binding in
+/// `.roko/triggers/`.
+fn trigger_not_found(name: &str) -> anyhow::Error {
+    CommandFailure::not_found(format!("trigger '{name}' not found"))
+        .with_hint("run `roko trigger list` to see the triggers")
+        .into()
+}
+
 fn cmd_list(cli: &Cli, workdir: &Path) -> Result<i32> {
     let bindings = load_all_bindings(workdir)?;
 
@@ -133,18 +142,7 @@ fn cmd_show(cli: &Cli, workdir: &Path, name: &str) -> Result<i32> {
     anyhow::ensure!(valid_trigger_name(name), "invalid trigger name '{name}'");
     let path = triggers_dir(workdir).join(format!("{name}.toml"));
     if !path.exists() {
-        if cli.json {
-            println!(
-                "{}",
-                serde_json::json!({"error": format!("trigger '{name}' not found")})
-            );
-        } else {
-            tracing::warn!(
-                name,
-                "trigger not found; run `roko trigger list` to see available triggers"
-            );
-        }
-        return Ok(EXIT_FAILURE);
+        return Err(trigger_not_found(name));
     }
 
     let binding = load_binding(&path)?;
@@ -223,15 +221,15 @@ fn cmd_create(cli: &Cli, workdir: &Path, name: &str, kind: &str, graph: &str) ->
 
     let path = dir.join(format!("{name}.toml"));
     if path.exists() {
-        if cli.json {
-            println!(
-                "{}",
-                serde_json::json!({"error": format!("trigger '{name}' already exists")})
-            );
-        } else {
-            tracing::warn!(name, path = %path.display(), "trigger already exists");
-        }
-        return Ok(EXIT_FAILURE);
+        return Err(CommandFailure::new(format!(
+            "trigger '{name}' already exists at {}",
+            path.display()
+        ))
+        .with_hint(format!(
+            "run `roko trigger show {name}` to see it, or create it under another name"
+        ))
+        .with_code("already_exists")
+        .into());
     }
 
     binding
@@ -253,34 +251,18 @@ async fn cmd_fire(cli: &Cli, workdir: &Path, name: &str, payload_str: &str) -> R
     anyhow::ensure!(valid_trigger_name(name), "invalid trigger name '{name}'");
     let path = triggers_dir(workdir).join(format!("{name}.toml"));
     if !path.exists() {
-        if cli.json {
-            println!(
-                "{}",
-                serde_json::json!({"error": format!("trigger '{name}' not found")})
-            );
-        } else {
-            tracing::warn!(
-                name,
-                "trigger not found; run `roko trigger list` to see available triggers"
-            );
-        }
-        return Ok(EXIT_FAILURE);
+        return Err(trigger_not_found(name));
     }
 
     let binding = load_binding(&path)?;
     if !binding.enabled {
-        if cli.json {
-            println!(
-                "{}",
-                serde_json::json!({"error": format!("trigger '{name}' is disabled")})
-            );
-        } else {
-            tracing::warn!(
-                name,
-                "trigger is disabled; run `roko trigger enable <name>` to enable it first"
-            );
-        }
-        return Ok(EXIT_FAILURE);
+        return Err(CommandFailure::new(format!("trigger '{name}' is disabled"))
+            .with_hint(format!(
+                "set `enabled = true` in {} to fire it",
+                path.display()
+            ))
+            .with_code("disabled")
+            .into());
     }
 
     let payload: serde_json::Value =
@@ -331,18 +313,7 @@ fn cmd_history(cli: &Cli, workdir: &Path, name: &str, limit: usize) -> Result<i3
     );
     let binding_path = triggers_dir(workdir).join(format!("{name}.toml"));
     if !binding_path.is_file() {
-        if cli.json {
-            println!(
-                "{}",
-                serde_json::json!({"error": format!("trigger '{name}' not found")})
-            );
-        } else {
-            tracing::warn!(
-                name,
-                "trigger not found; run `roko trigger list` to see available triggers"
-            );
-        }
-        return Ok(EXIT_FAILURE);
+        return Err(trigger_not_found(name));
     }
 
     let history = load_trigger_history(&triggers_dir(workdir), name, limit)

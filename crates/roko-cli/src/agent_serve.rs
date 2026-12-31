@@ -126,16 +126,10 @@ pub enum AgentCmd {
         #[arg(long, default_value_t = roko_cli::DEFAULT_SERVE_URL.to_string())]
         serve_url: String,
         /// Use a direct API provider instead of sidecar/serve routing.
-        /// Accepted values: anthropic_api, openai_compat.
+        /// Accepted values: anthropic_api, openai_compat. The model is the
+        /// global `--model`, a key in `[models.*]`.
         #[arg(long)]
         provider: Option<String>,
-        /// Override the model key for this chat session.
-        ///
-        /// Must reference a key in `[models.*]`. When both --model and a
-        /// global override are set, equal values coalesce; differing
-        /// explicit values are a pre-dispatch conflict error.
-        #[arg(long)]
-        model: Option<String>,
         /// Force line-oriented REPL even on a TTY.
         ///
         /// Default: TTY gets the inline TUI, non-TTY gets the line REPL.
@@ -534,6 +528,10 @@ impl AgentServeRuntimeConfig {
 
         let startup = self.startup_snapshot();
         let workdir_for_start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        // The server answers nothing until this hook returns, so it only
+        // records where the sidecar listens; registering with roko serve,
+        // which may not answer for seconds, goes on beside the sidecar's
+        // routes (gap-a4ec20).
         builder
             .on_start(move |addr, card| {
                 let startup = startup.clone();
@@ -546,79 +544,16 @@ impl AgentServeRuntimeConfig {
                         rest_endpoint = ?card.endpoints.rest,
                         "agent server is ready"
                     );
-                    // Register with roko-serve so the control plane and
-                    // dashboard can discover this agent.  Retry up to 3
-                    // times with 2 s gaps — when `roko up` starts serve and
-                    // agents near-simultaneously the first attempt may fail
-                    // because serve isn't listening yet.
-                    let rest_endpoint = card
-                        .endpoints
-                        .rest
-                        .clone()
-                        .unwrap_or_else(|| format!("http://127.0.0.1:{}", addr.port()));
-                    let register_url = format!(
-                        "{}/api/agents/register",
-                        startup.serve_url.trim_end_matches('/')
-                    );
-                    let body = serde_json::json!({
-                        "agent_id": startup.agent_id,
-                        "label": startup.agent_id,
-                        "rest_endpoint": rest_endpoint,
-                        "process_id": std::process::id(),
-                    });
-                    let client = reqwest::Client::new();
-                    let mut registered = false;
-                    for attempt in 1..=3u32 {
-                        match client
-                            .post(&register_url)
-                            .json(&body)
-                            .timeout(std::time::Duration::from_secs(3))
-                            .send()
-                            .await
-                        {
-                            Ok(resp) if resp.status().is_success() => {
-                                info!(
-                                    agent_id = %startup.agent_id,
-                                    serve_url = %startup.serve_url,
-                                    attempt,
-                                    "registered with roko-serve"
-                                );
-                                registered = true;
-                                break;
-                            }
-                            Ok(resp) => {
-                                warn!(
-                                    agent_id = %startup.agent_id,
-                                    status = %resp.status(),
-                                    attempt,
-                                    "roko-serve registration returned non-success"
-                                );
-                            }
-                            Err(err) => {
-                                warn!(
-                                    agent_id = %startup.agent_id,
-                                    error = %err,
-                                    attempt,
-                                    "could not register with roko-serve (is it running?)"
-                                );
-                            }
-                        }
-                        if attempt < 3 {
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                        }
-                    }
-                    if !registered {
-                        warn!(
-                            agent_id = %startup.agent_id,
-                            "failed to register with roko-serve after 3 attempts"
-                        );
-                    }
-
-                    // Write to agents.json so `roko agent list`, `roko agent chat`,
-                    // and the dashboard can discover this sidecar.
+                    // agents.json is how `roko agent list`, `roko agent
+                    // chat` and the dashboard find this sidecar.
                     let actual_bind = format!("http://127.0.0.1:{}", addr.port());
                     upsert_agent_entry(&workdir, &startup.agent_id, &actual_bind);
-
+                    let rest_endpoint = card.endpoints.rest.unwrap_or(actual_bind);
+                    tokio::spawn(register_with_serve(
+                        startup.agent_id,
+                        startup.serve_url,
+                        rest_endpoint,
+                    ));
                     Ok(())
                 }
             })
@@ -939,8 +874,8 @@ async fn run_chat_with_launch(launch: ChatLaunchConfig) -> Result<()> {
 }
 
 /// Run `roko agent ...` in `workdir` (the global `--workdir`, else
-/// `--repo`). `global_model` is the global `--model`, which `agent serve`
-/// and `agent chat` use when they have no `--model` of their own; `json` is
+/// `--repo`). `global_model` is the global `--model`, the model `agent
+/// serve` and `agent chat` use; `json` is
 /// the global `--json`, which `agent list` and `agent status` print with.
 pub async fn run(
     cmd: AgentCmd,
@@ -1034,17 +969,15 @@ pub async fn run(
             agent,
             serve_url,
             provider,
-            model,
             text,
         } => {
-            let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let launch = resolve_chat_launch(
                 agent.as_deref(),
                 provider,
-                model.or(global_model),
+                global_model,
                 text,
                 serve_url,
-                &workdir,
+                workdir,
             )?;
             run_chat_with_launch(launch).await
         }
@@ -1052,6 +985,68 @@ pub async fn run(
 }
 
 // ─── Structured agent tracking ──────────────────────────────────────────
+
+/// How many times a sidecar asks roko serve to register it, how long it
+/// waits for each answer, and the pause between tries: a roko serve started
+/// beside it may not listen yet.
+const REGISTER_TRIES: u32 = 3;
+const REGISTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const REGISTER_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Register the sidecar `agent_id`, at `rest_endpoint`, with the roko serve
+/// at `serve_url` (`POST /api/agents/register`), so the control plane and
+/// the dashboard can find it. The sidecar starts it in a task of its own,
+/// once it has recorded itself in `agents.json`, and serves meanwhile: with
+/// no serve running the tries take about 4 s, with one that does not answer
+/// about 13 s (gap-a4ec20). Each try's outcome is logged.
+async fn register_with_serve(agent_id: String, serve_url: String, rest_endpoint: String) {
+    let register_url = format!("{}/api/agents/register", serve_url.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "agent_id": agent_id,
+        "label": agent_id,
+        "rest_endpoint": rest_endpoint,
+        "process_id": std::process::id(),
+    });
+    let client = reqwest::Client::new();
+    for attempt in 1..=REGISTER_TRIES {
+        match client
+            .post(&register_url)
+            .json(&body)
+            .timeout(REGISTER_TIMEOUT)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                info!(%agent_id, %serve_url, attempt, "registered with roko-serve");
+                return;
+            }
+            Ok(resp) => {
+                warn!(
+                    %agent_id,
+                    status = %resp.status(),
+                    attempt,
+                    "roko-serve registration returned non-success"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    %agent_id,
+                    error = %err,
+                    attempt,
+                    "could not register with roko-serve (is it running?)"
+                );
+            }
+        }
+        if attempt < REGISTER_TRIES {
+            tokio::time::sleep(REGISTER_PAUSE).await;
+        }
+    }
+    warn!(
+        %agent_id,
+        "failed to register with roko-serve after {REGISTER_TRIES} attempts; the sidecar serves \
+         without it"
+    );
+}
 
 /// Record this sidecar, listening at `bind`, in the registry. The domain
 /// `roko agent start` recorded for the name is kept.

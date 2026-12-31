@@ -154,46 +154,6 @@ pub fn tool_permission_request(
     Some((action, format_tool_title(name, args), detail.to_owned()))
 }
 
-/// Returns the set of tool names allowed for a given slash command.
-///
-/// Returns `None` for commands that should have all tools (run, express, full).
-/// Returns `Some(vec)` for commands with restricted tools.
-///
-/// Read-only commands (research, search, knowledge queries) get only safe read tools.
-/// Plan editing commands get read + write tools but no bash.
-/// Implementation commands (run, express, full, agent-chat) get all tools (None).
-/// Unknown commands default to all tools (None) for a safe fallback.
-#[must_use]
-pub fn slash_command_allowed_tools(command: &str) -> Option<Vec<String>> {
-    let read_only = || {
-        vec![
-            "read_file".into(),
-            "glob".into(),
-            "grep".into(),
-            "ls".into(),
-            "web_fetch".into(),
-        ]
-    };
-    let read_write = || {
-        let mut v = read_only();
-        v.extend(["write_file".into(), "edit_file".into()]);
-        v
-    };
-    match command {
-        // Read-only: research commands don't need file writes or bash
-        "research" | "search" | "knowledge" | "explain" | "replay" | "status" | "doctor"
-        | "config" | "models" | "learn" | "plan-list" | "plan-show" | "agents" | "learn-router"
-        | "learn-episodes" | "knowledge-stats" | "index" | "analyze" | "affect"
-        | "dream-status" => Some(read_only()),
-        // Read + write: plan editing but no bash
-        "enhance-plan" | "plan-generate" | "plan-regenerate" => Some(read_write()),
-        // Full access: implementation commands need bash for verification
-        "run" | "express" | "full" | "agent-chat" => None,
-        // Default: all tools (safe fallback for unknown commands)
-        _ => None,
-    }
-}
-
 /// Return a [`ToolPermission`] ceiling for a known slash command.
 ///
 /// When `Some`, the ceiling restricts which builtin tools the model may use

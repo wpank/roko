@@ -39,5 +39,6 @@ export { applyEvent } from './fold';
 export { fromSnapshot } from './snapshot';
 export { liveTrySpentUsd } from './spend';
 export { parseCheckName } from './checks';
+export { countsAsPassed } from './tasks';
 export { MAX_ERRORS } from './run';
 export { MAX_TRANSCRIPT_ENTRIES } from './transcripts';

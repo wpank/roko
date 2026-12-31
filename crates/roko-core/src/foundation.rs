@@ -465,6 +465,10 @@ pub struct ModelCallResponse {
     pub stop_reason: Option<String>,
     /// Gateway request id, set by ModelCallService when the call flows through the gateway.
     pub request_id: Option<String>,
+    /// The model whose rates estimated `usage.cost_usd` because roko has no rate for the
+    /// model that answered (SL-02): the price snapshot's priciest model, which a cost row of
+    /// the call names. `None` when the model's own rate or its provider's figure priced it.
+    pub priced_as: Option<String>,
 }
 
 /// Token usage and cost from a model call.
@@ -606,6 +610,10 @@ pub enum FeedbackEvent {
         /// the cached call's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cache_hit: bool,
+        /// The model whose rates estimated `cost_usd`, for a call on a model
+        /// roko has no rate for (SL-02, [`ModelCallResponse::priced_as`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priced_as: Option<String>,
     },
     /// Feedback from a gate execution.
     GateResult {
@@ -952,7 +960,6 @@ impl Default for DispatchModulation {
 /// Policy trait for behavioral affect modulation in workflow execution.
 ///
 /// The canonical implementation is `DaimonPolicy` in `roko-daimon`.
-/// When affect is disabled, use `NoOpAffectPolicy` which returns neutral defaults.
 #[async_trait]
 pub trait AffectPolicy: Send + Sync {
     /// Called before dispatching a task. Returns an affect context snapshot.
@@ -972,43 +979,6 @@ pub trait AffectPolicy: Send + Sync {
 
     /// Persist affect state to disk.
     async fn persist(&self) -> Result<()>;
-}
-
-/// No-op implementation of `AffectPolicy` for when affect modulation is disabled.
-///
-/// All methods return neutral defaults. No state is tracked or persisted.
-pub struct NoOpAffectPolicy;
-
-#[async_trait]
-impl AffectPolicy for NoOpAffectPolicy {
-    fn pre_dispatch(&self, _task_id: &str, _role: &str) -> AffectContext {
-        AffectContext {
-            behavioral_state: crate::BehavioralState::Engaged,
-            pad: [0.0, 0.0, 0.0],
-            emotional_tag: None,
-        }
-    }
-
-    fn on_task_outcome(
-        &mut self,
-        _task_id: &str,
-        _succeeded: bool,
-        _tokens_used: u64,
-        _cost_usd: f64,
-    ) {
-    }
-
-    fn on_gate_result(&mut self, _gate_name: &str, _passed: bool, _rung: u8, _confidence: f64) {}
-
-    fn modulate_dispatch(&self, _role: &str, _params: &mut DispatchModulation) {}
-
-    fn behavioral_state(&self) -> crate::BehavioralState {
-        crate::BehavioralState::Engaged
-    }
-
-    async fn persist(&self) -> Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -1129,6 +1099,7 @@ mod tests {
                 usage: usage.clone(),
                 stop_reason: Some("end_turn".to_string()),
                 request_id: Some("req-1".to_string()),
+                priced_as: None,
             }),
         };
 

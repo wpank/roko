@@ -44,21 +44,19 @@ pub mod records;
 
 // ── Re-exports (the flat public API) ──────────────────────────────────
 
-pub use cfactor_snapshot::refresh_cfactor_snapshot;
+pub use cfactor_snapshot::{compute_cfactor_snapshot, refresh_cfactor_snapshot};
 pub use persistence::{
     ProjectLearningSnapshot, project_episode_paths, read_efficiency_events,
     read_efficiency_summaries, read_gate_outcomes, read_knowledge_seeds,
     read_project_efficiency_events, read_project_episodes_lossy, read_project_learning_snapshot,
-    read_project_runtime_feedback_snapshot, read_retry_outcomes, read_runtime_feedback_snapshot,
-    resolve_project_episode_path,
+    read_retry_outcomes, resolve_project_episode_path,
 };
 pub use records::{
     ApplyStatus, ArtifactValidationReport, CompletedRunInput, EfficiencyScope,
     EfficiencySummaryRecord, GateOutcomeRecord, GenerationOutcome, GenerationSourceCheck,
     GenerationSourceChecks, GenerationSpecQuality, KnowledgeSeedEvidence, KnowledgeSeedRecord,
     LearningPaths, LearningRuntimeError, LearningUpdate, RUNTIME_FEEDBACK_SCHEMA_VERSION,
-    RetryOutcomeRecord, RetryOutcomeStatus, RuntimeFeedbackQuery, RuntimeFeedbackSnapshot,
-    RuntimeFeedbackWrite,
+    RetryOutcomeRecord, RetryOutcomeStatus, RuntimeFeedbackWrite,
 };
 
 // ── Internal imports ──────────────────────────────────────────────────
@@ -66,7 +64,7 @@ pub use records::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState, queue_wait_arousal};
+use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState};
 
 use crate::costs_log::CostsLog;
 use crate::efficiency::AgentEfficiencyEvent;
@@ -361,25 +359,6 @@ impl LearningRuntime {
     }
 
     // ── Affect queries ────────────────────────────────────────────────
-
-    /// Return the current arousal value tracked for a task key.
-    pub fn task_arousal(&self, task_id: impl AsRef<str>) -> f64 {
-        let _ = task_id.as_ref();
-        self.affect_engine.lock().query().pad.arousal
-    }
-
-    /// Return the current task confidence tracked for a task key.
-    pub fn task_confidence(&self, task_id: impl AsRef<str>) -> f64 {
-        let _ = task_id.as_ref();
-        self.affect_engine.lock().query().confidence
-    }
-
-    /// Return the current task arousal with queue-wait motivation applied.
-    pub fn task_arousal_with_queue_wait(&self, task_id: impl AsRef<str>, queued_hours: f64) -> f64 {
-        let base = self.task_arousal(task_id);
-        let bump = queue_wait_arousal(queued_hours);
-        (base + bump).clamp(-1.0, 1.0)
-    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────

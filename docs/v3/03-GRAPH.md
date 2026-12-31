@@ -764,7 +764,7 @@ stateDiagram-v2
     SkipExpensive --> Available : Continue with remaining nodes
 
     %% #58; draws a colon: a transition's label cannot hold "::"
-    Exceeded --> [*] : GraphError#58;#58;BudgetExceeded\nskip remaining nodes
+    Exceeded --> [*] : GraphError#58;#58;BudgetExceeded<br/>skip remaining nodes
 
     note right of NearExhaustion
         Hot Graph graceful degradation:

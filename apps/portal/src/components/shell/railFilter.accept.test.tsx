@@ -37,6 +37,7 @@ const plan = (id: string, title: string, group?: string): WirePlanSummary => ({
   id,
   title,
   task_count: 2,
+  tasks_done: 0,
   tasks_failed: 0,
   completed: false,
   status: 'pending',
@@ -56,9 +57,14 @@ const PLANS = [
 const tasksOf = (id: string): WirePlanTasks => ({
   plan_id: id,
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: ['T01', 'T02'].map((t) => ({
     id: t, title: `Task ${t}`, tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'],
+    verify: [{ phase: 'structural', command: 'test -f README.md' }],
   })),
 });
 
@@ -74,7 +80,7 @@ const SEED = [
 ] as const;
 
 const running = (id: string, title: string): WireDashboardEvent[] => [
-  { type: 'plan_set_loaded', plans: [{ plan_id: id, title, tasks_total: 2 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: id, title, tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: id, tasks_total: 2 },
 ];
 

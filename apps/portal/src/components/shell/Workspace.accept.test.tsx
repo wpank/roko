@@ -28,13 +28,18 @@ const PLANS = [
   (p) => ({ ...p, tasks_failed: 0, completed: false, status: 'pending', old_format: false }) as unknown as WirePlanSummary,
 );
 
+const STRUCTURAL = [{ phase: 'structural', command: 'test -f README.md' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold the hello project', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
-    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'] },
+    { id: 'T01', title: 'Scaffold the hello project', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
+    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
   ],
 };
 
@@ -48,7 +53,7 @@ const SEED = [
 ] as const;
 
 const HELLO_RUNNING: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
 ];
 const HELLO_DONE: WireDashboardEvent[] = [
@@ -82,16 +87,12 @@ describe('Workspace', () => {
     expect(document.querySelector('[data-reading="tasks"] svg')!.getAttribute('aria-label')).toBe('tasks: 0 of 2 tasks done');
   });
 
-  it('explains a Run all this server cannot do instead of showing a raw status', async () => {
+  it('says a refused Run all in a sentence, a missing route included, never a raw status', async () => {
     stubFetch([{ method: 'POST', path: '/api/plans/execute', status: 405, statusText: 'Method Not Allowed' }]);
     renderWithClient(<Workspace />, { seed: SEED });
     fireEvent.click(runAll());
-    const alert = await screen.findByText(
-      'This roko serve does not support running all plans yet.',
-      {},
-      { timeout: 1_000 },
-    );
-    expect(alert.closest('[data-region="alert"]')).not.toBeNull();
+    const alert = await screen.findByText('Request failed with status 405.', {}, { timeout: 1_000 });
+    expect(alert.closest('[data-region="alert"]')?.getAttribute('data-severity')).toBe('error');
     expect(textOf(document.body)).not.toMatch(/HTTP 405/);
   });
 

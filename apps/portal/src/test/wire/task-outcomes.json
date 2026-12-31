@@ -1,0 +1,162 @@
+[
+  {
+    "class": "AcceptedWithFailures",
+    "outcome": "accepted_with_failures",
+    "tasks_accepted_with_failures": 1,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "AlreadySatisfied",
+    "outcome": "already_satisfied",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Blocked",
+    "outcome": "blocked",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Skipped",
+    "outcome": "skipped",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Skipped",
+    "outcome": "condition-skipped",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Skipped",
+    "outcome": "unknown",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Passed",
+    "outcome": "passed",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Passed",
+    "outcome": "passed_with_preexisting_failures",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Passed",
+    "outcome": "succeeded",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Passed",
+    "outcome": "success",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Cancelled",
+    "outcome": "cancelled",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Cancelled",
+    "outcome": "canceled",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Cancelled",
+    "outcome": "Cancelled",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 0,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Failed",
+    "outcome": "failed",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 1,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Failed",
+    "outcome": "gate_failed",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 1,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Failed",
+    "outcome": "error",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 1,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Failed",
+    "outcome": "halted",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 1,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Failed",
+    "outcome": "interrupted",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 0,
+    "tasks_failed": 1,
+    "tasks_unverified": 0
+  },
+  {
+    "class": "Unverified",
+    "outcome": "unverified",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 1
+  },
+  {
+    "class": "Unverified",
+    "outcome": "completed",
+    "tasks_accepted_with_failures": 0,
+    "tasks_done": 1,
+    "tasks_failed": 0,
+    "tasks_unverified": 1
+  }
+]

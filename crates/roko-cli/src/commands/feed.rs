@@ -1,10 +1,13 @@
 //! `roko feed` -- inspect registered runtime feeds.
 //!
 //! The CLI queries a running `roko serve` instance for discovery, lifecycle,
-//! and health. Connection failures are reported without panicking.
+//! and health. A serve that does not answer, or answers with an error, is a
+//! failure the command reports ([`serve_not_running`], [`serve_refused`]),
+//! except for `feed list`, a view that shows no feeds then and says why.
 
 use anyhow::Result;
 use clap::Subcommand;
+use roko_cli::cli_output::CommandFailure;
 use roko_core::feed::FeedRuntimeStatus;
 
 use crate::*;
@@ -44,7 +47,8 @@ pub(crate) async fn cmd_feed(cli: &Cli, cmd: FeedCmd) -> Result<i32> {
 }
 
 async fn cmd_lifecycle(cli: &Cli, action: &str, id: &str) -> Result<i32> {
-    let url = format!("{}/api/feeds/{action}/{id}", serve_base_url());
+    let base = serve_base_url();
+    let url = format!("{base}/api/feeds/{action}/{id}");
     match reqwest::Client::new().post(url).send().await {
         Ok(response) if response.status().is_success() => {
             let status: FeedRuntimeStatus = response.json().await?;
@@ -64,18 +68,14 @@ async fn cmd_lifecycle(cli: &Cli, action: &str, id: &str) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        Ok(response) => {
-            if !cli.quiet {
-                tracing::warn!(status = %response.status(), "roko serve returned unexpected HTTP status");
-            }
-            Ok(EXIT_FAILURE)
-        }
-        Err(_) => unavailable(cli),
+        Ok(response) => Err(serve_refused(response).await),
+        Err(_) => Err(serve_not_running(&base)),
     }
 }
 
 async fn cmd_health(cli: &Cli) -> Result<i32> {
-    let url = format!("{}/api/feeds/health", serve_base_url());
+    let base = serve_base_url();
+    let url = format!("{base}/api/feeds/health");
     match reqwest::get(url).await {
         Ok(response) if response.status().is_success() => {
             let statuses: Vec<FeedRuntimeStatus> = response.json().await?;
@@ -105,13 +105,8 @@ async fn cmd_health(cli: &Cli) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        Ok(response) => {
-            if !cli.quiet {
-                tracing::warn!(status = %response.status(), "roko serve returned unexpected HTTP status");
-            }
-            Ok(EXIT_FAILURE)
-        }
-        Err(_) => unavailable(cli),
+        Ok(response) => Err(serve_refused(response).await),
+        Err(_) => Err(serve_not_running(&base)),
     }
 }
 
@@ -144,26 +139,43 @@ async fn cmd_discover(cli: &Cli, query: Option<&str>) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        Ok(response) => {
-            if !cli.quiet {
-                tracing::warn!(status = %response.status(), "roko serve returned unexpected HTTP status");
-            }
-            Ok(EXIT_FAILURE)
-        }
-        Err(_) => unavailable(cli),
+        Ok(response) => Err(serve_refused(response).await),
+        Err(_) => Err(serve_not_running(&base)),
     }
 }
 
-fn unavailable(cli: &Cli) -> Result<i32> {
-    if cli.json {
-        println!(
-            "{}",
-            serde_json::json!({"error": "roko serve is not running"})
-        );
-    } else if !cli.quiet {
-        tracing::warn!("roko serve is not running");
-    }
-    Ok(EXIT_FAILURE)
+/// The failure of a command whose roko serve, at `base`, does not answer.
+fn serve_not_running(base: &str) -> anyhow::Error {
+    CommandFailure::system(format!("roko serve is not running at {base}"))
+        .with_hint("start it with `roko serve`")
+        .with_code("serve_not_running")
+        .into()
+}
+
+/// The failure of a command roko serve answered with an error: the serve's
+/// own message when it sent one (`{"message": …}`), and its status in the
+/// details. A 4xx is a refusal of the request (exit 1), anything else a
+/// server error (exit 2).
+async fn serve_refused(response: reqwest::Response) -> anyhow::Error {
+    let status = response.status();
+    let message = response
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|body| {
+            body.get("message")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("roko serve answered {status}"));
+    let failure = if status.is_client_error() {
+        CommandFailure::new(message)
+    } else {
+        CommandFailure::system(message)
+    };
+    failure
+        .with_details(serde_json::json!({ "status": status.as_u16() }))
+        .into()
 }
 
 /// Resolve the roko serve base URL from the environment or default.
@@ -205,6 +217,7 @@ async fn cmd_list(cli: &Cli) -> Result<i32> {
                             "pulses_produced": f.pulses_produced,
                         })).collect::<Vec<_>>(),
                         "total": feeds.len(),
+                        "serve_running": true,
                     }))?
                 );
             } else {
@@ -228,18 +241,13 @@ async fn cmd_list(cli: &Cli) -> Result<i32> {
                 }
             }
         }
-        Ok(resp) => {
-            let status = resp.status();
-            if !cli.quiet {
-                tracing::warn!(%status, "roko serve returned unexpected HTTP status");
-            }
-            return Ok(EXIT_FAILURE);
-        }
+        Ok(resp) => return Err(serve_refused(resp).await),
+        // A view with nothing to show: the runtime feeds live in the serve.
         Err(_) => {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::json!({"error": "roko serve is not running"})
+                    serde_json::json!({"feeds": [], "total": 0, "serve_running": false})
                 );
             } else {
                 println!("(roko serve is not running; no live feed data available)");
@@ -278,31 +286,11 @@ async fn cmd_status(cli: &Cli, id: &str) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Ok(resp) if resp.status().as_u16() == 404 => {
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"error": format!("feed '{id}' not found")})
-                );
-            } else {
-                tracing::warn!(id, "feed not found");
-            }
-            Ok(EXIT_FAILURE)
+            Err(CommandFailure::not_found(format!("feed '{id}' not found"))
+                .with_hint("run `roko feed list` to see the running feeds")
+                .into())
         }
-        Ok(resp) => {
-            let status = resp.status();
-            tracing::warn!(%status, "roko serve returned unexpected HTTP status");
-            Ok(EXIT_FAILURE)
-        }
-        Err(_) => {
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"error": "roko serve is not running"})
-                );
-            } else {
-                tracing::warn!("roko serve is not running");
-            }
-            Ok(EXIT_FAILURE)
-        }
+        Ok(resp) => Err(serve_refused(resp).await),
+        Err(_) => Err(serve_not_running(&base)),
     }
 }

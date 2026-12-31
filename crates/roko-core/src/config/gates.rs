@@ -317,7 +317,7 @@ pub struct GatesConfig {
     /// vault instead (S05 F2).
     ///
     /// Defaults to `false`. The key still parses, since configs set it, and
-    /// `plan run` and `roko config doctor` report it as inert.
+    /// `plan run` and `roko config validate` report it as inert.
     #[serde(default)]
     pub write_eval_artifacts: bool,
     /// Maximum time allowed for changed-target and Cargo metadata analysis.

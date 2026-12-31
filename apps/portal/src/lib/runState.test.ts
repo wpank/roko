@@ -8,8 +8,6 @@ import {
   MAX_TRANSCRIPT_ENTRIES,
   MAX_ERRORS,
   type RunState,
-  type TaskRun,
-  type PlanRun,
 } from './runState';
 import type { WireDashboardEvent, WireDashboardSnapshot } from '@/api/contracts';
 
@@ -62,8 +60,8 @@ describe('plan_set_loaded', () => {
     const s = apply([{
       type: 'plan_set_loaded',
       plans: [
-        { plan_id: 'p1', title: 'Plan One', tasks_total: 3 },
-        { plan_id: 'p2', tasks_total: 2 },
+        { plan_id: 'p1', title: 'Plan One', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] },
+        { plan_id: 'p2', title: 'p2', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
       ],
     }]);
     expect(s.planSet).toMatchObject({ planIds: ['p1', 'p2'], tasksTotal: 5, loadedAtMs: 1000 });
@@ -79,7 +77,7 @@ describe('plan_set_loaded', () => {
     ]);
     const s2 = applyEvent(s1, {
       type: 'plan_set_loaded',
-      plans: [{ plan_id: 'p1', tasks_total: 3 }],
+      plans: [{ plan_id: 'p1', title: 'p1', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }],
     }, 2000);
     expect(s2.plans['p1']!.phase).toBe('running');
   });
@@ -96,6 +94,25 @@ describe('plan_started', () => {
     expect(plan.startedAtMs).toBe(2000);
   });
 
+  // A repeated start of a running plan (a duplicate publication) leaves it alone, as the server's snapshot does: its
+  // clock keeps the first start and its plan check the steps that ended; only a larger total counts.
+  it('leaves a running plan its start, its plan check and its run when it starts again', () => {
+    let s = startPlan('p1', 1000);
+    s = applyEvent(
+      s,
+      { type: 'plan_check_finished', plan_id: 'p1', passed: true, step: 1, steps: 2, name: 'cargo build' },
+      2000,
+    );
+    s = applyEvent(s, { type: 'plan_started', plan_id: 'p1', tasks_total: 4 }, 3000);
+    expect(s.plans['p1']).toMatchObject({
+      phase: 'running',
+      startedAtMs: 1000,
+      tasksTotal: 4,
+      planChecks: [{ step: 1, steps: 2, name: 'cargo build', passed: true }],
+    });
+    expect(s.run.startedAtMs).toBe(1000);
+  });
+
   it('resets run when plan not in planSet', () => {
     const s = apply([{ type: 'plan_started', plan_id: 'p99', tasks_total: 1 }], 3000);
     expect(s.run.startedAtMs).toBe(3000);
@@ -105,7 +122,7 @@ describe('plan_started', () => {
   it('does not reset run when plan is in planSet', () => {
     const s1 = apply([{
       type: 'plan_set_loaded',
-      plans: [{ plan_id: 'p1', tasks_total: 2 }],
+      plans: [{ plan_id: 'p1', title: 'p1', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }],
     }], 1000);
     const s2 = applyEvent(s1, { type: 'plan_started', plan_id: 'p1', tasks_total: 2 }, 2000);
     // run.startedAtMs was set by plan_set_loaded at 1000 and should NOT be overwritten
@@ -218,6 +235,27 @@ describe('run_completed', () => {
     s = applyEvent(s, { type: 'run_completed', outcome: 'succeeded', duration_ms: 1 }, 9000);
     expect(s.agents['a1']!.active).toBe(false);
   });
+
+  // When the run's cleanup degrades, the agents whose processes it could not stop still run, as the server's
+  // snapshot says: the one case where a process may still be spending. Every other agent ends with the run.
+  it('keeps active the agents a degraded cleanup left running', () => {
+    let s = startPlan('p1');
+    for (const id of ['a1', 'a2']) {
+      s = applyEvent(s, { type: 'agent_spawned', agent_id: id, plan_id: 'p1', task_id: id, role: 'impl' }, 1000);
+    }
+    const end = (cleanupDegraded: boolean): WireDashboardEvent => ({
+      type: 'run_completed',
+      outcome: 'interrupted',
+      duration_ms: 1,
+      cleanup_degraded: cleanupDegraded,
+      surviving_agent_ids: ['a1'],
+    });
+    const degraded = applyEvent(s, end(true), 9000);
+    expect(degraded.agents['a1']!.active).toBe(true);
+    expect(degraded.agents['a2']!.active).toBe(false);
+    // A cleanup that did not degrade ended them all, whatever it names.
+    expect(applyEvent(s, end(false), 9000).agents['a1']!.active).toBe(false);
+  });
 });
 
 // ── task_started ──────────────────────────────────────────────────────────────
@@ -314,6 +352,20 @@ describe('task_completed', () => {
     s = applyEvent(s, { type: 'task_completed', plan_id: 'p1', task_id: 't1', outcome: 'interrupted' }, 2000);
     expect(s.tasks[taskKey('p1', 't1')]!.status).toBe('interrupted');
     expect(s.plans['p1']).toMatchObject({ tasksDone: 0, tasksFailed: 1 });
+  });
+
+  // bug-1d09e8: roko reports a task a stop cut off as `cancelled`. It reads cancelled, as roko serve, the TUI and the
+  // terminal say, and counts as neither done nor failed, so starting it again takes nothing back.
+  it('classifies "cancelled" as its own status, counted as neither done nor failed', () => {
+    let s = startTask('p1', 't1');
+    s = applyEvent(s, { type: 'task_completed', plan_id: 'p1', task_id: 't1', outcome: 'cancelled' }, 2000);
+    expect(s.tasks[taskKey('p1', 't1')]!.status).toBe('cancelled');
+    expect(s.plans['p1']).toMatchObject({ tasksDone: 0, tasksFailed: 0 });
+
+    s = applyEvent(s, { type: 'task_completed', plan_id: 'p1', task_id: 't0', outcome: 'passed' }, 2050);
+    s = applyEvent(s, { type: 'task_started', plan_id: 'p1', task_id: 't1', phase: 'impl' }, 2100);
+    expect(s.tasks[taskKey('p1', 't1')]).toMatchObject({ status: 'active', attempts: 2 });
+    expect(s.plans['p1']).toMatchObject({ tasksDone: 1, tasksFailed: 0 });
   });
 
   it('classifies "blocked" as skipped, counted as neither done nor failed', () => {
@@ -619,13 +671,17 @@ describe('applyEvent purity', () => {
 
 describe('fromSnapshot', () => {
   function makeSnapshot(): WireDashboardSnapshot {
+    const counts = { tasks_accepted_with_failures: 0, tasks_already_satisfied: 0, tasks_unverified: 0, tasks_skipped: 0, cost_usd: 0 };
     return {
       plans: {
-        p1: { plan_id: 'p1', phase: 'running', tasks_total: 2, tasks_done: 1, tasks_failed: 0, active: true },
-        p2: { plan_id: 'p2', phase: 'completed', tasks_total: 1, tasks_done: 1, tasks_failed: 0, active: false },
+        p1: { plan_id: 'p1', phase: 'running', tasks_total: 2, tasks_done: 1, tasks_failed: 0, tasks_passed: 1, ...counts, active: true, started_at_ms: 500, finished_at_ms: null },
+        p2: { plan_id: 'p2', phase: 'completed', tasks_total: 1, tasks_done: 1, tasks_failed: 0, tasks_passed: 1, ...counts, active: false, started_at_ms: 100, finished_at_ms: 400 },
       },
       plan_set: {
-        plans: [{ plan_id: 'p1', tasks_total: 2 }, { plan_id: 'p2', tasks_total: 1 }],
+        plans: [
+          { plan_id: 'p1', title: 'p1', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
+          { plan_id: 'p2', title: 'p2', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+        ],
         tasks_total: 3,
         loaded_at_ms: 500,
       },
@@ -712,6 +768,14 @@ describe('fromSnapshot', () => {
     snap.tasks['p1/t2']!.outcome = 'interrupted';
     const s = fromSnapshot(snap);
     expect(s.tasks[taskKey('p1', 't2')]!.status).toBe('interrupted');
+  });
+
+  // bug-1d09e8: a task a stop cut off reads cancelled after a reload too.
+  it('keeps a task a stop cut off apart from a failed one', () => {
+    const snap = makeSnapshot();
+    snap.tasks['p1/t2']!.outcome = 'cancelled';
+    const s = fromSnapshot(snap);
+    expect(s.tasks[taskKey('p1', 't2')]!.status).toBe('cancelled');
   });
 
   it('keeps the blocker of a blocked task, shown as skipped', () => {

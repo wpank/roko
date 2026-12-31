@@ -29,7 +29,7 @@
 | Temporal index | `crates/roko-neuro/src/temporal.rs` | In-memory `TemporalIndex`, `AllenRelation` (13 variants), `TemporalInterval`, epoch-ordered records |
 | HdcVector | `crates/roko-primitives/src/hdc.rs` | 10,240-bit BSC vector, bind/bundle/permute/similarity, `from_seed`, serde, rkyv zero-copy |
 | BundleAccumulator | `crates/roko-primitives/src/hdc.rs` | Per-bit vote tracking, weighted addition, decay, majority-vote collapse |
-| Demurrage constants | `crates/roko-neuro/src/lib.rs` | `DEMURRAGE_RATE_PER_HOUR`, `BALANCE_GC_FLOOR`, `THAW_STARTER_BALANCE`, `ReinforcementSignal` |
+| Demurrage constants | `crates/roko-neuro/src/lib.rs` | `DEMURRAGE_RATE_PER_HOUR`, `THAW_STARTER_BALANCE`, `ReinforcementSignal` |
 | Source channel discounting | `crates/roko-neuro/src/lib.rs` | `SourceChannel` (5 variants) with per-channel trust discount and security labels |
 | Backup/restore | `crates/roko-neuro/src/knowledge_store.rs` | Genomic bottleneck: export top entries, restore at Transient tier with discounted confidence |
 | Dream consolidation | `crates/roko-dreams/` | Idle/cron/episode-count triggers, checkpoint restore, NREM replay, hindsight relabeling |
@@ -67,7 +67,8 @@ pub struct KnowledgeEntry {
     pub emotional_provenance: Option<EmotionalProvenance>,
     pub hdc_vector: Option<Vec<u8>>,         // 1,280 bytes serialized
     pub confirmation_count: u32,
-    pub distinct_contexts: Vec<String>,
+    pub distinct_contexts: Vec<String>,      // the newest 32 contexts
+    pub distinct_context_count: u32,         // every context, for promotion
     pub deprecated: bool,
     pub balance: f64,                        // demurrage freshness reserve
     pub frozen: bool,                        // cold storage flag
@@ -232,16 +233,16 @@ impl KnowledgeTier {
 stateDiagram-v2
     direction LR
 
-    Transient: Transient\n(0.1x decay)
-    Working: Working\n(0.5x decay)
-    Consolidated: Consolidated\n(1.0x decay)
-    Persistent: Persistent\n(5.0x decay)
+    Transient: Transient<br/>(0.1x decay)
+    Working: Working<br/>(0.5x decay)
+    Consolidated: Consolidated<br/>(1.0x decay)
+    Persistent: Persistent<br/>(5.0x decay)
 
     [*] --> Transient: Ingested / restored
 
-    Transient --> Working: 2+ confirmations\nconfidence >= 0.5
-    Working --> Consolidated: 3+ distinct contexts\nconfidence >= 0.6
-    Consolidated --> Persistent: 30+ days stable\nconfidence >= 0.8
+    Transient --> Working: 2+ confirmations<br/>confidence >= 0.5
+    Working --> Consolidated: 3+ distinct contexts<br/>confidence >= 0.6
+    Consolidated --> Persistent: 30+ days stable<br/>confidence >= 0.8
 
     Persistent --> Consolidated: Entry deprecated
     Consolidated --> Working: Confidence < 0.3
@@ -384,7 +385,6 @@ Balance decreases over time through demurrage tax:
 
 ```rust
 pub const DEMURRAGE_RATE_PER_HOUR: f64 = 0.005;
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 
 impl KnowledgeEntry {
     pub fn apply_demurrage(&mut self, elapsed_hours: f64) {
@@ -1276,14 +1276,16 @@ GC removes entries whose confidence falls below `DEFAULT_GC_MIN_CONFIDENCE`
 Worldview clustering prevents GC from removing the last representative of a
 conceptual cluster.
 
-The GC schedule interacts with cold storage: entries whose balance falls below
-`BALANCE_GC_FLOOR` (0.05) are frozen rather than deleted. Frozen entries retain
+The GC schedule interacts with cold storage: the dream's GC (`gc_with_freeze`)
+freezes an entry the first time its effective confidence falls below the
+threshold, rather than deleting it, and removes an entry that is already frozen
+and still below it. No balance floor freezes an entry (the unused
+`BALANCE_GC_FLOOR` constant was deleted, find-29396b). Frozen entries retain
 their content address and lineage but are excluded from hot query results.
 Thawing restores a starter balance (`THAW_STARTER_BALANCE` = 0.3) so the entry
 can compete again.
 
 ```rust
-pub const BALANCE_GC_FLOOR: f64 = 0.05;
 pub const THAW_STARTER_BALANCE: f64 = 0.3;
 ```
 

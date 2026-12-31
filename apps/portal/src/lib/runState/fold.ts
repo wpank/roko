@@ -1,10 +1,13 @@
 /**
  * applyEvent: one dashboard event folded into the run state by the reducer its type names. This is the portal's
  * copy of the server's fold (`DashboardSnapshot::apply_with_ts` in crates/roko-core/src/dashboard_snapshot.rs), so a
- * fix to one usually needs the other. The table is total over the event types contracts.ts declares: each has its
- * reducer, or is named as one the run state does not fold (`snapshot_rebased` has bootstrap.ts reload the snapshot,
- * and lib/writing.ts follows `event_log_entry`). roko sends more types than contracts.ts declares
- * (`plan_check_started` is one); they, and any type the table does not hold, leave the state as it is.
+ * fix to one usually needs the other. src/test/wire.test.ts folds roko's golden records with this code and fails
+ * when the live fold reads otherwise than a reload of the server's snapshot of the same moment (after every event of
+ * its stops record, and at the end of its passing run), or classes a task outcome otherwise than the server. The
+ * table is total over the event types contracts.ts declares: each has its reducer, or is named as one the run state
+ * does not fold (`snapshot_rebased` has bootstrap.ts reload the snapshot, and lib/writing.ts follows
+ * `event_log_entry`). roko sends more types than contracts.ts declares (`plan_check_started` is one); they, and any
+ * type the table does not hold, leave the state as it is.
  */
 
 import type { WireDashboardEvent } from '@/api/contracts';

@@ -73,9 +73,7 @@ pub mod telemetry_projection_aggregator;
 #[cfg(feature = "cognitive-clock")]
 pub mod theta_consumer;
 
-pub use builtin_lenses_derived::{
-    AnomalyLens, CFactorLens, CollectiveIntelligenceLens, TrendLens, UsageLens,
-};
+pub use builtin_lenses_derived::{AnomalyLens, CollectiveIntelligenceLens, TrendLens, UsageLens};
 pub use builtin_lenses_health::{
     BudgetLens, DriftLens, ErrorLens, TriggerLens, create_builtin_health_lens,
 };
@@ -101,8 +99,7 @@ pub use lens_executor::{
 };
 pub use lifecycle::{
     Agent, AgentLifecycleState, AgentProvisioningState, AgentState, DegradationStage,
-    HealthProbeConfig, HookSpec, LifecycleHooks, LifecycleTransition, LifecycleTransitionReason,
-    MachineLifecycleState, MeshRegistered, NeuroInitialized, ProbeHandler, ProbeSpec, Ready,
+    LifecycleTransition, LifecycleTransitionReason, MeshRegistered, NeuroInitialized, Ready,
     ResourcesAllocated, RestartBackoff, RoutingConfigured, ToolsLoaded, Unvalidated, Validated,
 };
 pub use projection::{RunSummary, RuntimeProjection};

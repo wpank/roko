@@ -68,12 +68,11 @@ impl App {
         // ---------------------------------------------------------------
         let (sys_tx, sys_rx) = watch::channel(SysSnapshot::default());
         let sys_log_dispatch = log_dispatch.clone();
-        let process_supervisor = self.process_supervisor.clone();
         std::thread::Builder::new()
             .name("tui-sys-metrics".into())
             .spawn(move || {
                 let _log_guard = tracing::dispatcher::set_default(&sys_log_dispatch);
-                collect_sys_metrics_bg(sys_tx, process_supervisor);
+                collect_sys_metrics_bg(sys_tx);
             })
             .inspect_err(|err| {
                 tracing::warn!(

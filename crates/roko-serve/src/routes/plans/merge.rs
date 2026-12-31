@@ -1,99 +1,9 @@
-//! Task reviews and diffs: list and record human reviews, and show and merge a
-//! task's changes.
+//! Task reviews and diffs: record human reviews, and show and merge a task's
+//! changes.
 
 use super::*;
 
 // ── Review workflow ──────────────────────────────────────────────────
-
-/// `GET /api/plans/:id/reviews` — list tasks pending review.
-///
-/// Scans plan tasks that are completed (by an agent) and checks for
-/// corresponding agent branches.  Returns gate results from the snapshot
-/// and diff summaries from git.
-pub(super) async fn list_reviews(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let plan = resolve_plan(&state, &id).await?;
-
-    // Pull gate results for this plan from the snapshot.
-    let snapshot = state.state_hub.current_snapshot();
-    let plan_gates: Vec<_> = snapshot.gates.iter().filter(|g| g.plan_id == id).collect();
-
-    let mut reviews = Vec::new();
-
-    for task in &plan.tasks {
-        // A Graph attempt held for approval (gap-0d64d5).
-        if let Some(hold) = graph_review_hold(&state.workdir, &id, &task.id).await {
-            let files = parse_diff_output(
-                hold["numstat"].as_str().unwrap_or_default(),
-                hold["patch"].as_str().unwrap_or_default(),
-            );
-            reviews.push(json!({
-                "task_id": task.id,
-                "description": task.description,
-                "status": "awaiting_approval",
-                "attempt_key": hold["attempt_key"],
-                "branch": hold["branch"],
-                "diff_summary": format!(
-                    "{} files changed, {} insertions(+), {} deletions(-)",
-                    files.len(),
-                    files.iter().map(|f| f.additions).sum::<u32>(),
-                    files.iter().map(|f| f.deletions).sum::<u32>()
-                ),
-                "gate_results": Vec::<Value>::new(),
-                "files_changed": files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
-            }));
-            continue;
-        }
-
-        // Detect agent branches: convention is `agent/<name>/<task_id>`.
-        let branch = find_agent_branch(&state.workdir, &task.id).await;
-
-        // Gather gate results for this task.
-        let task_gates: Vec<Value> = plan_gates
-            .iter()
-            .filter(|g| g.task_id == task.id)
-            .map(|g| {
-                json!({
-                    "gate": g.gate,
-                    "passed": g.passed,
-                })
-            })
-            .collect();
-
-        // Compute diff summary if branch exists.
-        let (diff_summary, files_changed) = if let Some(ref branch_name) = branch {
-            diff_summary(&state.workdir, branch_name).await
-        } else {
-            (String::new(), Vec::new())
-        };
-
-        // Determine review status.
-        let status = if branch.is_some() && !files_changed.is_empty() {
-            "pending_review"
-        } else if task.completed {
-            "completed"
-        } else {
-            "pending"
-        };
-
-        reviews.push(json!({
-            "task_id": task.id,
-            "description": task.description,
-            "status": status,
-            "branch": branch,
-            "diff_summary": diff_summary,
-            "gate_results": task_gates,
-            "files_changed": files_changed,
-        }));
-    }
-
-    Ok(Json(json!({
-        "plan_id": id,
-        "reviews": reviews,
-    })))
-}
 
 #[derive(Deserialize, Validate)]
 pub(super) struct ReviewDecision {
@@ -348,44 +258,6 @@ pub(super) async fn find_agent_branch(workdir: &std::path::Path, task_id: &str) 
         .lines()
         .map(|l| l.trim_start_matches(['*', ' '].as_ref()).trim().to_string())
         .find(|l| !l.is_empty())
-}
-
-/// Compute a short diff summary ("+N -M across K files") for a branch.
-pub(super) async fn diff_summary(workdir: &std::path::Path, branch: &str) -> (String, Vec<String>) {
-    let output = tokio::process::Command::new("git")
-        .args(["diff", "--stat", &format!("main...{branch}")])
-        .current_dir(workdir)
-        .output()
-        .await;
-
-    let output = match output {
-        Ok(o) => o,
-        Err(_) => return (String::new(), Vec::new()),
-    };
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let lines: Vec<&str> = stdout.lines().collect();
-
-    // Last line is summary: " N files changed, M insertions(+), K deletions(-)"
-    let summary = lines
-        .last()
-        .map(|l| l.trim().to_string())
-        .unwrap_or_default();
-
-    // Each preceding line is " path/to/file | N ++--"
-    let files: Vec<String> = lines
-        .iter()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.contains('|') {
-                Some(trimmed.split('|').next().unwrap_or("").trim().to_string())
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    (summary, files)
 }
 
 pub(super) struct DiffFile {

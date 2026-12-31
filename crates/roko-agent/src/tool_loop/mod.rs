@@ -31,7 +31,6 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::dispatcher::{ToolDispatcher, validate_tool_call_ingress};
-use crate::introspection::{Intervention, MetacognitiveMonitor, Turn};
 use crate::lifecycle::{BudgetStatus, BudgetTracker, CognitiveTier, TurnCostRecord};
 use crate::provider::ProviderError;
 use crate::retry::{ErrorClass, RetryPolicy};
@@ -757,12 +756,6 @@ pub struct ToolLoopOutput {
     pub checkpoint: Option<Checkpoint>,
     /// Per-turn trace metadata captured during the loop.
     pub turn_traces: Vec<ToolLoopTurnTrace>,
-    /// MCP errors accumulated during the session (non-blocking, informational).
-    ///
-    /// Populated when an [`McpErrorAccumulator`](crate::mcp::McpErrorAccumulator)
-    /// is attached to the MCP handler resolver. Empty if no MCP errors occurred
-    /// or no accumulator was configured.
-    pub mcp_errors: Vec<crate::mcp::McpErrorRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1369,7 +1362,6 @@ pub struct ToolLoop {
     checkpoint_path: Option<PathBuf>,
     model_profile: Option<ModelProfile>,
     retry_policy: RetryPolicy,
-    monitor: Option<MetacognitiveMonitor>,
     /// Optional budget checked before each LLM call (LIFE-03).
     budget: Option<Arc<dyn TurnBudget>>,
     /// Optional callback fired after each tool-dispatch iteration.
@@ -1377,9 +1369,6 @@ pub struct ToolLoop {
     /// Few-shot example messages inserted between system and user prompt.
     /// Dramatically improves tool-call reliability for small models.
     few_shot_messages: Vec<Value>,
-    /// Optional MCP error accumulator for IDE/ACP sessions.
-    /// When attached, MCP tool failures are recorded here non-blockingly.
-    mcp_error_accumulator: Option<crate::mcp::McpErrorAccumulator>,
     /// The CaMeL data-LLM boundary that untrusted tool output passes
     /// through before the model sees it ([`Self::with_data_llm`]).
     data_llm: Option<Arc<DataLlmBoundary>>,
@@ -1408,11 +1397,9 @@ impl ToolLoop {
             checkpoint_path: None,
             model_profile: None,
             retry_policy: RetryPolicy::default(),
-            monitor: None,
             budget: None,
             on_turn: None,
             few_shot_messages: Vec::new(),
-            mcp_error_accumulator: None,
             data_llm: None,
             hand_off_check: None,
             request_timeout_ms: None,
@@ -1467,13 +1454,6 @@ impl ToolLoop {
     #[must_use]
     pub fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
         self.retry_policy = retry_policy;
-        self
-    }
-
-    /// Attach a metacognitive monitor.
-    #[must_use]
-    pub fn with_monitor(mut self, monitor: MetacognitiveMonitor) -> Self {
-        self.monitor = Some(monitor);
         self
     }
 
@@ -1546,26 +1526,6 @@ impl ToolLoop {
     pub fn with_few_shot_messages(mut self, messages: Vec<Value>) -> Self {
         self.few_shot_messages = messages;
         self
-    }
-
-    /// Attach an MCP error accumulator for IDE/ACP sessions.
-    ///
-    /// When set, MCP tool call failures during the session are recorded
-    /// non-blockingly. Accumulated errors are surfaced in the
-    /// [`ToolLoopOutput::mcp_errors`] field when the loop completes.
-    #[must_use]
-    pub fn with_mcp_error_accumulator(
-        mut self,
-        accumulator: crate::mcp::McpErrorAccumulator,
-    ) -> Self {
-        self.mcp_error_accumulator = Some(accumulator);
-        self
-    }
-
-    /// Borrow the attached MCP error accumulator, if any.
-    #[must_use]
-    pub fn mcp_error_accumulator(&self) -> Option<&crate::mcp::McpErrorAccumulator> {
-        self.mcp_error_accumulator.as_ref()
     }
 
     /// Pass untrusted tool output through the CaMeL data-LLM `boundary`
@@ -1648,7 +1608,6 @@ impl ToolLoop {
                             )),
                             checkpoint: None,
                             turn_traces: Vec::new(),
-                            mcp_errors: Vec::new(),
                         };
                     }
                     // NotFound: no checkpoint yet, continue with fresh run
@@ -1661,7 +1620,7 @@ impl ToolLoop {
         } else {
             result_msg::initial_messages_with_few_shot(system, user, &self.few_shot_messages)
         };
-        self.run_inner_with_mcp_errors(
+        self.run_inner(
             messages,
             0,
             Vec::new(),
@@ -1688,7 +1647,7 @@ impl ToolLoop {
         } else {
             result_msg::initial_messages_with_few_shot(system, user, &self.few_shot_messages)
         };
-        self.run_inner_with_mcp_errors(
+        self.run_inner(
             messages,
             0,
             Vec::new(),
@@ -1714,7 +1673,7 @@ impl ToolLoop {
         ctx: &ToolContext,
         event_tx: mpsc::Sender<StreamEvent>,
     ) -> ToolLoopOutput {
-        self.run_inner_with_mcp_errors(
+        self.run_inner(
             messages,
             0,
             Vec::new(),
@@ -1734,7 +1693,7 @@ impl ToolLoop {
         tools: &[ToolDef],
         ctx: &ToolContext,
     ) -> ToolLoopOutput {
-        self.run_inner_with_mcp_errors(
+        self.run_inner(
             messages,
             0,
             Vec::new(),
@@ -1754,7 +1713,7 @@ impl ToolLoop {
         tools: &[ToolDef],
         ctx: &ToolContext,
     ) -> ToolLoopOutput {
-        self.run_inner_with_mcp_errors(
+        self.run_inner(
             cp.messages,
             cp.iterations,
             cp.tool_calls,
@@ -1765,41 +1724,6 @@ impl ToolLoop {
             cp.session,
         )
         .await
-    }
-
-    /// Wrapper around `run_inner` that drains the MCP error accumulator
-    /// into the output's `mcp_errors` field after the loop completes.
-    #[allow(clippy::too_many_arguments)]
-    async fn run_inner_with_mcp_errors(
-        &self,
-        messages: Vec<serde_json::Value>,
-        iterations: usize,
-        all_calls: Vec<ToolCall>,
-        total_usage: Usage,
-        tools: &[ToolDef],
-        ctx: &ToolContext,
-        event_tx: Option<mpsc::Sender<StreamEvent>>, // retained for API compat
-        session: SessionState,
-    ) -> ToolLoopOutput {
-        let mut output = self
-            .run_inner(
-                messages,
-                iterations,
-                all_calls,
-                total_usage,
-                tools,
-                ctx,
-                event_tx,
-                session,
-            )
-            .await;
-
-        // Drain accumulated MCP errors into the output for the caller to inspect.
-        if let Some(ref accumulator) = self.mcp_error_accumulator {
-            output.mcp_errors = accumulator.drain();
-        }
-
-        output
     }
 
     /// Core loop shared by [`run`](Self::run) and [`resume`](Self::resume).
@@ -1816,7 +1740,6 @@ impl ToolLoop {
     ) -> ToolLoopOutput {
         let rendered_tools = self.translator.render_tools(tools);
         let mut session = initial_session;
-        let mut turn_history: Vec<Turn> = Vec::new();
         let mut turn_traces: Vec<ToolLoopTurnTrace> = Vec::new();
         // Replies in a row that reached the output limit with nothing in
         // them ([`LENGTH_CUT_RETRIES`]).
@@ -1840,7 +1763,6 @@ impl ToolLoop {
                     stop_reason: StopReason::MaxIterations,
                     checkpoint: Some(cp),
                     turn_traces,
-                    mcp_errors: Vec::new(),
                 };
             }
 
@@ -1856,7 +1778,6 @@ impl ToolLoop {
                     stop_reason: StopReason::Cancelled,
                     checkpoint: Some(cp),
                     turn_traces,
-                    mcp_errors: Vec::new(),
                 };
             }
 
@@ -1877,7 +1798,6 @@ impl ToolLoop {
                     stop_reason: StopReason::BudgetExhausted(reason),
                     checkpoint: Some(cp),
                     turn_traces,
-                    mcp_errors: Vec::new(),
                 };
             }
 
@@ -1947,7 +1867,6 @@ impl ToolLoop {
                             stop_reason: StopReason::BackendError(e.to_string()),
                             checkpoint: Some(cp),
                             turn_traces,
-                            mcp_errors: Vec::new(),
                         };
                     }
                 }
@@ -1981,7 +1900,6 @@ impl ToolLoop {
                             stop_reason: StopReason::BackendError(e.to_string()),
                             checkpoint: Some(cp),
                             turn_traces,
-                            mcp_errors: Vec::new(),
                         };
                     }
                 }
@@ -2061,7 +1979,6 @@ impl ToolLoop {
                         )),
                         checkpoint: Some(cp),
                         turn_traces,
-                        mcp_errors: Vec::new(),
                     };
                 }
                 malformed_in_a_row += 1;
@@ -2111,7 +2028,6 @@ impl ToolLoop {
                         ),
                         checkpoint: Some(cp),
                         turn_traces,
-                        mcp_errors: Vec::new(),
                     };
                 }
             };
@@ -2138,7 +2054,6 @@ impl ToolLoop {
                     ),
                     checkpoint: None,
                     turn_traces,
-                    mcp_errors: Vec::new(),
                 };
             }
 
@@ -2301,7 +2216,6 @@ impl ToolLoop {
                     stop_reason,
                     checkpoint: None,
                     turn_traces,
-                    mcp_errors: Vec::new(),
                 };
             }
 
@@ -2383,41 +2297,6 @@ impl ToolLoop {
                     reasoning: turn_reasoning,
                     usage: turn_usage,
                 });
-            }
-
-            // Metacognitive intervention point: analyze the turn before the
-            // conversation advances.
-            if let Some(monitor) = self.monitor.as_ref() {
-                let turn = Turn::from_response(iterations, &response, current_calls);
-                turn_history.push(turn);
-                if let Some(intervention) = monitor.check(&turn_history) {
-                    match intervention {
-                        Intervention::InjectReflection(message) => {
-                            messages.push(serde_json::json!({
-                                "role": "system",
-                                "content": message,
-                            }));
-                        }
-                        Intervention::EscalateModel
-                        | Intervention::HumanHandoff
-                        | Intervention::Abort => {
-                            let cp = Checkpoint::new(iterations, all_calls.clone(), messages)
-                                .with_session(session.clone());
-                            return ToolLoopOutput {
-                                final_text: String::new(),
-                                iterations,
-                                tool_calls: all_calls,
-                                total_usage,
-                                stop_reason: StopReason::BackendError(format!(
-                                    "metacognitive intervention: {intervention:?}"
-                                )),
-                                checkpoint: Some(cp),
-                                turn_traces,
-                                mcp_errors: Vec::new(),
-                            };
-                        }
-                    }
-                }
             }
 
             // §36.55 — context-growth guard.
@@ -2805,7 +2684,6 @@ impl std::fmt::Debug for ToolLoop {
                     .map(|model| (&model.provider, &model.slug, model.context_window)),
             )
             .field("retry_policy", &self.retry_policy)
-            .field("monitor", &self.monitor.is_some())
             .field("data_llm", &self.data_llm.is_some())
             .finish()
     }

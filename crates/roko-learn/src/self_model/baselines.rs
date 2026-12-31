@@ -329,13 +329,9 @@ impl RouterPolicy {
 
     /// The router's pick for the current context, as an arm.
     fn route(&self) -> Option<String> {
-        let pick = self.router.route_with_health_scored(
-            &self.context,
-            &self.health,
-            &self.providers,
-            None,
-            None,
-        );
+        let pick =
+            self.router
+                .route_with_health_scored(&self.context, &self.health, &self.providers);
         self.arms.get(&pick.primary.slug).cloned()
     }
 
@@ -546,7 +542,7 @@ mod tests {
             };
             let picked = policy.start(&task).expect("a pick");
             let context = RouterPolicy::context(&task, 1, None);
-            let direct = twin.route_with_health_scored(&context, &health, &providers, None, None);
+            let direct = twin.route_with_health_scored(&context, &health, &providers);
             let expected = models
                 .iter()
                 .find(|(slug, _, _)| *slug == direct.primary.slug)

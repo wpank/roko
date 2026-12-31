@@ -6,19 +6,38 @@
 //! [`WorkspaceStatus`] is the one model of that report: [`lines`] renders it
 //! for a person, and [`StatusReport`] serializes the same values for
 //! `roko status --json`, so the two views can't disagree.
+//!
+//! It reads every run on record, so its cost grows with the workspace's
+//! history (PERF-06). Each run's checkpoint manifest is read once; the
+//! merge commands of every delivered run come from three git calls over the
+//! checkout's branches, whatever the number of runs ([`MergeCommands`]), and
+//! the listed runs' estimated rates from one read of the costs log. A run's
+//! checkpoint inspection (its passed tasks and SPENT, which read its
+//! activity log) is done only for the runs a view lists: all of them for
+//! `--json` and `roko show` ([`collect`]), the newest [`SHOWN_RUNS`] for the
+//! text ([`collect_shown`]), which counts the rest. Next comes from every
+//! run on record either way.
+//!
+//! [`RunState`] is also the run-state vocabulary of `roko plan status --json`
+//! and `roko diagnose --json`, and the three give a run's tasks and spend
+//! under the same keys (`tasks`, `spent_usd`; CLI-01).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::graph_checkpoint::GraphCheckpointStatus;
+use crate::graph_checkpoint::{CheckpointView, GraphCheckpointPaths, GraphCheckpointStatus};
+use crate::graph_execution::batch::MergeCommands;
 use crate::term_style::{self, Glyph, Role, Style};
 
 /// The most recent runs `roko status` lists.
 pub const SHOWN_RUNS: usize = 5;
 
-/// How a run stands, in the design system's words.
+/// How a run stands, in the design system's words: the one run-state
+/// vocabulary of `roko status --json`, `roko plan status --json` and `roko
+/// diagnose --json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
@@ -36,8 +55,10 @@ pub enum RunState {
     Interrupted,
 }
 
-impl RunState {
-    fn from_checkpoint(status: GraphCheckpointStatus) -> Self {
+impl From<GraphCheckpointStatus> for RunState {
+    /// A run's state from its checkpoint's status as it stands now
+    /// ([`crate::graph_checkpoint::CheckpointView::status_now`]).
+    fn from(status: GraphCheckpointStatus) -> Self {
         match status {
             GraphCheckpointStatus::Running => Self::Running,
             GraphCheckpointStatus::Succeeded => Self::Passed,
@@ -47,6 +68,19 @@ impl RunState {
             GraphCheckpointStatus::Interrupted => Self::Interrupted,
         }
     }
+}
+
+/// A checkpoint status serialized as the [`RunState`] it reads as, for the
+/// JSON of a view that keeps the checkpoint's own status.
+///
+/// # Errors
+///
+/// The serializer's.
+pub fn serialize_run_state<S: serde::Serializer>(
+    status: &GraphCheckpointStatus,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    RunState::from(*status).serialize(serializer)
 }
 
 /// One run, as its plan's checkpoint recorded it.
@@ -60,14 +94,23 @@ pub struct RunEntry {
     pub state: RunState,
     /// When it last changed, as Unix milliseconds.
     pub at_ms: i64,
-    /// Tasks that passed, and all of them (`{"passed": .., "total": ..}` in
-    /// JSON).
+    /// Its TASKS by the one rule
+    /// ([`crate::graph_checkpoint::CheckpointInspection::tasks_reading`]):
+    /// its plan's tasks that passed, and all of them (`{"passed": ..,
+    /// "total": ..}` in JSON), as `roko plan status` and `roko diagnose` read
+    /// them.
     #[serde(serialize_with = "serialize_tasks")]
     pub tasks: (usize, usize),
     /// What it spent: SPENT by the one rule
     /// ([`crate::graph_checkpoint::CheckpointInspection::spent_usd`]), so a
     /// running run reads as `roko plan status` reads it.
     pub spent_usd: f64,
+    /// The models whose rates estimated some of its calls, on models roko
+    /// has no price for (`roko_learn::costs_log::run_priced_as`): its spend
+    /// includes estimates when this names any, which the text marks
+    /// (gap-fc9855).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub priced_as: Vec<String>,
     /// The plan's directory, as a person types it: what `roko run` takes.
     pub dir: String,
     /// The command that takes its delivered work into the checkout, while
@@ -80,8 +123,13 @@ pub struct RunEntry {
 pub struct WorkspaceStatus {
     /// The project's name: its directory's.
     pub project: String,
-    /// The runs, newest first.
+    /// The runs it lists, newest first: every run on record from
+    /// [`collect`], the newest [`SHOWN_RUNS`] from [`collect_shown`].
     pub runs: Vec<RunEntry>,
+    /// The runs on record that `runs` leaves out, which the text counts.
+    /// Never in `--json`, which lists every run.
+    #[serde(skip)]
+    pub earlier_runs: usize,
     /// Plans under `plans/`.
     pub plans: usize,
     /// Spent today and this month (UTC days).
@@ -90,9 +138,18 @@ pub struct WorkspaceStatus {
     pub month_usd: f64,
     /// Calls with no known price, which the spend leaves out (gap-2bec05).
     pub unpriced_calls: usize,
+    /// The command the Next line shows: the newest run on record that wants
+    /// something, by [`next_step`]'s rule, whether `runs` lists it or not.
+    pub next: Option<String>,
 }
 
-fn serialize_tasks<S: serde::Serializer>(
+/// A run's tasks that passed, and all of them, as every view's JSON gives
+/// them: `{"passed": .., "total": ..}`.
+///
+/// # Errors
+///
+/// The serializer's.
+pub fn serialize_tasks<S: serde::Serializer>(
     tasks: &(usize, usize),
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -104,15 +161,13 @@ fn serialize_tasks<S: serde::Serializer>(
 }
 
 /// What `roko status --json` prints: the [`WorkspaceStatus`] that [`lines`]
-/// renders, field for field, with the command its Next line shows, and the
-/// caller's internals under `details` when they were asked for.
+/// renders, field for field, its Next command included, and the caller's
+/// internals under `details` when they were asked for.
 #[derive(Debug, Serialize)]
 pub struct StatusReport<'a, D> {
     /// The report the text view renders.
     #[serde(flatten)]
     pub status: &'a WorkspaceStatus,
-    /// [`next_step`]: the command the Next line shows, if any.
-    pub next: Option<String>,
     /// roko's internals (`roko status --details`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<&'a D>,
@@ -121,48 +176,101 @@ pub struct StatusReport<'a, D> {
 impl<'a, D> StatusReport<'a, D> {
     /// The report for `status`, with `details` when they were asked for.
     #[must_use]
-    pub fn new(status: &'a WorkspaceStatus, details: Option<&'a D>) -> Self {
-        Self {
-            status,
-            next: next_step(status),
-            details,
+    pub const fn new(status: &'a WorkspaceStatus, details: Option<&'a D>) -> Self {
+        Self { status, details }
+    }
+}
+
+/// One run on record, from its plan's checkpoint manifest, read once: what
+/// counting and ordering the runs and choosing the Next command need. What
+/// only a listed row shows is read by [`RunRecord::entry`].
+struct RunRecord {
+    plan_id: String,
+    run_id: String,
+    name: String,
+    dir: String,
+    state: RunState,
+    at_ms: i64,
+    /// Its plan's tasks, by id.
+    tasks: Vec<String>,
+    /// The batch branch it delivered its work into, when it did.
+    branch: Option<String>,
+    /// The command that takes that work into the checkout, while the
+    /// checkout doesn't have it.
+    merge_command: Option<String>,
+}
+
+impl RunRecord {
+    /// The row of a run a view lists: its TASKS and SPENT, from its
+    /// checkpoint's inspection, which reads its activity log, and the rates
+    /// that estimated its calls, from `priced_as`.
+    fn entry(
+        self,
+        workdir: &Path,
+        priced_as: &std::collections::HashMap<String, Vec<String>>,
+    ) -> RunEntry {
+        let inspection =
+            crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &self.plan_id)
+                .ok()
+                .flatten();
+        RunEntry {
+            tasks: inspection
+                .as_ref()
+                .map_or((0, self.tasks.len()), |inspection| {
+                    inspection.tasks_reading(self.tasks.iter().map(String::as_str))
+                }),
+            spent_usd: inspection
+                .as_ref()
+                .and_then(crate::graph_checkpoint::CheckpointInspection::spent_usd)
+                .unwrap_or(0.0),
+            priced_as: priced_as.get(&self.run_id).cloned().unwrap_or_default(),
+            plan_id: self.plan_id,
+            name: self.name,
+            state: self.state,
+            at_ms: self.at_ms,
+            dir: self.dir,
+            merge_command: self.merge_command,
         }
     }
 }
 
-/// Read the workspace's runs from their plans' checkpoints, and its spend
-/// from `.roko/learn/costs.jsonl`.
-pub async fn collect(workdir: &Path) -> WorkspaceStatus {
-    let plan_dirs = crate::plan::plan_dirs_by_id(workdir);
-    let mut runs = Vec::new();
-    let graph = roko_fs::RokoLayout::for_project(workdir).graph_root();
-    let entries = std::fs::read_dir(&graph)
+/// Every run on record, newest first: each plan's checkpoint under
+/// `.roko/state/graph/` whose status reads and whose plan's `tasks.toml`
+/// parses (a plan under `plans/`, or a one-task run's), each manifest read
+/// once (PERF-06).
+fn run_records(
+    workdir: &Path,
+    plan_dirs: &BTreeMap<String, crate::orchestrator::plan_discovery::PlanDir>,
+) -> Vec<RunRecord> {
+    let layout = roko_fs::RokoLayout::for_project(workdir);
+    let entries = std::fs::read_dir(layout.graph_root())
         .map(|entries| entries.flatten().collect::<Vec<_>>())
         .unwrap_or_default();
+    let mut records = Vec::new();
     for entry in entries {
-        let manifest =
-            crate::graph_checkpoint::GraphCheckpointPaths::in_dir(&entry.path()).manifest;
-        let Ok(bytes) = std::fs::read(manifest) else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            continue;
-        };
-        let plan_id = manifest["plan_id"].as_str().map_or_else(
-            || entry.file_name().to_string_lossy().into_owned(),
-            str::to_string,
-        );
-        let Some(status) =
-            crate::graph_checkpoint::canonical_checkpoint_status_now(workdir, &plan_id)
+        let Some(view) =
+            CheckpointView::load_file(&GraphCheckpointPaths::in_dir(&entry.path()).manifest)
         else {
             continue;
         };
-        let run_id = manifest["run_id"].as_str().unwrap_or_default();
+        let plan_id = view.plan_id().map_or_else(
+            || entry.file_name().to_string_lossy().into_owned(),
+            str::to_string,
+        );
+        // A manifest outside its plan's own directory is not the plan's
+        // checkpoint, which `roko plan status` and `roko diagnose` read: the
+        // plan's own directory lists its run.
+        if entry.file_name().to_str()
+            != Some(roko_core::layout::graph_plan_component(&plan_id).as_str())
+        {
+            continue;
+        }
+        let Some(status) = view.status_now(workdir) else {
+            continue;
+        };
+        let run_id = view.run_id().unwrap_or_default().to_string();
         // The plan's tasks: a plan under plans/, or a one-task run's plan.
-        let one_task = roko_fs::RokoLayout::for_project(&workdir)
-            .runs_dir()
-            .join(run_id)
-            .join("tasks.toml");
+        let one_task = layout.runs_dir().join(&run_id).join("tasks.toml");
         let (tasks_path, one_task_run) = match plan_dirs.get(&plan_id) {
             Some(plan_dir) => (plan_dir.dir.join("tasks.toml"), false),
             None if !run_id.is_empty() && one_task.is_file() => (one_task, true),
@@ -170,19 +278,6 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         };
         let Ok(tasks) = crate::task_parser::TasksFile::parse(&tasks_path) else {
             continue;
-        };
-        let total = tasks.tasks.len();
-        let state = RunState::from_checkpoint(status);
-        let inspection = crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &plan_id)
-            .ok()
-            .flatten();
-        let passed = if state == RunState::Passed {
-            total
-        } else {
-            inspection.as_ref().map_or(
-                0,
-                crate::graph_checkpoint::CheckpointInspection::passed_tasks,
-            )
         };
         let name = if one_task_run {
             format!(
@@ -192,32 +287,71 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         } else {
             plan_id.clone()
         };
-        let dir = shown(workdir, tasks_path.parent().unwrap_or(workdir));
-        let merge_command =
-            match crate::graph_checkpoint::recorded_batch_delivery(workdir, &plan_id) {
-                Some(delivery) => {
-                    crate::graph_execution::batch::merge_command(workdir, &delivery.branch).await
-                }
-                None => None,
-            };
-        runs.push(RunEntry {
-            plan_id,
+        records.push(RunRecord {
+            dir: shown(workdir, tasks_path.parent().unwrap_or(workdir)),
             name,
-            state,
-            at_ms: manifest["updated_at_ms"].as_i64().unwrap_or(0),
-            tasks: (passed.min(total), total),
-            spent_usd: inspection
-                .as_ref()
-                .and_then(crate::graph_checkpoint::CheckpointInspection::spent_usd)
-                .unwrap_or(0.0),
-            dir,
-            merge_command,
+            state: RunState::from(status),
+            at_ms: view.updated_at_ms().unwrap_or(0),
+            tasks: tasks.tasks.into_iter().map(|task| task.id).collect(),
+            branch: view.batch_delivery().map(|delivery| delivery.branch),
+            merge_command: None,
+            plan_id,
+            run_id,
         });
     }
-    runs.sort_by(|left, right| right.at_ms.cmp(&left.at_ms));
-    let costs = roko_learn::costs_log::CostsLog::at(
-        &roko_fs::RokoLayout::for_project(&workdir).costs_path(),
-    );
+    records.sort_by(|left, right| right.at_ms.cmp(&left.at_ms));
+    records
+}
+
+/// What `roko status --json` reports and `roko show` lists: every run on
+/// record, each read in full, and the workspace's spend from
+/// `.roko/learn/costs.jsonl`.
+pub async fn collect(workdir: &Path) -> WorkspaceStatus {
+    collect_listing(workdir, usize::MAX).await
+}
+
+/// What `roko status` prints: [`collect`]'s report, with the newest
+/// [`SHOWN_RUNS`] runs read in full and the rest counted, so it reads the
+/// same lines from much less (PERF-06).
+pub async fn collect_shown(workdir: &Path) -> WorkspaceStatus {
+    collect_listing(workdir, SHOWN_RUNS).await
+}
+
+/// The report with the newest `listed` runs read in full.
+async fn collect_listing(workdir: &Path, listed: usize) -> WorkspaceStatus {
+    let layout = roko_fs::RokoLayout::for_project(workdir);
+    let plan_dirs = crate::plan::plan_dirs_by_id(workdir);
+    let mut records = run_records(workdir, &plan_dirs);
+    if records.iter().any(|record| record.branch.is_some()) {
+        let merges = MergeCommands::read(workdir).await;
+        for record in &mut records {
+            record.merge_command = record
+                .branch
+                .as_deref()
+                .and_then(|branch| merges.of(branch));
+        }
+    }
+    let next = records.iter().find_map(|record| {
+        run_next(
+            record.state,
+            &record.plan_id,
+            &record.dir,
+            record.merge_command.as_deref(),
+        )
+    });
+    let earlier_runs = records.len().saturating_sub(listed);
+    records.truncate(listed);
+    let run_ids: Vec<&str> = records
+        .iter()
+        .map(|record| record.run_id.as_str())
+        .filter(|run_id| !run_id.is_empty())
+        .collect();
+    let priced_as = roko_learn::costs_log::runs_priced_as(&layout.costs_path(), &run_ids);
+    let runs = records
+        .into_iter()
+        .map(|record| record.entry(workdir, &priced_as))
+        .collect();
+    let costs = roko_learn::costs_log::CostsLog::at(&layout.costs_path());
     let days = costs.daily_cost(31).await.unwrap_or_default();
     let unpriced_calls = costs.unpriced_calls().await.unwrap_or(0);
     let month = chrono::Utc::now().format("%Y-%m").to_string();
@@ -227,6 +361,7 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
             |name| name.to_string_lossy().into_owned(),
         ),
         runs,
+        earlier_runs,
         plans: plan_dirs.len(),
         today_usd: days.last().map_or(0.0, |(_, usd)| *usd),
         month_usd: days
@@ -235,6 +370,17 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
             .map(|(_, usd)| usd)
             .sum(),
         unpriced_calls,
+        next,
+    }
+}
+
+/// `run`'s spend as its row shows it, marked `*` when it holds estimates.
+fn spent(run: &RunEntry) -> String {
+    let money = term_style::money(run.spent_usd);
+    if run.priced_as.is_empty() {
+        money
+    } else {
+        format!("{money}*")
     }
 }
 
@@ -273,17 +419,49 @@ pub fn ago(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// The one thing to do next, from the newest run that wants something: a
-/// failed run's diagnosis, a stopped run's resume, or delivered work's merge.
+/// The one thing to do next, from the newest of `runs` that wants
+/// something: a failed run's diagnosis, a stopped run's resume, or delivered
+/// work's merge.
 #[must_use]
-pub fn next_step(status: &WorkspaceStatus) -> Option<String> {
-    status.runs.iter().find_map(|run| match run.state {
-        RunState::Failed => Some(format!("roko diagnose {}", run.plan_id)),
-        RunState::Interrupted | RunState::Stopped => {
-            Some(format!("roko run {} --resume-plan", run.dir))
-        }
-        RunState::Passed | RunState::NotChecked => run.merge_command.clone(),
+pub fn next_step(runs: &[RunEntry]) -> Option<String> {
+    runs.iter().find_map(|run| {
+        run_next(
+            run.state,
+            &run.plan_id,
+            &run.dir,
+            run.merge_command.as_deref(),
+        )
+    })
+}
+
+/// What one run wants done next, if anything: [`next_step`]'s rule.
+fn run_next(
+    state: RunState,
+    plan_id: &str,
+    dir: &str,
+    merge_command: Option<&str>,
+) -> Option<String> {
+    match state {
+        RunState::Failed => Some(format!("roko diagnose {plan_id}")),
+        RunState::Interrupted | RunState::Stopped => Some(format!("roko run {dir} --resume-plan")),
+        RunState::Passed | RunState::NotChecked => merge_command.map(str::to_string),
         RunState::Running => None,
+    }
+}
+
+/// The note a spend that holds estimates gets (gap-fc9855): calls on a
+/// model roko has no price for, counted at the rates of `priced_as` (the
+/// fallback rate, SL-02). `None` when it holds none. `roko status`,
+/// `roko plan status` and `roko diagnose` say it beside SPENT, whose number
+/// it leaves as it is.
+#[must_use]
+pub fn estimate_note(priced_as: &[String]) -> Option<String> {
+    (!priced_as.is_empty()).then(|| {
+        format!(
+            "The spend includes estimates: calls on a model with no price, counted at the \
+             rates of {}.",
+            priced_as.join(" and ")
+        )
     })
 }
 
@@ -404,21 +582,29 @@ pub fn lines(status: &WorkspaceStatus, style: Style, now_ms: i64) -> Vec<String>
             term_style::pad(&term_style::truncate(&run.name, name_w), name_w),
             term_style::pad(when, when_w),
             term_style::pad(tasks, 9),
-            term_style::pad_left(&term_style::money(run.spent_usd), 6),
+            term_style::pad_left(&spent(run), 6),
         );
         out.push(line.trim_end().to_string());
     }
-    if status.runs.len() > SHOWN_RUNS {
+    // The runs whose spend holds estimates, marked `*` (gap-fc9855).
+    let mut estimated: Vec<String> = Vec::new();
+    for model in shown_runs.iter().flat_map(|run| &run.priced_as) {
+        if !estimated.contains(model) {
+            estimated.push(model.clone());
+        }
+    }
+    if let Some(note) = estimate_note(&estimated) {
+        out.push(format!("  {}", style.paint(Role::Dim, format!("* {note}"))));
+    }
+    let earlier = status.runs.len().saturating_sub(SHOWN_RUNS) + status.earlier_runs;
+    if earlier > 0 {
         out.push(format!(
             "  {}",
-            style.paint(
-                Role::Dim,
-                format!("and {} earlier", status.runs.len() - SHOWN_RUNS)
-            )
+            style.paint(Role::Dim, format!("and {earlier} earlier"))
         ));
     }
-    if let Some(next) = next_step(status) {
-        out.extend(term_style::next_lines(style, &next));
+    if let Some(next) = &status.next {
+        out.extend(term_style::next_lines(style, next));
     }
     out
 }
@@ -443,9 +629,68 @@ mod tests {
             at_ms: NOW - minutes_ago * 60_000,
             tasks,
             spent_usd: usd,
+            priced_as: Vec::new(),
             dir: format!("plans/{name}"),
             merge_command: None,
         }
+    }
+
+    /// A report that lists `runs`, every run on record, with the Next
+    /// command they give.
+    fn listing(runs: Vec<RunEntry>) -> WorkspaceStatus {
+        WorkspaceStatus {
+            next: next_step(&runs),
+            runs,
+            ..WorkspaceStatus::default()
+        }
+    }
+
+    /// gap-fc9855: a run whose spend holds estimates, for calls on a model
+    /// roko has no price for, is marked `*` with its spend unchanged, and a
+    /// note under the runs names the rates once; `--json` names them on the
+    /// run. A run without estimates is as it was.
+    #[test]
+    fn status_marks_a_spend_that_holds_estimates() {
+        let mut estimated = run("local", RunState::Passed, 3, (2, 2), 0.25);
+        estimated.priced_as = vec!["claude-fable-5-1".into()];
+        let status = WorkspaceStatus {
+            project: "app".into(),
+            plans: 2,
+            today_usd: 0.35,
+            month_usd: 0.35,
+            ..listing(vec![
+                estimated,
+                run("greeting", RunState::Passed, 4, (1, 1), 0.10),
+            ])
+        };
+        let text = lines(&status, Style::plain(), NOW).join("\n");
+        let row = |name: &str| {
+            text.lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("no row for {name}: {text}"))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+        };
+        assert!(row("local").contains(&"$0.25*"), "{text}");
+        assert!(row("greeting").contains(&"$0.10"), "{text}");
+        let note = "* The spend includes estimates: calls on a model with no price, counted at \
+                    the rates of claude-fable-5-1.";
+        assert_eq!(text.matches(note).count(), 1, "{text}");
+
+        let json = serde_json::to_value(StatusReport::<()>::new(&status, None)).expect("json");
+        assert_eq!(
+            json["runs"][0]["priced_as"],
+            serde_json::json!(["claude-fable-5-1"])
+        );
+        assert!(json["runs"][1].get("priced_as").is_none(), "{json}");
+        assert_eq!(json["runs"][0]["spent_usd"], 0.25, "{json}");
+
+        let plain = WorkspaceStatus {
+            runs: vec![run("greeting", RunState::Passed, 4, (1, 1), 0.10)],
+            ..status
+        };
+        let text = lines(&plain, Style::plain(), NOW).join("\n");
+        assert!(!text.contains("estimates"), "{text}");
     }
 
     #[test]
@@ -456,19 +701,18 @@ mod tests {
         farewell.name = "\u{201c}Give greeting.py a farewell(name) function\u{201d}".into();
         let status = WorkspaceStatus {
             project: "greeting-app".into(),
-            runs: vec![
-                run("broken", RunState::Failed, 2, (0, 1), 0.302),
-                greeting,
-                farewell,
-            ],
             plans: 3,
             today_usd: 0.839,
             month_usd: 0.839,
-            unpriced_calls: 0,
+            ..listing(vec![
+                run("broken", RunState::Failed, 2, (0, 1), 0.302),
+                greeting,
+                farewell,
+            ])
         };
         let text = lines(&status, Style::plain(), NOW).join("\n");
         insta::assert_snapshot!("status", text);
-        assert_eq!(next_step(&status).as_deref(), Some("roko diagnose broken"));
+        assert_eq!(status.next.as_deref(), Some("roko diagnose broken"));
         // At 80 columns the names give way: no row reaches the last column.
         let narrow = lines(&status, Style::plain().with_live(true).with_width(80), NOW);
         assert!(
@@ -484,23 +728,19 @@ mod tests {
         let mut passed = run("greeting", RunState::Passed, 3, (3, 3), 0.44);
         passed.merge_command = Some("git merge --ff-only roko/work/greeting".into());
         let interrupted = run("long", RunState::Interrupted, 1, (1, 4), 0.2);
-        let status = WorkspaceStatus {
-            runs: vec![
-                run("now", RunState::Running, 0, (0, 2), 0.0),
-                interrupted,
-                passed,
-            ],
-            ..WorkspaceStatus::default()
-        };
+        let runs = [
+            run("now", RunState::Running, 0, (0, 2), 0.0),
+            interrupted,
+            passed,
+        ];
         assert_eq!(
-            next_step(&status).as_deref(),
+            next_step(&runs).as_deref(),
             Some("roko run plans/long --resume-plan")
         );
-        let merged = WorkspaceStatus {
-            runs: vec![run("done", RunState::Passed, 3, (3, 3), 0.44)],
-            ..WorkspaceStatus::default()
-        };
-        assert_eq!(next_step(&merged), None);
+        assert_eq!(
+            next_step(&[run("done", RunState::Passed, 3, (3, 3), 0.44)]),
+            None
+        );
     }
 
     #[test]
@@ -524,11 +764,14 @@ mod tests {
         greeting.merge_command = Some("git merge --ff-only roko/work/greeting".into());
         let status = WorkspaceStatus {
             project: "greeting-app".into(),
-            runs: vec![run("broken", RunState::Failed, 2, (0, 1), 0.302), greeting],
             plans: 2,
             today_usd: 0.74,
             month_usd: 0.74,
             unpriced_calls: 1,
+            ..listing(vec![
+                run("broken", RunState::Failed, 2, (0, 1), 0.302),
+                greeting,
+            ])
         };
         let text = lines(&status, Style::plain(), NOW).join("\n");
         let json = serde_json::to_value(StatusReport::<()>::new(&status, None)).expect("json");
@@ -558,6 +801,60 @@ mod tests {
         let details = serde_json::json!({"gates": {"pass": 1, "fail": 0}});
         let json = serde_json::to_value(StatusReport::new(&status, Some(&details))).expect("json");
         assert_eq!(json["details"], details, "{json}");
+    }
+
+    /// PERF-06: `roko status` reads in full only the runs it lists, and says
+    /// what reading every run says: the same lines, the runs it leaves out
+    /// counted, and Next from the newest run that wants something, here one
+    /// it doesn't list. `--json` lists every run.
+    #[tokio::test]
+    async fn status_reads_only_the_runs_it_lists() {
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let root = workspace.path();
+        // Eight plans, newest first: seven passed with nothing to merge, and
+        // the oldest failed.
+        for index in 0..8_i64 {
+            let plan = format!("plan-{index}");
+            let dir = root.join("plans").join(&plan);
+            std::fs::create_dir_all(&dir).expect("plan dir");
+            std::fs::write(
+                dir.join("tasks.toml"),
+                format!(
+                    "[meta]\nplan = \"{plan}\"\n\n[[task]]\nid = \"T1\"\ntitle = \"One\"\n\
+                     role = \"implementer\"\nfiles = [\"a.txt\"]\ndepends_on = []\n"
+                ),
+            )
+            .expect("tasks.toml");
+            let checkpoint = roko_fs::RokoLayout::for_project(root).graph_plan_dir(&plan);
+            std::fs::create_dir_all(&checkpoint).expect("checkpoint dir");
+            let manifest = serde_json::json!({
+                "plan_id": plan,
+                "run_id": format!("run-{index}"),
+                "status": if index == 7 { "failed" } else { "succeeded" },
+                "updated_at_ms": NOW - index * 60_000,
+            });
+            std::fs::write(checkpoint.join("checkpoint.json"), manifest.to_string())
+                .expect("checkpoint");
+        }
+
+        let shown = collect_shown(root).await;
+        assert_eq!(shown.runs.len(), SHOWN_RUNS);
+        assert_eq!(shown.earlier_runs, 3);
+        assert_eq!(shown.next.as_deref(), Some("roko diagnose plan-7"));
+        let every = collect(root).await;
+        assert_eq!(every.runs.len(), 8);
+        assert_eq!(every.earlier_runs, 0);
+        assert_eq!(
+            lines(&shown, Style::plain(), NOW),
+            lines(&every, Style::plain(), NOW)
+        );
+        let text = lines(&shown, Style::plain(), NOW).join("\n");
+        assert!(text.contains("and 3 earlier"), "{text}");
+        assert!(text.ends_with("Next  roko diagnose plan-7"), "{text}");
+        let json = serde_json::to_value(StatusReport::<()>::new(&every, None)).expect("json");
+        assert_eq!(json["runs"].as_array().map(Vec::len), Some(8), "{json}");
+        assert_eq!(json["next"], "roko diagnose plan-7", "{json}");
+        assert!(json.get("earlier_runs").is_none(), "{json}");
     }
 
     #[test]

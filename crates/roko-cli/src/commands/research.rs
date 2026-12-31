@@ -76,6 +76,52 @@ pub(crate) enum ResearchCmd {
     },
 }
 
+/// What a research command writes when it succeeds, which decides the
+/// generated indexes `main` rebuilds after it: a read writes none of them
+/// and creates no directory (CLI-08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResearchWrites {
+    /// Nothing an index lists: `list`, and `search --no-save` (its spend and
+    /// episode records aside).
+    Nothing,
+    /// A research artifact in `.roko/research/` (`topic`, `analyze`, a
+    /// saving `search`): the research index and the master index go stale.
+    Artifact,
+    /// A plan's `plan.md` and `tasks.toml`, rewritten in place
+    /// (`enhance-plan`, `enhance-tasks`): the plans index goes stale too.
+    Plan,
+}
+
+impl ResearchCmd {
+    /// What this command writes when it succeeds.
+    pub(crate) fn writes(&self) -> ResearchWrites {
+        match self {
+            Self::List { .. } | Self::Search { no_save: true, .. } => ResearchWrites::Nothing,
+            Self::Topic { .. } | Self::Analyze | Self::Search { .. } => ResearchWrites::Artifact,
+            Self::EnhancePlan { .. } | Self::EnhanceTasks { .. } => ResearchWrites::Plan,
+        }
+    }
+}
+
+impl ResearchWrites {
+    /// `result`, once the generated indexes that what was written left stale
+    /// are rebuilt; a failed or non-zero result rebuilds none.
+    pub(crate) fn rebuild_stale_indexes(self, result: Result<i32>, workdir: &Path) -> Result<i32> {
+        if !matches!(result, Ok(EXIT_SUCCESS)) {
+            return result;
+        }
+        match self {
+            Self::Nothing => {}
+            Self::Artifact => {
+                roko_cli::index::rebuild_research_index(workdir)?;
+                roko_cli::index::rebuild_master_index(workdir)?;
+            }
+            Self::Plan => roko_cli::index::rebuild_all(workdir)?,
+        }
+        result
+    }
+}
+
 /// Maximum number of episode lines to include in analyze context.
 const ANALYZE_MAX_LINES: usize = 2_000;
 
@@ -199,11 +245,16 @@ pub(crate) async fn cmd_research(
 ) -> Result<i32> {
     let workdir = resolve_workdir(cli);
 
-    // Research subcommands that write artifacts need an exclusive lock;
-    // List and Search are read-only and take a shared lock.
+    // Research subcommands that write artifacts or plans need an exclusive
+    // lock. List only reads, under the shared lock; Search writes its
+    // result, spend and episode beside other readers, under the shared lock
+    // it creates where the workspace has none.
     let _lock = match &cmd {
-        ResearchCmd::List { .. } | ResearchCmd::Search { .. } => {
-            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+        ResearchCmd::List { .. } => roko_cli::workspace_lock::acquire_workspace_lock_shared(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?,
+        ResearchCmd::Search { .. } => {
+            roko_cli::workspace_lock::acquire_workspace_lock_shared_to_write(
                 roko_fs::RokoLayout::for_project(&workdir).root(),
             )?
         }
@@ -212,7 +263,9 @@ pub(crate) async fn cmd_research(
         )?,
     };
 
-    roko_cli::research::ensure_dirs(&workdir)?;
+    if cmd.writes() != ResearchWrites::Nothing {
+        roko_cli::research::ensure_dirs(&workdir)?;
+    }
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
     let role = agent.role.as_deref().unwrap_or("researcher");
@@ -373,6 +426,14 @@ async fn research_topic(
     }
 }
 
+/// The failure for a plan `enhance-plan` or `enhance-tasks` names that is
+/// not there: the answer, before any agent runs (exit 1, find-d93b6c).
+fn missing_plan(message: String) -> anyhow::Error {
+    roko_cli::cli_output::CommandFailure::not_found(message)
+        .with_hint("run `roko plan list` to see available plans")
+        .into()
+}
+
 /// `roko research enhance-plan`: the research agent rewrites
 /// `plans/<plan>/plan.md` and `tasks.toml` in place with research-backed
 /// decomposition, context, verification and cost choices.
@@ -381,10 +442,10 @@ async fn research_enhance_plan(ctx: &ResearchContext<'_>, plan: &str) -> Result<
 
     let plan_dir = roko_cli::plan::plans_dir(&ctx.workdir).join(plan);
     if !plan_dir.is_dir() {
-        anyhow::bail!(
-            "Plan directory not found: {}\n  -> Run `roko plan list` to see available plans.",
+        return Err(missing_plan(format!(
+            "Plan directory not found: {}",
             plan_dir.display()
-        );
+        )));
     }
     println!("🔬 Enhancing plan: {plan}");
     let task_prompt = format!(
@@ -434,7 +495,10 @@ async fn research_enhance_tasks(ctx: &ResearchContext<'_>, plan: &str) -> Result
         .join(plan)
         .join("tasks.toml");
     if !tasks_path.exists() {
-        anyhow::bail!("tasks.toml not found: {}", tasks_path.display());
+        return Err(missing_plan(format!(
+            "tasks.toml not found: {}",
+            tasks_path.display()
+        )));
     }
     println!("🔬 Optimizing tasks: {plan}");
     let raw_content = std::fs::read_to_string(&tasks_path)?;

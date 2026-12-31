@@ -16,9 +16,8 @@ Beer's Viable System Model (Beer 1972), Good Regulator Theorem
 
 **Source:** `crates/roko-learn/src/cascade_router.rs` (loops 1, 2, 6, 7),
 `crates/roko-learn/src/efficiency.rs` (loop 3),
-`crates/roko-cli/src/runner/` (loop 4),
-`crates/roko-learn/src/playbook_rules.rs` (loop 5),
-`crates/roko-learn/src/prompt_experiment.rs` (loop 8)
+`crates/roko-cli/src/runner/` (loop 4), none for loop 5 (its skill library
+was deleted, find-2630b0), `crates/roko-learn/src/prompt_experiment.rs` (loop 8)
 
 ---
 
@@ -401,8 +400,12 @@ fn failure_to_replan_transform(seq: &FailureSequence) -> FailureAnalysis {
 **Mechanism:** When a new task matches a skill's trigger pattern (file paths,
 task category, tags), inject the skill's prompt template into the agent's
 system prompt.
-**Status:** Wired. Matching skills are rendered into a dedicated
-`skill-library` prompt section before composition.
+**Status:** Not wired. Nothing learns skills or matches them to a task: the
+`SkillLibrary` store below had no caller and was deleted on 2026-12-30
+(find-2630b0), and so was the system prompt's skills section, which no dispatch
+path ever handed a skill (find-f00e2a). A plan task can still name skills that a
+person wrote to `.roko/learn/skills.json`; its prompt carries their summaries
+(`## Skills`).
 
 ### 7.1 Data Flow
 
@@ -639,9 +642,9 @@ prompt-experiment arms (`crates/roko-cli/src/graph_task_dispatch/prompt_experime
 and a concluded experiment's winner fills its section in every later prompt, as
 a treatment that counts no trial. An experiment exists only when someone creates
 one (`roko learn experiments create`). Nothing writes a winner into static
-config or the cascade router's static role table: `ExperimentStore::apply_winners`,
-`promote_all_to_config` and `CascadeRouter::load_static_overrides` have no
-production caller. roko has no model A/B experiments; prompt experiments are the
+config or the cascade router's static role table: `ExperimentStore::apply_winners_to`
+and `CascadeRouter::load_static_overrides` have no production caller (the
+`apply_winners` and `promote_all_to_config` wrappers were deleted, find-29396b). roko has no model A/B experiments; prompt experiments are the
 only ones it runs.
 
 ### 10.1 Data Flow
@@ -705,7 +708,7 @@ let (variant, propensity) = if learning_eligible {
 | 2 | Conductor -> Routing | Conductor load signals | CascadeRouter bias | **Wired** |
 | 3 | Section -> Scaffold | PromptSectionMeta | Composer section weights | **Wired** |
 | 4 | Failure -> Replanning | Gate failure patterns | Plan generator | **Wired** |
-| 5 | Skills -> Prompts | SkillLibrary | SystemPromptBuilder | **Wired** |
+| 5 | Skills -> Prompts | SkillLibrary (deleted) | SystemPromptBuilder | **Not wired** |
 | 6 | Cost -> Routing | Budget guardrails | CascadeRouter tier | **Wired** |
 | 7 | Latency -> Reward | LatencyRegistry | Bandit reward signal | **Wired** |
 | 8 | Experiments -> Static | ExperimentStore | The tested prompt section | **Partial** |

@@ -117,7 +117,7 @@ weight = score.effective() * decay.apply(now_ms - created_at_ms)
 | Variant | Formula | Constant shortcuts |
 |---|---|---|
 | `None` | `1.0` always | -- |
-| `HalfLife { half_life_ms }` | `0.5^(age/hl)` | `THREAT` (2h), `OPPORTUNITY` (4h), `WISDOM` (24h), `GATE_VERDICT` (24h) |
+| `HalfLife { half_life_ms }` | `0.5^(age/hl)` | `THREAT` (2h), `WISDOM` (24h), `GATE_VERDICT` (24h) |
 | `Ttl { ttl_ms }` | `1.0` before, `0.0` after | -- |
 | `Ebbinghaus { strength, scale_ms }` | `exp(-age/(strength*scale))` | -- |
 

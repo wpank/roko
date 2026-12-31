@@ -124,7 +124,6 @@ The log supports:
 - **Total cost**: `total_cost()` sums all recorded entries.
 - **Cost by model/plan**: `cost_by_model()`, `cost_by_plan()` aggregate by key.
 - **Daily breakdown**: `daily_cost(days)` returns zero-filled per-day totals.
-- **Today's spend**: `cost_today()` returns the current calendar day's total.
 - **Cost rate**: `recent_cost_rate(window)` computes USD/minute over a sliding window.
 - **Spike detection**: `is_cost_spike(threshold)` flags when the 15-minute rate exceeds a threshold.
 

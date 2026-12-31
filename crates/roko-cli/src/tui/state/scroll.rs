@@ -25,7 +25,6 @@ impl TuiState {
     pub fn reset_scrolls(&mut self) {
         self.agent_scroll = None;
         self.diff_scroll = 0;
-        self.procs_scroll = 0;
         self.inbox_scroll = 0;
         self.git_detail_scroll = 0;
         self.log_detail_scroll = 0;
@@ -40,11 +39,6 @@ impl TuiState {
         self.log_scroll = 0;
         self.agent_topology_scroll_offset = 0;
         self.log_auto_tail = true;
-    }
-
-    /// Clamp the plan tree scroll offset to the current rendered maximum.
-    pub fn clamp_plan_scroll(&mut self, max: usize) {
-        self.plan_scroll_offset = self.plan_scroll_offset.min(max);
     }
 
     /// Clamp the pinned agent-output scroll offset to the current rendered maximum.
@@ -104,21 +98,6 @@ impl TuiState {
         self.agent_topology_scroll_offset = 0;
     }
 
-    /// Clamp the right-panel scroll offset to the current rendered maximum.
-    pub fn clamp_diff_scroll(&mut self, max: usize) {
-        self.diff_scroll = self.diff_scroll.min(max);
-    }
-
-    /// Clamp the task list scroll offset to the current rendered maximum.
-    pub fn clamp_task_scroll(&mut self, max: usize) {
-        self.task_scroll = self.task_scroll.min(max);
-    }
-
-    /// Clamp the command-output scroll offset to the current rendered maximum.
-    pub fn clamp_command_output_scroll(&mut self, max: usize) {
-        self.command_output_scroll = self.command_output_scroll.min(max);
-    }
-
     /// Clamp the git detail scroll offset to the current rendered maximum.
     pub fn clamp_git_detail_scroll(&mut self, max: usize) {
         self.git_detail_scroll = self.git_detail_scroll.min(max);
@@ -142,11 +121,6 @@ impl TuiState {
     /// Clamp the learning detail scroll offset to the current rendered maximum.
     pub fn clamp_learning_detail_scroll(&mut self, max: usize) {
         self.learning_detail_scroll = self.learning_detail_scroll.min(max);
-    }
-
-    /// Clamp the procs scroll offset to the current rendered maximum.
-    pub fn clamp_procs_scroll(&mut self, max: usize) {
-        self.procs_scroll = self.procs_scroll.min(max);
     }
 
     /// Clamp the log detail scroll offset to the current rendered maximum.

@@ -9,7 +9,7 @@ goal = "visibility"
 size = "M"
 subsystem = ["roko-cli/commands", "roko-serve/runs"]
 created = 2026-10-26
-updated = 2026-12-29
+updated = 2026-12-30
 last_verified = 2026-12-29
 last_verified_rev = "1fa201da0"
 source = "round-v7 roko-recovery kill matrix (tmp/hermes-roko-v7/findings/roko-recovery.md, tmp/hermes-roko-v7/roko-recovery/runs/roko-main-4d22b94e8), the lead's ask"
@@ -19,6 +19,11 @@ links = { depends_on = ["bug-c872f6"], blocks = [], related = ["bug-dceafd"], su
 
 [[verify]]
 command = "grep -rqw 'fn a_resume_records_the_dead_invocations_interruption' crates/roko-cli/src && grep -rqw 'fn plan_status_reports_a_dead_runs_interruption' crates/roko-cli/src && grep -rqw 'fn global_plan_status_reads_a_dead_runners_status_as_interrupted' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- plan_status_reports_a_dead_runs_interruption global_plan_status_reads_a_dead_runners_status_as_interrupted && cargo test -p roko-cli --lib -- a_resume_records_the_dead_invocations_interruption"
+superseded = "2026-12-30: 63b9c6480 removed plan_status_label and its dead-run test; plan status reads a run through diagnose's graph report, whose dead-run test verify 2 names"
+superseded_by = "63b9c6480"
+
+[[verify]]
+command = "grep -rqw 'fn a_resume_records_the_dead_invocations_interruption' crates/roko-cli/src && grep -qw 'fn graph_report_of_a_dead_run_reads_interrupted' crates/roko-cli/src/commands/diagnose.rs && grep -rqw 'fn global_plan_status_reads_a_dead_runners_status_as_interrupted' crates/roko-cli/src && cargo test -p roko-cli --bin roko -- global_plan_status_reads_a_dead_runners_status_as_interrupted && cargo test -p roko-cli --lib -- a_resume_records_the_dead_invocations_interruption graph_report_of_a_dead_run_reads_interrupted"
 
 [closed]
 at = 2026-12-29

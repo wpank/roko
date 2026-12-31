@@ -5,7 +5,7 @@
 //! provides the runtime-side data structures for those transitions without
 //! depending on higher-level agent, Neuro, Mesh, or chain crates.
 
-use std::{collections::HashMap, marker::PhantomData, time::Duration};
+use std::{marker::PhantomData, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,24 +50,6 @@ pub enum DegradationStage {
     MonitoringOnly,
     /// Cognitive loop is paused until the budget window resets.
     BudgetPaused,
-}
-
-/// Hosted-machine lifecycle state for compute provisioning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineLifecycleState {
-    /// Manifest validated and resources requested.
-    Provisioning,
-    /// VM or local process has been spawned and is booting.
-    Booting,
-    /// Health checks pass and the agent can accept work.
-    Ready,
-    /// Deletion requested; work is draining before shutdown.
-    Draining,
-    /// Resources have been released.
-    Destroyed,
-    /// Supervisor restart budget was exceeded.
-    Crashed,
 }
 
 /// Reason a lifecycle transition was requested or observed.
@@ -135,130 +117,6 @@ impl LifecycleTransition {
             occurred_at: chrono::Utc::now(),
         }
     }
-}
-
-/// OCI-inspired lifecycle hooks for agent creation and deletion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct LifecycleHooks {
-    /// Executes after manifest validation and before resource allocation.
-    pub before_provision: Vec<HookSpec>,
-    /// Executes after provisioning completes and before the cognitive loop starts.
-    pub before_start: Vec<HookSpec>,
-    /// Executes after the first cognitive loop iteration completes.
-    pub after_start: Vec<HookSpec>,
-    /// Executes after deletion is requested and before graceful shutdown begins.
-    pub before_stop: Vec<HookSpec>,
-    /// Executes after the agent is deleted and resources are released.
-    pub after_stop: Vec<HookSpec>,
-}
-
-/// A lifecycle hook command specification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookSpec {
-    /// Program or executable to invoke.
-    pub command: String,
-    /// Arguments passed to the hook command.
-    pub args: Vec<String>,
-    /// Environment variables injected into the hook process.
-    pub env: HashMap<String, String>,
-    /// Maximum runtime for the hook in seconds.
-    pub timeout_secs: u64,
-}
-
-impl HookSpec {
-    /// Create a hook command with default timeout and no arguments.
-    pub fn new(command: impl Into<String>) -> Self {
-        Self {
-            command: command.into(),
-            args: Vec::new(),
-            env: HashMap::new(),
-            timeout_secs: 30,
-        }
-    }
-}
-
-/// Agent health probe configuration modeled after Kubernetes probes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealthProbeConfig {
-    /// Liveness probe: checks that the process is responsive.
-    pub liveness: ProbeSpec,
-    /// Readiness probe: checks whether the agent can accept new work.
-    pub readiness: ProbeSpec,
-    /// Startup probe: gates liveness and readiness during initial boot.
-    pub startup: ProbeSpec,
-}
-
-impl Default for HealthProbeConfig {
-    fn default() -> Self {
-        Self {
-            liveness: ProbeSpec {
-                handler: ProbeHandler::Internal,
-                initial_delay_secs: 15,
-                period_secs: 20,
-                timeout_secs: 1,
-                success_threshold: 1,
-                failure_threshold: 3,
-            },
-            readiness: ProbeSpec {
-                handler: ProbeHandler::Internal,
-                initial_delay_secs: 5,
-                period_secs: 10,
-                timeout_secs: 1,
-                success_threshold: 1,
-                failure_threshold: 3,
-            },
-            startup: ProbeSpec {
-                handler: ProbeHandler::Internal,
-                initial_delay_secs: 0,
-                period_secs: 10,
-                timeout_secs: 1,
-                success_threshold: 1,
-                failure_threshold: 30,
-            },
-        }
-    }
-}
-
-/// A single health probe specification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProbeSpec {
-    /// Probe handler to evaluate.
-    pub handler: ProbeHandler,
-    /// Delay before first probe after a state transition.
-    pub initial_delay_secs: u64,
-    /// Time between probe attempts.
-    pub period_secs: u64,
-    /// Maximum time for one probe attempt.
-    pub timeout_secs: u64,
-    /// Consecutive successes required to pass.
-    pub success_threshold: u32,
-    /// Consecutive failures required to fail.
-    pub failure_threshold: u32,
-}
-
-/// Health probe handler variants.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ProbeHandler {
-    /// Internal runtime health check.
-    Internal,
-    /// HTTP GET health endpoint.
-    Http {
-        /// Request path.
-        path: String,
-        /// TCP port.
-        port: u16,
-    },
-    /// TCP connection probe.
-    Tcp {
-        /// TCP port.
-        port: u16,
-    },
-    /// Custom command probe where exit code zero means healthy.
-    Exec {
-        /// Command and arguments.
-        command: Vec<String>,
-    },
 }
 
 /// Restart backoff configuration and mutable failure count.

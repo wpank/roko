@@ -77,7 +77,14 @@ Plans, Agents, Git, Logs, Config, Inspect, Marketplace, Learning and Providers. 
 
 ## Exit codes
 
-`roko run` exits non-zero when the run fails, so it works as a check in a pipeline.
+`roko run` exits non-zero when the run fails, so it works as a check in a pipeline. Every command
+exits 0 on success, 1 when its answer is a failure (a check or validation failed, what it was asked
+about is not there, or it refused) and 2 when something outside the request stopped it
+(`src/exit_codes.rs`). A failure says so on stderr, and under `--json` also as one
+`{"error", "hint", "code", "details"}` document on stdout (`src/cli_output.rs`): a lookup that finds
+nothing is `not_found` (exit 1), and a command with no JSON form refuses `--json` as
+`json_unsupported` (exit 1) rather than print text. The canonical description is
+[`docs/v3/28-CLI.md`](../../docs/v3/28-CLI.md#exit-codes).
 
 ## Testing
 

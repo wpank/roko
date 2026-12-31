@@ -56,10 +56,9 @@ use crate::cascade::helpers::{
     cost_pressure_factor, default_latency_sla, default_role_model_table, estimate_total_cost_usd,
     fallback_chain_for_model, low_confidence_tier_bonus, model_tier_rank, pareto_adjusted_alpha,
     pareto_cost_proxy, pareto_latency_proxy, parse_agent_role, pick_tier_extreme,
-    routing_tier_bias_factor, select_with_hysteresis, slug_to_tier, slugs_match,
-    stage_for_observations, static_slug_for_tier, target_tier_rank,
-    temperament_exploration_multiplier, temperament_tier_shift, thinking_filtered_candidates,
-    thinking_preference,
+    select_with_hysteresis, slug_to_tier, slugs_match, stage_for_observations,
+    static_slug_for_tier, target_tier_rank, temperament_exploration_multiplier,
+    temperament_tier_shift, thinking_filtered_candidates, thinking_preference,
 };
 use crate::cascade::persistence::{
     CascadeSnapshot, PersistedModelStats, detect_version_changes, merge_learning,
@@ -72,7 +71,6 @@ use crate::cascade::types::{
     PerplexityObservationTotals, StageTracking,
 };
 use crate::cfactor::{AgentDispatchBias, CFactor};
-use crate::latency::LatencyTracker;
 use crate::model_router::{
     CONTEXT_DIM, CandidateArmScore, LinUCBRouter, RoutingContext,
     compute_routing_reward_with_weights,
@@ -549,23 +547,6 @@ impl CascadeRouter {
         true
     }
 
-    /// Override the `LinUCB` router (builder pattern, for injecting pre-trained state).
-    #[must_use]
-    pub fn with_linucb(mut self, linucb: LinUCBRouter) -> Self {
-        self.linucb = linucb;
-        self
-    }
-
-    /// Set the blend weight used when mixing verdict quality into arm scores.
-    ///
-    /// `weight` must be in `[0.0, 1.0]`.  0.0 disables verdict blending entirely
-    /// and falls back to pure UCB/Confidence scores.  Default is 0.2.
-    #[must_use]
-    pub fn with_verdict_blend_weight(mut self, weight: f32) -> Self {
-        self.verdict_blend_weight = weight.clamp(0.0, 1.0);
-        self
-    }
-
     /// Set the list of provider IDs to unconditionally exclude from routing.
     ///
     /// Models backed by a disabled provider are filtered out before any
@@ -734,76 +715,6 @@ impl CascadeRouter {
             OperatingFrequency::Delta => {
                 Some(self.bias_model_for_cfactor(self.strongest_model(), cfactor, agent_id))
             }
-        }
-    }
-
-    /// Select a model for a given operating frequency from a candidate subset.
-    #[must_use]
-    pub fn select_for_frequency_among(
-        &self,
-        frequency: OperatingFrequency,
-        ctx: Option<&RoutingContext>,
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        candidates: &[String],
-    ) -> Option<ModelSpec> {
-        let candidates = if candidates.is_empty() {
-            &self.model_slugs
-        } else {
-            candidates
-        };
-
-        match frequency {
-            OperatingFrequency::Gamma => None,
-            OperatingFrequency::Theta => ctx.map(|ctx| {
-                self.route_with_cfactor_among(ctx, candidates, cfactor, agent_id)
-                    .primary
-            }),
-            OperatingFrequency::Delta => Some(self.bias_model_for_cfactor_among(
-                self.strongest_model_among(candidates),
-                cfactor,
-                agent_id,
-                candidates,
-            )),
-        }
-    }
-
-    /// Select a model for a given operating frequency from a candidate subset,
-    /// incorporating knowledge-informed routing advice into the selection.
-    ///
-    /// This is the knowledge-aware variant of [`Self::select_for_frequency_among`].
-    /// When knowledge advice is provided and the frequency is `Theta`, the router
-    /// uses [`Self::route_with_knowledge_among`] so that neuro knowledge store
-    /// hints bias candidate scores **during** selection rather than only in
-    /// post-hoc explanation enrichment.
-    #[must_use]
-    pub fn select_for_frequency_among_with_knowledge(
-        &self,
-        frequency: OperatingFrequency,
-        ctx: Option<&RoutingContext>,
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        candidates: &[String],
-        knowledge: Option<&KnowledgeRoutingAdvice>,
-    ) -> Option<ModelSpec> {
-        let candidates = if candidates.is_empty() {
-            &self.model_slugs
-        } else {
-            candidates
-        };
-
-        match frequency {
-            OperatingFrequency::Gamma => None,
-            OperatingFrequency::Theta => ctx.map(|ctx| {
-                self.route_with_knowledge_among(ctx, candidates, cfactor, agent_id, knowledge)
-                    .primary
-            }),
-            OperatingFrequency::Delta => Some(self.bias_model_for_cfactor_among(
-                self.strongest_model_among(candidates),
-                cfactor,
-                agent_id,
-                candidates,
-            )),
         }
     }
 
@@ -1135,27 +1046,13 @@ impl CascadeRouter {
     /// signal reduced confidence. When every provider is unavailable the router
     /// falls back to the plain unfiltered route so dispatch never hard-fails
     /// due to health data alone.
-    ///
-    /// `latency_threshold_ms` is an optional per-provider p95 latency ceiling.
-    /// When a provider's tracked p95 latency exceeds this threshold its models
-    /// are demoted to the next-cheaper tier before selection.  Pass `None` to
-    /// skip latency-based demotion.
     pub fn route_with_health_scored(
         &self,
         ctx: &RoutingContext,
         health: &ProviderHealthRegistry,
         model_providers: &HashMap<String, String>,
-        latency_registry: Option<&crate::latency::LatencyRegistry>,
-        latency_threshold_ms: Option<f64>,
     ) -> CascadeModel {
-        let route = self.health_scored_among(
-            ctx,
-            &self.model_slugs,
-            health,
-            model_providers,
-            latency_registry,
-            latency_threshold_ms,
-        );
+        let route = self.health_scored_among(ctx, &self.model_slugs, health, model_providers);
         route.unwrap_or_else(|| {
             // All providers are circuit-open — route anyway so we don't stall.
             tracing::warn!("all known providers are circuit-open; routing without health filter");
@@ -1175,26 +1072,11 @@ impl CascadeRouter {
         eligible: &[String],
         health: &ProviderHealthRegistry,
         model_providers: &HashMap<String, String>,
-        latency_registry: Option<&crate::latency::LatencyRegistry>,
-        latency_threshold_ms: Option<f64>,
     ) -> CascadeModel {
         if eligible.is_empty() {
-            return self.route_with_health_scored(
-                ctx,
-                health,
-                model_providers,
-                latency_registry,
-                latency_threshold_ms,
-            );
+            return self.route_with_health_scored(ctx, health, model_providers);
         }
-        let route = self.health_scored_among(
-            ctx,
-            eligible,
-            health,
-            model_providers,
-            latency_registry,
-            latency_threshold_ms,
-        );
+        let route = self.health_scored_among(ctx, eligible, health, model_providers);
         route.unwrap_or_else(|| {
             tracing::warn!(
                 "every eligible model's provider is circuit-open; routing among them without \
@@ -1205,16 +1087,14 @@ impl CascadeRouter {
     }
 
     /// The health-scored route among `models`: `Open` providers excluded,
-    /// `HalfOpen` and slow ones demoted. `None` when no provider of `models`
-    /// is available.
+    /// `HalfOpen` ones demoted. `None` when no provider of `models` is
+    /// available.
     fn health_scored_among(
         &self,
         ctx: &RoutingContext,
         models: &[String],
         health: &ProviderHealthRegistry,
         model_providers: &HashMap<String, String>,
-        latency_registry: Option<&crate::latency::LatencyRegistry>,
-        latency_threshold_ms: Option<f64>,
     ) -> Option<CascadeModel> {
         // Partition candidates into available (Closed/HalfOpen) and
         // unavailable (Open / hard-down), excluding disabled providers.
@@ -1238,49 +1118,11 @@ impl CascadeRouter {
         // DP4: leave out the models audits keep finding false greens from.
         let available = self.filter_untrusted(&available, ctx.complexity);
 
-        // Apply latency-based demotion: collect slugs whose provider p95
-        // exceeds the threshold so we can filter them out of the preferred
-        // set and fall back to the full available list.
-        let latency_degraded: std::collections::HashSet<String> =
-            if let (Some(registry), Some(threshold)) = (latency_registry, latency_threshold_ms) {
-                available
-                    .iter()
-                    .filter(|slug| {
-                        let provider = model_providers
-                            .get(slug.as_str())
-                            .map_or(slug.as_str(), String::as_str);
-                        let stats = registry.get_all_for_provider(provider);
-                        stats.observations >= 5 && stats.p95_ms() > threshold
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                std::collections::HashSet::new()
-            };
-
-        // Prefer candidates whose provider is fast; fall back to all available
-        // when latency demotion would remove everyone.
-        let preferred: Vec<String> = available
-            .iter()
-            .filter(|slug| !latency_degraded.contains(slug.as_str()))
-            .cloned()
-            .collect();
-
-        let candidates = if preferred.is_empty() {
-            tracing::debug!(
-                demoted = latency_degraded.len(),
-                "all available providers exceed latency threshold; using full available set"
-            );
-            &available
-        } else {
-            &preferred
-        };
-
         // Route within the healthy candidate set.
         let mut route = match self.current_stage() {
-            CascadeStage::Static => self.route_static_filtered(ctx, candidates),
-            CascadeStage::Confidence => self.route_confidence_filtered(ctx, candidates),
-            CascadeStage::Ucb => self.route_ucb_filtered(ctx, candidates),
+            CascadeStage::Static => self.route_static_filtered(ctx, &available),
+            CascadeStage::Confidence => self.route_confidence_filtered(ctx, &available),
+            CascadeStage::Ucb => self.route_ucb_filtered(ctx, &available),
         };
 
         // When the chosen provider is HalfOpen (recovering), widen the latency
@@ -1298,20 +1140,6 @@ impl CascadeRouter {
                 "selected HalfOpen provider — latency SLA doubled as recovery signal"
             );
         }
-
-        // Extend the fallback chain with any still-available candidates that
-        // weren't in the preferred set (latency-degraded but reachable).
-        let existing_slugs: std::collections::HashSet<&str> = route
-            .fallback_chain
-            .iter()
-            .map(|m| m.slug.as_str())
-            .collect();
-        let extra_fallbacks: Vec<roko_core::agent::ModelSpec> = latency_degraded
-            .into_iter()
-            .filter(|slug| !existing_slugs.contains(slug.as_str()))
-            .map(|slug| roko_core::agent::ModelSpec::from_slug(&slug))
-            .collect();
-        route.fallback_chain.extend(extra_fallbacks);
 
         Some(route)
     }
@@ -1371,27 +1199,6 @@ impl CascadeRouter {
             .first()
             .map(|(slug, _)| vec![slug.clone()])
             .unwrap_or_default()
-    }
-
-    /// Apply a routing bias to scored candidates.
-    pub fn apply_bias(&self, candidates: &mut [(String, f64)], bias: &RoutingBias) {
-        if bias.deprioritize.is_empty() && !bias.prefer_cheaper {
-            return;
-        }
-
-        for (slug, score) in candidates.iter_mut() {
-            if bias
-                .deprioritize
-                .iter()
-                .any(|blocked| slugs_match(slug, blocked))
-            {
-                *score *= 0.5;
-            }
-
-            if bias.prefer_cheaper {
-                *score *= routing_tier_bias_factor(slug_to_tier(slug, &self.tier_map));
-            }
-        }
     }
 
     /// Apply cost pressure to scored candidates.
@@ -1470,43 +1277,6 @@ impl CascadeRouter {
         Ok(applied)
     }
 
-    /// Compute a latency penalty using actual wall-clock latency.
-    #[must_use]
-    pub fn latency_penalty(actual_ms: f64, expected_ms: f64) -> f64 {
-        if expected_ms <= 0.0 {
-            return 0.0;
-        }
-        0.1 * (actual_ms / expected_ms - 1.0).max(0.0)
-    }
-
-    /// Convert a quality score into a latency-adjusted reward.
-    #[must_use]
-    pub fn reward_with_latency(
-        quality_score: f64,
-        actual_ms: Option<f64>,
-        expected_ms: f64,
-    ) -> f64 {
-        let penalty = actual_ms
-            .map(|actual_ms| Self::latency_penalty(actual_ms, expected_ms))
-            .unwrap_or(0.0);
-        (quality_score - penalty).max(0.0)
-    }
-
-    /// Convert a tracker-backed latency observation into a reward signal.
-    #[must_use]
-    pub fn reward_with_tracker_latency(
-        &self,
-        quality_score: f64,
-        model: &str,
-        tracker: &LatencyTracker,
-        expected_ms: f64,
-    ) -> f64 {
-        let actual_ms = tracker
-            .mean_latency(model)
-            .or_else(|| tracker.p95_latency(model));
-        Self::reward_with_latency(quality_score, actual_ms, expected_ms)
-    }
-
     /// Route a context through the cascade, optionally biasing by C-Factor.
     pub fn route_with_cfactor(
         &self,
@@ -1519,18 +1289,6 @@ impl CascadeRouter {
             CascadeStage::Confidence => self.route_confidence(ctx, cfactor, agent_id),
             CascadeStage::Ucb => self.route_ucb(ctx, cfactor, agent_id),
         }
-    }
-
-    /// Route a context through the cascade, optionally biasing by C-Factor and knowledge hints.
-    pub fn route_with_knowledge(
-        &self,
-        ctx: &RoutingContext,
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        knowledge: Option<&KnowledgeRoutingAdvice>,
-    ) -> CascadeModel {
-        let route = self.route_with_cfactor(ctx, cfactor, agent_id);
-        self.apply_knowledge_to_route(ctx, route, &self.model_slugs, knowledge)
     }
 
     /// Route a context through the cascade over a candidate subset.
@@ -1557,9 +1315,8 @@ impl CascadeRouter {
     }
 
     /// Re-rank `route`, which another selector picked among `candidates`,
-    /// with knowledge `advice`: the knowledge step of
-    /// [`Self::route_with_knowledge_among`], for a route a health- or
-    /// bias-aware selector produced (reg-ff6e1a). A candidate that beats the
+    /// with knowledge `advice`, for a route a health- or bias-aware selector
+    /// produced (reg-ff6e1a). A candidate that beats the
     /// pick by more than 0.1 once the advice is counted replaces it. Before
     /// the router has learned anything (its static stage), the advice alone
     /// ranks the candidates.
@@ -1572,24 +1329,6 @@ impl CascadeRouter {
         advice: Option<&KnowledgeRoutingAdvice>,
     ) -> CascadeModel {
         self.apply_knowledge_to_route(ctx, route, candidates, advice)
-    }
-
-    /// Route a context through the cascade over a candidate subset with knowledge hints.
-    pub fn route_with_knowledge_among(
-        &self,
-        ctx: &RoutingContext,
-        candidates: &[String],
-        cfactor: Option<&CFactor>,
-        agent_id: Option<&str>,
-        knowledge: Option<&KnowledgeRoutingAdvice>,
-    ) -> CascadeModel {
-        let route = self.route_with_cfactor_among(ctx, candidates, cfactor, agent_id);
-        let candidates = if candidates.is_empty() {
-            &self.model_slugs
-        } else {
-            candidates
-        };
-        self.apply_knowledge_to_route(ctx, route, candidates, knowledge)
     }
 
     /// Explain a routing decision over the supplied candidate set.
@@ -1843,57 +1582,6 @@ impl CascadeRouter {
             entry.successes += 1;
         }
         true
-    }
-
-    /// Apply a calibration correction to adjust confidence stats for a model.
-    ///
-    /// When the `CalibrationPolicy` detects systematic bias (overconfidence or
-    /// underconfidence), it produces a `CalibrationCorrection`. This method
-    /// adjusts the model's empirical pass rate by injecting synthetic
-    /// observations that counteract the detected bias.
-    ///
-    /// For an overconfident model (positive `mean_bias`): inject virtual failures
-    /// to lower the empirical pass rate.
-    /// For an underconfident model (negative `mean_bias`): inject virtual successes
-    /// to raise the empirical pass rate.
-    ///
-    /// The number of synthetic observations is proportional to both the magnitude
-    /// of the correction and the existing sample count, capped to avoid
-    /// overwhelming real data.
-    pub fn apply_calibration_correction(
-        &self,
-        correction: &crate::calibration_policy::CalibrationCorrection,
-    ) {
-        let mut stats = self.confidence_stats.lock();
-        let entry = stats.entry(correction.model.clone()).or_default();
-
-        // Determine how many synthetic trials to inject. We use a fraction of
-        // the existing trial count scaled by the correction magnitude. Cap at
-        // 10% of existing trials to avoid overwhelming real observations.
-        let existing_trials = entry.trials.max(1) as f64;
-        let magnitude = correction.mean_bias.abs().clamp(0.0, 1.0);
-        let synthetic_count = (existing_trials * magnitude * 0.1).ceil() as u64;
-
-        if synthetic_count == 0 {
-            return;
-        }
-
-        if correction.mean_bias > 0.0 {
-            // Overconfident: inject synthetic failures (add trials but not successes).
-            entry.trials += synthetic_count;
-        } else {
-            // Underconfident: inject synthetic successes (add both trials and successes).
-            entry.trials += synthetic_count;
-            entry.successes += synthetic_count;
-        }
-
-        tracing::debug!(
-            model = %correction.model,
-            bias = correction.mean_bias,
-            synthetic_trials = synthetic_count,
-            new_pass_rate = entry.pass_rate(),
-            "calibration correction applied to confidence stats"
-        );
     }
 
     /// Record the outcome of a manual model override (UX34).
@@ -4312,7 +4000,7 @@ mod cascade_router_tests {
         health.record_failure("anthropic", ErrorClass::RateLimit);
 
         let model_providers = two_provider_map();
-        let route = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route = router.route_with_health_scored(&ctx, &health, &model_providers);
 
         assert_eq!(
             route.primary.slug, "gemini-2.5-flash",
@@ -4338,7 +4026,7 @@ mod cascade_router_tests {
 
         let model_providers = two_provider_map();
         // Should not panic and must return a valid slug.
-        let route = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert!(
             !route.primary.slug.is_empty(),
             "fallback route must return a non-empty slug"
@@ -4411,7 +4099,7 @@ mod cascade_router_tests {
         let ctx = health_routing_ctx();
         let model_providers = two_provider_map();
         let health = crate::provider_health::ProviderHealthRegistry::new();
-        let unmasked = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let unmasked = router.route_with_health_scored(&ctx, &health, &model_providers);
         let other = if unmasked.primary.slug == "gemini-2.5-flash" {
             "claude-sonnet-4-5"
         } else {
@@ -4419,14 +4107,7 @@ mod cascade_router_tests {
         };
         let eligible = vec![other.to_string()];
         let route = |health: &crate::provider_health::ProviderHealthRegistry| {
-            router.route_with_health_scored_among(
-                &ctx,
-                &eligible,
-                health,
-                &model_providers,
-                None,
-                None,
-            )
+            router.route_with_health_scored_among(&ctx, &eligible, health, &model_providers)
         };
         assert_eq!(route(&health).primary.slug, other);
 
@@ -4435,9 +4116,8 @@ mod cascade_router_tests {
         }
         assert_eq!(route(&health).primary.slug, other, "an open circuit");
 
-        let all =
-            router.route_with_health_scored_among(&ctx, &[], &health, &model_providers, None, None);
-        let full = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let all = router.route_with_health_scored_among(&ctx, &[], &health, &model_providers);
+        let full = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_eq!(all.primary.slug, full.primary.slug);
     }
 
@@ -4545,8 +4225,7 @@ mod cascade_router_tests {
         );
 
         // Verify gemini is chosen when anthropic is Open.
-        let route_during_outage =
-            router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route_during_outage = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_eq!(
             route_during_outage.primary.slug, "gemini-2.5-flash",
             "gemini must be selected while anthropic is Open"
@@ -5193,7 +4872,7 @@ mod cost_control_integration_tests {
         );
 
         // Step 2: route with health — should pick gemini (the only healthy model).
-        let route = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_eq!(
             route.primary.slug, "gemini-2.5-flash",
             "must route to the healthy provider"
@@ -5308,7 +4987,7 @@ mod cost_control_integration_tests {
         let ctx = RoutingContext::default();
 
         // Baseline: all healthy → route may pick any model.
-        let baseline = router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let baseline = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert!(
             !baseline.primary.slug.is_empty(),
             "baseline route must return a valid slug"
@@ -5321,8 +5000,7 @@ mod cost_control_integration_tests {
         assert!(!health.is_healthy("google"));
 
         // Route must now exclude gemini (the only google model).
-        let route_no_google =
-            router.route_with_health_scored(&ctx, &health, &model_providers, None, None);
+        let route_no_google = router.route_with_health_scored(&ctx, &health, &model_providers);
         assert_ne!(
             route_no_google.primary.slug, "gemini-2.5-flash",
             "gemini must be excluded when google is Open"

@@ -11,10 +11,10 @@ description = "Agent trait and backends for Roko: spawn LLMs (Claude, exec'd CLI
 workspace = true
 
 [features]
-# Enables live provider integration tests. Requires API keys: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY.
-# Gates the `live` integration-test module in tests/provider_integration.rs.
-# Run with: cargo test -p roko-agent --features integration
-# Requires real API keys (e.g. ZAI_API_KEY) to be set.
+# Compiles the `live` integration-test module in tests/provider_integration.rs, whose tests make paid
+# provider calls and are #[ignore]d: run them with
+# cargo test -p roko-agent --features integration -- --ignored
+# with their keys (ZAI_API_KEY) set.
 integration = []
 # Enabled by roko-cli/chain. Forwards to roko-std, as roko-serve/chain does,
 # so the 17 chain tool handlers join the catalog whose count the

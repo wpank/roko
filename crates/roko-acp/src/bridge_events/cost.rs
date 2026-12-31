@@ -4,21 +4,21 @@ use std::{
     collections::HashSet,
     path::Path,
     sync::{
-        Arc, OnceLock,
+        Arc, LazyLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Instant,
 };
 
-use roko_agent::ModelCallService;
+use roko_agent::{CallPrice, CostTable, ModelCallService};
 use roko_core::ContentHash;
 use roko_core::DaimonPolicy;
 use roko_core::agent::{ResolvedModel, resolve_model};
 use roko_core::config::schema::RokoConfig;
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
+use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::task::{TaskCategory, TaskComplexityBand};
 use roko_learn::{
-    cost_table::CostTable,
     efficiency::AgentEfficiencyEvent,
     episode_logger::{Episode, EpisodeLogger, Usage as EpUsage},
     model_router::RoutingContext,
@@ -30,7 +30,7 @@ use tracing::{debug, error, info, warn};
 use crate::background::BackgroundWork;
 use crate::mode::AcpMode;
 use crate::session::AcpSession;
-use crate::types::{ClientCapabilities, PermissionAction, StopReason};
+use crate::types::{ClientCapabilities, PermissionAction, StopReason, UsageInfo};
 use roko_core::tool::ToolPermission;
 
 use super::StreamResult;
@@ -61,46 +61,92 @@ impl DispatchStart {
     }
 }
 
-pub(crate) fn pricing_table() -> &'static CostTable {
-    static TABLE: OnceLock<CostTable> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        CostTable {
-            models: std::collections::HashMap::new(),
+/// How ACP prices a prompt's model calls, by the rule a plan run counts by
+/// (bug-6e4288, gap-b8291a): what a call's usage reports it cost, else its
+/// tokens priced by [`CostTable::price`], at the workspace's `[models.*]`
+/// rates and the built-in ones, else the price snapshot's row for the model,
+/// else, for a model with no rate anywhere, the snapshot's fallback rate: an
+/// estimate whose model the prompt's cost row names (`priced_as`). So a
+/// session or daily cap binds on a prompt to a model roko has no price for,
+/// where its cost was unknown and the next prompt was refused. A prompt's
+/// cost counts its input, output and cache reads.
+#[derive(Debug, Clone)]
+pub(crate) struct AcpPricing {
+    table: CostTable,
+    snapshot: Option<Arc<PriceSnapshot>>,
+}
+
+impl AcpPricing {
+    /// The pricing of prompts in `workdir`: `roko_config`'s rates and the
+    /// workspace's price snapshot (decision 2113).
+    pub(crate) fn of(roko_config: &RokoConfig, workdir: &Path) -> Self {
+        Self {
+            table: CostTable::from_config_with_defaults(&roko_config.billed_models()),
+            snapshot: PriceSnapshot::shared(&roko_config.pricing, workdir),
         }
-        .with_defaults()
-    })
+    }
+
+    /// The built-in rates and price snapshot alone, which a tool-loop turn
+    /// whose usage reports no cost is counted at: a model the workspace
+    /// prices reports the loop's own estimate at its rates.
+    pub(crate) fn builtin() -> &'static Self {
+        static BUILTIN: LazyLock<AcpPricing> = LazyLock::new(|| AcpPricing {
+            table: CostTable::from_config_with_defaults(&Default::default()),
+            snapshot: None,
+        });
+        &BUILTIN
+    }
+
+    /// What a call that used `usage` on `slug` cost; `None` when it is
+    /// unknown.
+    pub(crate) fn price(&self, slug: &str, usage: &roko_agent::Usage) -> Option<CallPrice> {
+        if usage.cost_usd > 0.0 {
+            return Some(CallPrice {
+                cost_usd: f64::from(usage.cost_usd),
+                priced_as: None,
+            });
+        }
+        self.table.price(slug, usage, self.snapshot.as_deref())
+    }
+
+    /// What a prompt on `slug` whose stream reported `usage` cost; with
+    /// `without_cache`, its cache reads count as input, what it would have
+    /// cost uncached. `None` when it is unknown.
+    pub(crate) fn price_prompt(
+        &self,
+        slug: &str,
+        usage: &UsageInfo,
+        without_cache: bool,
+    ) -> Option<CallPrice> {
+        let tokens = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
+        let cached = usage.cached_read_tokens.unwrap_or(0);
+        let (input, cache_read) = if without_cache {
+            (usage.input_tokens.saturating_add(cached), 0)
+        } else {
+            (usage.input_tokens, cached)
+        };
+        let usage = roko_agent::Usage {
+            input_tokens: tokens(input),
+            output_tokens: tokens(usage.output_tokens),
+            cache_read_tokens: tokens(cache_read),
+            ..roko_agent::Usage::default()
+        };
+        self.price(slug, &usage)
+    }
 }
 
-/// Calculate model cost from token counts.
-///
-/// Returns `None` when the model slug has no pricing row. Unknown pricing
-/// stays unknown instead of collapsing to zero.
-pub fn calculate_cost_for_model_slug(
-    model_slug: &str,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-) -> Option<f64> {
-    let pricing = pricing_table().models.get(model_slug)?;
-    Some(
-        (input_tokens as f64 * pricing.input_per_m / 1_000_000.0)
-            + (output_tokens as f64 * pricing.output_per_m / 1_000_000.0)
-            + (cache_read_tokens as f64 * pricing.cache_read_per_m / 1_000_000.0),
-    )
-}
-
-pub(crate) fn calculate_cost_without_cache_for_model_slug(
-    model_slug: &str,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-) -> Option<f64> {
-    let pricing = pricing_table().models.get(model_slug)?;
-    Some(
-        (input_tokens as f64 * pricing.input_per_m / 1_000_000.0)
-            + (output_tokens as f64 * pricing.output_per_m / 1_000_000.0)
-            + (cache_read_tokens as f64 * pricing.input_per_m / 1_000_000.0),
-    )
+/// What a prompt on `resolved` that streamed `stream_result` cost by
+/// `pricing`: `None` when it is unknown, and a free prompt for one that
+/// reported no usage.
+pub(crate) fn prompt_price(
+    pricing: &AcpPricing,
+    resolved: &ResolvedModel,
+    stream_result: Option<&StreamResult>,
+) -> Option<CallPrice> {
+    match stream_result.and_then(|streamed| streamed.usage.as_ref()) {
+        Some(usage) => pricing.price_prompt(&resolved.slug, usage, false),
+        None => Some(CallPrice::default()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -162,30 +208,20 @@ pub(crate) async fn append_acp_episode(
         ..EpUsage::default()
     };
     if let Some(provider_usage) = stream_usage {
-        let input_tokens = provider_usage.input_tokens;
-        let output_tokens = provider_usage.output_tokens;
-        let cached_read_tokens = provider_usage.cached_read_tokens.unwrap_or(0);
-        usage.input_tokens = input_tokens;
-        usage.output_tokens = output_tokens;
-        usage.cache_read_tokens = cached_read_tokens;
+        let pricing = AcpPricing::of(roko_config, workdir);
+        usage.input_tokens = provider_usage.input_tokens;
+        usage.output_tokens = provider_usage.output_tokens;
+        usage.cache_read_tokens = provider_usage.cached_read_tokens.unwrap_or(0);
         usage.cache_write_tokens = provider_usage.cached_write_tokens.unwrap_or(0);
         usage.cost_usd = cost_override.unwrap_or_else(|| {
-            calculate_cost_for_model_slug(
-                &resolved.slug,
-                input_tokens,
-                output_tokens,
-                cached_read_tokens,
-            )
-            .unwrap_or(0.0)
+            pricing
+                .price_prompt(&resolved.slug, provider_usage, false)
+                .map_or(0.0, |price| price.cost_usd)
         });
         usage.cost_usd_without_cache = cost_override.unwrap_or_else(|| {
-            calculate_cost_without_cache_for_model_slug(
-                &resolved.slug,
-                input_tokens,
-                output_tokens,
-                cached_read_tokens,
-            )
-            .unwrap_or(usage.cost_usd)
+            pricing
+                .price_prompt(&resolved.slug, provider_usage, true)
+                .map_or(usage.cost_usd, |price| price.cost_usd)
         });
     }
     episode.usage = usage;
@@ -444,7 +480,7 @@ pub(crate) fn maybe_spawn_dream_consolidation(
 }
 
 /// Build the canonical efficiency event used for both learning telemetry and
-/// persisted ACP session spend accounting.
+/// persisted ACP session spend accounting, its cost by `pricing`.
 pub(crate) fn acp_efficiency_event(
     session_id: &str,
     resolved: &ResolvedModel,
@@ -452,6 +488,7 @@ pub(crate) fn acp_efficiency_event(
     stream_result: Option<&StreamResult>,
     succeeded: bool,
     cost_override: Option<f64>,
+    pricing: &AcpPricing,
 ) -> AgentEfficiencyEvent {
     let elapsed_ms = dispatch_started.elapsed().as_millis() as u64;
     let usage = stream_result.and_then(|sr| sr.usage.as_ref());
@@ -462,17 +499,12 @@ pub(crate) fn acp_efficiency_event(
     let cached_write = usage.and_then(|u| u.cached_write_tokens).unwrap_or(0);
 
     let cost_usd = cost_override.unwrap_or_else(|| {
-        calculate_cost_for_model_slug(&resolved.slug, input_tokens, output_tokens, cached_read)
-            .unwrap_or(0.0)
+        prompt_price(pricing, resolved, stream_result).map_or(0.0, |price| price.cost_usd)
     });
     let cost_usd_without_cache = cost_override.unwrap_or_else(|| {
-        calculate_cost_without_cache_for_model_slug(
-            &resolved.slug,
-            input_tokens,
-            output_tokens,
-            cached_read,
-        )
-        .unwrap_or(cost_usd)
+        usage
+            .and_then(|usage| pricing.price_prompt(&resolved.slug, usage, true))
+            .map_or(cost_usd, |price| price.cost_usd)
     });
 
     let outcome = if succeeded { "success" } else { "failure" }.to_string();
@@ -496,28 +528,17 @@ pub(crate) fn acp_efficiency_event(
     }
 }
 
-/// Whether `event`'s cost is known: its call used no tokens, or ACP's
-/// pricing table has a row for its model. Otherwise its $0 is an unknown
-/// cost (bug-6e4288).
-pub(crate) fn acp_cost_is_priced(event: &AgentEfficiencyEvent) -> bool {
-    let (input, output, cached) = (
-        event.input_tokens,
-        event.output_tokens,
-        event.cache_read_tokens,
-    );
-    input + output + cached == 0
-        || calculate_cost_for_model_slug(&event.model, input, output, cached).is_some()
-}
-
 /// Append a prompt's cost row, from its efficiency event, to
 /// `.roko/learn/costs.jsonl`, where the daily ceiling and `roko status`
-/// read spend (bug-219ca7), and wait for the write. A failure is logged and
-/// swallowed.
+/// read spend (bug-219ca7), and wait for the write. `priced_as` names the
+/// model whose rates estimated its cost, for a model with no rate (SL-02). A
+/// failure is logged and swallowed.
 pub(crate) async fn append_acp_cost_row(
     workdir: &Path,
     session_id: &str,
     event: &AgentEfficiencyEvent,
     priced: bool,
+    priced_as: Option<String>,
 ) {
     let record = roko_learn::costs_db::CostRecord {
         timestamp: event.timestamp.clone(),
@@ -538,7 +559,7 @@ pub(crate) async fn append_acp_cost_row(
         priced: Some(priced),
         api_equiv_usd: None,
         price_snapshot_id: None,
-        priced_as: None,
+        priced_as,
     };
     let costs = roko_learn::costs_log::CostsLog::at(
         roko_core::layout::RokoLayout::for_project(workdir).costs_path(),
@@ -555,9 +576,13 @@ pub(crate) async fn append_acp_cost_row(
 /// Append an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl` and
 /// wait for the write.
 ///
-/// The write runs on a blocking thread, off the async workers, and it lands
-/// before this returns: a prompt's learning records settle before the prompt
-/// does (bug-0e081d). A failure is logged and swallowed.
+/// It appends as every writer of the rotated log does
+/// ([`roko_fs::log_rotation::append_jsonl_line_sync`], bug-551c64): under the
+/// log's lock, so the row never lands in an archive a rotation renamed or in
+/// a file a rewrite replaces, and on a line of its own after a row a crash
+/// tore. The write runs on a blocking thread, off the async workers, and it
+/// lands before this returns: a prompt's learning records settle before the
+/// prompt does (bug-0e081d). A failure is logged and swallowed.
 pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
     let path = roko_core::layout::RokoLayout::for_project(workdir).efficiency_path();
 
@@ -569,7 +594,10 @@ pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEffici
                 return;
             }
         };
-        if let Err(err) = roko_core::io::append_jsonl_line(&path, &line) {
+        let max_mb = roko_fs::log_rotation::ROTATE_AT_MB;
+        if let Err(err) =
+            roko_fs::log_rotation::append_jsonl_line_sync(&path, line.as_bytes(), max_mb)
+        {
             tracing::warn!(error = %err, "failed to write efficiency event");
         }
     })
@@ -778,6 +806,7 @@ mod distillation_tests {
                 },
                 stop_reason: Some("end_turn".to_string()),
                 request_id: None,
+                priced_as: None,
             })
         }
     }
@@ -815,5 +844,42 @@ mod distillation_tests {
         assert_eq!(rows[0]["role"], roko_neuro::DISTILLATION_ROLE);
         assert_eq!(rows[0]["cost_usd"], 0.125);
         assert_eq!(rows[0]["task_id"], "acp-session-1");
+    }
+
+    /// bug-551c64: an ACP prompt's efficiency row is appended as every
+    /// writer of the rotated log appends: it waits for the log's lock, which
+    /// a rotation and the log's rewrite take, and after a row a crash tore
+    /// it starts a line of its own, so it reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acp_efficiency_rows_append_under_the_log_lock() {
+        const TORN: &str = r#"{"agent_id":"acp-torn"#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = roko_core::layout::RokoLayout::for_project(tmp.path()).efficiency_path();
+        std::fs::create_dir_all(path.parent().expect("the learn directory")).expect("mkdir");
+        std::fs::write(&path, TORN).expect("a torn row");
+        let lock = roko_fs::log_rotation::lock_jsonl(&path).expect("the log's lock");
+
+        let workdir = tmp.path().to_path_buf();
+        let event = AgentEfficiencyEvent {
+            agent_id: "acp".to_string(),
+            ..AgentEfficiencyEvent::default()
+        };
+        let emitted = tokio::spawn(async move { emit_acp_efficiency_event(&workdir, event).await });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(
+            !emitted.is_finished(),
+            "the row was written under the log's lock"
+        );
+        let log = std::fs::read_to_string(&path).expect("the log");
+        assert_eq!(log, TORN, "nothing reached the log while its lock was held");
+
+        drop(lock);
+        emitted.await.expect("the row's writer");
+        let log = std::fs::read_to_string(&path).expect("the log");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(lines[0], TORN, "the torn row is a line of its own");
+        let row: serde_json::Value = serde_json::from_str(lines[1]).expect("the row reads");
+        assert_eq!(row["agent_id"], "acp");
     }
 }

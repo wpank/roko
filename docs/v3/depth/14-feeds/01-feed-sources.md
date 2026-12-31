@@ -179,6 +179,6 @@ are routed to Bus topic `feed:my-feed-id:data`.
 
 | File | What it contains |
 |---|---|
-| `crates/roko-core/src/feed_cell.rs` | `FeedCell`, `ConnectorOps`, `FeedTriggerOps`, `StoreOps`, `NoopConnector`, `MemoryFeedStore`, `FeedTrigger`, `UnavailableTrigger` |
+| `crates/roko-core/src/feed_cell.rs` | `FeedCell`, `ConnectorOps`, `FeedTriggerOps`, `StoreOps`, `NoopConnector`, `MemoryFeedStore`, `FeedTrigger` |
 | `crates/roko-serve/src/state.rs` (lines ~965-1030) | Built-in feed registration (`file-watch-roko-dir`, `provider-health-feed`, `episode-outcome-feed`) |
 | `crates/roko-cli/src/tui/fs_watch.rs` | TUI file watcher consuming `file-watch-roko-dir` events |

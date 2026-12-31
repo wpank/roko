@@ -3,8 +3,16 @@
 //! Cleanup is deliberately outside the build/run critical path. A scan is
 //! read-only; mutation requires an explicit apply request and non-blocking
 //! ownership of the cache-GC, workspace, and Cargo advisory locks.
+//!
+//! Beside the build and evidence caches, a pass applies `.roko/`'s retention
+//! table ([`crate::retention`]), the one `roko serve` applies on its own: a
+//! scan lists what it would do, and an apply does it while no roko serve or
+//! plan run holds the workspace (one that does is served, and serve applies
+//! the table itself).
 
+use crate::retention::{ActionKind, RetentionAction};
 use fs2::FileExt as _;
+use roko_core::config::retention::RetentionConfig;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -59,8 +67,6 @@ pub enum CacheCandidateKind {
     OrphanTarget,
     /// A terminal, non-current run evidence bundle.
     EvidenceRun,
-    /// An immutable rotated JSONL generation.
-    LogArchive,
 }
 
 /// One safe, bounded cleanup candidate.
@@ -98,7 +104,7 @@ pub struct CacheCleanupPolicy {
     pub evidence_budget_bytes: u64,
     /// Minimum age before rebuildable incremental state is eligible.
     pub min_incremental_age: Duration,
-    /// Maximum age of terminal evidence runs and immutable log archives.
+    /// Maximum age of terminal evidence runs.
     pub max_evidence_age: Duration,
     /// Always retain this many newest terminal evidence runs.
     pub preserve_evidence_runs: usize,
@@ -106,6 +112,8 @@ pub struct CacheCleanupPolicy {
     pub preserve_incremental_entries: usize,
     /// Git revision whose evidence must be retained.
     pub current_revision: Option<String>,
+    /// The workspace's `[retention]` settings, for the retention table.
+    pub retention: RetentionConfig,
 }
 
 impl Default for CacheCleanupPolicy {
@@ -118,6 +126,7 @@ impl Default for CacheCleanupPolicy {
             preserve_evidence_runs: 10,
             preserve_incremental_entries: 8,
             current_revision: None,
+            retention: RetentionConfig::default(),
         }
     }
 }
@@ -131,10 +140,14 @@ pub struct CacheCleanupReport {
     pub target_bytes: u64,
     /// Combined size of run evidence.
     pub evidence_bytes: u64,
-    /// Combined size of immutable log archives.
+    /// Combined size of the archive generations of the logs the retention
+    /// table covers.
     pub log_archive_bytes: u64,
     /// Ordered entries selected by the policy.
     pub candidates: Vec<CacheCleanupCandidate>,
+    /// What the retention table does under `.roko/`: due, in a scan; done,
+    /// in an apply. Its deletions count in the bytes and entries below.
+    pub retention: Vec<RetentionAction>,
     /// Bounded list of explicitly retained entries.
     pub protected: Vec<ProtectedCachePath>,
     /// Bytes projected to be reclaimable.
@@ -265,10 +278,54 @@ pub async fn cleanup_workspace_caches(
                 }
             }
         }
+        if let Some(roko_dir) = roko_dir.as_deref() {
+            apply_retention_table(&root, roko_dir, &policy.retention, &mut report);
+        }
         Ok(report)
     })
     .await
     .map_err(|error| std::io::Error::other(format!("cache cleanup task failed: {error}")))?
+}
+
+/// Apply the retention table to `roko_dir`, unless a roko serve or a plan
+/// run holds the workspace: a served workspace's serve applies it itself,
+/// and while a run runs, its records are left alone. What it did replaces
+/// what the scan found due.
+fn apply_retention_table(
+    root: &Path,
+    roko_dir: &Path,
+    retention: &RetentionConfig,
+    report: &mut CacheCleanupReport,
+) {
+    if workspace_is_active(root) || plan_run_is_active(root) {
+        if !report.retention.is_empty() {
+            push_protected(
+                report,
+                roko_dir.to_path_buf(),
+                "a roko serve or a plan run holds the workspace; retention waits for it",
+            );
+            report.failed_count += 1;
+        }
+        return;
+    }
+    let policies = crate::retention::retention_policies(retention);
+    report.retention = crate::retention::apply_policies(roko_dir, &policies, false);
+    let (count, bytes) = retention_deletions(&report.retention);
+    report.removed_count += count;
+    report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+}
+
+/// How many files `actions` delete, and their bytes.
+fn retention_deletions(actions: &[RetentionAction]) -> (usize, u64) {
+    actions
+        .iter()
+        .filter_map(|action| match action.action {
+            ActionKind::Deleted { count, bytes } => Some((count, bytes)),
+            ActionKind::Rotated | ActionKind::Archived { .. } => None,
+        })
+        .fold((0, 0), |(count, bytes), (more, size)| {
+            (count + more, bytes.saturating_add(size))
+        })
 }
 
 fn scan_workspace_caches_sync(
@@ -327,7 +384,13 @@ fn scan_workspace_caches_sync(
     }
 
     scan_evidence_runs(root, policy, &mut report)?;
-    scan_log_archives(root, policy, &mut report)?;
+    let roko_dir = crate::RokoLayout::for_project(root).root().to_path_buf();
+    let retention = crate::retention::retention_policies(&policy.retention);
+    report.log_archive_bytes = crate::retention::log_archive_bytes(&roko_dir, &retention);
+    report.retention = crate::retention::apply_policies(&roko_dir, &retention, true);
+    report.eligible_bytes = report
+        .eligible_bytes
+        .saturating_add(retention_deletions(&report.retention).1);
     report.candidates.sort_by(|left, right| {
         right
             .age_hours
@@ -448,60 +511,6 @@ fn scan_evidence_runs(
     Ok(())
 }
 
-fn scan_log_archives(
-    root: &Path,
-    policy: &CacheCleanupPolicy,
-    report: &mut CacheCleanupReport,
-) -> std::io::Result<()> {
-    let layout = crate::RokoLayout::for_project(root);
-    for live in crate::log_rotation::rotatable_jsonl_paths(&layout) {
-        let Some(parent) = live.parent() else {
-            continue;
-        };
-        let Some(stem) = live.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        let mut archives = Vec::new();
-        for path in real_child_files(parent).unwrap_or_default() {
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !name.starts_with(&format!("{stem}."))
-                || !Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl"))
-                || !archive_name_has_timestamp(stem, name)
-            {
-                continue;
-            }
-            let metadata = std::fs::symlink_metadata(&path)?;
-            report.log_archive_bytes = report.log_archive_bytes.saturating_add(metadata.len());
-            archives.push((
-                metadata.modified().unwrap_or(UNIX_EPOCH),
-                path,
-                metadata.len(),
-            ));
-        }
-        archives.sort_by_key(|(modified, _, _)| std::cmp::Reverse(*modified));
-        for (index, (modified, path, size)) in archives.into_iter().enumerate() {
-            let age = age_secs(modified);
-            if index == 0 || age < policy.max_evidence_age.as_secs() {
-                continue;
-            }
-            report.eligible_bytes = report.eligible_bytes.saturating_add(size);
-            report.candidates.push(CacheCleanupCandidate {
-                kind: CacheCandidateKind::LogArchive,
-                path,
-                size_bytes: size,
-                age_hours: age / 3600,
-                cold_build_risk: ColdBuildRisk::None,
-                reason: "immutable JSONL generation exceeds retention age".to_string(),
-            });
-        }
-    }
-    Ok(())
-}
-
 fn discover_worktree_targets(root: &Path) -> std::io::Result<Vec<WorktreeTarget>> {
     let mut by_checkout: BTreeMap<PathBuf, WorktreeTarget> = BTreeMap::new();
     let output = Command::new("git")
@@ -599,17 +608,9 @@ fn prepare_roko_dir(root: &Path, create: bool) -> std::io::Result<Option<PathBuf
     Ok(Some(canonical))
 }
 
+/// The children of `path` that are directories, never a symlink; nothing
+/// when `path` itself is a symlink or not a directory.
 fn real_child_dirs(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, true)
-}
-
-fn real_child_files(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    real_children(path, false)
-}
-
-/// The children of `path` that are directories (`directory`) or files, never
-/// a symlink; nothing when `path` itself is a symlink or not a directory.
-fn real_children(path: &Path, directory: bool) -> std::io::Result<Vec<PathBuf>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -622,10 +623,7 @@ fn real_children(path: &Path, directory: bool) -> std::io::Result<Vec<PathBuf>> 
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let metadata = std::fs::symlink_metadata(entry.path())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        if metadata.is_dir() == directory {
+        if !metadata.file_type().is_symlink() && metadata.is_dir() {
             paths.push(entry.path());
         }
     }
@@ -726,18 +724,6 @@ fn read_small_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn archive_name_has_timestamp(stem: &str, name: &str) -> bool {
-    let middle = name
-        .strip_prefix(&format!("{stem}."))
-        .and_then(|name| name.strip_suffix(".jsonl"));
-    middle.is_some_and(|timestamp| {
-        (15..=40).contains(&timestamp.len())
-            && timestamp
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == 'T' || character == 'Z')
-    })
-}
-
 fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
@@ -769,6 +755,24 @@ fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
 
 fn workspace_is_active(checkout: &Path) -> bool {
     let lock = crate::RokoLayout::for_project(checkout).lock_file();
+    if !lock.exists() {
+        return false;
+    }
+    match try_lock_existing(&lock) {
+        Ok(Some(file)) => {
+            let _ = file.unlock();
+            false
+        }
+        Ok(None) | Err(_) => true,
+    }
+}
+
+/// Whether a plan run holds `checkout`'s runner lock
+/// (`.roko/runtime/roko.runner.lock`), as a run does while it runs.
+fn plan_run_is_active(checkout: &Path) -> bool {
+    let lock = crate::RokoLayout::for_project(checkout)
+        .runtime_dir()
+        .join("roko.runner.lock");
     if !lock.exists() {
         return false;
     }
@@ -824,7 +828,7 @@ fn locks_for_candidate(
 ) -> std::io::Result<Option<Vec<File>>> {
     let mut workspace_locks = Vec::new();
     let checkout = match candidate.kind {
-        CacheCandidateKind::EvidenceRun | CacheCandidateKind::LogArchive => Some(root),
+        CacheCandidateKind::EvidenceRun => Some(root),
         CacheCandidateKind::TargetIncremental | CacheCandidateKind::OrphanTarget => candidate
             .path
             .ancestors()
@@ -859,32 +863,13 @@ fn locks_for_candidate(
             workspace_locks.append(&mut cargo_locks);
             Ok(Some(workspace_locks))
         }
-        CacheCandidateKind::LogArchive => {
-            let Some(parent) = candidate.path.parent() else {
-                return Ok(None);
-            };
-            let Some(name) = candidate.path.file_name().and_then(|name| name.to_str()) else {
-                return Ok(None);
-            };
-            let Some((stem, _)) = name.split_once('.') else {
-                return Ok(None);
-            };
-            let lock = parent.join(format!("{stem}.jsonl.lock"));
-            let Some(lock) = try_lock_existing(&lock)? else {
-                return Ok(None);
-            };
-            workspace_locks.push(lock);
-            Ok(Some(workspace_locks))
-        }
         CacheCandidateKind::EvidenceRun => Ok(Some(workspace_locks)),
     }
 }
 
 fn candidate_owner_active(root: &Path, candidate: &CacheCleanupCandidate) -> bool {
     match candidate.kind {
-        CacheCandidateKind::EvidenceRun | CacheCandidateKind::LogArchive => {
-            workspace_is_active(root)
-        }
+        CacheCandidateKind::EvidenceRun => workspace_is_active(root),
         CacheCandidateKind::TargetIncremental | CacheCandidateKind::OrphanTarget => candidate
             .path
             .ancestors()
@@ -922,6 +907,7 @@ mod tests {
             preserve_evidence_runs: 0,
             preserve_incremental_entries: 0,
             current_revision: Some("current".to_string()),
+            retention: RetentionConfig::default(),
         }
     }
 
@@ -1060,6 +1046,139 @@ mod tests {
         assert!(current.exists());
         assert!(report.protected.iter().any(|entry| entry.path == active));
         assert!(report.protected.iter().any(|entry| entry.path == current));
+    }
+
+    /// Write an archive at `path`, last written `days` ago.
+    fn archive_written_days_ago(path: PathBuf, days: u64) -> PathBuf {
+        std::fs::write(&path, b"{\"archived\":true}\n").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(days * DAY_SECS))
+            .unwrap();
+        path
+    }
+
+    /// A scan lists what the retention table has due and does none of it: a
+    /// log's archives past its age, except each log's newest, and none of
+    /// the cost log's month; every archive counts toward the archive bytes,
+    /// and a link named like one is not one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scan_lists_what_retention_has_due_and_does_none_of_it() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let roko = canonical_root(&root).join(".roko");
+        let learn = roko.join("learn");
+        std::fs::create_dir_all(&learn).unwrap();
+        std::fs::write(learn.join("costs.jsonl"), b"{}\n").unwrap();
+        std::fs::write(learn.join("run-metrics.jsonl"), b"{}\n").unwrap();
+        std::fs::write(roko.join("episodes.jsonl"), b"{}\n").unwrap();
+        let oldest = archive_written_days_ago(learn.join("run-metrics.20261101T000000Z.jsonl"), 30);
+        let old = archive_written_days_ago(learn.join("run-metrics.20261110T000000Z.jsonl"), 20);
+        let recent = archive_written_days_ago(learn.join("run-metrics.20261229T000000Z.jsonl"), 1);
+        let costs = archive_written_days_ago(learn.join("costs.20261110T000000Z.jsonl"), 20);
+        let only = archive_written_days_ago(roko.join("episodes.20261101T000000Z.jsonl"), 30);
+        std::os::unix::fs::symlink(&oldest, learn.join("run-metrics.20261001T000000Z.jsonl"))
+            .unwrap();
+
+        let report = cleanup_workspace_caches(root.path(), policy(), false)
+            .await
+            .unwrap();
+
+        let due: Vec<String> = report
+            .retention
+            .iter()
+            .map(|action| format!("{} {:?}", action.artifact, action.action))
+            .collect();
+        assert_eq!(due, ["learn/*.jsonl Deleted { count: 2, bytes: 36 }"]);
+        assert!(report.retention.iter().all(|action| action.dry_run));
+        assert_eq!(report.eligible_bytes, 36);
+        let archives = [&oldest, &old, &recent, &costs, &only];
+        assert!(archives.iter().all(|path| path.exists()));
+        let archive_bytes: u64 = archives
+            .iter()
+            .map(|path| std::fs::metadata(path).unwrap().len())
+            .sum();
+        assert_eq!(report.log_archive_bytes, archive_bytes);
+    }
+
+    /// While a roko serve (the workspace lock) or a plan run (the runner
+    /// lock) holds the workspace, an apply leaves the retention table alone
+    /// and says it skipped it; once neither does, it applies it.
+    #[tokio::test]
+    async fn a_held_workspace_leaves_retention_to_its_serve() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let roko = canonical_root(&root).join(".roko");
+        let learn = roko.join("learn");
+        std::fs::create_dir_all(&learn).unwrap();
+        std::fs::write(learn.join("run-metrics.jsonl"), b"{}\n").unwrap();
+        let old = archive_written_days_ago(learn.join("run-metrics.20261101T000000Z.jsonl"), 30);
+        archive_written_days_ago(learn.join("run-metrics.20261229T000000Z.jsonl"), 1);
+        let runtime = roko.join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        for held in ["roko.lock", "roko.runner.lock"] {
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(runtime.join(held))
+                .unwrap();
+            lock.lock_exclusive().unwrap();
+
+            let report = cleanup_workspace_caches(root.path(), policy(), true)
+                .await
+                .unwrap();
+
+            assert!(old.exists(), "{held}");
+            assert_eq!(report.failed_count, 1, "{held}");
+            assert!(report.protected.iter().any(|entry| entry.path == roko));
+        }
+
+        let report = cleanup_workspace_caches(root.path(), policy(), true)
+            .await
+            .unwrap();
+        assert!(!old.exists());
+        assert_eq!((report.removed_count, report.failed_count), (1, 0));
+        assert!(report.retention.iter().all(|action| !action.dry_run));
+    }
+
+    /// gap-e35f2b: `roko status` sums the spend of the last 31 days from the
+    /// cost log and its archives, so a prune keeps every cost archive written
+    /// in that window, whatever its evidence age, and lets older ones go.
+    #[tokio::test]
+    async fn costs_archives_keep_the_month_roko_status_sums() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let learn = canonical_root(&root).join(".roko/learn");
+        std::fs::create_dir_all(&learn).unwrap();
+        std::fs::write(learn.join("costs.jsonl"), b"{}\n").unwrap();
+        let now = SystemTime::now();
+        let archive = |stamp: &str, days: u64| {
+            let path = learn.join(format!("costs.{stamp}.jsonl"));
+            std::fs::write(&path, b"{\"cost_usd\":1.0}\n").unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(days * DAY_SECS))
+                .unwrap();
+            path
+        };
+        let last_quarter = archive("20261001T000000Z", 60);
+        let this_month = archive("20261210T000000Z", 20);
+        let newest = archive("20261229T000000Z", 1);
+
+        cleanup_workspace_caches(root.path(), CacheCleanupPolicy::default(), true)
+            .await
+            .unwrap();
+
+        assert!(this_month.exists(), "roko status still sums it");
+        assert!(newest.exists());
+        assert!(!last_quarter.exists(), "older than any reader's window");
     }
 
     #[tokio::test]

@@ -6,7 +6,7 @@
  * Copied verbatim from plans/portal-programme/08f-final-polish/accept/.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup } from '@testing-library/react';
 import type { WireDashboardEvent, WirePlanSummary, WirePlanTasks, WireValidation } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
 import { PlanPage } from '@/components/plan/PlanPage';
@@ -21,13 +21,18 @@ afterEach(() => cleanup());
 
 const PLAN: WirePlanSummary = { id: 'hello', title: 'Hello world', task_count: 2, tasks_done: 0, tasks_failed: 0, completed: false, status: 'pending', old_format: false };
 
+const STRUCTURAL = [{ phase: 'structural', command: 'test -f README.md' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
-    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'] },
+    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
+    { id: 'T02', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
   ],
 };
 
@@ -35,7 +40,7 @@ const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnosti
 
 /** hello: T01 passed, T02 failed its structural check. */
 const HALF_FAILED: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
   { type: 'task_started', plan_id: 'hello', task_id: 'T01', phase: 'implement' },
   { type: 'task_completed', plan_id: 'hello', task_id: 'T01', outcome: 'passed' },
@@ -44,11 +49,6 @@ const HALF_FAILED: WireDashboardEvent[] = [
   { type: 'task_completed', plan_id: 'hello', task_id: 'T02', outcome: 'failed' },
   { type: 'plan_completed', plan_id: 'hello', success: false },
 ];
-
-const segs = (root: ParentNode | null) =>
-  [...(root?.querySelectorAll<HTMLElement>('[data-segment]') ?? [])].map(
-    (s) => `${s.dataset.segment} ${Number.parseFloat(s.style.width).toFixed(1)}%`,
-  );
 
 function rowFor(live: Partial<PlanRun> | null, disk: Partial<WirePlanSummary> = {}) {
   const run = initialRunState();

@@ -44,7 +44,6 @@ use roko_core::tool::{
     ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolRegistry, ToolResult, ToolSource,
 };
 use roko_core::{Body, Kind, Provenance, Signal};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::safety::effects::{EffectHold, OutboundPolicy, is_outbound_effect};
@@ -256,47 +255,6 @@ where
     }
 }
 
-/// Type-erased callback for safety denial audit events.
-///
-/// Arguments: `(tool_name, denial_reason, task_id, timestamp_ms)`.
-///
-/// Kept as a closure rather than a typed bus reference to avoid a circular
-/// crate dependency: `roko-learn` already depends on `roko-agent`, so
-/// `roko-agent` cannot depend on `roko-learn`. Callers in `roko-cli` close
-/// over an `EventBus` and publish an `AgentEvent::SafetyDenial`.
-pub type SafetyDenialCallback = Arc<dyn Fn(String, String, String, i64) + Send + Sync>;
-
-/// Provenance snapshot of the effective tool catalog at the time of dispatch.
-///
-/// Records which tools were available, who owned execution authority, and
-/// what policy governed the call — so that audit and replay can reconstruct
-/// the exact authorization state that applied.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EffectiveCatalogSnapshot {
-    /// Number of tools in the active registry at dispatch time.
-    pub tool_count: usize,
-    /// The entity (runner, agent, sidecar) that owns execution authority.
-    pub execution_owner: String,
-    /// The entity (role, profile, contract) that owns policy authority.
-    pub policy_owner: String,
-    /// Whether an extension hook chain was active.
-    pub hook_chain_active: bool,
-    /// Whether the production (IFC/corrigibility) hook chain was active.
-    pub production_hooks_active: bool,
-}
-
-impl Default for EffectiveCatalogSnapshot {
-    fn default() -> Self {
-        Self {
-            tool_count: 0,
-            execution_owner: "unknown".to_string(),
-            policy_owner: "unknown".to_string(),
-            hook_chain_active: false,
-            production_hooks_active: false,
-        }
-    }
-}
-
 /// What a dispatcher's per-call traces and metrics are keyed on besides the
 /// tool: the model, role and tool format of the agent whose loop it serves
 /// (find-f489db). A provider's tool loop sets it. The default names an
@@ -341,12 +299,6 @@ pub struct ToolDispatcher {
     /// Kept separate from the extension hook chain so callers cannot replace
     /// production safety hooks by attaching a custom chain.
     production_safety_chain: Option<production_safety_chain::ProductionSafetyChain>,
-    /// Optional callback invoked when the safety layer denies a tool call.
-    ///
-    /// See [`SafetyDenialCallback`] for the argument signature. Wire this up
-    /// from `roko-cli` via [`ToolDispatcher::with_safety_denial_callback`] to
-    /// record denials durably in `.roko/learn/safety-denials.jsonl`.
-    safety_denial_callback: Option<SafetyDenialCallback>,
     /// Optional persistent JSONL audit adapter.
     ///
     /// When set, every dispatched tool call is recorded to disk via
@@ -391,7 +343,6 @@ impl ToolDispatcher {
             safety,
             hook_chain: None,
             production_safety_chain: Some(chain),
-            safety_denial_callback: None,
             file_audit: None,
             provenance_sink: None,
             call_identity: ToolCallIdentity::default(),
@@ -418,7 +369,6 @@ impl ToolDispatcher {
             safety: SafetyLayer::permissive(),
             hook_chain: None,
             production_safety_chain: None,
-            safety_denial_callback: None,
             file_audit: None,
             provenance_sink: None,
             call_identity: ToolCallIdentity::default(),
@@ -463,41 +413,6 @@ impl ToolDispatcher {
     #[must_use]
     pub fn with_hook_chain(mut self, chain: hook_chain::SafetyHookChain) -> Self {
         self.hook_chain = Some(chain);
-        self
-    }
-
-    /// Snapshot the effective catalog state for audit/replay provenance.
-    ///
-    /// The snapshot captures the tool count, whether hook chains are
-    /// active, and the execution/policy owner identifiers. Callers embed
-    /// this in dispatch results so that offline replay can reconstruct
-    /// exactly what authorization state applied.
-    #[must_use]
-    pub fn effective_catalog_snapshot(
-        &self,
-        execution_owner: impl Into<String>,
-        policy_owner: impl Into<String>,
-    ) -> EffectiveCatalogSnapshot {
-        EffectiveCatalogSnapshot {
-            tool_count: self.registry.all().len(),
-            execution_owner: execution_owner.into(),
-            policy_owner: policy_owner.into(),
-            hook_chain_active: self.hook_chain.is_some(),
-            production_hooks_active: self.production_safety_chain.is_some(),
-        }
-    }
-
-    /// Attach a callback for safety denial audit events.
-    ///
-    /// The callback receives `(tool_name, denial_reason, task_id, timestamp_ms)`
-    /// each time the safety layer blocks a tool call at the pre-execution check.
-    ///
-    /// Intended to be wired from `roko-cli` to publish
-    /// `roko_learn::events::AgentEvent::SafetyDenial` events onto the learning
-    /// bus, which the subscriber writes to `.roko/learn/safety-denials.jsonl`.
-    #[must_use]
-    pub fn with_safety_denial_callback(mut self, cb: SafetyDenialCallback) -> Self {
-        self.safety_denial_callback = Some(cb);
         self
     }
 
@@ -776,14 +691,6 @@ impl ToolDispatcher {
                 error = %self.sanitize_audit_label(&e.to_string()),
                 "FAILED at safety pre-execution"
             );
-            if let Some(ref cb) = self.safety_denial_callback {
-                cb(
-                    call.name.clone(),
-                    self.sanitize_audit_label(&e.to_string()),
-                    ctx.correlation.task_id.clone(),
-                    chrono::Utc::now().timestamp_millis(),
-                );
-            }
             self.emit_audit(
                 ctx,
                 call,

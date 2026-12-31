@@ -9,7 +9,7 @@ goal = "learning"
 size = "S"
 subsystem = ["roko-learn", "roko-serve"]
 created = 2026-10-01
-updated = 2026-10-02
+updated = 2026-12-30
 last_verified = 2026-10-02
 last_verified_rev = "40d55e0b7"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,8 @@ links = { depends_on = [], blocks = [], related = ["bug-c1f6b8"], supersedes = [
 
 [[verify]]
 command = "cargo test -p roko-learn --lib cache_hits_are_not_router_trials"
+superseded = "2026-12-30: d50c25c82: nothing trains the cascade router from a bare model call, cached or not; the test went with that path"
+superseded_by = "d50c25c82"
 
 [closed]
 at = 2026-10-02

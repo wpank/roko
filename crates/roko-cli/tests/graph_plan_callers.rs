@@ -4,9 +4,10 @@
 //! `roko run --plan` generates a plan with the strategist, then executes that
 //! plan through `commands::run_cmd::run_plan_execution` (the path `roko do
 //! --plan` and the removed `roko develop` used). Until the Runner-v2 stub was
-//! removed, that execution failed on every run. Every agent here is a mock
-//! script, also shadowing `claude`/`codex`/`gemini` on `PATH`, so no model is
-//! called.
+//! removed, that execution failed on every run. It runs nothing without
+//! consent or with an option the run would not use. Every agent here is a
+//! mock script, also shadowing `claude`/`codex`/`gemini` on `PATH`, so no
+//! model is called.
 #![cfg(unix)]
 
 mod common;
@@ -215,6 +216,81 @@ fn run_plan_executes_through_graph_engine() {
     assert!(!episodes.trim().is_empty(), "no episode recorded");
     let succeeded = report["succeeded"].as_bool().expect("succeeded flag");
     assert_eq!(output.status.success(), succeeded, "report = {report:#}");
+}
+
+/// bug-88325c: `roko run --plan` runs the plan it wrote only with `--yes` or a
+/// person's answer at a terminal. With neither (stdin is not a terminal
+/// here), even under `--json`, it keeps the plan, runs nothing, says how to
+/// run it, and fails as `roko config preset` fails without `--yes` (exit 2).
+#[test]
+fn run_plan_without_yes_or_a_terminal_keeps_the_plan_and_runs_nothing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let workdir = tmp.path();
+    common::setup_sample_plan_workspace(workdir);
+    mock_strategist_writes_a_plan(workdir);
+
+    let output = run_roko(
+        workdir,
+        &["--json", "run", "--plan", "run the prepared plan"],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = format!("{}\nstdout:\n{stdout}\nstderr:\n{stderr}", output.status);
+
+    assert_eq!(output.status.code(), Some(2), "{log}");
+    let generated = workdir.join("plans/run-the-prepared-plan/tasks.toml");
+    assert!(generated.is_file(), "the plan is kept: {log}");
+    assert!(!stdout.contains("plan_outcomes"), "no run report: {log}");
+    assert!(
+        !workdir
+            .join(".roko/state/graph/run-the-prepared-plan")
+            .exists(),
+        "the plan did not run: {log}"
+    );
+    assert!(
+        stderr.contains("roko run plans/run-the-prepared-plan") && stderr.contains("--yes"),
+        "says how to run it: {log}"
+    );
+}
+
+/// `roko run` refuses by name, with exit 1 and before anything runs, an
+/// option the run it takes would not use (bug-0d3c1e): `--effort` and
+/// `--domain` on a plan directory, whose tasks take theirs from the plan and
+/// `[agent]`, and `--tui` on a prompt.
+#[test]
+fn run_refuses_an_option_the_run_would_not_use_and_runs_nothing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let workdir = tmp.path();
+    common::setup_sample_plan_workspace(workdir);
+    let plan = format!("plans/{}", common::SAMPLE_PLAN_ID);
+
+    for (args, refused) in [
+        (
+            vec!["run", plan.as_str(), "--effort", "max", "--domain", "docs"],
+            "--domain, --effort do not apply to a plan directory",
+        ),
+        (
+            vec!["run", "--tui", "fix the typo in the readme"],
+            "--tui does not apply to this prompt",
+        ),
+    ] {
+        let output = run_roko(workdir, &args);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let log = format!("{args:?}: {}\n{said}", output.status);
+        assert_eq!(output.status.code(), Some(1), "{log}");
+        assert!(said.contains(refused), "{log}");
+    }
+    assert!(
+        !workdir
+            .join(".roko/state/graph")
+            .join(common::SAMPLE_PLAN_ID)
+            .exists(),
+        "the plan did not run"
+    );
 }
 
 #[test]

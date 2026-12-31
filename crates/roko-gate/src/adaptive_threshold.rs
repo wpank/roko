@@ -181,12 +181,6 @@ impl ThresholdProfile {
         }
     }
 
-    /// Get the prior for a specific rung, falling back to 0.5 neutral.
-    #[must_use]
-    pub fn prior_for_rung(&self, rung: u32) -> f64 {
-        self.rung_priors.get(&rung).copied().unwrap_or(0.5)
-    }
-
     /// Look up a profile by name.
     #[must_use]
     pub fn by_name(name: &str) -> Self {

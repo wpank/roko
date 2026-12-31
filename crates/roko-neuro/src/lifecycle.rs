@@ -6,9 +6,9 @@
 //! knowledge, admission, and heuristic stores.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -704,6 +704,7 @@ impl RuntimeKnowledgeLifecycle {
                 candidate.tier = KnowledgeTier::Transient;
                 candidate.confirmation_count = 0;
                 candidate.distinct_contexts.clear();
+                candidate.distinct_context_count = 0;
                 candidate.balance = 1.0;
                 candidate.balance_depleted_at = None;
                 candidate.frozen = false;
@@ -854,6 +855,7 @@ fn build_runtime_entry(observation: &RuntimeEpisodeObservation) -> Option<Knowle
         hdc_vector: None,
         confirmation_count: u32::from(observation.gate_passed),
         distinct_contexts: distinct_contexts(observation),
+        distinct_context_count: 0,
         deprecated: false,
         balance: 1.0,
         frozen: false,
@@ -966,7 +968,7 @@ fn promote_runtime_entries(
                 entry.source_episodes.push(observation.episode_id.clone());
             }
             if !entry.distinct_contexts.contains(&context) {
-                entry.distinct_contexts.push(context.clone());
+                entry.add_context(context.as_str());
             }
             entry.confidence = (entry.confidence * 0.98).clamp(0.0, 1.0);
         }
@@ -1389,23 +1391,16 @@ fn trim_to(value: &str, limit: usize) -> String {
     format!("{}...", &trimmed[..end])
 }
 
+/// Append `value` to the log at `path` as one synced JSONL row
+/// ([`crate::knowledge_store::append_rows`]).
 fn append_jsonl<T>(path: &Path, value: &T) -> Result<()>
 where
     T: Serialize,
 {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("open {}", path.display()))?;
-    let line = serde_json::to_string(value).context("serialize lifecycle record")?;
-    roko_core::io::write_jsonl_line(&mut file, &line).context("write lifecycle record")?;
-    file.flush().context("flush lifecycle record")?;
-    file.sync_all().context("sync lifecycle record")?;
-    Ok(())
+    let mut row = serde_json::to_string(value).context("serialize lifecycle record")?;
+    row.push('\n');
+    crate::knowledge_store::append_rows(path, row.as_bytes())
+        .with_context(|| format!("append lifecycle record to {}", path.display()))
 }
 
 fn read_jsonl<T>(path: &Path) -> Result<Vec<T>>

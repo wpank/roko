@@ -297,7 +297,7 @@ impl SharedAgentFactory {
             observability: None,
             provenance: None,
             // Start with an empty in-memory store. Callers should replace it
-            // via `with_error_pattern_store` or `with_error_patterns_from_disk`.
+            // via `with_error_patterns_from_disk`.
             error_pattern_store: Arc::new(std::sync::RwLock::new(ErrorPatternStore::empty())),
             prompt_snapshot,
             failed_probes: std::collections::BTreeMap::new(),
@@ -456,16 +456,6 @@ impl SharedAgentFactory {
         sinks: crate::safety_provenance::ProvenanceSinks,
     ) -> Self {
         self.provenance = Some(sinks);
-        self
-    }
-
-    /// Replace the error pattern store with a pre-loaded shared instance.
-    #[must_use]
-    pub fn with_error_pattern_store(
-        mut self,
-        store: Arc<std::sync::RwLock<ErrorPatternStore>>,
-    ) -> Self {
-        self.error_pattern_store = store;
         self
     }
 

@@ -7,10 +7,13 @@
  * held the plan alone has ended.
  *
  * A plan that starts again after it ended begins a new run (`beginNewRun`): afresh after a completed run, or as a
- * resume after a failed or cancelled one, which keeps the tasks that ended well and counts only them. Either way its
- * plan check starts over. Its spend (SPENT's parts, `./spend.ts`) starts over where the server's does: when a
- * `plan_set_loaded` announces the run. A `plan_started` with no plan set before it, a plan run again within its run
- * (gap-c002bb), keeps counting the run's spend; a resume's earlier spend comes back as `carriedUsd`.
+ * resume after a failed, cancelled or interrupted one, which keeps the tasks that ended well and counts only them, as
+ * the server's snapshot does (`begin_next_run` in crates/roko-core/src/dashboard_snapshot.rs, bug-12b511), so a plan
+ * reads the same live and after a reload. Either way its plan check starts over. Its spend (SPENT's parts,
+ * `./spend.ts`) starts over where the server's does: when a `plan_set_loaded` announces the run. A `plan_started` with
+ * no plan set before it, a plan run again within its run (gap-c002bb), keeps counting the run's spend; a resume's
+ * earlier spend comes back as `carriedUsd`, and its earlier parts' run time, which TIME adds (gap-2cd0ec), as
+ * `carriedMs`.
  */
 
 import { TASK_OUTCOME_BLOCKED } from '@/api/contracts';
@@ -42,7 +45,9 @@ const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancell
  * After 'failed', 'cancelled' or 'interrupted': resume — task records whose status is
  * 'passed', 'passed_with_preexisting_failures', 'already_satisfied',
  * 'unverified', 'skipped' (but not blocked), or 'accepted_with_failures' are
- * kept and counted; every other task record (and its transcript) is removed.
+ * kept and counted; every other task record (and its transcript) is removed,
+ * as roko runs those tasks again. The server's snapshot keeps the same tasks
+ * (bug-12b511).
  *
  * The plan's generation is incremented in both cases. Its spend is left as it is: `planSetLoaded` starts it over.
  */
@@ -121,14 +126,14 @@ function beginNewRun(
 /** `plan_set_loaded`: the plans a run will run, in order, with what each waits for; the run starts here. */
 export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>, nowMs: number): RunState {
   const planIds = event.plans.map((p) => p.plan_id);
-  const tasksTotal = event.plans.reduce((s, p) => s + (p.tasks_total ?? 0), 0);
+  const tasksTotal = event.plans.reduce((s, p) => s + p.tasks_total, 0);
 
   const members: Record<string, PlanSetMember> = {};
   for (let i = 0; i < event.plans.length; i++) {
     const entry = event.plans[i]!;
     members[entry.plan_id] = {
-      dependsOn: entry.depends_on ?? [],
-      conflictsWith: entry.conflicts_with ?? [],
+      dependsOn: entry.depends_on,
+      conflictsWith: entry.conflicts_with,
     };
   }
 
@@ -163,16 +168,16 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
       );
       newPlans[entry.plan_id] = startSpendOver({
         ...result.plan,
-        title: entry.title ?? existing.title ?? null,
+        title: entry.title,
       });
       newTasks = result.tasks;
       newTranscripts = result.transcripts;
     } else {
       newPlans[entry.plan_id] = {
         planId: entry.plan_id,
-        title: entry.title ?? null,
+        title: entry.title,
         phase: 'pending',
-        tasksTotal: entry.tasks_total ?? 0,
+        tasksTotal: entry.tasks_total,
         tasksDone: 0,
         tasksFailed: 0,
         tasksAccepted: 0,
@@ -194,9 +199,19 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
   };
 }
 
-/** `plan_started`: a plan begins to run, a new run of it when it had ended. */
+/**
+ * `plan_started`: a plan begins to run, a new run of it when it had ended. A start published again while the plan
+ * runs (a duplicate publication) leaves it alone, as the server's snapshot does: its clock, its plan check and the
+ * run's start stay, and only a larger total counts.
+ */
 export function planStarted(state: RunState, event: EventOf<'plan_started'>, nowMs: number): RunState {
   const existing = state.plans[event.plan_id];
+  if (existing?.phase === 'running') {
+    const tasksTotal = Math.max(existing.tasksTotal, event.tasks_total ?? 0);
+    return tasksTotal === existing.tasksTotal
+      ? state
+      : { ...state, plans: { ...state.plans, [event.plan_id]: { ...existing, tasksTotal } } };
+  }
 
   let plan: PlanRun;
   let newTasks = state.tasks;
@@ -240,12 +255,14 @@ export function planStarted(state: RunState, event: EventOf<'plan_started'>, now
     ? state.run
     : { startedAtMs: nowMs, durationMs: null, outcome: null };
 
-  // A resume carries what the run's earlier processes spent (gap-c1726f), which roko said before the page knew the
-  // plan (`./spend.ts`).
-  const carriedUsd = state.carried?.[event.plan_id];
-  if (carriedUsd !== undefined) plan = { ...plan, carriedUsd };
-  const carried = carriedUsd !== undefined ? { ...state.carried } : state.carried;
-  if (carried && carriedUsd !== undefined) delete carried[event.plan_id];
+  // A resume carries what the run's earlier processes spent (gap-c1726f) and how long they ran (gap-2cd0ec), which
+  // roko said before the page knew the plan (`./spend.ts`).
+  const said = state.carried?.[event.plan_id];
+  if (said !== undefined) {
+    plan = { ...plan, carriedUsd: said.usd, ...(said.ms !== undefined ? { carriedMs: said.ms } : {}) };
+  }
+  const carried = said !== undefined ? { ...state.carried } : state.carried;
+  if (carried && said !== undefined) delete carried[event.plan_id];
 
   return {
     ...state,
@@ -271,8 +288,8 @@ function planPhaseForOutcome(outcome: string): PlanPhase {
 
 /**
  * `plan_completed`: a plan ended. A plan a stop cut off closes before its run ends and says how, cancelled or
- * interrupted (bug-8f1297); otherwise it ended completed or failed. An event from a roko that says no outcome reads
- * by `success` alone.
+ * interrupted (bug-8f1297); otherwise it ended completed or failed. An event with no outcome, from a publisher that
+ * knows no more than `success`, reads by `success` alone.
  */
 export function planCompleted(state: RunState, event: EventOf<'plan_completed'>, nowMs: number): RunState {
   const existing = state.plans[event.plan_id];
@@ -297,12 +314,20 @@ export function planCompleted(state: RunState, event: EventOf<'plan_completed'>,
   };
 }
 
-/** `run_completed`: the run ended, with roko's own duration and outcome; what still ran ends with it. */
+/**
+ * `run_completed`: the run ended, with roko's own duration and outcome, and why when the outcome alone does not say
+ * (gap-77d076); what still ran ends with it, but for the agents whose processes a degraded cleanup left running.
+ */
 export function runCompleted(state: RunState, event: EventOf<'run_completed'>, nowMs: number): RunState {
-  // durationMs/outcome set only when durationMs is currently null
+  // The first end stands, as the server's snapshot keeps it: a repeated publication changes nothing.
   const newRun =
     state.run.durationMs === null
-      ? { ...state.run, durationMs: event.duration_ms, outcome: event.outcome }
+      ? {
+          ...state.run,
+          durationMs: event.duration_ms,
+          outcome: event.outcome,
+          ...(event.reason ? { reason: event.reason } : {}),
+        }
       : state.run;
 
   // A task still running when the run ends did not finish: it ends with
@@ -338,10 +363,13 @@ export function runCompleted(state: RunState, event: EventOf<'run_completed'>, n
     }
   }
 
-  // Every agent → inactive
+  // Every agent ends with the run, unless the run's cleanup degraded and could not stop its process: an agent the
+  // run's end names as surviving runs on, as the server's snapshot says, whether or not it had ended before.
+  const survivors = new Set(event.cleanup_degraded ? (event.surviving_agent_ids ?? []) : []);
   const newAgents: Record<string, AgentRun> = {};
   for (const [id, agent] of Object.entries(state.agents)) {
-    newAgents[id] = agent.active ? { ...agent, active: false } : agent;
+    const active = survivors.has(id);
+    newAgents[id] = agent.active === active ? agent : { ...agent, active };
   }
 
   return {

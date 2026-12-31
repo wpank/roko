@@ -214,54 +214,24 @@ impl JsonlCursor {
     /// Returns an error if the path metadata, open, seek, or read operation
     /// fails for reasons other than the file being missing.
     pub fn read_new_lines(&mut self) -> io::Result<Vec<String>> {
-        self.read_new_lines_with_status().map(|read| read.lines)
-    }
-
-    /// Byte offset of the next unread line.
-    #[must_use]
-    pub const fn offset(&self) -> u64 {
-        self.offset
-    }
-
-    /// Count of committed lines read since the last reset.
-    #[must_use]
-    pub const fn last_line_number(&self) -> usize {
-        self.last_line_number
-    }
-
-    /// JSONL path tracked by this cursor.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn read_new_lines_with_status(&mut self) -> io::Result<CursorRead> {
-        let mut reset = false;
         let len = match std::fs::metadata(&self.path) {
             Ok(meta) => meta.len(),
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 self.reset();
-                return Ok(CursorRead {
-                    lines: Vec::new(),
-                    reset: true,
-                });
+                return Ok(Vec::new());
             }
             Err(err) => return Err(err),
         };
 
         if len < self.offset {
             self.reset();
-            reset = true;
         }
 
         let file = match File::open(&self.path) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 self.reset();
-                return Ok(CursorRead {
-                    lines: Vec::new(),
-                    reset: true,
-                });
+                return Ok(Vec::new());
             }
             Err(err) => return Err(err),
         };
@@ -287,19 +257,31 @@ impl JsonlCursor {
             lines.push(trim_line_ending(&buf));
         }
 
-        Ok(CursorRead { lines, reset })
+        Ok(lines)
+    }
+
+    /// Byte offset of the next unread line.
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Count of committed lines read since the last reset.
+    #[must_use]
+    pub const fn last_line_number(&self) -> usize {
+        self.last_line_number
+    }
+
+    /// JSONL path tracked by this cursor.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     fn reset(&mut self) {
         self.offset = 0;
         self.last_line_number = 0;
     }
-}
-
-#[derive(Debug)]
-struct CursorRead {
-    lines: Vec<String>,
-    reset: bool,
 }
 
 /// One bucket of aggregated efficiency telemetry.
@@ -391,54 +373,6 @@ pub fn cfactor_trend(
     n_buckets: usize,
 ) -> io::Result<Vec<CFactorBucket>> {
     cfactor_trend_at(path, bucket, n_buckets, Utc::now())
-}
-
-/// Incrementally update a time series using only newly appended JSONL lines.
-///
-/// The caller supplies the prior `existing` bucket series so the function can
-/// preserve in-window data without rescanning the full file. If the file was
-/// truncated or recreated, the function falls back to a full rescan.
-///
-/// # Errors
-///
-/// Returns an error if the cursor cannot read the tracked file or if `bucket`
-/// is not positive.
-pub fn efficiency_trend_with_cursor(
-    cursor: &mut JsonlCursor,
-    existing: &[EfficiencyBucket],
-    bucket: Duration,
-    n_buckets: usize,
-) -> io::Result<Vec<EfficiencyBucket>> {
-    efficiency_trend_with_cursor_at(cursor, existing, bucket, n_buckets, Utc::now())
-}
-
-fn efficiency_trend_with_cursor_at(
-    cursor: &mut JsonlCursor,
-    existing: &[EfficiencyBucket],
-    bucket: Duration,
-    n_buckets: usize,
-    now: DateTime<Utc>,
-) -> io::Result<Vec<EfficiencyBucket>> {
-    let bucket_ms = validate_bucket(bucket)?;
-    let normalized = normalize_bucket_count(n_buckets);
-    if normalized == 0 {
-        return Ok(Vec::new());
-    }
-
-    let read = cursor.read_new_lines_with_status()?;
-    if read.reset || existing.len() != normalized {
-        return efficiency_trend_at(cursor.path(), bucket, normalized, now);
-    }
-
-    let oldest_start_ms = oldest_bucket_start_ms(now, bucket_ms, normalized);
-    let mut buckets = empty_buckets(now, bucket_ms, normalized);
-    overlay_existing_buckets(&mut buckets, existing);
-
-    for event in parse_events(read.lines) {
-        apply_event_to_buckets(&mut buckets, &event, oldest_start_ms, bucket_ms);
-    }
-
-    Ok(buckets)
 }
 
 fn efficiency_trend_at(
@@ -648,14 +582,6 @@ fn quantile(sorted_values: &[f64], quantile: f64) -> f64 {
     let upper = sorted_values[upper_idx];
     let weight = position - lower_idx as f64;
     lower + (upper - lower) * weight
-}
-
-fn overlay_existing_buckets(target: &mut [EfficiencyBucket], existing: &[EfficiencyBucket]) {
-    for bucket in existing {
-        if let Some(target_bucket) = target.iter_mut().find(|item| item.start == bucket.start) {
-            *target_bucket = bucket.clone();
-        }
-    }
 }
 
 fn empty_cfactor_buckets(
@@ -949,52 +875,6 @@ mod tests {
 
         let buckets = efficiency_trend(&path, Duration::minutes(1), 1_000).expect("trend");
         assert_eq!(buckets.len(), MAX_EFFICIENCY_BUCKETS);
-    }
-
-    #[test]
-    fn efficiency_trend_with_cursor_updates_without_rescanning() {
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("efficiency.jsonl");
-        let start = DateTime::parse_from_rfc3339("2026-04-01T00:00:00Z")
-            .expect("parse start")
-            .with_timezone(&Utc);
-
-        for idx in 0..12 {
-            append_event(
-                &path,
-                &sample_event(start + Duration::minutes(idx as i64 * 5), idx),
-            );
-        }
-
-        let mut cursor = JsonlCursor::new(&path);
-        let first = efficiency_trend_with_cursor_at(
-            &mut cursor,
-            &[],
-            Duration::hours(1),
-            4,
-            start + Duration::hours(1) + Duration::minutes(30),
-        )
-        .expect("first trend");
-        assert_eq!(cursor.last_line_number(), 12);
-        assert_eq!(first.iter().map(|bucket| bucket.turns).sum::<u64>(), 12);
-
-        for idx in 12..24 {
-            append_event(
-                &path,
-                &sample_event(start + Duration::minutes(idx as i64 * 5), idx),
-            );
-        }
-
-        let second = efficiency_trend_with_cursor_at(
-            &mut cursor,
-            &first,
-            Duration::hours(1),
-            4,
-            start + Duration::hours(2),
-        )
-        .expect("second trend");
-        assert_eq!(cursor.last_line_number(), 24);
-        assert_eq!(second.iter().map(|bucket| bucket.turns).sum::<u64>(), 24);
     }
 
     #[test]

@@ -34,6 +34,5 @@ export function useKeyboard(handlers: Partial<Record<KeyAction, () => void>>): v
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   // Re-register when handler identities change.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handlers]);
 }

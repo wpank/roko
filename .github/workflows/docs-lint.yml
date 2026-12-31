@@ -25,6 +25,7 @@ on:
       # A crate's dependencies or layer changed: crate_graph.py --check.
       - "crates/*/Cargo.toml"
       - "apps/*/Cargo.toml"
+      - "tests/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -51,6 +52,7 @@ on:
       # A crate's dependencies or layer changed: crate_graph.py --check.
       - "crates/*/Cargo.toml"
       - "apps/*/Cargo.toml"
+      - "tests/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"

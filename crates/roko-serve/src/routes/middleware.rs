@@ -827,7 +827,7 @@ fn cookie_cross_origin_response() -> Response {
 /// Whether the request asks to switch to the WebSocket protocol
 /// (`Upgrade: websocket`, matched case-insensitively among any listed
 /// protocols).
-fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+pub(crate) fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get(UPGRADE)
         .and_then(|value| value.to_str().ok())
@@ -1474,8 +1474,10 @@ pub fn cors_layer(policy: &CorsPolicy) -> CorsLayer {
         .allow_headers(allowed_cors_headers())
 }
 
-/// Returns `true` when `origin` is a localhost or loopback origin on any port.
-fn is_local_origin(origin: &str) -> bool {
+/// Returns `true` when `origin` is a localhost or loopback origin on any port: the
+/// origins CORS answers by default, and those the browser guard lets write
+/// (`routes::browser`).
+pub(crate) fn is_local_origin(origin: &str) -> bool {
     let Ok(uri) = origin.parse::<axum::http::Uri>() else {
         return false;
     };
@@ -3210,17 +3212,27 @@ mod tests {
         );
     }
 
+    /// Unrestricted CORS with auth off logs an error saying the server is
+    /// open; with auth on it logs none.
     #[test]
     fn cors_unsafe_public_without_auth_logs_error() {
-        // Verify that building a layer with unsafe_public=true and auth_enabled=false
-        // does not panic — the error is emitted as a tracing::error!, not a panic.
-        let policy = CorsPolicy {
-            origins: vec![],
-            unsafe_public: true,
-            auth_enabled: false,
+        let errors = |auth_enabled| {
+            let policy = CorsPolicy {
+                origins: vec![],
+                unsafe_public: true,
+                auth_enabled,
+            };
+            crate::log_capture::messages_at(tracing::Level::ERROR, || {
+                let _layer = cors_layer(&policy);
+            })
         };
-        // Should not panic.
-        let _layer = cors_layer(&policy);
+        let open = errors(false);
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            open[0].contains("CORS is unrestricted AND authentication is disabled"),
+            "{open:?}"
+        );
+        assert_eq!(errors(true), Vec::<String>::new());
     }
 
     #[tokio::test]

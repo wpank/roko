@@ -66,10 +66,14 @@ function withoutLiveTry(plan: PlanRun, key: string): PlanRun {
   return { ...plan, liveTries };
 }
 
-/** `plan` with no spend: the run a `plan_set_loaded` announces starts SPENT over, as the server's does. */
+/**
+ * `plan` with no spend: the run a `plan_set_loaded` announces starts SPENT over, as the server's does, and carries no
+ * earlier part's run time until its own `budget_carried` says so.
+ */
 export function startSpendOver(plan: PlanRun): PlanRun {
   const fresh: PlanRun = { ...plan, costUsd: 0 };
   delete fresh.carriedUsd;
+  delete fresh.carriedMs;
   delete fresh.liveTries;
   return fresh;
 }
@@ -167,12 +171,20 @@ export function efficiencyEvent(state: RunState, event: EventOf<'efficiency_even
   return { ...state, tasks: newTasks, agents: newAgents, plans: newPlans };
 }
 
-/** `budget_carried`: what a resumed run's earlier processes spent, said between its plan set and the plan's start. */
+/**
+ * `budget_carried`: what a resumed run's earlier processes spent and how long they ran, said between its plan set and
+ * the plan's start. SPENT counts the spend (`carriedUsd`), TIME the run time (`carriedMs`, gap-2cd0ec).
+ */
 export function budgetCarried(state: RunState, event: EventOf<'budget_carried'>): RunState {
+  const ms = event.carried_ms ?? 0;
   const plan = state.plans[event.plan_id];
   if (plan) {
-    return { ...state, plans: { ...state.plans, [event.plan_id]: { ...plan, carriedUsd: event.carried_usd } } };
+    const carried: PlanRun = { ...plan, carriedUsd: event.carried_usd };
+    if (ms > 0) carried.carriedMs = ms;
+    else delete carried.carriedMs;
+    return { ...state, plans: { ...state.plans, [event.plan_id]: carried } };
   }
   // A plan the page does not know yet takes it as it starts (`./run.ts`).
-  return { ...state, carried: { ...state.carried, [event.plan_id]: event.carried_usd } };
+  const carried = { usd: event.carried_usd, ...(ms > 0 ? { ms } : {}) };
+  return { ...state, carried: { ...state.carried, [event.plan_id]: carried } };
 }

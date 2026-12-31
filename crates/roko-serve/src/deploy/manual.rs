@@ -78,10 +78,13 @@ impl DeployBackend for ManualBackend {
             },
             url: Some(format!("file://{bundle_path}")),
             created_at: Utc::now(),
+            service_id: None,
             callback_id: None,
             callback_token: None,
             callback_token_hash: None,
             task_token: None,
+            own_backend: false,
+            backend: None,
         })
     }
 
@@ -101,8 +104,9 @@ impl DeployBackend for ManualBackend {
         }
     }
 
-    async fn teardown(&self, deployment_id: &str) -> Result<()> {
+    async fn teardown(&self, deployment: &Deployment) -> Result<()> {
         // Try to find the bundle by ID suffix or name
+        let deployment_id = deployment.id.as_str();
         let name = deployment_id
             .strip_prefix("manual-")
             .unwrap_or(deployment_id);

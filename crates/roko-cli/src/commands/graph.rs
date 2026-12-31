@@ -7,10 +7,11 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use clap::Subcommand;
 
+use roko_cli::cli_output::CommandFailure;
 use roko_core::trigger::{TriggerEvent, TriggerSource};
 use roko_core::{Body, CapabilitySet, Kind, Provenance, Signal, TelemetryEventSink};
 use roko_graph::profile::{AuthoredGraphProfile, validate_cell_capabilities};
-use roko_graph::{CellContext, CellRegistry, GraphEngine, GraphOutput, loader};
+use roko_graph::{CellContext, CellRegistry, GraphEngine, GraphOutput, NodeStatus, loader};
 use roko_runtime::{LensExecutor, LensQueueConfig, QueuedLensExecutor, SharedStateHub};
 
 /// Exit code for success.
@@ -33,9 +34,6 @@ Examples:
     Run {
         /// Path to a graph TOML file.
         path: PathBuf,
-        /// Suppress human-readable progress output. Errors are still printed.
-        #[arg(long, short = 'q')]
-        quiet: bool,
     },
     /// Validate a graph definition (check for cycles, unknown cell types, unresolved refs).
     #[command(after_help = "\
@@ -57,14 +55,33 @@ Examples:
 }
 
 /// Dispatch a `roko graph` subcommand in `workdir` (the workspace the global
-/// `--workdir`/`--repo` name), printing JSON with `json`.
+/// `--workdir`/`--repo` name), printing JSON with `json`; with `quiet` (the
+/// global `--quiet`), `graph run` prints no progress, only errors.
 #[allow(dead_code)] // entry point from binary (main.rs); unreachable from lib
-pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32> {
+pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
+    let (GraphCmd::Run { path } | GraphCmd::Validate { path } | GraphCmd::Show { path }) = &cmd;
+    require_graph_file(path)?;
     match cmd {
-        GraphCmd::Run { path, quiet } => cmd_graph_run(&path, workdir, json, quiet).await,
-        GraphCmd::Validate { path } => cmd_graph_validate(&path, workdir),
+        GraphCmd::Run { path } => cmd_graph_run(&path, workdir, json, quiet).await,
+        GraphCmd::Validate { path } => cmd_graph_validate(&path, workdir, json),
         GraphCmd::Show { path } => cmd_graph_show(&path, workdir),
     }
+}
+
+/// `Ok` when the graph file a `roko graph` command names is at `path`; else
+/// the failure that it is not there (exit 1, find-d93b6c). A file that is
+/// there but cannot be read stays an error.
+fn require_graph_file(path: &Path) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    Err(
+        CommandFailure::not_found(format!("no graph file at {}", path.display()))
+            .with_hint(
+                "name a graph definition, a TOML file such as examples/graphs/linear-gates.toml",
+            )
+            .into(),
+    )
 }
 
 /// The checks `roko graph run` makes before any node runs: the graph loads,
@@ -211,12 +228,33 @@ async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> 
 
     if output.success {
         Ok(EXIT_SUCCESS)
-    } else {
-        if quiet && !json {
-            tracing::error!(graph = %output.graph_name, "graph execution failed");
-        }
+    } else if json {
+        // The summary says so: `"success": false`.
         Ok(EXIT_FAILURE)
+    } else {
+        Err(graph_failed(&output).into())
     }
+}
+
+/// The failure of a graph run that did not succeed, naming the nodes that
+/// failed.
+fn graph_failed(output: &GraphOutput) -> CommandFailure {
+    let failed: Vec<String> = output
+        .node_results
+        .iter()
+        .filter(|node| node.status == NodeStatus::Failed)
+        .map(|node| format!("`{}`", node.node_id))
+        .collect();
+    let message = if failed.is_empty() {
+        format!("graph '{}' failed", output.graph_name)
+    } else {
+        format!(
+            "graph '{}' failed: {} failed",
+            output.graph_name,
+            failed.join(", ")
+        )
+    };
+    CommandFailure::new(message).with_code("graph_failed")
 }
 
 /// Why `roko graph run` refuses `graph`, when it does: a node of an entry
@@ -353,28 +391,45 @@ fn inspection_registry(workdir: &Path) -> CellRegistry {
     )
 }
 
-/// Validate a graph definition without executing it.
+/// Validate a graph definition without executing it, and print the report
+/// as text or, with `json`, as `{"valid", "path", "errors", "warnings"}`,
+/// the shape every `validate` command prints. Exits 1 when the graph is not
+/// valid, a graph that does not parse included; a file that cannot be read
+/// is an error.
 ///
 /// This command is side-effect free: it loads and validates only.
 /// No runtime services are started.
-fn cmd_graph_validate(path: &Path, workdir: &Path) -> Result<i32> {
-    let graph = loader::load_from_file(path)
-        .map_err(|e| anyhow!("failed to load graph '{}': {}", path.display(), e))?;
+fn cmd_graph_validate(path: &Path, workdir: &Path, json: bool) -> Result<i32> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| anyhow!("failed to read graph '{}': {e}", path.display()))?;
+    let issues = match loader::load_from_str(&text) {
+        Ok(graph) => GraphEngine::new(graph, inspection_registry(workdir)).validate(),
+        Err(error) => vec![format!("failed to load graph: {error}")],
+    };
 
-    let registry = inspection_registry(workdir);
-    let engine = GraphEngine::new(graph, registry);
-    let issues = engine.validate();
-
-    if issues.is_empty() {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "valid": issues.is_empty(),
+                "path": path.display().to_string(),
+                "errors": issues,
+                "warnings": [],
+            })
+        );
+    } else if issues.is_empty() {
         println!("graph '{}' is valid", path.display());
-        Ok(EXIT_SUCCESS)
     } else {
         println!("graph '{}' has {} issue(s):", path.display(), issues.len());
         for issue in &issues {
             println!("  - {issue}");
         }
-        Ok(EXIT_FAILURE)
     }
+    Ok(if issues.is_empty() {
+        EXIT_SUCCESS
+    } else {
+        EXIT_FAILURE
+    })
 }
 
 /// Show a summary of nodes and edges in a graph.
@@ -547,6 +602,48 @@ cell_type = "noop"
         let result = cmd_graph_run(&graph_path, directory.path(), false, true).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), EXIT_SUCCESS);
+    }
+
+    /// CLI-09: a graph that failed under `--quiet` printed nothing and exited
+    /// 1. Its failure, naming the node, is the command's error, which
+    /// `main` reports on stderr; under `--json` the summary says so.
+    #[tokio::test]
+    async fn graph_run_failure_names_the_failed_node() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let graph_path = directory.path().join("fails.toml");
+        std::fs::write(
+            &graph_path,
+            r#"
+[graph]
+name = "fails"
+
+[graph.policy]
+capabilities = ["read_fs", "shell"]
+
+[[nodes]]
+id = "check"
+cell_type = "gate.compile"
+
+[nodes.config]
+command = "false"
+timeout_secs = 10
+"#,
+        )
+        .expect("write graph");
+
+        let error = cmd_graph_run(&graph_path, directory.path(), false, true)
+            .await
+            .expect_err("a failed graph is the command's error");
+        let failure = error
+            .downcast_ref::<CommandFailure>()
+            .expect("a command failure");
+        assert_eq!(failure.exit_code(), EXIT_FAILURE);
+        assert_eq!(failure.to_string(), "graph 'fails' failed: `check` failed");
+
+        let code = cmd_graph_run(&graph_path, directory.path(), true, false)
+            .await
+            .expect("under --json the summary is the answer");
+        assert_eq!(code, EXIT_FAILURE);
     }
 
     /// gap-1a4563: `roko graph run` grants no `llm`, so a graph whose node

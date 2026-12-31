@@ -280,7 +280,7 @@ files = [
 read_files = [
     { path = "plans/portal-programme/08d-portal-legibility/accept/helpers.accept.test.ts", why = "the acceptance test the gate runs", lines = "1-" },
     { path = "apps/portal/src/lib/formatters.ts", why = "compactDuration and the other formatters", lines = "100-127" },
-    { path = "apps/portal/src/lib/apiErrors.ts", why = "describeRequestError", lines = "70-116" },
+    { path = "apps/portal/src/lib/apiErrors.ts", why = "describeRequestError", lines = "30-71" },
 ]
 anti_patterns = [
     "Do not show a parser message to the operator.",

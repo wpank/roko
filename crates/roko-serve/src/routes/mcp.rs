@@ -1541,9 +1541,10 @@ mod tests {
 
     /// A runtime whose plan runs record their options, then wait for a
     /// permit from `gate` before they end, and whose prompt runs record their
-    /// options and succeed at once. Every plan's checkpoint records
-    /// `checkpoint`, and `set_aside` holds the checkpoints runs that started
-    /// over set aside, which `restore_checkpoint_run` puts back (bug-cbdb6b).
+    /// options and succeed at once, having spent `prompt_spend_usd`. Every
+    /// plan's checkpoint records `checkpoint`, and `set_aside` holds the
+    /// checkpoints runs that started over set aside, which
+    /// `restore_checkpoint_run` puts back (bug-cbdb6b).
     struct HeldPlans {
         plans: std::sync::Mutex<Vec<crate::runtime::PlanRunOptions>>,
         prompts: std::sync::Mutex<Vec<PromptPlanOptions>>,
@@ -1552,6 +1553,9 @@ mod tests {
         gate: tokio::sync::Semaphore,
         checkpoint: std::sync::Mutex<Option<crate::runtime::CheckpointRun>>,
         set_aside: std::sync::Mutex<Vec<crate::runtime::CheckpointRun>>,
+        /// What each prompt run spends, in a cost row in the workspace's
+        /// costs log, as a run records its calls; nothing when `None`.
+        prompt_spend_usd: Option<f64>,
     }
 
     impl HeldPlans {
@@ -1563,6 +1567,15 @@ mod tests {
                 gate: tokio::sync::Semaphore::new(0),
                 checkpoint: std::sync::Mutex::default(),
                 set_aside: std::sync::Mutex::default(),
+                prompt_spend_usd: None,
+            }
+        }
+
+        /// A runtime each of whose prompt runs spends `usd`.
+        fn spending(usd: f64) -> Self {
+            Self {
+                prompt_spend_usd: Some(usd),
+                ..Self::new()
             }
         }
 
@@ -1648,18 +1661,38 @@ mod tests {
 
         async fn run_prompt_plan(
             &self,
-            _workdir: &std::path::Path,
+            workdir: &std::path::Path,
             _prompt: &str,
             options: PromptPlanOptions,
         ) -> anyhow::Result<crate::runtime::PromptPlanResult> {
             let run_id = options.run_id.clone().unwrap_or_default();
+            if let Some(cost_usd) = self.prompt_spend_usd {
+                // Today's and tomorrow's: the route reads the clock's day,
+                // which may be tomorrow by then (CONTRIBUTING, "The clock").
+                let log = roko_learn::costs_log::CostsLog::at(
+                    workdir.join(".roko").join("learn").join("costs.jsonl"),
+                );
+                let now = chrono::Utc::now();
+                for at in [now, now + chrono::Duration::days(1)] {
+                    log.append_row(&json!({
+                        "timestamp": at.to_rfc3339(),
+                        "model": "claude-sonnet-4-6", "provider": "claude_cli",
+                        "role": "implementer", "plan_id": run_id, "task_id": "T1",
+                        "complexity_band": "focused", "input_tokens": 1000,
+                        "output_tokens": 200, "cached_tokens": 0, "cost_usd": cost_usd,
+                        "duration_ms": 1000, "success": true, "session_id": "",
+                        "priced": true,
+                    }))
+                    .await?;
+                }
+            }
             self.prompts.lock().expect("lock prompt runs").push(options);
             Ok(crate::runtime::PromptPlanResult {
                 run_id,
                 verdict: RunState::Succeeded,
                 success: true,
                 output_text: None,
-                cost_usd: None,
+                cost_usd: self.prompt_spend_usd,
             })
         }
 
@@ -2671,6 +2704,38 @@ mod tests {
         assert!(state.runs.read().await.is_empty());
         assert!(runtime.prompts.lock().expect("lock prompt runs").is_empty());
         assert!(runtime.run_ids().is_empty());
+    }
+
+    /// TQ-10 (bug-390c5c): a chat host's runs spend one day together: the
+    /// cost a run it started records counts toward its next one. Each run
+    /// here spends $0.60 of a $1.00 day: the first two start, and the third
+    /// `run_prompt` is refused before it starts.
+    #[tokio::test]
+    async fn a_chat_hosts_runs_spend_one_day_together() {
+        let runtime = Arc::new(HeldPlans::spending(0.60));
+        let mut config = open_config();
+        config.serve.mcp.max_run_usd = 1.0;
+        config.budget.max_daily_usd = 1.0;
+        let (_dir, _state, open) = state_and_router(runtime.clone(), config);
+        let prompt_run = |id| {
+            call(
+                id,
+                "run_prompt",
+                json!({ "prompt": "fix the parser", "max_usd": 1.0 }),
+            )
+        };
+        let runs = || runtime.prompts.lock().expect("lock prompt runs").len();
+
+        for id in [1, 2] {
+            let (_, body) = post_mcp(&open, &prompt_run(id), &[]).await;
+            assert!(body["error"].is_null(), "run {id} starts: {body}");
+            eventually("the run records its spend", || runs() == id as usize).await;
+        }
+        let (_, body) = post_mcp(&open, &prompt_run(3), &[]).await;
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("budget.max_daily_usd"), "{body}");
+        assert!(message.contains("$1.2000 spent today"), "{body}");
+        assert_eq!(runs(), 2, "the third run never started");
     }
 
     /// gap-5fda00: a prompt run the `run_prompt` tool starts publishes the

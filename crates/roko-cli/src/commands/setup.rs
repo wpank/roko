@@ -105,6 +105,11 @@ pub(crate) struct GlobalSetup {
 /// - `quick` — detect every available provider, write all of them to
 ///   `roko.toml`, print a summary, skip doctor and prompts entirely.
 pub(crate) async fn cmd_setup(cli: &Cli, args: SetupArgs) -> Result<i32> {
+    // A wizard and its summary are for the person at the terminal; a script
+    // reads the exit code, then `roko config show --json`.
+    if cli.json {
+        return Err(roko_cli::cli_output::CommandFailure::json_unsupported("setup").into());
+    }
     if args.global {
         setup_global(GlobalSetup {
             yes: args.yes,

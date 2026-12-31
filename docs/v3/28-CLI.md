@@ -172,7 +172,7 @@ These flags are `global = true`: each is accepted before the subcommand or after
 | `--model <string>` | string | from config | Force the model for this invocation; bypasses adaptive routing. Aliases: `--force-model`, `--force-backend`. |
 | `--repo <path>` | path | cwd | Set the repository / working directory root. |
 | `--workdir <path>` | path | `--repo`, else cwd | The workspace to work in (the directory with `roko.toml` and `.roko/`), used as given; it wins over `--repo`. No subcommand declares its own. |
-| `--json` | flag | false | Emit JSON output instead of human-readable text. Being implemented across 15+ commands; see [In-progress changes](#in-progress-changes). |
+| `--json` | flag | false | Emit JSON output instead of human-readable text: one document, or the error document on a failure. A command with no JSON form refuses it ([Exit codes](#exit-codes)); the views that still print text are under [In-progress changes](#in-progress-changes). |
 | `--log-format text\|json` | enum | `text` | Tracing log format. |
 | `--quiet` | flag | false | Suppress non-essential output. |
 | `-v`, `--verbose` | flag | false | Enable verbose tracing output to stderr. Without this, tracing goes only to `.roko/roko.log`. |
@@ -227,10 +227,23 @@ A failure always says so on stderr: `error: <what failed>`, then `hint: <what to
 has them. `roko serve --detach|status|stop|restart --json` keep their own document, `{"ok": false, "error": {"code":
 …, "message": …}}`, which the Hermes plugin reads.
 
+A lookup that finds nothing is an answer, not a system error: when a command is given a plan, a recipe, a job, a
+signal hash, a graph file or a work item that is not there, it exits 1 with a hint and the code `not_found`
+(`diagnose` of a plan with no run, `replay` of a hash that is not 64 hex characters, `recipe show`, `plan show`,
+`job show` of a missing id). A value outside an option's fixed choices is a command line roko cannot use, and exits
+2 as clap's own refusals do.
+
+`--json` is a global flag, so every command accepts it. A command whose answer a script reads prints one JSON
+document under it (`whoami`, `logout`, `login --api-key --check`, the `index` commands, `run --dry-run`). One whose
+output is a guide for the person at the terminal refuses it rather than print text a script cannot read: `setup`,
+`init`, `dashboard`, `demo`, and a `login` that asks for a key or opens the browser exit 1 with
+``"`roko <command>` has no JSON output"`` and the code `json_unsupported`.
+
 The `validate` commands (`config`, `plan`, `plan queue`, `recipe` and `graph`) answer "is this valid?" alike: they
 print their report, and exit 0 when the input is valid and 1 when it is not, a file that does not parse included.
 Under `--json` the report has `valid` and the findings, as `errors` and `warnings` (`plan validate` lists them per plan
-under `plans`). An input they cannot find or read is an error (exit 2).
+under `plans`). An input that is not there is a failure like any lookup (exit 1, `not_found`); one they cannot read
+is an error (exit 2).
 
 ---
 
@@ -303,9 +316,10 @@ The one entry point for work. `roko run` takes a prompt or an existing plan dire
 | `roko run "<prompt>"` | Size the prompt. A small change runs as one checked task; a larger one gets a plan written first (`plans/<slug>/tasks.toml`), which then runs. |
 | `roko run --plan "<prompt>"` | Always write a plan first. Roko shows the plan being written, then its tasks, and on a terminal asks before running it; `--yes` skips the question. With no terminal to ask on, only `--yes` runs it: without it roko keeps the plan, prints the command that runs it and exits 2. |
 | `roko run --plan --dry-run "<prompt>"` | Write the plan and stop. Review or edit `plans/<slug>/`, then run it with `roko run plans/<slug>`. |
-| `roko run --dry-run "<prompt>"` | Show how the prompt would run (size, route, gates). Runs nothing. |
+| `roko run --dry-run "<prompt>"` | Show how the prompt would run (size, route, gates). Runs nothing. Under `--json`, one document of the same facts, `"ran": false`. |
 | `roko run plans/<slug>` | Run an existing plan directory; the same run as `roko plan run plans/<slug>`. |
 | `roko run plans/` | Run every plan under `plans/`. |
+| `roko run <word>` | One word that names a plan (`plans/<word>`) runs neither as a prompt nor as the plan: roko says `roko run plans/<word>` runs it, runs nothing and exits 1 (code `names_a_plan`; under `--json` the details are `ran`, `plan_dir` and `next`). |
 
 ```
 roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
@@ -1024,7 +1038,7 @@ roko plan generate [<source...>] [--from-file <path>] [--context <path>...]
 | Arg/Flag | Description |
 |---|---|
 | `<source...>` | The request as free text (quote it). To write the plan from a file (a written spec, requirements, notes), pass the file with `--from-file`. |
-| `--from-file <path>` | Read the request from this file instead of `<source...>`. The plan's slug is the file's stem. |
+| `--from-file <path>` | Read the request from this file instead of `<source...>`, which is not given with it (roko refuses the two together rather than drop the words). The plan's slug is the file's stem. |
 | `--context <path>` | Additional context files/dirs/globs (repeatable). |
 | `--from-notes` | Read notes from `.roko/notes/` and generate one plan per cluster. |
 | `--tag <tag>` | Filter notes by tag when using `--from-notes`. |
@@ -2549,6 +2563,11 @@ roko index stats [--path <path>]
 | `--file-pattern <glob>` | -- | Glob filter on file paths. |
 | `--limit <n>` | 20 | Maximum results. |
 
+Under `--json` each prints one document: `build` and `rebuild` what the index holds (`database`, `files`, `symbols`,
+`edges`, `rankings`, `languages`, and the seconds it took), `search` `{"query", "results", "total"}`, and `stats`
+what the database holds, with `built: false` and `next` when there is none, or `problem` and `next` when this roko
+cannot read it as it is (both exit 0).
+
 ### `roko run-index`
 
 Inspect or rebuild derived per-run event indexes offline.
@@ -2652,9 +2671,12 @@ roko login --api-key --check            # Validate stored key
 roko login https://my-server.com        # Remote server
 ```
 
+Under `--json`, `--check` prints `{"authenticated": true, "server": …}`; a login that asks for a key or opens the
+browser refuses `--json` (exit 1, `json_unsupported`).
+
 ### `roko logout`
 
-Remove stored credentials.
+Remove stored credentials; under `--json`, `{"removed", "path"}`.
 
 ```
 roko logout
@@ -2662,7 +2684,9 @@ roko logout
 
 ### `roko whoami`
 
-Show current authentication status.
+Show current authentication status. Not logged in is an answer (exit 0). Under `--json`, `{"logged_in": false}`, or
+the credential's `server`, `method`, `stored_at`, `user`, `email`, `wallet`, `via` and masked `token`, and for an API
+key `status` (`valid`, `invalid` or `unreachable`, with `status_error`).
 
 ```
 roko whoami
@@ -2843,7 +2867,7 @@ These items are actively being worked on and may change behavior in the next rel
 
 | Item | Status | Notes |
 |---|---|---|
-| **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `plan audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
+| **`--json` flag expansion** | In progress | A command prints one JSON document under `--json`, or refuses the flag (exit 1, `json_unsupported`; see [Exit codes](#exit-codes)). Thirteen read-only views still print text, or nothing: `learn playbooks`, `learn sections`, `learn experiments list`, `knowledge custody list`, `knowledge dream journal`, `config show`, `config path`, `config providers list`, `config models list`, `config secrets list`, `explain`, `graph show` and `daemon status` (find-016fe2). |
 | **`roko inject`** | Being wired | Signal injection CLI is defined but end-to-end delivery to running sessions is being wired for full reliability. Use the TUI `i` keybinding for interactive injection in the meantime. |
 | **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, and `domain` types work; others may need manual adjustment. |
 | **Chain-related commands** | Deprecated | Chain tools and chain config commands are deprecated. The `roko-chain` crate's local state machines remain for testing, but production transport, persistence, authorization, indexing, and execution adapters are Phase 2+ work in the separate `daeji` repository. |

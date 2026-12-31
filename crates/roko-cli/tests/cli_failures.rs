@@ -189,23 +189,191 @@ fn silent_failures_say_what_failed() {
 }
 
 /// CLI-07: an error that is not a classified failure still reaches a script
-/// under `--json` as the error document, and exits 2.
+/// under `--json` as the error document, and exits 2: here a recipe that is
+/// there but cannot be read.
 #[test]
 fn any_error_under_json_is_a_document() {
     let dir = workspace();
-    let (code, stdout, stderr) = run(dir.path(), &["--json", "recipe", "validate", "nosuch"]);
+    std::fs::create_dir_all(dir.path().join(".roko/recipes")).expect("recipes");
+    std::fs::write(dir.path().join(".roko/recipes/broken.toml"), "not = [toml").expect("recipe");
+    let (code, stdout, stderr) = run(dir.path(), &["--json", "recipe", "show", "broken"]);
     assert_eq!(code, 2, "{stderr}");
     let error = document(&stdout);
     assert!(
         error["error"]
             .as_str()
-            .is_some_and(|message| message.starts_with("load recipe 'nosuch'")),
+            .is_some_and(|message| message.starts_with("load recipe 'broken'")),
         "{error}"
     );
+    assert!(error.get("code").is_none(), "{error}");
     assert!(
-        stderr.starts_with("error: load recipe 'nosuch'"),
+        stderr.starts_with("error: load recipe 'broken'"),
         "{stderr}"
     );
+}
+
+/// find-d93b6c: a lookup that finds nothing answers the request, so it exits
+/// 1 with a hint and, under `--json`, the code `not_found`, where a typo
+/// exited 2 ("something outside the request stopped the command") and a
+/// script keyed on 2 retried it. Each command here looks up something the
+/// person named: a plan's run state, a signal, a recipe, a plan, a graph
+/// file, the queue manifest, a work item, a job.
+#[test]
+fn a_lookup_that_finds_nothing_exits_one_with_a_hint() {
+    let dir = workspace();
+    let lookups: [(&[&str], &str); 14] = [
+        (
+            &["diagnose", "no-such-plan"],
+            "No run state for plan 'no-such-plan'",
+        ),
+        (
+            &["replay", "nothex"],
+            "invalid hash (expected 64 hex chars): nothex",
+        ),
+        (&["recipe", "show", "nosuch"], "recipe 'nosuch' not found"),
+        (
+            &["recipe", "validate", "nosuch"],
+            "recipe 'nosuch' not found",
+        ),
+        (&["recipe", "run", "nosuch"], "recipe 'nosuch' not found"),
+        (&["plan", "show", "nosuch"], "plan 'nosuch' not found"),
+        (
+            &["plan", "validate", "plans/nosuch"],
+            "plans/nosuch does not exist",
+        ),
+        (
+            &["plan", "regenerate", "plans/nosuch"],
+            "no tasks.toml found in",
+        ),
+        (&["plan", "queue", "validate"], "no queue manifest at"),
+        (
+            &["graph", "validate", "nosuch.toml"],
+            "no graph file at nosuch.toml",
+        ),
+        (
+            &["graph", "show", "nosuch.toml"],
+            "no graph file at nosuch.toml",
+        ),
+        (&["show", "nosuch"], "`nosuch` is not a recognised subject"),
+        (&["job", "show", "nosuch"], "job 'nosuch' not found"),
+        (&["run", "plans/nosuch"], "no such plan directory"),
+    ];
+    for (args, message) in lookups {
+        let (code, stdout, stderr) = run(dir.path(), args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        assert_eq!(stdout, "", "{args:?}");
+        assert!(stderr.starts_with("error: "), "{args:?}: {stderr}");
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+        assert!(stderr.contains("\n\nhint: "), "{args:?}: {stderr}");
+
+        let json_args: Vec<&str> = std::iter::once("--json")
+            .chain(args.iter().copied())
+            .collect();
+        let (code, stdout, stderr) = run(dir.path(), &json_args);
+        assert_eq!(code, 1, "{args:?} --json: {stderr}");
+        let failure = document(&stdout);
+        let code = if args[0] == "replay" {
+            "replay_invalid_hash"
+        } else {
+            "not_found"
+        };
+        assert_eq!(failure["code"], code, "{args:?}: {failure}");
+        assert!(failure["hint"].is_string(), "{args:?}: {failure}");
+    }
+}
+
+/// bug-de9aa0: `roko run <word>`, when the word names a plan, runs nothing
+/// (a prompt never runs a plan by accident, #278) and says how to run the
+/// plan. It exited 0 having run nothing, and printed that text under
+/// `--json`; it exits 1, and under `--json` the error document's details
+/// say the same for a script.
+#[test]
+fn run_word_naming_a_plan_runs_nothing_and_says_so() {
+    let dir = workspace();
+    let plan = dir.path().join("plans/nightly");
+    std::fs::create_dir_all(&plan).expect("plan dir");
+    std::fs::write(plan.join("tasks.toml"), "[meta]\nplan = \"nightly\"\n").expect("tasks.toml");
+
+    let (code, stdout, stderr) = run(dir.path(), &["run", "nightly"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        "error: \"nightly\" names the plan at plans/nightly: nothing ran\n\nhint: `roko run \
+         plans/nightly` runs the plan; a prompt of more than one word runs as a prompt\n"
+    );
+
+    let (code, stdout, stderr) = run(dir.path(), &["--json", "run", "nightly"]);
+    assert_eq!(code, 1, "{stderr}");
+    let failure = document(&stdout);
+    assert_eq!(failure["code"], "names_a_plan", "{failure}");
+    assert_eq!(
+        failure["details"],
+        serde_json::json!({ "ran": false, "plan_dir": "plans/nightly", "next": "roko run plans/nightly" })
+    );
+    assert!(
+        !dir.path().join(".roko/state/graph/nightly").exists(),
+        "the plan did not run"
+    );
+}
+
+/// find-595223: `--json` is a global flag, and a command with no JSON form
+/// printed its text under it and exited 0. A command whose answer a script
+/// reads prints one JSON document; one whose output is a guide for the
+/// person at the terminal (a wizard, the dashboard, the demo, a login that
+/// asks) refuses the flag, exit 1, with the code `json_unsupported`.
+#[test]
+fn json_is_a_document_or_a_refusal() {
+    let dir = workspace();
+    let answers: [(&[&str], &str); 6] = [
+        (&["whoami"], "logged_in"),
+        (&["logout"], "removed"),
+        (&["index", "stats"], "built"),
+        (&["index", "search", "anything"], "results"),
+        (&["run", "--dry-run", "fix the bug in the parser"], "ran"),
+        (
+            &[
+                "run",
+                "--dry-run",
+                "--complexity",
+                "standard",
+                "fix the bug",
+            ],
+            "complexity_forced",
+        ),
+    ];
+    for (args, key) in answers {
+        let json_args: Vec<&str> = std::iter::once("--json")
+            .chain(args.iter().copied())
+            .collect();
+        let (code, stdout, stderr) = run(dir.path(), &json_args);
+        assert_eq!(code, 0, "{args:?}: {stderr}");
+        let answer = document(&stdout);
+        assert!(answer.get(key).is_some(), "{args:?}: {answer}");
+    }
+
+    for (args, command) in [
+        (&["setup", "--yes"][..], "setup"),
+        (&["init"][..], "init"),
+        (&["demo", "setup"][..], "demo"),
+        (&["dashboard", "--text"][..], "dashboard"),
+        (&["login", "--api-key"][..], "login"),
+    ] {
+        let json_args: Vec<&str> = std::iter::once("--json")
+            .chain(args.iter().copied())
+            .collect();
+        let (code, stdout, stderr) = run(dir.path(), &json_args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        let refusal = document(&stdout);
+        assert_eq!(refusal["code"], "json_unsupported", "{args:?}: {refusal}");
+        assert_eq!(
+            refusal["error"],
+            format!("`roko {command}` has no JSON output"),
+            "{args:?}"
+        );
+    }
+    // Nothing ran: `init` and `setup` left the workspace as it was.
+    assert!(!dir.path().join(".roko/signals.jsonl").exists());
 }
 
 /// CLI-13: every `validate` answers "is this valid?" the same way: its

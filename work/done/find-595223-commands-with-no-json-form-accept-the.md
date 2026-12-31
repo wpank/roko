@@ -2,7 +2,7 @@
 id = "find-595223"
 kind = "finding"
 title = "Commands with no JSON form accept the global --json and print text: whoami, index stats and search, run --dry-run and others (CLI-13 remainder)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "c8bfd5b9f"
 source = "audit cli-consistency CLI-13 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-13"
 anchors = ["crates/roko-cli/src/commands/auth.rs::cmd_whoami", "crates/roko-cli/src/commands/index.rs", "crates/roko-cli/src/commands/run_cmd.rs::print_run_preview"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["find-76241c", "find-b32ae0"]
 
 [[verify]]
 command = "cargo build -p roko-cli --bin roko && HOME=$(mktemp -d) target/debug/roko --json whoami 2>/dev/null | python3 -c 'import json, sys; json.load(sys.stdin)'"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:41:27Z"
+commit = "c8bfd5b9f"
+forced = false
+evidence = "Chosen rule: a JSON form where a script reads the answer, one shared refusal where the output is a guide for a person. JSON forms: whoami ({logged_in: false} or the credential with an API key status), logout ({removed, path}), login --api-key --check ({authenticated, server}), index build/rebuild/search/stats (IndexContents, {query, results, total}, IndexStatsReport; text unchanged), run --dry-run (RunPreview, ran false; text unchanged, unit test). Refused through CommandFailure::json_unsupported (exit 1, code json_unsupported, one message): setup, init, dashboard, demo, and a login that asks for a key or opens the browser; no caller in the repo or the Hermes plugin passes --json to them. tests/cli_failures.rs json_is_a_document_or_a_refusal; the item verify passes and fails on main 9d6877e56. A probe of 79 read-only commands under --json found 13 more views that print text, filed as find-016fe2."
 +++
 
 ## Problem

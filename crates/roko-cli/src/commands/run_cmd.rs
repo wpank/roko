@@ -13,18 +13,27 @@
 //! | Input                              | Route                                         |
 //! |------------------------------------|-----------------------------------------------|
 //! | a plan directory (`plans/<slug>`)  | run it as `roko plan run <dir>` does          |
-//! | one word that names `plans/<word>` | print `roko run plans/<word>`; run nothing    |
+//! | one word that names `plans/<word>` | refuse; say `roko run plans/<word>` (exit 1)  |
 //! | `--serve` / `--share`              | one task, with the HTTP control plane         |
 //! | prompt sized trivial               | one task at the `mechanical` tier             |
 //! | prompt sized simple                | one task at the `focused` tier                |
 //! | prompt sized standard or complex   | write a plan from the prompt, then run it     |
 //! | `--plan`                           | write a plan; on a terminal show it and ask   |
 //! | `--plan --dry-run`                 | write the plan and stop                       |
-//! | `--dry-run`                        | print the route; run nothing                  |
+//! | `--dry-run`                        | print the route (`--json`: as JSON); run none |
 //!
 //! `--complexity` replaces the detected size. `roko run` does not route by
 //! intent: a question is a prompt like any other (`roko think` and
 //! `roko research` answer questions).
+//!
+//! ## Exits
+//!
+//! A run that fails exits 1, as a check in a pipeline. So does a request
+//! `roko run` refuses before anything runs (an option the run would not use,
+//! a word that names a plan, a path that holds no plan), as a
+//! [`CommandFailure`] that `main` reports: on stderr, and under `--json` as
+//! the error document on stdout. An error that stops the run before it has
+//! an answer (config, I/O, the engine) exits 2.
 //!
 //! ## Options
 //!
@@ -45,6 +54,7 @@
 //! error exit (2), as `roko config preset` does without `--yes`.
 
 use crate::*;
+use roko_cli::cli_output::CommandFailure;
 use roko_core::TaskDomain;
 use roko_core::config::schema::RokoConfig;
 use roko_gate::PlanComplexity;
@@ -261,29 +271,26 @@ fn agent_env() -> AgentArgs {
     }
 }
 
-/// Refuse by name the options a `kind` run would not use, with exit 1 as
-/// for any option `roko run` can't honour; `None` when it uses them all.
-fn refuse_unused_options(cli: &Cli, args: &RunArgs, kind: RunKind) -> Option<i32> {
+/// Refuse by name the options a `kind` run would not use, as a
+/// [`CommandFailure`] (exit 1) like any request `roko run` can't honour;
+/// `Ok` when it uses them all.
+fn refuse_unused_options(args: &RunArgs, kind: RunKind) -> Result<()> {
     let unused = unused_options(args, kind, &agent_env());
     if unused.is_empty() {
-        return None;
+        return Ok(());
     }
-    let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
-    out.error(&format!(
+    Err(CommandFailure::new(format!(
         "{} {} not apply to {}",
         unused.join(", "),
         if unused.len() == 1 { "does" } else { "do" },
         kind.described()
-    ));
-    out.step(
-        "Options",
-        if kind == RunKind::PlanDir {
-            "roko plan run --help lists every plan-run option"
-        } else {
-            "roko run --help says which runs each option applies to"
-        },
-    );
-    Some(EXIT_AGENT_FAILURE)
+    ))
+    .with_hint(if kind == RunKind::PlanDir {
+        "`roko plan run --help` lists every plan-run option"
+    } else {
+        "`roko run --help` says which runs each option applies to"
+    })
+    .into())
 }
 
 /// `roko run`'s options, as clap parses them: the prompt or plan directory
@@ -305,9 +312,10 @@ pub(crate) struct RunArgs {
     /// and no `--yes`, roko keeps the plan and exits 2.
     #[arg(long, short = 'y')]
     pub(crate) yes: bool,
-    /// Force the prompt's size instead of detecting it: trivial and simple
-    /// run one task, standard and complex write a plan first. Not with
-    /// `--plan`, `--serve` or `--share`, which decide that themselves.
+    /// Force the prompt's size instead of detecting it: `trivial` and
+    /// `simple` run one task, `medium` and `complex` write a plan first
+    /// (`standard` is accepted for `medium`). Not with `--plan`, `--serve`
+    /// or `--share`, which decide that themselves.
     #[arg(long, value_enum)]
     pub(crate) complexity: Option<RunComplexity>,
     /// Additional context files, directories or globs for the planner, when
@@ -370,15 +378,11 @@ pub(crate) struct RunArgs {
 pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
     let workdir = resolve_workdir(cli);
     let input = args.prompt.join(" ").trim().to_string();
-    let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
 
     if input.is_empty() {
-        out.error("the prompt is empty");
-        out.step(
-            "Usage",
-            "roko run \"fix the bug\"   or   roko run plans/<slug>",
-        );
-        return Ok(EXIT_AGENT_FAILURE);
+        return Err(CommandFailure::new("the prompt is empty")
+            .with_hint("`roko run \"fix the bug\"` runs a prompt, `roko run plans/<slug>` a plan")
+            .into());
     }
 
     match plan_argument(&workdir, &input) {
@@ -386,17 +390,20 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
             return run_plan_dir(cli, plans_dir, &args).await;
         }
         PlanArgument::NoPlans(dir) => {
-            out.error(&format!(
+            return Err(CommandFailure::not_found(format!(
                 "{} holds no plan: no tasks.toml in it or in a directory just below it",
                 dir.display()
-            ));
-            out.step("Usage", "roko run plans/<slug> runs a plan; quote a prompt");
-            return Ok(EXIT_AGENT_FAILURE);
+            ))
+            .with_hint("`roko run plans/<slug>` runs a plan; quote a prompt")
+            .into());
         }
         PlanArgument::Missing(path) => {
-            out.error(&format!("no such plan directory: {}", path.display()));
-            out.step("Plans", "roko plan list");
-            return Ok(EXIT_AGENT_FAILURE);
+            return Err(CommandFailure::not_found(format!(
+                "no such plan directory: {}",
+                path.display()
+            ))
+            .with_hint("run `roko plan list` to see the plans")
+            .into());
         }
         PlanArgument::Prompt => {}
     }
@@ -427,24 +434,15 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
     } else {
         RunKind::of(&route, args.plan)
     };
-    if let Some(code) = refuse_unused_options(cli, &args, kind) {
-        return Ok(code);
-    }
+    refuse_unused_options(&args, kind)?;
 
-    // One word that names a plan: say how to run the plan instead of running
-    // the word as a prompt, so a prompt never runs a plan by accident (#278).
+    // One word that names a plan: refuse to run the word as a prompt, so a
+    // prompt never runs a plan by accident (#278), and say how to run the
+    // plan. Nothing ran, so the answer is a failure (bug-de9aa0).
     if !input.contains(char::is_whitespace)
         && let Some(plan_dir) = named_plan_dir(&workdir, &input)
     {
-        out.step(
-            "Plan found",
-            &format!("\"{input}\" names the plan at {}", plan_dir.display()),
-        );
-        out.step(
-            "Run with",
-            &format!("roko run {}", display_path(&workdir, &plan_dir)),
-        );
-        return Ok(EXIT_SUCCESS);
+        return Err(word_names_a_plan(&workdir, &input, &plan_dir).into());
     }
 
     if kind == RunKind::Served {
@@ -462,7 +460,12 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
     );
 
     if let RunRoute::DryRun { ref inner } = route {
-        print_run_preview(&input, complexity, forced, &args, &preview_config, inner);
+        let preview = RunPreview::of(&input, complexity, forced, &args, &preview_config, inner);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&preview)?);
+        } else {
+            println!("{}", preview.lines().join("\n"));
+        }
         return Ok(EXIT_SUCCESS);
     }
 
@@ -559,6 +562,23 @@ fn named_plan_dir(workdir: &Path, word: &str) -> Option<PathBuf> {
     .find(|dir| dir.join("tasks.toml").is_file())
 }
 
+/// The refusal of a one-word prompt, `word`, that names the plan at
+/// `plan_dir`: nothing ran, and the hint says how to run the plan. Under
+/// `--json` the error document's `details` say the same for a script:
+/// `{"ran": false, "plan_dir", "next"}`.
+fn word_names_a_plan(workdir: &Path, word: &str, plan_dir: &Path) -> CommandFailure {
+    let plan_dir = display_path(workdir, plan_dir);
+    let next = format!("roko run {plan_dir}");
+    CommandFailure::new(format!(
+        "\"{word}\" names the plan at {plan_dir}: nothing ran"
+    ))
+    .with_hint(format!(
+        "`{next}` runs the plan; a prompt of more than one word runs as a prompt"
+    ))
+    .with_code("names_a_plan")
+    .with_details(serde_json::json!({ "ran": false, "plan_dir": plan_dir, "next": next }))
+}
+
 /// `path` relative to `workdir` when it lies inside it, for hints.
 fn display_path(workdir: &Path, path: &Path) -> String {
     path.strip_prefix(workdir)
@@ -573,9 +593,7 @@ fn display_path(workdir: &Path, path: &Path) -> String {
 /// refused: the plan's tasks take their role, effort and domain from the
 /// plan and `[agent]`.
 async fn run_plan_dir(cli: &Cli, plans_dir: PathBuf, args: &RunArgs) -> Result<i32> {
-    if let Some(code) = refuse_unused_options(cli, args, RunKind::PlanDir) {
-        return Ok(code);
-    }
+    refuse_unused_options(args, RunKind::PlanDir)?;
 
     // Neither worktree flag: the run follows `[runner] worktree_per_task`,
     // resolved as `roko plan run` resolves it (backlog 3112). A plan run
@@ -669,7 +687,6 @@ async fn run_prompt_plan(
 ) -> Result<i32> {
     use anyhow::Context as _;
 
-    let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
     // A request sized for a plan says why it gets one only in the log; the
     // view's header says it is writing a plan first (gap-3436e7).
     tracing::info!(
@@ -727,18 +744,20 @@ async fn run_prompt_plan(
         }
         Ok((generated, spent, plans))
     });
+    // Writing the plan is the first part of the run: when it fails, the run
+    // failed (exit 1), and the view, when there is one, has said why.
     let (generated, spent, plans) = match written {
         Ok(written) => written,
         Err(error) => {
-            match view {
-                Some(view) => {
-                    view.finish(&roko_cli::plan_write_view::failed_lines(
-                        &error, prompt, style,
-                    ));
-                }
-                None => out.error(&format!("Plan generation failed: {error:#}")),
-            }
-            return Ok(EXIT_AGENT_FAILURE);
+            let Some(view) = view else {
+                return Err(
+                    CommandFailure::new(format!("plan generation failed: {error:#}")).into(),
+                );
+            };
+            view.finish(&roko_cli::plan_write_view::failed_lines(
+                &error, prompt, style,
+            ));
+            return Ok(EXIT_FAILURE);
         }
     };
     let run_hint = format!("roko run {}", display_path(workdir, &generated));
@@ -926,8 +945,9 @@ async fn run_plan_execution(
     // Load and verify plans exist.
     let plans = roko_cli::runner::plan_loader::load_plans(plans_dir)?;
     if plans.is_empty() {
-        out.error(&format!("No plans found at {}", plans_dir.display()));
-        return Ok(EXIT_AGENT_FAILURE);
+        return Err(
+            CommandFailure::new(format!("no plans found at {}", plans_dir.display())).into(),
+        );
     }
 
     // Scaffold missing crates if needed.
@@ -1048,40 +1068,72 @@ async fn generate_prompt_plan(
 
 // ─── Preview / formatting helpers ───────────────────────────────────────
 
-fn print_run_preview(
-    prompt: &str,
-    complexity: PlanComplexity,
-    forced: bool,
-    args: &RunArgs,
-    config: &Config,
-    route: &RunRoute,
-) {
-    let gate_count = roko_cli::run::workflow_enabled_gate_names(&config.gates).len();
+/// What `roko run --dry-run` shows of the run a prompt would get, having run
+/// nothing: lines of text, or under `--json` this document (find-595223).
+#[derive(Debug, serde::Serialize)]
+struct RunPreview<'a> {
+    prompt: &'a str,
+    /// The prompt's size: `trivial`, `simple`, `standard` or `complex`.
+    complexity: &'static str,
+    /// Whether `--complexity` gave the size instead of the sizing.
+    complexity_forced: bool,
+    template: &'static str,
+    pipeline: &'static str,
+    cost_band: &'static str,
+    /// The gates a one-task run would check the change with.
+    gates: usize,
+    cascade: bool,
+    /// Always false: a dry run runs nothing.
+    ran: bool,
+}
 
-    println!("roko run");
-    println!("prompt      : {}", truncate_for_preview(prompt, 80));
-    println!(
-        "complexity  : {} ({})",
-        complexity_label(complexity),
-        if forced {
-            "forced"
-        } else {
-            "auto-detected, override with --complexity simple"
+impl<'a> RunPreview<'a> {
+    fn of(
+        prompt: &'a str,
+        complexity: PlanComplexity,
+        forced: bool,
+        args: &RunArgs,
+        config: &Config,
+        route: &RunRoute,
+    ) -> Self {
+        Self {
+            prompt,
+            complexity: complexity_label(complexity),
+            complexity_forced: forced,
+            template: route.template_name(),
+            pipeline: route.pipeline_description(),
+            cost_band: route.cost_band(),
+            gates: roko_cli::run::workflow_enabled_gate_names(&config.gates).len(),
+            cascade: !args.no_cascade,
+            ran: false,
         }
-    );
-    println!("template    : {}", route.template_name());
-    println!("pipeline    : {}", route.pipeline_description());
-    println!("cost        : {}", route.cost_band());
-    println!("gates       : {gate_count}");
-    println!(
-        "cascade     : {}",
-        if args.no_cascade {
-            "disabled"
-        } else {
-            "enabled"
-        }
-    );
-    println!("execution   : skipped");
+    }
+
+    /// The preview as text.
+    fn lines(&self) -> Vec<String> {
+        vec![
+            "roko run".to_string(),
+            format!("prompt      : {}", truncate_for_preview(self.prompt, 80)),
+            format!(
+                "complexity  : {} ({})",
+                self.complexity,
+                if self.complexity_forced {
+                    "forced"
+                } else {
+                    "auto-detected, override with --complexity simple"
+                }
+            ),
+            format!("template    : {}", self.template),
+            format!("pipeline    : {}", self.pipeline),
+            format!("cost        : {}", self.cost_band),
+            format!("gates       : {}", self.gates),
+            format!(
+                "cascade     : {}",
+                if self.cascade { "enabled" } else { "disabled" }
+            ),
+            "execution   : skipped".to_string(),
+        ]
+    }
 }
 
 fn handle_workflow_result(
@@ -1098,14 +1150,12 @@ fn handle_workflow_result(
             if report.success {
                 Ok(EXIT_SUCCESS)
             } else {
-                Ok(EXIT_AGENT_FAILURE)
+                Ok(EXIT_FAILURE)
             }
         }
-        Err(error) => {
-            let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
-            out.error(&format!("roko run failed: {error:#}"));
-            Ok(EXIT_AGENT_FAILURE)
-        }
+        // The run never reached an answer: config, I/O or the engine stopped
+        // it before it had one (exit 2, unless the error says otherwise).
+        Err(error) => Err(error.context("roko run failed")),
     }
 }
 
@@ -1363,6 +1413,77 @@ mod tests {
             Some(tmp.path().join("plans").join("login"))
         );
         assert_eq!(named_plan_dir(tmp.path(), "refactor"), None);
+    }
+
+    /// bug-de9aa0: a word that names a plan is refused (exit 1), and the
+    /// refusal says how to run the plan, in its hint and, for a script, in
+    /// its details.
+    #[test]
+    fn a_word_that_names_a_plan_is_refused_with_how_to_run_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plan_dir = tmp.path().join("plans").join("login");
+        let failure = word_names_a_plan(tmp.path(), "login", &plan_dir);
+        assert_eq!(failure.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            failure,
+            CommandFailure::new("\"login\" names the plan at plans/login: nothing ran")
+                .with_hint(
+                    "`roko run plans/login` runs the plan; a prompt of more than one word runs \
+                     as a prompt"
+                )
+                .with_code("names_a_plan")
+                .with_details(serde_json::json!({
+                    "ran": false,
+                    "plan_dir": "plans/login",
+                    "next": "roko run plans/login",
+                }))
+        );
+    }
+
+    /// find-595223: `--dry-run` previews the run as the lines it printed
+    /// before, or under `--json` as one document of the same facts.
+    #[test]
+    fn a_dry_run_preview_is_its_lines_or_one_document() {
+        let args = parse_run("roko run --dry-run --no-cascade x");
+        let config = Config::default();
+        let gates = roko_cli::run::workflow_enabled_gate_names(&config.gates).len();
+        let preview = RunPreview::of(
+            "fix the bug",
+            PlanComplexity::Simple,
+            false,
+            &args,
+            &config,
+            &RunRoute::Focused,
+        );
+        assert_eq!(
+            preview.lines(),
+            [
+                "roko run".to_string(),
+                "prompt      : fix the bug".to_string(),
+                "complexity  : simple (auto-detected, override with --complexity simple)"
+                    .to_string(),
+                "template    : focused@1".to_string(),
+                "pipeline    : single agent (focused)".to_string(),
+                "cost        : $0.01-$0.05".to_string(),
+                format!("gates       : {gates}"),
+                "cascade     : disabled".to_string(),
+                "execution   : skipped".to_string(),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&preview).unwrap(),
+            serde_json::json!({
+                "prompt": "fix the bug",
+                "complexity": "simple",
+                "complexity_forced": false,
+                "template": "focused@1",
+                "pipeline": "single agent (focused)",
+                "cost_band": "$0.01-$0.05",
+                "gates": gates,
+                "cascade": false,
+                "ran": false,
+            })
+        );
     }
 
     #[test]
@@ -1682,15 +1803,11 @@ async fn run_with_control_plane(cli: &Cli, prompt: String, args: &RunArgs) -> Re
             if report.success {
                 Ok(EXIT_SUCCESS)
             } else {
-                Ok(EXIT_AGENT_FAILURE)
+                Ok(EXIT_FAILURE)
             }
         }
-        Err(e) => {
-            if !cli.quiet {
-                tracing::error!(error = %e, "roko run failed");
-            }
-            Ok(EXIT_AGENT_FAILURE)
-        }
+        // As for a run without the control plane (`handle_workflow_result`).
+        Err(error) => Err(error.context("roko run failed")),
     }
 }
 

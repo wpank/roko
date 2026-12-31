@@ -2,7 +2,7 @@
 id = "bug-de9aa0"
 kind = "bug"
 title = "roko run <word> naming a plan exits 0 having run nothing, and prints human text under --json"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/run"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "c8bfd5b9f"
 source = "round 4 CLI audit, finding CLI-16 (refactor round 4, 2026-12-30)"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/cli-consistency.md#CLI-16"
 anchors = ["crates/roko-cli/src/commands/run_cmd.rs::cmd_run"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn run_word_naming_a_plan_runs_nothing_and_says_so' crates/roko-cli && cargo test -p roko-cli run_word_naming_a_plan_runs_nothing_and_says_so"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:41:06Z"
+commit = "c8bfd5b9f"
+forced = false
+evidence = "roko run <word> naming a plan returns a CommandFailure: exit 1, code names_a_plan, hint `roko run plans/<word>`, details {ran: false, plan_dir, next}; the branch stays below the options check (commands/run_cmd.rs word_names_a_plan). Red on main 9d6877e56: exit 0, the human text under --json. Green: tests/cli_failures.rs run_word_naming_a_plan_runs_nothing_and_says_so (stderr text exact, --json document details), run_cmd unit test a_word_that_names_a_plan_is_refused_with_how_to_run_it; the item verify passes."
 +++
 
 ## Problem

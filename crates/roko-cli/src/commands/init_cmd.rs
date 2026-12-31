@@ -28,8 +28,13 @@ pub(crate) struct InitArgs {
 }
 
 /// Run `roko init`: initialize the directory [`init_target`] names, with the
-/// global `--model`, when given, as the one model every task runs on.
+/// global `--model`, when given, as the one model every task runs on. What
+/// it prints is a summary for the person who ran it, so it refuses `--json`:
+/// a script reads the exit code, then `roko config show --json`.
 pub(crate) async fn run_init(cli: &Cli, args: InitArgs) -> Result<i32> {
+    if cli.json {
+        return Err(roko_cli::cli_output::CommandFailure::json_unsupported("init").into());
+    }
     let target = init_target(cli, args.path)?;
     cmd_init(
         target,

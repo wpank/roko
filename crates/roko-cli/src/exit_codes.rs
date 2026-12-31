@@ -12,8 +12,6 @@ pub const EXIT_SUCCESS: i32 = 0;
 /// validation failed, what it was asked about is not there, or it refused
 /// the request ([`crate::cli_output::CommandFailure::new`]).
 pub const EXIT_FAILURE: i32 = 1;
-/// Agent or gate failure (alias for `EXIT_FAILURE`, kept for backward compat).
-pub const EXIT_AGENT_FAILURE: i32 = 1;
 /// Something outside the request stopped the command: I/O, config or
 /// infrastructure, such as a server it needs that is not running
 /// ([`crate::cli_output::CommandFailure::system`]). Every error a command

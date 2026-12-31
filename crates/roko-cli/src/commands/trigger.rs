@@ -98,9 +98,8 @@ fn load_all_bindings(workdir: &Path) -> Result<Vec<TriggerBinding>> {
 /// The failure of a command given a trigger name with no binding in
 /// `.roko/triggers/`.
 fn trigger_not_found(name: &str) -> anyhow::Error {
-    CommandFailure::new(format!("trigger '{name}' not found"))
+    CommandFailure::not_found(format!("trigger '{name}' not found"))
         .with_hint("run `roko trigger list` to see the triggers")
-        .with_code("not_found")
         .into()
 }
 

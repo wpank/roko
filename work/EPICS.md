@@ -103,11 +103,11 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | Lane | Closed | Total | Open (verified) |
 |---|---|---|---|
 | bench | 125 | 168 | 43 (43) |
-| docs | 65 | 69 | 4 (4) |
+| docs | 68 | 70 | 2 (2) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 1060 | 1211 | 151 (142) |
+| none | 1079 | 1232 | 153 (141) |
 | paper | 79 | 87 | 8 (8) |
-| rust-cold | 335 | 394 | 59 (59) |
+| rust-cold | 343 | 398 | 55 (55) |
 | rust-hot | 372 | 394 | 22 (22) |
 | tests | 1 | 1 | 0 (0) |
 | tracker | 33 | 35 | 2 (2) |

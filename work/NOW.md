@@ -4,7 +4,7 @@
 
 What to work on next: the top checked, open items of each goal, highest-priority goal first. Reorder or change goals in `goals.toml`; pin an item higher with `rank = 1` (lower first).
 
-**Drift:** 2 anchor gone · 113 changed since checked · 6 mentioned in commits. Re-check them before relying on this list: `DRIFT.md`.
+**Drift:** 2 anchor gone · 119 changed since checked · 10 mentioned in commits. Re-check them before relying on this list: `DRIFT.md`.
 
 ## 1. Public release: security, licence, CI, first run
 
@@ -12,7 +12,7 @@ What to work on next: the top checked, open items of each goal, highest-priority
 - **P0** [spec-ba7bea](items/spec-ba7bea-epic-secrets-and-git-guard.md) Epic: secrets and git guard [spec] · size L · verified 2026-12-22
 - **P1** [find-8cc7ac](items/find-8cc7ac-some-github-workflows-fail-on-main-and.md) Some GitHub workflows fail on main and required checks are undefined [finding] · size M · verified 2026-12-22
 
-_10 more open · on hold: gap-00e882, gap-7e375c, gap-8f8544, gap-fbd580 · 3 unchecked (`TRIAGE.md`) · `goal = "release"`_
+_10 more open · on hold: gap-00e882, gap-7e375c, gap-8f8544, gap-fbd580 · 1 unchecked (`TRIAGE.md`) · `goal = "release"`_
 
 ## 2. Whitepaper v1 and the research papers
 
@@ -36,7 +36,7 @@ _15 more open · `goal = "truth"`_
 - **P1** [spec-f09094](items/spec-f09094-epic-golden-path-acceptance-tests.md) Epic: golden-path acceptance tests [spec] · size L · verified 2026-12-22
 - **P1** [spec-e57870](items/spec-e57870-epic-specs-a-cheap-model-can-execute.md) Epic: specs a cheap model can execute [spec] · size L · verified 2026-12-22
 
-_14 more open · 1 blocked · on hold: gap-634954 · `goal = "golden-path"`_
+_13 more open · 1 blocked · on hold: gap-634954 · 1 unchecked (`TRIAGE.md`) · `goal = "golden-path"`_
 
 ## 5. Proof: the pilot benchmark and a record of the work
 
@@ -60,15 +60,15 @@ _21 more open · on hold: gap-799698, gap-8a26fc, gap-93c748 · `goal = "cyberne
 - **P1** [gap-d58ae8](items/gap-d58ae8-tp2-36-p0-0-37-mori-shaped.md) Mori-shaped workflow contract unproven end-to-end · size L · verified 2026-12-22
 - **P2** [gap-5420f3](items/gap-5420f3-a-check-that-hides-its-test-runner.md) A check that hides its test runner's output fails silently; re-run the runner on its own to recover the failure text for the retry and the person · size M · verified 2026-12-22
 
-_29 more open · on hold: find-70edcb · `goal = "core"`_
+_28 more open · on hold: find-70edcb · 1 unchecked (`TRIAGE.md`) · `goal = "core"`_
 
 ## 8. Live visibility: serve, dashboard, portal
 
 - **P1** [gap-aabeff](items/gap-aabeff-tool-t003-tui-paths-still-consume-string.md) TUI paths still consume string/tail projections that lose semantics (TUI adoption unproven) · size L · verified 2026-12-22
-- **P2** [bug-12b511](items/bug-12b511-a-plan-s-next-run-reads-differently.md) A plan's next run reads differently live and after a reload: on a resume or a rerun within the run the hub's fold keeps the last run's task rows and zeroes (plan set) or keeps (rerun) their counts, while the portal's resumes or starts afresh [bug] · size M · verified 2026-12-30
 - **P3** [bug-fb88bf](items/bug-fb88bf-a-hand-off-check-s-tool-id.md) A hand-off check's tool id repeats across a run's tries: roko names it roko-hand-off-{turns}, so two tries that hand off after the same number of turns share an id ("roko-hand-off-11" for tasks 1 and 2 of Undertow run ecc0f747), and a reader that keys tool calls by id drops one (the Hermes plugin's live relay did) [bug] · size S · verified 2026-12-22
+- **P3** [gap-ca983a](items/gap-ca983a-a-held-attempt-s-review-hold-gives.md) A held attempt's review hold gives no size for the binary files it changes (numstat -/-, 'Binary files differ'), so a person approves a 4.3 MB render blind · size S · verified 2026-12-22
 
-_13 more open · on hold: gap-ba20b0 · 1 unchecked (`TRIAGE.md`) · `goal = "visibility"`_
+_12 more open · on hold: gap-ba20b0 · `goal = "visibility"`_
 
 ## 9. Learning loops on the Graph path
 
@@ -84,7 +84,7 @@ _10 more open · on hold: bug-429315, bug-8c5d32, bug-dd5dca, bug-dee062, find-3
 - **P2** [bug-4b17d9](items/bug-4b17d9-a-cargo-config-build-target-dir-outside.md) A cargo config build.target-dir outside the checkout still makes every checkout's checks share one target dir, so a gate can pass another checkout's build [bug] · size M · verified 2026-12-22
 - **P2** [bug-df2b12](items/bug-df2b12-agents-own-cargo-runs-still-build-in.md) Agents' own cargo runs still build in an exported CARGO_TARGET_DIR that every attempt worktree shares, so an agent can see a sibling attempt's build of a crate [bug] · size M · verified 2026-12-22
 
-_35 more open · on hold: gap-f36019 · 3 unchecked (`TRIAGE.md`) · `goal = "tooling"`_
+_31 more open · on hold: gap-f36019 · 7 unchecked (`TRIAGE.md`) · `goal = "tooling"`_
 
 ## 11. Feature ideas
 

@@ -424,6 +424,63 @@ fn a_read_only_view_creates_no_day_log_file() {
     assert_eq!(day_logs(tmp.path()), Vec::<String>::new());
 }
 
+/// Every path under `dir`, relative to it, sorted.
+fn tree(dir: &std::path::Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            paths.push(
+                path.strip_prefix(dir)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+            );
+            if path.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// bug-1f4ca6: a read-only view run in a directory that is no roko
+/// workspace leaves it as it was: the shared workspace lock it takes creates
+/// no `.roko/runtime/roko.lock`, and the view writes nothing else there.
+#[test]
+fn a_view_in_a_directory_without_roko_creates_none() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    for view in [
+        &["status"][..],
+        &["plan", "list"],
+        &["plan", "status"],
+        &["show"],
+        &["learn", "all"],
+        &["learn", "efficiency"],
+        &["learn", "episodes"],
+        &["knowledge", "stats"],
+        &["research", "list"],
+    ] {
+        Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(tmp.path())
+            .args(view)
+            .arg("--workdir")
+            .arg(tmp.path())
+            .assert()
+            .success();
+        assert_eq!(
+            tree(tmp.path()),
+            Vec::<String>::new(),
+            "roko {view:?} wrote in a directory without .roko"
+        );
+    }
+}
+
 /// bug-77381a: a command that logs keeps only the newest daily log files: as
 /// it opens the day's file it deletes the older ones beyond the newest 13,
 /// so with the day's file there are 14 at most.

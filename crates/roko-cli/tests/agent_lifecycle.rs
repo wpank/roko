@@ -160,3 +160,42 @@ fn agent_list_skips_deleted() {
         "list should skip deleted agent, got: {stdout}"
     );
 }
+
+/// bug-ed20cf: `roko agent chat` resolves its agent in the global
+/// `--workdir`, not in the directory it runs from: the workspace's
+/// configured default agent answers, while the current directory has none.
+/// The chat reads no message (stdin ends at once), and its serve is a closed
+/// port, so no agent runs.
+#[test]
+fn agent_chat_resolves_its_agent_in_the_workdir() {
+    let workspace = TempDir::new().unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    std::fs::write(
+        workspace.path().join("roko.toml"),
+        "[agent]\ndefault_agent_id = \"workspace-agent\"\n",
+    )
+    .unwrap();
+
+    let out = Command::cargo_bin("roko")
+        .unwrap()
+        .isolated()
+        .current_dir(elsewhere.path())
+        .env("ROKO_LOG", "warn")
+        .arg("--workdir")
+        .arg(workspace.path())
+        .args([
+            "agent",
+            "chat",
+            "--text",
+            "--serve-url",
+            "http://127.0.0.1:1",
+        ])
+        .write_stdin("")
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout);
+    assert!(
+        stdout.contains("talking to agent 'workspace-agent'"),
+        "the chat should resolve the workspace's agent, got: {stdout}"
+    );
+}

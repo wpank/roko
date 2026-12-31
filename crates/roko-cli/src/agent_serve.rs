@@ -971,14 +971,13 @@ pub async fn run(
             provider,
             text,
         } => {
-            let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let launch = resolve_chat_launch(
                 agent.as_deref(),
                 provider,
                 global_model,
                 text,
                 serve_url,
-                &workdir,
+                workdir,
             )?;
             run_chat_with_launch(launch).await
         }

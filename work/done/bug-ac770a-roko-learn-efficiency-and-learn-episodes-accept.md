@@ -2,7 +2,7 @@
 id = "bug-ac770a"
 kind = "bug"
 title = "roko learn efficiency and learn episodes accept --limit, --tail, --since, --plan, --task and --status and apply none of them"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/learn"]
 created = 2026-12-30
 updated = 2026-12-30
 last_verified = 2026-12-30
+last_verified_rev = "961cd59a3"
 source = "found while doing find-9e9384 (refactor round 4, 2026-12-30)"
 discovered_from = "item:find-9e9384"
 anchors = ["crates/roko-cli/src/commands/learn.rs::LearnCmd", "crates/roko-cli/src/commands/learn.rs::learn_view"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["find-9e9384"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn learn_episodes_applies_its_filters' crates/roko-cli && cargo test -p roko-cli learn_episodes_applies_its_filters"
+
+[closed]
+at = 2026-12-30
+at_ts = "2026-12-30T22:42:26Z"
+commit = "961cd59a3"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "961cd59a3: run_learn passes the flags to the views as LogRows (commands/learn.rs): --since (a date or an RFC 3339 time), --plan, --task and --status (now a pass|fail value enum) keep the matching rows, --limit or --tail the first or last N, and every figure, text and --json, is of the rows kept; the head says which (\"3 of 220 events (plan p5, the last 3)\"), --limit/--tail list each row. Unfiltered output is unchanged byte for byte against main over the main checkout logs (copied). docs/v3/28-CLI.md drops the deleted --model filter and says what the filters do. learn_episodes_applies_its_filters and learn_efficiency_applies_its_filters (learn_paths_fixture.rs) test each flag through the binary: red on main, green now; the full roko-cli suite passes."
 +++
 
 ## Problem

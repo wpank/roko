@@ -30,6 +30,7 @@ pub mod jsonl_tail;
 pub use roko_core::layout;
 pub mod log_rotation;
 pub mod observability;
+pub mod retention;
 pub mod run_index;
 pub mod target_cleanup;
 /// roko-core's child-test support, shared by path: run one test in a child

@@ -9,7 +9,7 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/serve_runtime"]
 created = 2026-12-30
-updated = 2026-12-30
+updated = 2026-12-31
 last_verified = 2026-12-30
 last_verified_rev = "4f7b82cd8"
 source = "tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-04"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn a_row_appended_during_retention_is_kept' crates/roko-serve/src/retention.rs && grep -qw 'fn serve_gate_evidence_survives_a_rotation_of_the_event_log' crates/roko-cli/src/serve_runtime.rs && cargo test -p roko-serve --lib a_row_appended_during_retention_is_kept && cargo test -p roko-cli --lib serve_gate_evidence_survives_a_rotation_of_the_event_log"
+superseded = "2026-12-31: 372acfbd8 (gap-e35f2b) moved roko serve's retention into roko-fs, crates/roko-fs/src/retention.rs, with a_row_appended_during_retention_is_kept; verify 2 names it there"
+superseded_by = "372acfbd8"
+
+[[verify]]
+command = "grep -qw 'fn a_row_appended_during_retention_is_kept' crates/roko-fs/src/retention.rs && grep -qw 'fn serve_gate_evidence_survives_a_rotation_of_the_event_log' crates/roko-cli/src/serve_runtime.rs && cargo test -p roko-fs --lib a_row_appended_during_retention_is_kept && cargo test -p roko-cli --lib serve_gate_evidence_survives_a_rotation_of_the_event_log"
 
 [closed]
 at = 2026-12-30

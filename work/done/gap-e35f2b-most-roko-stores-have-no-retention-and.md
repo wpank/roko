@@ -2,14 +2,16 @@
 id = "gap-e35f2b"
 kind = "gap"
 title = "Most .roko/ stores have no retention, and the retention there is runs only under roko serve: one retention table in roko-fs, applied by serve's tick and roko cache prune, covering per-run directories and the unbounded learn logs"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-fs/target_cleanup"]
 created = 2026-12-30
-updated = 2026-12-30
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "372acfbd8"
 source = "tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-12"
 discovered_from = "audit:r4/performance.md PERF-12"
 anchors = ["crates/roko-serve/src/retention.rs::default_retention_policies", "crates/roko-fs/src/target_cleanup.rs::cleanup_workspace_caches"]
@@ -17,6 +19,14 @@ links = { depends_on = [], blocks = [], related = ["bug-a40f30", "bug-77381a", "
 
 [[verify]]
 command = "test -f crates/roko-fs/src/retention.rs && ! test -e crates/roko-serve/src/retention.rs"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-30T23:39:18Z"
+commit = "372acfbd8"
+executor = "claude-agent"
+forced = false
+evidence = "372acfbd8: roko_fs::retention (crates/roko-fs/src/retention.rs) is the one retention table and roko-serve/src/retention.rs is gone (the verify passes). roko serve cold-archival tick and GET /api/retention apply and report it under the new [retention] config (run_history_days 30, run_history_keep 128); roko cache status and prune list it, and prune --apply applies it unless a serve (roko.lock) or a plan run (roko.runner.lock) holds the workspace. Each log keeps its archives for its readers window: learn/costs.jsonl 35 days, since roko status sums 31 (red first: costs_archives_keep_the_month_roko_status_sums, where roko cache prune --apply deleted a 20-day-old cost archive at its 14-day evidence age; green now); every other log the longer of the ages serve and prune applied before; no new early rotation. Finished runs event histories (events-by-run/, runtime-events-by-run/) go as one after the window, never a run whose manifest is open or does not read, nor one a checkpoint or a set-aside checkpoint names (a_finished_runs_history_goes_and_a_running_or_resumable_ones_stays, a_resumed_runs_history_goes_or_stays_whole, an_unreadable_checkpoint_or_manifest_keeps_the_histories, run_history_retention_follows_no_link). The orphans roko doctor has listed since 2026-10-02 go (ORPHAN_FILES; the .old copies are listed only). What is kept reads the same: retention_keeps_the_archives_of_the_month_roko_status_sums (daily_cost of 31 days equal before and after), a_rotated_episode_log_still_reads_every_episode. On a scratch workspace the built roko met 16 of 16 keep/go expectations with roko cache prune --apply, and a detached serve with interval_secs 1 applied the same table while GET /api/retention reported the configured window. Filed, not done here: runs/<run>/ records and set-aside checkpoints (dec-7a709a, every learning reader reads all runs), knowledge-confirmations rotation (gap-cb14f0), serve.log and tui.log (gap-5acc73), runtime-events.jsonl (gap-7c2d78). .git/worktrees (git worktree metadata) and state/regression-checkout (one reused checkout) are not stores retention owns."
 +++
 
 ## Problem

@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-serve/retention"]
 created = 2026-12-30
-updated = 2026-12-30
+updated = 2026-12-31
 last_verified = 2026-12-30
 last_verified_rev = "4f7b82cd8"
 source = "tmp/refactor-2026-12-09/r4/audit/performance.md#PERF-10"
@@ -19,6 +19,11 @@ links = { depends_on = [], blocks = [], related = ["bug-a40f30"], supersedes = [
 
 [[verify]]
 command = "! grep -qE 'EpisodeRetentionPolicy|CompactStats' crates/roko-learn/src/episode_logger.rs && ! test -e crates/roko-core/src/retention.rs && grep -qw 'fn a_rotated_episode_log_still_reads_every_episode' crates/roko-serve/src/retention.rs && cargo test -p roko-serve --lib a_rotated_episode_log_still_reads_every_episode"
+superseded = "2026-12-31: 372acfbd8 (gap-e35f2b) moved roko serve's retention into roko-fs and a_rotated_episode_log_still_reads_every_episode beside the episode readers, crates/roko-learn/src/episode_logger.rs; verify 2 names it there"
+superseded_by = "372acfbd8"
+
+[[verify]]
+command = "! grep -qE 'EpisodeRetentionPolicy|CompactStats' crates/roko-learn/src/episode_logger.rs && ! test -e crates/roko-core/src/retention.rs && grep -qw 'fn a_rotated_episode_log_still_reads_every_episode' crates/roko-learn/src/episode_logger.rs && cargo test -p roko-learn --lib a_rotated_episode_log_still_reads_every_episode"
 
 [closed]
 at = 2026-12-30

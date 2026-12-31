@@ -506,6 +506,7 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `[feed_agents]` | `FeedAgentsConfig` | Feed agent configuration |
 | `[validation]` | `ValidationConfig` | Validation strictness settings |
 | `[cold_storage]` | `ColdStorageConfig` | Cold-storage archival settings |
+| `[retention]` | `RetentionConfig` | How long finished runs' event histories are kept: `run_history_days` (30; 0 keeps every run's) and `run_history_keep` (the newest 128 whatever their age), under the retention `roko serve` and `roko cache prune` apply |
 | `[prompt]` | `PromptConfig` | Prompt composition knobs |
 | `[resources]` | `ResourcesConfig` | Disk budget and GC policy |
 | `[dreams]` | `DreamScheduleConfig` | Dream cycle scheduling |

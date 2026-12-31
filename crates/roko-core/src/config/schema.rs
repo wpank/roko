@@ -212,6 +212,10 @@ pub struct RokoConfig {
     /// Cold-storage archival settings.
     #[serde(default)]
     pub cold_storage: ColdStorageConfig,
+    /// How long `.roko/` keeps finished runs' event histories, under the
+    /// retention `roko serve` and `roko cache prune` apply.
+    #[serde(default)]
+    pub retention: super::retention::RetentionConfig,
     /// Prompt composition knobs (strategy, VCG warmup threshold).
     #[serde(default)]
     pub prompt: PromptConfig,
@@ -545,6 +549,7 @@ impl Default for RokoConfig {
             groups: Vec::new(),
             validation: ValidationConfig::default(),
             cold_storage: ColdStorageConfig::default(),
+            retention: super::retention::RetentionConfig::default(),
             prompt: PromptConfig::default(),
             resources: ResourcesConfig::default(),
             dreams: DreamScheduleConfig::default(),

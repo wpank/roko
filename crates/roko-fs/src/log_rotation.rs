@@ -3,7 +3,8 @@
 //! When episodes.jsonl, signals.jsonl, efficiency.jsonl, or other JSONL files
 //! reach [`ROTATE_AT_MB`], their appenders atomically rename them to a
 //! timestamped archive and create a fresh empty live file.
-//! `roko serve`'s retention rotates some logs sooner, through the same locked
+//! The retention table ([`crate::retention`]), which `roko serve` and `roko
+//! cache prune` apply, rotates some logs sooner, through the same locked
 //! [`rotate_if_needed_sync`], and deletes their old archives
 //! ([`expired_generations`]).
 //!
@@ -441,8 +442,8 @@ pub fn archive_generations_sync(live: &Path) -> std::io::Result<Vec<ArchiveGener
 /// `generations` are one log's, oldest written first, as
 /// [`archive_generations_sync`] lists them. Each one last written `max_age` or
 /// longer ago goes, except the newest, which is kept whatever its age so the
-/// records rotated out last stay readable. `roko serve`'s retention and
-/// `roko cache prune` delete these.
+/// records rotated out last stay readable. The retention table
+/// ([`crate::retention`]) deletes these.
 ///
 /// An archive is immutable: no appender writes one once its log is rotated,
 /// so deleting it needs no lock.

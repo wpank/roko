@@ -2,14 +2,16 @@
 id = "find-17964c"
 kind = "finding"
 title = "The shell-policy table had no row, and no stand-in test, for the Gemini CLI, Cursor CLI, Hermes and OpenClaw agents and the sidecar's /message"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-agent-server"]
 created = 2026-12-30
-updated = 2026-12-30
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "21d84218d"
 source = "audit test-quality TQ-10 (refactor round 4, 2026-12-30), part 3"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-10"
 anchors = ["crates/roko-agent/src/safety/shell_policy_tests.rs", "crates/roko-agent/src/provider/cursor_cli.rs::a_cursor_cli_run_starts_in_its_attempts_checkout", "crates/roko-agent/src/provider/hermes.rs::a_hermes_cli_run_starts_with_roko_s_flags_alone", "crates/roko-cli/tests/agent_serve.rs::the_message_agent_runs_no_command_the_shell_policy_denies"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-831b17", "gap-e44df9", "
 
 [[verify]]
 command = "grep -rqw 'fn a_cursor_cli_run_starts_in_its_attempts_checkout' crates/roko-agent/src && grep -rqw 'fn a_hermes_cli_run_starts_with_roko_s_flags_alone' crates/roko-agent/src && grep -rqw 'fn the_message_agent_runs_no_command_the_shell_policy_denies' crates/roko-cli/tests && cargo test -p roko-agent --lib -- a_cursor_cli_run_starts_in_its_attempts_checkout a_hermes_cli_run_starts_with_roko_s_flags_alone && cargo test -p roko-cli --test agent_serve the_message_agent_runs_no_command_the_shell_policy_denies"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-31T00:02:39Z"
+commit = "c237bb438"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "shell_policy_tests.rs module doc accounts for every agent path. /message: agent_serve.rs the_message_agent_runs_no_command_the_shell_policy_denies runs all 167 deny rows (16 a turn) through the built roko agent serve with an openai_compat fake; each bash call is an unknown tool (the sidecar API agent has no shell). Cursor CLI: cursor_cli.rs a_cursor_cli_run_starts_in_its_attempts_checkout pins the production argv and cwd through the adapter and a mock ACP server. Hermes: hermes.rs a_hermes_cli_run_starts_with_roko_s_flags_alone pins the adapter argv (--ignore-user-config, no --toolsets or --yolo). Gemini CLI and OpenClaw: existing tests named in the doc. roko-agent suite 2261 passed 0 failed; roko-cli suite 4419 passed 0 failed; clippy clean."
 +++
 
 ## Problem

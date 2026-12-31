@@ -2,14 +2,16 @@
 id = "find-3d5bb1"
 kind = "finding"
 title = "No test killed a real plan run with SIGKILL in a check or in delivery and resumed it: the round v7 kill matrix lived in tmp/"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "tooling"
 size = "L"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-31
 updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "21d84218d"
 source = "audit test-quality TQ-10 (refactor round 4, 2026-12-30), part 2"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-10"
 anchors = ["crates/roko-cli/tests/kill_matrix.rs::kill_and_resume", "crates/roko-cli/src/graph_checkpoint/resume.rs::prepare_graph_checkpoint_for_run"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-d0c5d9", "bug-055951", "
 
 [[verify]]
 command = "test -f crates/roko-cli/tests/kill_matrix.rs && grep -qw 'fn a_run_killed_in_delivery_after_the_branch_update_resumes' crates/roko-cli/tests/kill_matrix.rs && cargo test -p roko-cli --test kill_matrix -- --ignored a_run_killed_in"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-31T00:02:38Z"
+commit = "c7460d93f"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "crates/roko-cli/tests/kill_matrix.rs: roko run plans/kills over the scripted fake Claude CLI, the whole process tree frozen and SIGKILLed (power_cut) in T2 agent mid-turn, in T1 check, and after the batch update-ref held by a reference-transaction hook, each on a file mark, then --resume-plan. Each case checks the run ends as an uninterrupted one (one batch with exactly one.txt and two.txt, one commit per task, operator checkout unchanged) and nothing done twice (agent calls, checks, plan check, attempts opened, settled, billed); the attempt and delivery cases check cost rows against the checkpoint committed spend. cargo test -p roko-cli --test kill_matrix -- --ignored a_run_killed_in: 3 passed, six runs in a row under load. The check case found bug-055951 (filed; red test a_call_finished_before_a_kill_in_its_check_is_billed); dec-997222 asks about CI; gap-d0c5d9 noted."
 +++
 
 ## Problem

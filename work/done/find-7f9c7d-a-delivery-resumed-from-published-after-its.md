@@ -2,14 +2,16 @@
 id = "find-7f9c7d"
 kind = "finding"
 title = "A delivery resumed from Published, after its push and before Delivered, had no test that it publishes nothing again"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-30
-updated = 2026-12-30
+updated = 2026-12-31
+last_verified = 2026-12-31
+last_verified_rev = "0cecee63a"
 source = "audit test-quality TQ-10 (refactor round 4, 2026-12-30), part 1"
 discovered_from = "audit:tmp/refactor-2026-12-09/r4/audit/test-quality.md#TQ-10"
 anchors = ["crates/roko-cli/src/graph_execution/batch.rs::a_resumed_delivery_continues_after_its_merge", "crates/roko-cli/src/graph_execution/delivery.rs::advance_delivery"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-f6d1a3"], supersedes = [
 
 [[verify]]
 command = "grep -q 'publishes: AtomicUsize' crates/roko-cli/src/graph_execution/batch.rs && grep -rqw 'fn a_resumed_delivery_continues_after_its_merge' crates/roko-cli/src && cargo test -p roko-cli --lib graph_execution::batch::tests::a_resumed_delivery_continues_after_its_merge"
+
+[closed]
+at = 2026-12-31
+at_ts = "2026-12-31T00:02:06Z"
+commit = "0cecee63a"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "batch.rs a_resumed_delivery_continues_after_its_merge: CountingBackend counts publications and its publish succeeds; the table has a publish column and two publishing rows, one at RegressionPassed (moves and publishes once) and one seeded at Published (merges, checks, moves and publishes nothing). Passes; a publish call added to the Published arm of delivery.rs advance_delivery fails it (publishes 2 against 1), reverted. roko-cli suite 4419 passed 0 failed; clippy clean."
 +++
 
 ## Problem

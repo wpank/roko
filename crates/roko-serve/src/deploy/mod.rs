@@ -23,6 +23,7 @@ pub mod railway_api;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -163,6 +164,30 @@ pub struct Deployment {
     /// redeployed.
     #[serde(skip)]
     pub task_token: Option<String>,
+    /// Whether a backend of its request's own made the deployment (a
+    /// `backend` the request named, or the caller's own Railway token)
+    /// rather than serve's default. Only that backend tears it down or reads
+    /// its logs (bug-6274fc), and serve keeps it in memory only
+    /// ([`Self::backend`]), so a serve that has restarted since refuses both
+    /// rather than use its default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_backend: bool,
+    /// The backend that made the deployment when [`Self::own_backend`],
+    /// while the serve that made it runs. Never serialized: it may hold the
+    /// caller's Railway token.
+    #[serde(skip)]
+    pub backend: Option<OwnBackend>,
+}
+
+/// The backend a [`Deployment`] made by a backend of its request's own keeps
+/// in memory ([`Deployment::backend`]). Its `Debug` shows no credential.
+#[derive(Clone)]
+pub struct OwnBackend(pub Arc<dyn DeployBackend>);
+
+impl std::fmt::Debug for OwnBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnBackend(..)")
+    }
 }
 
 /// Status of a deployment.

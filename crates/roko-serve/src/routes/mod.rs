@@ -308,14 +308,16 @@ pub fn build_router(
     let public_routes = &roko_config.serve.public_routes;
     let public = |group: &str| public_routes.iter().any(|listed| listed == group);
     // One Host and Origin rule for every group a web page could drive, auth on
-    // or off (bug-8f82f7, `browser`). Showcase mode checks its one public origin
-    // itself.
+    // or off (bug-8f82f7, `browser`); its Host rule also decides whom `/health`
+    // tells which server answers (bug-09d0f7). Showcase mode checks its one
+    // public origin itself, so it installs no guard.
+    let browser_rule = Arc::new(browser::BrowserGuard::new(
+        &roko_config.server,
+        cors_origins,
+    ));
     let browser_guard = (!showcase_mode).then(|| {
         browser::warn_if_names_unlisted(&roko_config.server);
-        Arc::new(browser::BrowserGuard::new(
-            &roko_config.server,
-            cors_origins,
-        ))
+        Arc::clone(&browser_rule)
     });
     let browser_guard = browser_guard.as_ref();
 
@@ -465,8 +467,11 @@ pub fn build_router(
     // The unauthenticated groups, each only when `serve.public_routes` lists it.
     let mut router = Router::new();
     if public("health") {
-        // Top-level liveness probe — no auth, no /api prefix.
-        router = router.route("/health", get(top_level_health));
+        // Top-level liveness probe — no auth, no /api prefix, any name.
+        router = router.route(
+            "/health",
+            get(top_level_health).layer(axum::Extension(browser_rule)),
+        );
     }
     if public("ready") {
         // Top-level readiness probe — no auth, no /api prefix.
@@ -654,13 +659,22 @@ pub async fn run_summary(
 
 /// `GET /health` — bare liveness probe for load balancers and external tools.
 ///
-/// Returns 200 while the process is alive. For richer telemetry use
+/// Returns 200 while the process is alive, whatever name the request uses,
+/// since a platform's health check sends its own. For richer telemetry use
 /// `GET /api/health`. On a loopback bind it also says which server answers
 /// (gap-fb1594): `pid`, `workdir`, `instance_id`, `git_sha`, `git_dirty`,
 /// `started_at` and `idle_exit_secs`, as `serve.json` records them, so a
 /// client can tell this project's serve from another one on the same port.
-/// Never on any other bind, where it would tell strangers about the machine.
-async fn top_level_health(State(state): State<Arc<AppState>>) -> Json<Value> {
+/// It tells only a request by one of this server's names, as the browser
+/// guard's `Host` rule has them (`names`, bug-09d0f7), which a client at
+/// `serve.json`'s address is: a DNS-rebinding page sends its own name. Never
+/// on any other bind, where it would tell strangers about the machine.
+async fn top_level_health(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(names): axum::Extension<Arc<browser::BrowserGuard>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> Json<Value> {
     let mut body = json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -668,6 +682,7 @@ async fn top_level_health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "features": FEATURES,
     });
     if state.listener_is_loopback()
+        && names.names_this_server(&headers, &uri)
         && let Some(endpoint) = state.endpoint()
         && let Some(fields) = body.as_object_mut()
     {
@@ -899,6 +914,24 @@ mod tests {
         (status, json)
     }
 
+    /// `GET uri` as a client that reached the server by `host`, as JSON.
+    async fn get_json_by(router: &axum::Router, uri: &str, host: &str) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .uri(uri)
+            .header("host", host)
+            .body(Body::empty())
+            .expect("build request");
+        let resp = router.clone().oneshot(req).await.expect("oneshot");
+        let status = resp.status();
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("collect body")
+            .to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
     #[cfg(feature = "chain")]
     async fn authenticated_json(
         router: &axum::Router,
@@ -1006,6 +1039,35 @@ mod tests {
         assert!(body["uptime_secs"].as_u64().is_some());
     }
 
+    /// The fields `/health` adds to say which server answers (gap-fb1594).
+    const IDENTITY_FIELDS: [&str; 7] = [
+        "pid",
+        "workdir",
+        "instance_id",
+        "git_sha",
+        "git_dirty",
+        "started_at",
+        "idle_exit_secs",
+    ];
+
+    /// Who a serve in `workdir` is, as its `serve.json` records it.
+    fn recorded_endpoint(workdir: &std::path::Path) -> crate::endpoint::ServeEndpoint {
+        crate::endpoint::ServeEndpoint {
+            pid: 4242,
+            url: "http://127.0.0.1:6804".to_string(),
+            workdir: workdir.to_path_buf(),
+            started_at: "2026-10-19T10:00:00+00:00".to_string(),
+            instance_id: "6f1c0e2a-1f2b-4c3d-8e4f-5a6b7c8d9e0f".to_string(),
+            port: 6804,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            git_sha: Some("e31f4d52c".to_string()),
+            git_dirty: Some(false),
+            exe: None,
+            idle_exit_secs: Some(3600),
+            args: crate::endpoint::ServeArgs::default(),
+        }
+    }
+
     /// gap-fb1594: on a loopback bind `/health` says which server answers,
     /// as its `serve.json` records it, so a client tells this project's serve
     /// from another on the same port; on any other bind it says nothing more
@@ -1019,21 +1081,7 @@ mod tests {
             "no identity before the listener is bound: {before}"
         );
 
-        let endpoint = crate::endpoint::ServeEndpoint {
-            pid: 4242,
-            url: "http://127.0.0.1:6804".to_string(),
-            workdir: dir.path().to_path_buf(),
-            started_at: "2026-10-19T10:00:00+00:00".to_string(),
-            instance_id: "6f1c0e2a-1f2b-4c3d-8e4f-5a6b7c8d9e0f".to_string(),
-            port: 6804,
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            git_sha: Some("e31f4d52c".to_string()),
-            git_dirty: Some(false),
-            exe: None,
-            idle_exit_secs: Some(3600),
-            args: crate::endpoint::ServeArgs::default(),
-        };
-        state.set_endpoint(endpoint);
+        state.set_endpoint(recorded_endpoint(dir.path()));
         state.configure_listener_security("127.0.0.1", false);
         let (status, body) = get_json(&app, "/health").await;
         assert_eq!(status, StatusCode::OK);
@@ -1052,17 +1100,45 @@ mod tests {
             let (status, body) = get_json(&app, "/health").await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body["status"], "ok");
-            for field in [
-                "pid",
-                "workdir",
-                "instance_id",
-                "git_sha",
-                "git_dirty",
-                "started_at",
-                "idle_exit_secs",
-            ] {
+            for field in IDENTITY_FIELDS {
                 assert!(body.get(field).is_none(), "{field} on {bind}: {body}");
             }
+        }
+    }
+
+    /// bug-09d0f7: on a loopback bind `/health` says which server answers
+    /// only to a request by one of its own names, the browser guard's `Host`
+    /// rule: a DNS-rebinding page, which sends its own name, gets the bare
+    /// status, while a client at `serve.json`'s address (`roko serve status`,
+    /// the Hermes plugin) still learns who answers.
+    #[tokio::test]
+    async fn health_hides_identity_from_other_names() {
+        let (dir, state, app) = build_test_state_and_router(RokoConfig::default());
+        state.set_endpoint(recorded_endpoint(dir.path()));
+        state.configure_listener_security("127.0.0.1", false);
+
+        for host in [
+            "evil.test:6677",
+            "127.0.0.1.evil.test",
+            "localhost.evil.test:6677",
+        ] {
+            let (status, body) = get_json_by(&app, "/health", host).await;
+            assert_eq!(status, StatusCode::OK, "{host}");
+            assert_eq!(body["status"], "ok", "{host}");
+            assert_eq!(body["version"], env!("CARGO_PKG_VERSION"), "{host}");
+            for field in IDENTITY_FIELDS {
+                assert!(body.get(field).is_none(), "{field} told to {host}: {body}");
+            }
+        }
+        for host in ["127.0.0.1:6804", "localhost:6804", "[::1]:6804"] {
+            let (status, body) = get_json_by(&app, "/health", host).await;
+            assert_eq!(status, StatusCode::OK, "{host}");
+            assert_eq!(body["pid"], 4242, "{host}: {body}");
+            assert_eq!(body["workdir"], json!(dir.path()), "{host}: {body}");
+            assert_eq!(
+                body["instance_id"], "6f1c0e2a-1f2b-4c3d-8e4f-5a6b7c8d9e0f",
+                "{host}: {body}"
+            );
         }
     }
 

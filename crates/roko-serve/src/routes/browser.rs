@@ -22,7 +22,10 @@
 //! and the session cookie keeps its own stricter rule (`Origin` equal to
 //! `Host`, `middleware::check_cookie_same_origin`). Showcase mode does not
 //! install it: a public showcase checks its one public origin and a CSRF
-//! header itself (S11 §4.3).
+//! header itself (S11 §4.3). `/health` answers any name, since a platform's
+//! health check sends its own, but says which server answers only to a
+//! request the `Host` rule accepts ([`BrowserGuard::names_this_server`],
+//! bug-09d0f7): a rebinding page would read the project's path and PID.
 //!
 //! **The headers** (bug-d2f44b), on every answer serve gives:
 //! `X-Frame-Options: DENY` and `frame-ancestors 'none'`, since a page on
@@ -101,12 +104,8 @@ impl BrowserGuard {
     /// Why the guard refuses a request with `method`, `headers` and `uri`, or
     /// `None` when it may go on.
     fn refusal(&self, method: &Method, headers: &HeaderMap, uri: &Uri) -> Option<String> {
-        let host = match headers.get(HOST) {
-            Some(value) => match value.to_str() {
-                Ok(host) => Some(host),
-                Err(_) => return Some("the request's Host is not readable".to_string()),
-            },
-            None => uri.authority().map(Authority::as_str),
+        let Ok(host) = request_host(headers, uri) else {
+            return Some("the request's Host is not readable".to_string());
         };
         if let Some(host) = host
             && !self.host_allowed(host)
@@ -129,6 +128,13 @@ impl BrowserGuard {
             ));
         }
         None
+    }
+
+    /// Whether a request with `headers` and `uri` reached this server by one
+    /// of its names: the `Host` rule alone, which `/health` applies before it
+    /// says which server answers (bug-09d0f7).
+    pub(crate) fn names_this_server(&self, headers: &HeaderMap, uri: &Uri) -> bool {
+        request_host(headers, uri).is_ok_and(|host| host.is_none_or(|host| self.host_allowed(host)))
     }
 
     /// Whether `host`, a `Host` header, names this server.
@@ -163,6 +169,16 @@ impl BrowserGuard {
         };
         host.is_some_and(|host| authority.as_str().eq_ignore_ascii_case(host))
             || self.names.contains(&host_name(authority.host()))
+    }
+}
+
+/// The name a request reached the server by: its `Host`, else its URI's
+/// authority (an HTTP/2 request's); `None` when it gives neither, `Err` when
+/// its `Host` is not readable.
+fn request_host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Result<Option<&'a str>, ()> {
+    match headers.get(HOST) {
+        Some(value) => value.to_str().map(Some).map_err(drop),
+        None => Ok(uri.authority().map(Authority::as_str)),
     }
 }
 
@@ -227,11 +243,18 @@ pub(crate) async fn guard(
 pub(crate) const DEFAULT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; \
                                       frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-/// The demo app's policy (`/demo`): no framing, and nothing else. The app
-/// loads its stylesheets and fonts from three CDNs (Google Fonts, jsDelivr,
-/// Fontshare) and renders `<style>` elements, so a policy that names what it
-/// may load is its own work (gap-4c2e56).
-pub(crate) const DEMO_CSP: &str = "frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+/// The demo app's policy (`/demo`, the public showcase), which names what the
+/// app loads and no more (gap-4c2e56): scripts from serve only (its Vite
+/// build inlines none); stylesheets from serve, from the two font CDNs its
+/// `index.html` links (Google Fonts, Fontshare) and inline, since components
+/// render `<style>` elements; fonts from those CDNs' font hosts; and `data:`
+/// images (its grain texture). Nothing frames it.
+pub(crate) const DEMO_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' \
+                                   'unsafe-inline' https://fonts.googleapis.com \
+                                   https://api.fontshare.com; font-src https://fonts.gstatic.com \
+                                   https://cdn.fontshare.com; img-src 'self' data:; object-src \
+                                   'none'; base-uri 'none'; form-action 'self'; frame-ancestors \
+                                   'none'";
 
 /// The portal's policy for its HTML document `html`: everything from serve's
 /// own origin, and scripts also by the hash of each inline script in `html`
@@ -364,6 +387,8 @@ pub(crate) async fn security_headers(req: Request, next: Next) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use axum::body::Body;
     use axum::http::StatusCode;
@@ -630,6 +655,129 @@ mod tests {
              'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; \
              form-action 'self'; frame-ancestors 'none'"
         );
+    }
+
+    /// Each host the demo app's `index.html` links a stylesheet from, with
+    /// the host that stylesheet loads its fonts from, as a browser fetching
+    /// them finds (gap-4c2e56): Google Fonts, and Fontshare (General Sans).
+    const DEMO_FONT_CDNS: [(&str, &str); 2] = [
+        ("https://fonts.googleapis.com", "https://fonts.gstatic.com"),
+        ("https://api.fontshare.com", "https://cdn.fontshare.com"),
+    ];
+
+    /// The value of each `name` attribute of the `tag` start tags in `html`,
+    /// in document order (enough for the demo app's own `index.html`).
+    fn attribute_values<'a>(
+        html: &'a str,
+        tag: &str,
+        name: &str,
+    ) -> Vec<(&'a str, Option<&'a str>)> {
+        let attribute = format!(" {name}=\"");
+        html.split(&format!("<{tag}"))
+            .skip(1)
+            .map(|rest| {
+                let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+                let value = tag.find(&attribute).and_then(|at| {
+                    let value = &tag[at + attribute.len()..];
+                    value.find('"').map(|end| &value[..end])
+                });
+                (tag, value)
+            })
+            .collect()
+    }
+
+    /// gap-4c2e56: the demo app's policy lets it load what it loads and no
+    /// more: its own scripts only, its stylesheets from serve and from each
+    /// CDN its `index.html` links, those stylesheets' fonts, its inline
+    /// styles (components render `<style>` elements) and the `data:` image
+    /// of its grain. Its answers under `/demo` carry the policy, and its
+    /// document has no inline script for the policy to block.
+    #[tokio::test]
+    async fn the_demo_policy_names_what_it_loads() {
+        let directives: HashMap<&str, Vec<&str>> = DEMO_CSP
+            .split(';')
+            .filter_map(|directive| {
+                let mut words = directive.split_whitespace();
+                Some((words.next()?, words.collect()))
+            })
+            .collect();
+        let sources = |name: &str| {
+            let mut sources = directives.get(name).cloned().unwrap_or_default();
+            sources.sort_unstable();
+            sources
+        };
+        for (name, expected) in [
+            ("default-src", vec!["'self'"]),
+            ("script-src", vec!["'self'"]),
+            ("img-src", vec!["'self'", "data:"]),
+            ("object-src", vec!["'none'"]),
+            ("base-uri", vec!["'none'"]),
+            ("form-action", vec!["'self'"]),
+            ("frame-ancestors", vec!["'none'"]),
+        ] {
+            assert_eq!(sources(name), expected, "{name} in {DEMO_CSP}");
+        }
+
+        let index = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../demo/demo-app/index.html"
+        ))
+        .expect("the demo app's index.html");
+        for (tag, src) in attribute_values(&index, "script", "src") {
+            let src = src.unwrap_or_default();
+            assert!(
+                src.starts_with('/') && !src.starts_with("//"),
+                "the demo app loads a script from elsewhere, which its policy refuses: <script{tag}>"
+            );
+        }
+        let mut styles = vec!["'self'", "'unsafe-inline'"];
+        let mut fonts = Vec::new();
+        for (tag, href) in attribute_values(&index, "link", "href") {
+            let Some(href) = href else { continue };
+            if !tag.contains(" rel=\"stylesheet\"")
+                || (href.starts_with('/') && !href.starts_with("//"))
+            {
+                continue;
+            }
+            let (stylesheets, fonts_from) = DEMO_FONT_CDNS
+                .iter()
+                .find(|(origin, _)| href.starts_with(&format!("{origin}/")))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the demo app links a stylesheet from {href}, which its policy does not \
+                         name: add its origin to DEMO_CSP's style-src, and the host its fonts \
+                         come from to font-src and DEMO_FONT_CDNS"
+                    )
+                });
+            if !styles.contains(stylesheets) {
+                styles.push(stylesheets);
+                fonts.push(*fonts_from);
+            }
+        }
+        styles.sort_unstable();
+        fonts.sort_unstable();
+        assert_eq!(sources("style-src"), styles, "{DEMO_CSP}");
+        assert_eq!(sources("font-src"), fonts, "{DEMO_CSP}");
+
+        let (_dir, router) = serve_router(auth_off());
+        for uri in ["/demo/", "/demo/p1/head-to-head"] {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .header("host", "127.0.0.1:6677")
+                .body(Body::empty())
+                .expect("request");
+            let response = router.clone().oneshot(request).await.expect("response");
+            assert_eq!(
+                response.headers()[CONTENT_SECURITY_POLICY],
+                DEMO_CSP,
+                "{uri}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let html = std::str::from_utf8(&body).expect("UTF-8 page");
+            assert_eq!(inline_script_hashes(html), Vec::<String>::new(), "{uri}");
+        }
     }
 
     // ── The guard on serve's routes ──────────────────────────────────────────

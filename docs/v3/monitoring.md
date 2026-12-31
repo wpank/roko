@@ -13,16 +13,23 @@
 
 ### `GET /health`
 
-Bare liveness probe — no authentication required. Use this from load balancers
-and uptime checkers.
+Bare liveness probe — no authentication required, and any `Host`, since a
+platform's health check sends its own. Use this from load balancers and uptime
+checkers.
 
 ```
 200 OK
-{ "status": "ok", "uptime_secs": 3721 }
-
-503 Service Unavailable
-{ "status": "shutting_down" }
+{ "status": "ok", "version": "0.1.0", "uptime_secs": 3721, "features": [...] }
 ```
+
+On a loopback bind it also says which serve answers (`pid`, `workdir`,
+`instance_id`, `git_sha`, `git_dirty`, `started_at`, `idle_exit_secs`, as
+`serve.json` records them), but only to a request whose `Host` names this serve:
+`localhost`, an IP address, the bind address or a name `[server] allowed_hosts`
+lists. `roko serve status` and the Hermes plugin ask at `serve.json`'s
+`127.0.0.1` address; a DNS-rebinding page, which sends its own name, gets the
+bare status. `GET /ready` is the readiness probe: `503 {"status":
+"shutting_down"}` once the server is stopping.
 
 ### `GET /api/health`
 

@@ -1453,3 +1453,58 @@ async fn a_chat_session_stops_at_its_session_cap() {
     let runs = std::fs::read_to_string(dir.path().join("ran")).expect("the first turn ran");
     assert_eq!(runs.lines().count(), 1, "{runs}");
 }
+
+/// TQ-10: a Claude CLI chat turn's cost reaches `.roko/learn/costs.jsonl`,
+/// where the daily ceiling reads it, so a turn that spends the day refuses
+/// the next one before its model is called: the next turn of the same
+/// session, and the first turn of a new session, which has spent nothing
+/// itself. (`two_processes_rows_count_once_toward_the_day`, in roko-learn,
+/// has another process's rows count.)
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_turns_own_spend_counts_toward_the_day() {
+    let dir = spend_capped_workspace("max_daily_usd = 0.01", 0.0);
+    let (session, _) =
+        super::session::build_agent_session(dir.path().to_path_buf(), Some("mock"), None)
+            .expect("agent session");
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let mut first = session.clone();
+    first
+        .send_turn_streaming("hi", tx.clone())
+        .await
+        .expect("the first turn runs");
+    let rows = std::fs::read_to_string(dir.path().join(".roko/learn/costs.jsonl"))
+        .expect("the first turn's cost row");
+    let rows: Vec<serde_json::Value> = rows
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a cost row"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["role"], "chat", "{rows:?}");
+    assert!(
+        (rows[0]["cost_usd"].as_f64().unwrap_or_default() - 0.01).abs() < 1e-6,
+        "{rows:?}"
+    );
+
+    let mut second = session.clone();
+    let refused = second
+        .send_turn_streaming("again", tx.clone())
+        .await
+        .expect_err("the first turn spent the day");
+    assert!(
+        refused.to_string().contains("budget.max_daily_usd"),
+        "{refused}"
+    );
+    let (mut other, _) =
+        super::session::build_agent_session(dir.path().to_path_buf(), Some("mock"), None)
+            .expect("another session");
+    let refused = other
+        .send_turn_streaming("hi", tx)
+        .await
+        .expect_err("the other session's turn spent the day");
+    assert!(
+        refused.to_string().contains("budget.max_daily_usd"),
+        "{refused}"
+    );
+    let runs = std::fs::read_to_string(dir.path().join("ran")).expect("the first turn ran");
+    assert_eq!(runs.lines().count(), 1, "{runs}");
+}

@@ -1546,13 +1546,14 @@ mod tests {
         assert_eq!(read.of("roko/plan/plan-a"), None);
     }
 
-    /// Counts the merges, regression checks and target moves it is asked
-    /// for; each succeeds.
+    /// Counts the merges, regression checks, target moves and publications
+    /// it is asked for; each succeeds.
     #[derive(Debug, Default)]
     struct CountingBackend {
         merges: AtomicUsize,
         regressions: AtomicUsize,
         moves: AtomicUsize,
+        publishes: AtomicUsize,
     }
 
     #[async_trait::async_trait]
@@ -1598,13 +1599,14 @@ mod tests {
 
         async fn publish(
             &self,
-            _request: &CompletionDeliveryRequest,
+            request: &CompletionDeliveryRequest,
             _merge_commit: &str,
         ) -> DeliveryPublicationOutcome {
+            self.publishes.fetch_add(1, Ordering::SeqCst);
             DeliveryPublicationOutcome {
-                published: false,
-                publication_ref: None,
-                summary: "not published".to_string(),
+                published: true,
+                publication_ref: Some(format!("refs/heads/{}", request.branch)),
+                summary: "published".to_string(),
             }
         }
     }
@@ -1613,28 +1615,52 @@ mod tests {
     /// stopped after its merge only reruns its regression check before it
     /// moves the batch, one whose check passed only moves the batch
     /// (bug-700d7c), a delivered one does nothing, and a failed one is
-    /// delivered afresh.
+    /// delivered afresh. A publishing delivery publishes once: one whose
+    /// check passed moves the batch and publishes, and one that died after
+    /// its push or pull request, before it recorded `Delivered`, publishes
+    /// nothing again (TQ-10).
     #[tokio::test]
     async fn a_resumed_delivery_continues_after_its_merge() {
         let repo = repo_with_plan_branches();
         let batch = BatchIntegration::open(repo.path(), "run-3", "roko/batch/run-3")
             .await
             .expect("batch");
-        let request = batch.request("plan-a", "a".repeat(40));
-        let recorded = |states: &[CompletionDeliveryState]| {
-            let mut receipt = CompletionDeliveryReceiptV1::prepared(request.clone());
+        let request = |publish: bool| CompletionDeliveryRequest {
+            publish,
+            ..batch.request("plan-a", "a".repeat(40))
+        };
+        let recorded = |states: &[CompletionDeliveryState], publish: bool| {
+            let mut receipt = CompletionDeliveryReceiptV1::prepared(request(publish));
             for state in states {
                 receipt.advance(*state).expect("advance");
             }
             receipt.merge_commit = Some("b".repeat(40));
             receipt
         };
-        use CompletionDeliveryState::{Conflict, Delivered, Merged, Queued, RegressionPassed};
-        for (states, merges, regressions, moves) in [
-            (vec![Queued, Merged], 0, 1, 1),
-            (vec![Queued, Merged, RegressionPassed], 0, 0, 1),
-            (vec![Queued, Merged, RegressionPassed, Delivered], 0, 0, 0),
-            (vec![Queued, Conflict], 1, 1, 1),
+        use CompletionDeliveryState::{
+            Conflict, Delivered, Merged, Published, Queued, RegressionPassed,
+        };
+        for (states, publish, merges, regressions, moves, publishes) in [
+            (vec![Queued, Merged], false, 0, 1, 1, 0),
+            (vec![Queued, Merged, RegressionPassed], false, 0, 0, 1, 0),
+            (
+                vec![Queued, Merged, RegressionPassed, Delivered],
+                false,
+                0,
+                0,
+                0,
+                0,
+            ),
+            (vec![Queued, Conflict], false, 1, 1, 1, 0),
+            (vec![Queued, Merged, RegressionPassed], true, 0, 0, 1, 1),
+            (
+                vec![Queued, Merged, RegressionPassed, Published],
+                true,
+                0,
+                0,
+                0,
+                0,
+            ),
         ] {
             let batch = BatchIntegration::open(repo.path(), "run-3", "roko/batch/run-3")
                 .await
@@ -1645,7 +1671,12 @@ mod tests {
                 Arc::clone(&backend) as Arc<dyn DeliveryBackend>,
             );
             let receipt = batch
-                .deliver(service, request.clone(), Some(recorded(&states)), |_| {})
+                .deliver(
+                    service,
+                    request(publish),
+                    Some(recorded(&states, publish)),
+                    |_| {},
+                )
                 .await
                 .expect("delivery runs");
             assert_eq!(receipt.state, Delivered, "{states:?}");
@@ -1653,10 +1684,11 @@ mod tests {
                 (
                     backend.merges.load(Ordering::SeqCst),
                     backend.regressions.load(Ordering::SeqCst),
-                    backend.moves.load(Ordering::SeqCst)
+                    backend.moves.load(Ordering::SeqCst),
+                    backend.publishes.load(Ordering::SeqCst)
                 ),
-                (merges, regressions, moves),
-                "{states:?}"
+                (merges, regressions, moves, publishes),
+                "{states:?}, publish: {publish}"
             );
         }
         drop(batch);

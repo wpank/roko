@@ -279,6 +279,75 @@ mod tests {
         assert_eq!(std::path::Path::new(output), attempt_dir, "{output}");
     }
 
+    /// TQ-10: Hermes runs its terminal and file tools itself, outside roko's
+    /// shell policy (`safety/shell_policy_tests.rs`), so what holds a
+    /// one-shot run is how roko starts it: in the attempt's directory
+    /// (`hermes_oneshot_runs_in_the_attempts_working_dir`), with the prompt
+    /// on stdin, under roko's source tag, with none of the user's Hermes
+    /// configuration (`--ignore-user-config`), and with the model and the
+    /// turn cap, and nothing more: no `--toolsets`, no `--yolo`. A contract
+    /// that restricts its tools is refused before it starts
+    /// (`hermes_adapter_refuses_a_contract_it_cannot_enforce`). A stand-in
+    /// `hermes`, never the real one, prints its arguments.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hermes_cli_run_starts_with_roko_s_flags_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = tempfile::tempdir().expect("tempdir");
+        let script = bin.path().join("hermes");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\"\n",
+        )
+        .expect("write stand-in");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stand-in");
+        let provider = ProviderConfig {
+            kind: ProviderKind::Hermes,
+            command: Some(script.to_string_lossy().into_owned()),
+            timeout_ms: Some(10_000),
+            ..ProviderConfig::default()
+        };
+        let model = ModelProfile {
+            provider: "hermes".to_string(),
+            slug: "hermes-3-llama-70b".to_string(),
+            ..Default::default()
+        };
+        let options = AgentOptions {
+            max_turns: Some(7),
+            ..Default::default()
+        };
+        let agent = HermesProviderAdapter
+            .create_agent(&provider, &model, &options)
+            .expect("create hermes oneshot agent");
+
+        let input = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("what do you run with?"))
+            .build();
+        let result = agent.run(&input, &roko_core::Context::now()).await;
+
+        let output = result.output.body.as_text().unwrap_or_default();
+        assert!(result.success, "{output}");
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            [
+                "chat",
+                "--query-file",
+                "-",
+                "-Q",
+                "--source",
+                "roko",
+                "--ignore-user-config",
+                "--model",
+                "hermes-3-llama-70b",
+                "--max-turns",
+                "7",
+            ],
+            "{output}"
+        );
+    }
+
     #[test]
     fn hermes_adapter_selects_acp_when_args_contain_acp() {
         let provider = ProviderConfig {

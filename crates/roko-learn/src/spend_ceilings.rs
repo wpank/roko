@@ -855,6 +855,100 @@ mod tests {
         );
     }
 
+    /// The costs log the child process of
+    /// [`two_processes_rows_count_once_toward_the_day`] appends to.
+    const SECOND_WRITER_LOG: &str = "SPEND_CEILINGS_SECOND_WRITER_LOG";
+
+    /// Rows each process of
+    /// [`two_processes_rows_count_once_toward_the_day`] appends, at $0.001
+    /// each: one process's rows alone stay under its $0.50 ceiling.
+    const ROWS_PER_WRITER: u64 = 300;
+    const _: () = assert!(ROWS_PER_WRITER * 1_000 < 500_000);
+
+    /// TQ-10: two processes append to one costs log, each through its own
+    /// [`CostsLog`], while this one's [`DailyCeiling`] admits a call after
+    /// each of its rows. Every row of both counts toward the day exactly
+    /// once, whenever the ceiling read the log, a line still being written
+    /// included, so the other process's spend refuses this one's next call
+    /// once it lands: this process alone spends $0.30 of $0.50, and the
+    /// day ends at $0.60.
+    #[test]
+    fn two_processes_rows_count_once_toward_the_day() {
+        let line = || serde_json::to_string(&row(0.001, true)).expect("a row");
+        if let Some(path) = std::env::var_os(SECOND_WRITER_LOG) {
+            // The second process.
+            let log = CostsLog::at(PathBuf::from(path));
+            for _ in 0..ROWS_PER_WRITER {
+                log.append_line_sync(&line()).expect("append");
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("costs.jsonl");
+        let ceiling = ceiling_over(&path, 0.50);
+        let second = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "spend_ceilings::tests::two_processes_rows_count_once_toward_the_day",
+                "--test-threads=1",
+            ])
+            .env(SECOND_WRITER_LOG, &path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the second process");
+
+        // What each admission saw spent, in millionths of one USD: the
+        // remainder of the ceiling, or the spend that refused it.
+        let spent = |admitted: Result<Option<f64>, SpendStop>| match admitted {
+            Ok(left) => 500_000 - usd_to_micro_usd(left.expect("a ceiling")),
+            Err(SpendStop::DaySpent {
+                spent_micro_usd, ..
+            }) => spent_micro_usd,
+            Err(stop) => panic!("{stop}"),
+        };
+        let log = CostsLog::at(&path);
+        let mut seen = Vec::new();
+        for _ in 0..ROWS_PER_WRITER {
+            log.append_line_sync(&line()).expect("append");
+            seen.push(spent(ceiling.admit(Unlogged::default())));
+        }
+        let output = second.wait_with_output().expect("the second process ends");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the second process did not write its rows: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        assert!(
+            seen.windows(2).all(|pair| pair[0] <= pair[1]),
+            "a later read saw less spent: {seen:?}"
+        );
+        for (read, spent) in (1..).zip(&seen) {
+            assert!(
+                *spent >= read * 1_000,
+                "read {read} missed this process's own rows: {seen:?}"
+            );
+        }
+        let mine = ROWS_PER_WRITER * 1_000;
+        let stop = ceiling
+            .admit(Unlogged::default())
+            .expect_err("both processes' rows spent the day");
+        assert!(
+            matches!(stop, SpendStop::DaySpent { spent_micro_usd, .. } if spent_micro_usd == 2 * mine),
+            "{stop}"
+        );
+        let lines = std::fs::read_to_string(&path).expect("the log");
+        assert_eq!(lines.lines().count() as u64, 2 * ROWS_PER_WRITER);
+        assert!(
+            lines
+                .lines()
+                .all(|line| serde_json::from_str::<CostRecord>(line).is_ok()),
+            "every line is one whole row"
+        );
+    }
+
     /// Unknown spend refuses under a ceiling: an unpriced row of the day,
     /// an unpriced unlogged call, a log that cannot be read. A ceiling of
     /// `0` reads nothing and refuses nothing; a malformed one refuses all.

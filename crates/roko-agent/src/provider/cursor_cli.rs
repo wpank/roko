@@ -209,6 +209,78 @@ for line in sys.stdin:
         assert_eq!(result.output.body.as_text().unwrap_or(""), "adapter-ok");
     }
 
+    /// TQ-10: the Cursor CLI runs its shell, edits and web tools itself,
+    /// outside roko's shell policy (`safety/shell_policy_tests.rs`), and
+    /// `--force` approves each of its commands (gap-e44df9 would answer each
+    /// permission request with roko's guard instead). So what holds a run is
+    /// where roko starts it: its workspace and its working directory are the
+    /// attempt's own checkout, which a Graph run gives this provider only as
+    /// a per-task worktree (decision 1214). The launch line is roko's flags
+    /// and nothing more. A mock ACP server records what it was started with.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cursor_cli_run_starts_in_its_attempts_checkout() {
+        let tmp = tempdir().expect("tempdir");
+        let script = tmp.path().join("mock-agent.py");
+        let launch = tmp.path().join("launch.json");
+        write_script(
+            &script,
+            &mock_script_body().replacen(
+                "import json\n",
+                &format!(
+                    "import json\nimport os\nwith open({launch:?}, \"w\") as out:\n    \
+                     json.dump({{\"argv\": sys.argv[1:], \"cwd\": os.getcwd()}}, out)\n",
+                    launch = launch.display().to_string()
+                ),
+                1,
+            ),
+        );
+        let attempt = tempdir().expect("attempt checkout");
+        let attempt_dir = attempt.path().canonicalize().expect("canonical checkout");
+        let provider = ProviderConfig {
+            kind: ProviderKind::CursorCli,
+            command: Some(script.display().to_string()),
+            timeout_ms: Some(10_000),
+            ttft_timeout_ms: Some(DEFAULT_TTFT_TIMEOUT_MS),
+            ..ProviderConfig::default()
+        };
+        let options = AgentOptions {
+            timeout_ms: Some(10_000),
+            working_dir: Some(attempt_dir.clone()),
+            ..Default::default()
+        };
+        let agent = CursorCliAdapter
+            .create_agent(&provider, &cursor_cli_model(), &options)
+            .expect("create agent");
+
+        let result = agent.run(&prompt("hello"), &Context::now()).await;
+        assert!(
+            result.success,
+            "{}",
+            result.output.body.as_text().unwrap_or("unknown")
+        );
+        let launch: serde_json::Value =
+            serde_json::from_slice(&fs::read(&launch).expect("the launch record"))
+                .expect("launch json");
+        let workspace = attempt_dir.display().to_string();
+        assert_eq!(
+            launch["argv"],
+            serde_json::json!([
+                "--force",
+                "--approve-mcps",
+                "--workspace",
+                workspace,
+                "--output-format",
+                "json",
+                "--model",
+                "composer-2-fast",
+                "acp"
+            ]),
+            "{launch}"
+        );
+        assert_eq!(launch["cwd"], workspace, "{launch}");
+    }
+
     #[tokio::test]
     async fn cursor_cli_adapter_defaults_command_to_agent() {
         let provider = ProviderConfig {

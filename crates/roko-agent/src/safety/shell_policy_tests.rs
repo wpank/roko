@@ -8,7 +8,43 @@
 //! PreToolUse hook (`roko hook pre-tool-use`, in process), the Codex broker
 //! and a CLI agent's launch. roko-acp's tests run its `bash` tool on the same
 //! table, and roko-cli's `claude_hook` tests run the hook the way Claude Code
-//! runs it, through the built `roko` binary.
+//! runs it, through the built `roko` binary. roko-agent-server's `/message`
+//! runs the agent its model builds: on an API model, roko's tool loop with
+//! no shell at all, so each `bash` call is an unknown tool, as roko-cli's
+//! `the_message_agent_runs_no_command_the_shell_policy_denies`
+//! (`tests/agent_serve.rs`) checks for every deny row through the built
+//! binary; on a CLI model, that CLI, as on every path.
+//!
+//! Four agents run their tools themselves, out of this policy's reach, so
+//! they have no row (TQ-10). What holds each is how roko starts it, and a
+//! test of that stands in for the row; a Graph run gives each of them only
+//! a per-task worktree (decision 1214, roko-cli's
+//! `unguarded_cli_agents_never_run_in_the_shared_checkout`):
+//!
+//! - The Gemini CLI: its launch line is judged as the launch row's is, and
+//!   the run's own system settings give it only the built-in tools its
+//!   contract permits, and no MCP server or discovered tool
+//!   (`provider::gemini_cli`'s `gemini_cli_contract_allowlist_is_enforced_or_refused`,
+//!   `a_gemini_cli_researcher_gets_only_its_roles_tools`,
+//!   `a_gemini_cli_run_reaches_the_web_only_as_a_researcher`,
+//!   `a_gemini_cli_argument_that_widens_a_restricted_run_is_refused`). Under
+//!   a contract that permits `bash`, its shell runs every command unchecked
+//!   (gap-831b17).
+//! - The Cursor CLI: `--force` approves its every command (gap-e44df9). It
+//!   starts in the attempt's checkout with roko's flags alone
+//!   (`provider::cursor_cli`'s `a_cursor_cli_run_starts_in_its_attempts_checkout`),
+//!   and a contract that restricts it is refused.
+//! - Hermes: its one-shot CLI starts in the attempt's directory with roko's
+//!   flags alone and none of the user's Hermes configuration
+//!   (`provider::hermes`'s `a_hermes_cli_run_starts_with_roko_s_flags_alone`),
+//!   an ACP session's permission requests are rejected
+//!   (`hermes::acp_agent`'s `acp_permission_request_is_answered_by_hermes`),
+//!   and a contract that restricts it is refused.
+//! - OpenClaw: an `infer` run is one model call, with no tool
+//!   (`openclaw::config`'s `build_argv_basic`); an ACP session runs the
+//!   gateway's tools and approves what they ask unless the provider sets
+//!   `require_confirmation` (`openclaw::acp_agent`'s `default_config`), and a
+//!   contract that restricts it is refused.
 
 use std::path::Path;
 

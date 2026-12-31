@@ -53,7 +53,7 @@ describe('the checks view', () => {
     expect(textOf(exitLine())).toBe('exit status 2');
   });
 
-  it('says no output for an older server that sent only the command', () => {
+  it('says no output for a failed step whose output is its command alone, with no ending', () => {
     render(<Checks checks={[failed('$ test -f MISSING.md')]} />);
     expect(textOf(exitLine())).toBe('no output');
   });

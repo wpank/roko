@@ -48,6 +48,10 @@ const PLANS: WireDashboardSnapshot['plans'] = {
     tasks_done: 3,
     tasks_failed: 0,
     tasks_accepted_with_failures: 1,
+    tasks_passed: 2,
+    tasks_already_satisfied: 0,
+    tasks_unverified: 0,
+    tasks_skipped: 0,
     started_at_ms: 10_000,
     finished_at_ms: 82_000,
     cost_usd: 0.21,
@@ -60,6 +64,10 @@ const PLANS: WireDashboardSnapshot['plans'] = {
     tasks_done: 0,
     tasks_failed: 0,
     tasks_accepted_with_failures: 0,
+    tasks_passed: 0,
+    tasks_already_satisfied: 0,
+    tasks_unverified: 0,
+    tasks_skipped: 0,
     started_at_ms: 90_000,
     finished_at_ms: null,
     cost_usd: 0.04,
@@ -104,7 +112,7 @@ describe('reload from a snapshot', () => {
 
   it('keeps plan times, cost and accepted counts that the live events built', () => {
     const events: WireDashboardEvent[] = [
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 2 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
       { type: 'task_started', plan_id: 'hello', task_id: 'T1', phase: 'implement' },
       { type: 'efficiency_event', plan_id: 'hello', task_id: 'T1', metric: 'cost_usd', value: 0.25 },
@@ -129,6 +137,10 @@ describe('reload from a snapshot', () => {
             tasks_done: 2,
             tasks_failed: 0,
             tasks_accepted_with_failures: 1,
+            tasks_passed: 1,
+            tasks_already_satisfied: 0,
+            tasks_unverified: 0,
+            tasks_skipped: 0,
             started_at_ms: 2_000,
             finished_at_ms: 9_000,
             cost_usd: 0.75,
@@ -136,7 +148,7 @@ describe('reload from a snapshot', () => {
         },
         {
           plan_set: {
-            plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 2 }],
+            plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }],
             tasks_total: 2,
             loaded_at_ms: 1_000,
           },
@@ -154,7 +166,7 @@ describe('reload from a snapshot', () => {
 
   it('keeps the first end time when a plan completes twice, as the snapshot does', () => {
     const events: WireDashboardEvent[] = [
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 1 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'plan_started', plan_id: 'hello', tasks_total: 1 },
       { type: 'plan_completed', plan_id: 'hello', success: true },
       { type: 'run_completed', outcome: 'succeeded', duration_ms: 2_000 },
@@ -162,24 +174,5 @@ describe('reload from a snapshot', () => {
     ];
     const run = events.reduce((state, event, i) => applyEvent(state, event, 1_000 * (i + 1)), initialRunState());
     expect(run.plans['hello']).toMatchObject({ phase: 'completed', startedAtMs: 2_000, finishedAtMs: 3_000 });
-  });
-
-  it("prefers a plan's own times to what its one-plan set implies", () => {
-    const run = fromSnapshot(
-      snapshot(
-        { hello: PLANS['hello']! },
-        {
-          plan_set: {
-            plans: [{ plan_id: 'hello', title: 'Hello', tasks_total: 3 }],
-            tasks_total: 3,
-            loaded_at_ms: 9_000,
-          },
-          run_duration_ms: 80_000,
-          run_outcome: 'succeeded',
-        },
-      ),
-    );
-    expect(run.plans['hello']?.startedAtMs).toBe(10_000);
-    expect(run.plans['hello']?.finishedAtMs).toBe(82_000);
   });
 });

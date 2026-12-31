@@ -53,17 +53,21 @@ const PLAN = {
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: [] },
-    { id: 'T02', title: 'Print hello', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: [] },
+    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: [], verify: [] },
+    { id: 'T02', title: 'Print hello', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: [], verify: [] },
   ],
 };
 
 const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnostics: [] };
 
 const RUNNING: WireDashboardEvent[] = [
-  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] },
+  { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
   { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
   { type: 'task_started', plan_id: 'hello', task_id: 'T01', phase: 'implement' },
 ];

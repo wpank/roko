@@ -2,8 +2,8 @@
 /**
  * Acceptance for gap-f8c57a: while roko writes a plan, the glass shows SPENT against the write's cap as its calls
  * settle, and a stop key stops the write. The box comes back with the request in it and says what the write spent.
- * A write that had already written its plan shows the plan, and an older roko serve that can't stop a write says so,
- * with no key. A plan being written has a row at the top of the plan list, which opens its writing view.
+ * A write that had already written its plan shows the plan, and a stop roko serve cannot place says roko serve's
+ * reason and keeps the key. A plan being written has a row at the top of the plan list, which opens its writing view.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';

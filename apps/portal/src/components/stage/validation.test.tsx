@@ -37,9 +37,23 @@ const PLAN: WirePlanSummary = {
 const TASKS: WirePlanTasks = {
   plan_id: 'live-b',
   task_count: 1,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Fixture task T01', tier: 'focused', status: 'pending', depends_on: ['T99'], files: [], completed: false, verify_phases: ['structural'] },
+    {
+      id: 'T01',
+      title: 'Fixture task T01',
+      tier: 'focused',
+      status: 'pending',
+      depends_on: ['T99'],
+      files: [],
+      completed: false,
+      verify_phases: ['structural'],
+      verify: [{ phase: 'structural', command: 'test -f README.md' }],
+    },
   ],
 };
 
@@ -86,15 +100,15 @@ describe('validation badge', () => {
     expect(textOf(document.body)).not.toContain('valid ✓');
   });
 
-  it('reads an older server’s counts from the diagnostics', async () => {
+  it('counts errors and warnings from the diagnostics, a warning as no error', async () => {
     stubFetch([
       {
         method: 'POST',
         path: VALIDATE,
         body: {
           valid: false,
-          errors: 1,
-          warnings: 1,
+          errors: INVALID.errors,
+          warnings: ["PLAN_031: task 'T01' reads a missing file"],
           diagnostics: [
             ...INVALID.diagnostics,
             { severity: 'warning', rule_id: 'PLAN_031', task_id: 'T01', message: "task 'T01' reads a missing file" },

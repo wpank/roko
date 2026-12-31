@@ -48,7 +48,7 @@ describe('component test harness', () => {
 
   it('folds events into run state', () => {
     const run = foldEvents([
-      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }] },
       { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
     ]);
     expect(run.plans['hello']?.phase).toBe('running');

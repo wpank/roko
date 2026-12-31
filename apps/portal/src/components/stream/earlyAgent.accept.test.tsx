@@ -74,11 +74,27 @@ describe('the running task, opened', () => {
     const tasks: WirePlanTasks = {
       plan_id: 'hello',
       task_count: 1,
+      title: null,
       max_parallel: 1,
-      tasks: [{ id: 'T01', title: 'Write the hello world program', tier: 'mechanical', status: 'pending', depends_on: [], files: ['hello/main.rs'], completed: false, verify_phases: ['build'] }],
+      plan_checks: [],
+      workspace_rungs: true,
+      workspace_rung_names: [],
+      tasks: [
+        {
+          id: 'T01',
+          title: 'Write the hello world program',
+          tier: 'mechanical',
+          status: 'pending',
+          depends_on: [],
+          files: ['hello/main.rs'],
+          completed: false,
+          verify_phases: ['build'],
+          verify: [{ phase: 'build', command: 'cargo build' }],
+        },
+      ],
     };
     setStore(foldEvents([PLAN_STARTED, spawned('hello/T01', 'T01'), started('T01'), step]));
-    const plan = { id: 'hello', title: 'Hello world', task_count: 1, tasks_failed: 0, completed: false, status: 'pending', old_format: false };
+    const plan = { id: 'hello', title: 'Hello world', task_count: 1, tasks_done: 0, tasks_failed: 0, completed: false, status: 'pending', old_format: false };
     renderWithClient(<PlanPage plan={plan} selectedTaskId="T01" onSelectTask={() => {}} onRequestError={() => {}} />, {
       seed: [
         [queryKeys.planTasks('hello'), tasks],

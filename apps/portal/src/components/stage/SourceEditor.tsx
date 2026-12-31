@@ -19,7 +19,7 @@
  *  409  → plan is running; surface a clear message, keep the editor open
  *  422  → validation failure; list diagnostics (rule id, task id links), move
  *         the caret to the first diagnostic's task
- *  404/405 on load → feature not supported by this roko-serve build
+ *  A failed load → its reason in an error notice, whose Close closes the editor
  */
 
 import React, {
@@ -34,7 +34,7 @@ import type { WireDiagnostic } from '@/api/contracts';
 import { Button } from '@/components/atoms/Button';
 import { Spinner } from '@/components/atoms/Spinner';
 import { Notice } from '@/components/primitives/Notice';
-import { describeRequestError, isMissingRoute } from '@/lib/apiErrors';
+import { describeRequestError } from '@/lib/apiErrors';
 import { cn } from '@/lib/cn';
 import { confirmDiscard } from '@/stores/dashboard';
 
@@ -301,10 +301,8 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
   const busy = saveMutation.isPending || checking;
 
   // ------------------------------------------------------------------
-  // Load error states
+  // Load states
   // ------------------------------------------------------------------
-
-  const loadIsUnsupported = isMissingRoute(loadError);
 
   if (isLoading) {
     return (
@@ -318,11 +316,8 @@ export function SourceEditor({ planId, running, onClose, onDirtyChange }: Source
   if (loadError) {
     return (
       <div className="flex flex-col flex-1 p-4 gap-4">
-        <Notice
-          kind={loadIsUnsupported ? 'unsupported' : 'error'}
-          onClose={onClose}
-        >
-          {describeRequestError(loadError, 'editing plans')}
+        <Notice kind="error" onClose={onClose}>
+          {describeRequestError(loadError)}
         </Notice>
       </div>
     );

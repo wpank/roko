@@ -23,17 +23,25 @@ const PLAN: WirePlanSummary = {
   status: 'pending',
   old_format: false,
 };
+const STRUCTURAL = [{ phase: 'structural', command: 'test -f README.md' }];
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 2,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
-    { id: 'T02', title: 'Print', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'] },
+    { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
+    { id: 'T02', title: 'Print', tier: 'focused', status: 'pending', depends_on: ['T01'], files: [], completed: false, verify_phases: ['structural'], verify: STRUCTURAL },
   ],
 };
 const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnostics: [] };
-const SET: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }] };
+const SET: WireDashboardEvent = {
+  type: 'plan_set_loaded',
+  plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }],
+};
 const DONE: WireDashboardEvent[] = [
   SET,
   { type: 'plan_started', plan_id: 'hello', tasks_total: 2 },
@@ -59,12 +67,12 @@ const primary = () =>
   document.querySelector('[data-action="run"], [data-action="run-again"], [data-action="retry"], [data-action="cancel"]') as HTMLButtonElement;
 
 describe('the editor and Run', () => {
-  it('leaves Run again available when the editor only shows the not-supported notice', async () => {
+  it('leaves Run again available when the editor only shows that its source failed to load', async () => {
     stubFetch([{ path: '/api/plans/hello/source', status: 404 }]);
     setStore(foldEvents(DONE));
     renderView();
     fireEvent.click(document.querySelector('[data-action="edit"]')!);
-    await waitFor(() => expect(document.querySelector('[data-notice="unsupported"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-notice="error"]')).not.toBeNull());
     expect(primary().getAttribute('data-action')).toBe('run-again');
     expect(primary().disabled).toBe(false);
     expect(document.querySelector('[data-reason]')).toBeNull();

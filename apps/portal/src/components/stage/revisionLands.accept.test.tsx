@@ -16,10 +16,31 @@ import { renderWithClient, setStore } from '@/test/dom';
 
 const PLAN: WirePlanSummary = { id: 'hello', title: 'Hello world', task_count: 1, tasks_done: 0, tasks_failed: 0, completed: false, status: 'ready', old_format: false };
 
-const T01 = { id: 'T01', title: 'Write the hello world program', tier: 'mechanical', status: 'pending', depends_on: [], files: ['hello/main.rs'], completed: false, verify_phases: ['build'] };
-const T99 = { id: 'T99', title: 'Added by revision', tier: 'focused', status: 'pending', depends_on: [], files: ['out/revised.txt'], completed: false, verify_phases: ['structural'] };
-const BEFORE: WirePlanTasks = { plan_id: 'hello', task_count: 1, max_parallel: 1, tasks: [T01] };
-const AFTER: WirePlanTasks = { plan_id: 'hello', task_count: 2, max_parallel: 1, tasks: [T01, T99] };
+const T01 = {
+  id: 'T01',
+  title: 'Write the hello world program',
+  tier: 'mechanical',
+  status: 'pending',
+  depends_on: [],
+  files: ['hello/main.rs'],
+  completed: false,
+  verify_phases: ['build'],
+  verify: [{ phase: 'build', command: 'cargo build' }],
+};
+const T99 = {
+  id: 'T99',
+  title: 'Added by revision',
+  tier: 'focused',
+  status: 'pending',
+  depends_on: [],
+  files: ['out/revised.txt'],
+  completed: false,
+  verify_phases: ['structural'],
+  verify: [{ phase: 'structural', command: 'test -f out/revised.txt' }],
+};
+const TASKS_OF = { title: null, max_parallel: 1, plan_checks: [], workspace_rungs: true, workspace_rung_names: [] };
+const BEFORE: WirePlanTasks = { plan_id: 'hello', task_count: 1, ...TASKS_OF, tasks: [T01] };
+const AFTER: WirePlanTasks = { plan_id: 'hello', task_count: 2, ...TASKS_OF, tasks: [T01, T99] };
 const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnostics: [] };
 
 /** The plan changes only once the revision's operation completes; reads take a moment. */

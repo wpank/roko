@@ -126,14 +126,14 @@ function beginNewRun(
 /** `plan_set_loaded`: the plans a run will run, in order, with what each waits for; the run starts here. */
 export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>, nowMs: number): RunState {
   const planIds = event.plans.map((p) => p.plan_id);
-  const tasksTotal = event.plans.reduce((s, p) => s + (p.tasks_total ?? 0), 0);
+  const tasksTotal = event.plans.reduce((s, p) => s + p.tasks_total, 0);
 
   const members: Record<string, PlanSetMember> = {};
   for (let i = 0; i < event.plans.length; i++) {
     const entry = event.plans[i]!;
     members[entry.plan_id] = {
-      dependsOn: entry.depends_on ?? [],
-      conflictsWith: entry.conflicts_with ?? [],
+      dependsOn: entry.depends_on,
+      conflictsWith: entry.conflicts_with,
     };
   }
 
@@ -168,16 +168,16 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
       );
       newPlans[entry.plan_id] = startSpendOver({
         ...result.plan,
-        title: entry.title ?? existing.title ?? null,
+        title: entry.title,
       });
       newTasks = result.tasks;
       newTranscripts = result.transcripts;
     } else {
       newPlans[entry.plan_id] = {
         planId: entry.plan_id,
-        title: entry.title ?? null,
+        title: entry.title,
         phase: 'pending',
-        tasksTotal: entry.tasks_total ?? 0,
+        tasksTotal: entry.tasks_total,
         tasksDone: 0,
         tasksFailed: 0,
         tasksAccepted: 0,
@@ -288,8 +288,8 @@ function planPhaseForOutcome(outcome: string): PlanPhase {
 
 /**
  * `plan_completed`: a plan ended. A plan a stop cut off closes before its run ends and says how, cancelled or
- * interrupted (bug-8f1297); otherwise it ended completed or failed. An event from a roko that says no outcome reads
- * by `success` alone.
+ * interrupted (bug-8f1297); otherwise it ended completed or failed. An event with no outcome, from a publisher that
+ * knows no more than `success`, reads by `success` alone.
  */
 export function planCompleted(state: RunState, event: EventOf<'plan_completed'>, nowMs: number): RunState {
   const existing = state.plans[event.plan_id];

@@ -22,6 +22,7 @@ const PLAN: WirePlanSummary = {
   id: 'hello',
   title: 'Hello world',
   task_count: 1,
+  tasks_done: 0,
   tasks_failed: 0,
   completed: false,
   status: 'pending',
@@ -31,9 +32,23 @@ const PLAN: WirePlanSummary = {
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 1,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: [
-    { id: 'T01', title: 'Print hello world', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['structural'] },
+    {
+      id: 'T01',
+      title: 'Print hello world',
+      tier: 'focused',
+      status: 'pending',
+      depends_on: [],
+      files: [],
+      completed: false,
+      verify_phases: ['structural'],
+      verify: [{ phase: 'structural', command: 'test -f README.md' }],
+    },
   ],
 };
 

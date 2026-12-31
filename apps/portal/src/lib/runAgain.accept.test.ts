@@ -11,7 +11,7 @@ import type { RunState } from '@/lib/runState';
 
 const SET: WireDashboardEvent = {
   type: 'plan_set_loaded',
-  plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2 }],
+  plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }],
 };
 const STARTED: WireDashboardEvent = { type: 'plan_started', plan_id: 'hello', tasks_total: 2 };
 const start = (task: string): WireDashboardEvent => ({ type: 'task_started', plan_id: 'hello', task_id: task, phase: 'implement' });

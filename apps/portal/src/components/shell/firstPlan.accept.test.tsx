@@ -41,8 +41,24 @@ const PLAN: WirePlanSummary = { id: 'hello', title: 'Hello world', task_count: 1
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 1,
+  title: null,
   max_parallel: 1,
-  tasks: [{ id: 'T01', title: 'Write the hello world program', tier: 'mechanical', status: 'pending', depends_on: [], files: ['hello/main.rs'], completed: false, verify_phases: ['build'] }],
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
+  tasks: [
+    {
+      id: 'T01',
+      title: 'Write the hello world program',
+      tier: 'mechanical',
+      status: 'pending',
+      depends_on: [],
+      files: ['hello/main.rs'],
+      completed: false,
+      verify_phases: ['build'],
+      verify: [{ phase: 'build', command: 'cargo build' }],
+    },
+  ],
 };
 
 const VALID: WireValidation = { valid: true, errors: [], warnings: [], diagnostics: [] };

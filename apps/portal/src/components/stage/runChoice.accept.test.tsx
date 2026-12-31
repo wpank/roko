@@ -29,7 +29,11 @@ const PLAN: WirePlanSummary = {
 const TASKS: WirePlanTasks = {
   plan_id: 'hello',
   task_count: 3,
+  title: null,
   max_parallel: 1,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
   tasks: ['T01', 'T02', 'T03'].map((id, i) => ({
     id,
     title: `Task ${id}`,
@@ -39,6 +43,7 @@ const TASKS: WirePlanTasks = {
     files: [],
     completed: false,
     verify_phases: ['structural'],
+    verify: [{ phase: 'structural', command: 'test -f README.md' }],
   })),
 };
 
@@ -197,7 +202,7 @@ describe('Run asks before a fresh run sets a resumable run aside', () => {
   it('leaves Retry as it was: it resumes at once, without reading the plan or asking', async () => {
     setStore(
       foldEvents([
-        { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 3 }] },
+        { type: 'plan_set_loaded', plans: [{ plan_id: 'hello', title: 'Hello world', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }] },
         { type: 'plan_started', plan_id: 'hello', tasks_total: 3 },
         { type: 'plan_completed', plan_id: 'hello', success: false },
       ]),

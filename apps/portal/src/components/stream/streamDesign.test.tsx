@@ -33,7 +33,16 @@ const TASKS: WirePlanTask[] = [
   { id: 'T01', title: 'Scaffold', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile', 'test', 'clippy'], verify: VERIFY },
   { id: 'T02', title: 'Greet', tier: 'focused', status: 'pending', depends_on: [], files: [], completed: false, verify_phases: ['compile'], verify: [VERIFY[0]!] },
 ];
-const PLAN_TASKS: WirePlanTasks = { plan_id: 'hello', task_count: 2, max_parallel: 2, tasks: TASKS };
+const PLAN_TASKS: WirePlanTasks = {
+  plan_id: 'hello',
+  task_count: 2,
+  title: null,
+  max_parallel: 2,
+  plan_checks: [],
+  workspace_rungs: true,
+  workspace_rung_names: [],
+  tasks: TASKS,
+};
 
 const COMPILE_OK = '$ cargo build\n   Compiling hello v0.1.0\n    Finished `dev` profile';
 const TEST_FAILED = "$ cargo test\nrunning 1 test\nthread 'tests::greets' panicked at src/lib.rs:5:9:\nassertion failed: greeting.is_empty()\n✗ exit status 101";

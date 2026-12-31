@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { waitForOperation, type OperationDeps } from './operation';
-import type { WireAccepted, WireOperation } from '@/api/contracts';
+import type { WireOperation, WireWriteAccepted } from '@/api/contracts';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -39,7 +39,7 @@ function makeDeps(overrides: Partial<OperationDeps> = {}): OperationDeps {
   };
 }
 
-function makeAccepted(partial: Partial<WireAccepted> = {}): WireAccepted {
+function makeAccepted(partial: Partial<WireWriteAccepted> = {}): WireWriteAccepted {
   return { id: 'op-1', plan_id: 'my-plan', ...partial };
 }
 
@@ -114,59 +114,7 @@ describe('waitForOperation: new-plan — operation fails first', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. new-plan: Rust Debug-formatted status ("Completed { … }")
-// ---------------------------------------------------------------------------
-
-describe('waitForOperation: new-plan — Rust Debug status', () => {
-  it('resolves when status leading word is "Completed" (mixed case)', async () => {
-    let fetchCount = 0;
-    const deps = makeDeps({
-      planExists: vi.fn().mockResolvedValue(false),
-      fetchOperation: vi.fn().mockImplementation(() => {
-        fetchCount++;
-        if (fetchCount >= 2) {
-          return Promise.resolve({
-            id: 'op-1',
-            status: 'Completed { task_count: 5 }',
-            result: { slug: 'my-plan', task_count: 5 },
-          } as WireOperation);
-        }
-        return Promise.resolve(null);
-      }),
-    });
-
-    const result = await waitForOperation(makeAccepted(), deps, { expect: 'new-plan' });
-    expect(result).toEqual({ slug: 'my-plan' });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 5. new-plan: {id}-only WireAccepted (older server) — result.slug from op
-// ---------------------------------------------------------------------------
-
-describe('waitForOperation: new-plan — accepted has only id (older server)', () => {
-  it('resolves with result.slug from the operation when plan_id is absent', async () => {
-    // Older server: WireAccepted has no plan_id
-    const accepted: WireAccepted = { id: 'op-99' };
-    let fetchCount = 0;
-    const deps = makeDeps({
-      planExists: vi.fn().mockResolvedValue(false),
-      fetchOperation: vi.fn().mockImplementation(() => {
-        fetchCount++;
-        if (fetchCount >= 2) {
-          return Promise.resolve(completedOp('resolved-slug', 'op-99'));
-        }
-        return Promise.resolve(null);
-      }),
-    });
-
-    const result = await waitForOperation(accepted, deps, { expect: 'new-plan' });
-    expect(result).toEqual({ slug: 'resolved-slug' });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 6. revision: operation completes normally
+// 4. revision: operation completes normally
 // ---------------------------------------------------------------------------
 
 describe('waitForOperation: revision — operation completes', () => {
@@ -183,23 +131,10 @@ describe('waitForOperation: revision — operation completes', () => {
     const result = await waitForOperation(makeAccepted(), deps, { expect: 'revision' });
     expect(result).toEqual({ slug: 'my-plan' });
   });
-
-  it('uses plan_id as slug fallback when result has no slug field', async () => {
-    const deps = makeDeps({
-      fetchOperation: vi.fn().mockResolvedValue({
-        id: 'op-1',
-        status: 'completed',
-        result: { task_count: 2 }, // no slug
-      } as WireOperation),
-    });
-
-    const result = await waitForOperation(makeAccepted(), deps, { expect: 'revision' });
-    expect(result).toEqual({ slug: 'my-plan' }); // falls back to accepted.plan_id
-  });
 });
 
 // ---------------------------------------------------------------------------
-// 7. revision: operation fails
+// 5. revision: operation fails
 // ---------------------------------------------------------------------------
 
 describe('waitForOperation: revision — operation fails', () => {
@@ -220,7 +155,7 @@ describe('waitForOperation: revision — operation fails', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 8. revision: three consecutive null operations → untrackable
+// 6. revision: three consecutive null operations → untrackable
 // ---------------------------------------------------------------------------
 
 describe('waitForOperation: revision — untrackable', () => {
@@ -255,7 +190,7 @@ describe('waitForOperation: revision — untrackable', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 9. timeout
+// 7. timeout
 // ---------------------------------------------------------------------------
 
 describe('waitForOperation: timeout', () => {
@@ -307,7 +242,7 @@ describe('waitForOperation: timeout', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 10. transient fetch errors — recovered within the tolerance window
+// 8. transient fetch errors — recovered within the tolerance window
 // ---------------------------------------------------------------------------
 
 describe('waitForOperation: transient fetch errors', () => {
@@ -372,7 +307,7 @@ describe('waitForOperation: transient fetch errors', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. new-plan: the plan is asked for only once the operation is unknown
+// 9. new-plan: the plan is asked for only once the operation is unknown
 // ---------------------------------------------------------------------------
 
 describe('waitForOperation: new-plan — waits on a known operation', () => {

@@ -9,7 +9,12 @@ import {
   type PortalStreamEvent,
   type SessionResult,
 } from './bootstrap';
-import type { WireDashboardEvent, WireDashboardSnapshot, WireStateHubSnapshotResponse } from '@/api/contracts';
+import type {
+  WireDashboardEvent,
+  WireDashboardFrame,
+  WireDashboardSnapshot,
+  WireStateHubSnapshotResponse,
+} from '@/api/contracts';
 import { ApiError } from '@/api/client';
 
 // ---------------------------------------------------------------------------
@@ -521,7 +526,7 @@ describe('startLiveState: snapshot_rebased → refetch and reopen', () => {
     expect(deps.calls.fetchSnapshot).toBe(1);
     expect(deps.streams).toHaveLength(1);
 
-    deps.streams[0].emit({ type: 'snapshot_rebased', revision: 2 });
+    deps.streams[0].emit({ type: 'snapshot_rebased', revision: 2, ts_millis: 1_000 });
     await flush();
 
     // Should have fetched a second time and opened a second stream
@@ -602,7 +607,7 @@ describe('startLiveState: stop() prevents reopening', () => {
     const initialFetches = deps.calls.fetchSnapshot;
 
     handle.stop();
-    deps.streams[0]?.emit({ type: 'snapshot_rebased', revision: 1 });
+    deps.streams[0]?.emit({ type: 'snapshot_rebased', revision: 1, ts_millis: 1_000 });
     await flush();
 
     // No additional fetches after stop
@@ -620,7 +625,7 @@ describe('startLiveState: incremental events go to apply', () => {
     startLiveState(deps);
     await flush();
 
-    const ev: WireDashboardEvent = { type: 'error', message: 'boom' };
+    const ev: WireDashboardFrame = { type: 'error', message: 'boom', ts_millis: 1_000 };
     deps.streams[0].emit(ev);
     await flush();
 

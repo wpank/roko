@@ -15,8 +15,8 @@ describe('describeRequestError', () => {
       details: { reason: 'missing field `slug` at line 1 column 47' },
       message: 'request body must be valid JSON',
     });
-    expect(describeRequestError(unread, 'generating plans')).toBe('request body must be valid JSON');
+    expect(describeRequestError(unread)).toBe('request body must be valid JSON');
     const err = new ApiError(400, 'Bad Request', { code: 'bad_request', message: 'prompt is empty' });
-    expect(describeRequestError(err, 'generating plans')).toBe('prompt is empty');
+    expect(describeRequestError(err)).toBe('prompt is empty');
   });
 });

@@ -44,7 +44,7 @@ export function useStartRun(onError?: (message: string) => void) {
           const setAside = accepted.set_aside;
           setStartedOver(setAside?.resumable ? { planId, setAside } : null);
         },
-        onError: (err) => onError?.(describeRequestError(err, 'running plans')),
+        onError: (err) => onError?.(describeRequestError(err)),
       });
     },
     [mutate, setRunChoice, setStartedOver, onError],

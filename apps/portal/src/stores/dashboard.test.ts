@@ -12,11 +12,4 @@ describe('applyEvent', () => {
     applyEvent({ type: 'plan_started', plan_id: 'p1', tasks_total: 1, ts_millis: 1_234 });
     expect(startedAtMs('p1')).toBe(1_234);
   });
-
-  it('folds an unstamped event at the time it arrives', () => {
-    const before = Date.now();
-    const { applyEvent } = useDashboardStore.getState();
-    applyEvent({ type: 'plan_started', plan_id: 'p2', tasks_total: 1 });
-    expect(startedAtMs('p2')).toBeGreaterThanOrEqual(before);
-  });
 });

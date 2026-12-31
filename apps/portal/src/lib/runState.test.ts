@@ -60,8 +60,8 @@ describe('plan_set_loaded', () => {
     const s = apply([{
       type: 'plan_set_loaded',
       plans: [
-        { plan_id: 'p1', title: 'Plan One', tasks_total: 3 },
-        { plan_id: 'p2', tasks_total: 2 },
+        { plan_id: 'p1', title: 'Plan One', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] },
+        { plan_id: 'p2', title: 'p2', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
       ],
     }]);
     expect(s.planSet).toMatchObject({ planIds: ['p1', 'p2'], tasksTotal: 5, loadedAtMs: 1000 });
@@ -77,7 +77,7 @@ describe('plan_set_loaded', () => {
     ]);
     const s2 = applyEvent(s1, {
       type: 'plan_set_loaded',
-      plans: [{ plan_id: 'p1', tasks_total: 3 }],
+      plans: [{ plan_id: 'p1', title: 'p1', tasks_total: 3, wave: 0, depends_on: [], conflicts_with: [] }],
     }, 2000);
     expect(s2.plans['p1']!.phase).toBe('running');
   });
@@ -122,7 +122,7 @@ describe('plan_started', () => {
   it('does not reset run when plan is in planSet', () => {
     const s1 = apply([{
       type: 'plan_set_loaded',
-      plans: [{ plan_id: 'p1', tasks_total: 2 }],
+      plans: [{ plan_id: 'p1', title: 'p1', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] }],
     }], 1000);
     const s2 = applyEvent(s1, { type: 'plan_started', plan_id: 'p1', tasks_total: 2 }, 2000);
     // run.startedAtMs was set by plan_set_loaded at 1000 and should NOT be overwritten
@@ -671,13 +671,17 @@ describe('applyEvent purity', () => {
 
 describe('fromSnapshot', () => {
   function makeSnapshot(): WireDashboardSnapshot {
+    const counts = { tasks_accepted_with_failures: 0, tasks_already_satisfied: 0, tasks_unverified: 0, tasks_skipped: 0, cost_usd: 0 };
     return {
       plans: {
-        p1: { plan_id: 'p1', phase: 'running', tasks_total: 2, tasks_done: 1, tasks_failed: 0, active: true },
-        p2: { plan_id: 'p2', phase: 'completed', tasks_total: 1, tasks_done: 1, tasks_failed: 0, active: false },
+        p1: { plan_id: 'p1', phase: 'running', tasks_total: 2, tasks_done: 1, tasks_failed: 0, tasks_passed: 1, ...counts, active: true, started_at_ms: 500, finished_at_ms: null },
+        p2: { plan_id: 'p2', phase: 'completed', tasks_total: 1, tasks_done: 1, tasks_failed: 0, tasks_passed: 1, ...counts, active: false, started_at_ms: 100, finished_at_ms: 400 },
       },
       plan_set: {
-        plans: [{ plan_id: 'p1', tasks_total: 2 }, { plan_id: 'p2', tasks_total: 1 }],
+        plans: [
+          { plan_id: 'p1', title: 'p1', tasks_total: 2, wave: 0, depends_on: [], conflicts_with: [] },
+          { plan_id: 'p2', title: 'p2', tasks_total: 1, wave: 0, depends_on: [], conflicts_with: [] },
+        ],
         tasks_total: 3,
         loaded_at_ms: 500,
       },

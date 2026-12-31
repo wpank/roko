@@ -25,7 +25,7 @@
  * stream attempt `probe` asks, and a 401 reports 'unauthorized'.
  */
 
-import type { WireDashboardEvent, WireDashboardSnapshot, WireStateHubSnapshotResponse } from '@/api/contracts';
+import type { WireDashboardFrame, WireDashboardSnapshot, WireStateHubSnapshotResponse } from '@/api/contracts';
 import { ApiError } from '@/api/client';
 
 // ---------------------------------------------------------------------------
@@ -38,11 +38,12 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'er
 /**
  * Events that flow through the live stream callback.
  *
- * The SSE client emits a synthetic `{type:'snapshot'}` when it receives a
+ * Each dashboard event comes stamped with the time the server's hub published
+ * it. The SSE client emits a synthetic `{type:'snapshot'}` when it receives a
  * `event: gap` frame from the server, so callers get a single dispatch path.
  */
 export type PortalStreamEvent =
-  | WireDashboardEvent
+  | WireDashboardFrame
   | { type: 'snapshot'; snapshot: WireDashboardSnapshot; cursor: string };
 
 // ---------------------------------------------------------------------------
@@ -140,8 +141,8 @@ export interface LiveDeps {
   /** Install a full snapshot (replacing all state). */
   replace(snapshot: WireDashboardSnapshot): void;
 
-  /** Fold one incremental dashboard event into the state. */
-  apply(event: WireDashboardEvent): void;
+  /** Fold one incremental dashboard event into the state, at the time stamped on its frame. */
+  apply(event: WireDashboardFrame): void;
 
   /** Update the UI connection-status indicator. */
   setStatus(s: ConnectionStatus): void;
@@ -273,7 +274,7 @@ export function startLiveState(deps: LiveDeps): LiveHandle {
           closeStream();
           void fetchAndOpen(INITIAL_RETRY_MS, at);
         } else {
-          deps.apply(event as WireDashboardEvent);
+          deps.apply(event as WireDashboardFrame);
         }
       },
       (status: ConnectionStatus) => {
